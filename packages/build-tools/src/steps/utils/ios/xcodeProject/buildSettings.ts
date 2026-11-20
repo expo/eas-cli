@@ -5,6 +5,7 @@ import spawn from '@expo/turtle-spawn';
 import { z } from 'zod';
 
 import { findSdkOfTarget } from './platforms';
+import { isWorkspace } from './projectFile';
 
 const ShowBuildSettingsOutputZ = z.array(
   z.object({
@@ -22,7 +23,18 @@ interface BuildSettingsQuery {
   logger: bunyan;
 }
 
-type BuildSettingsByTargetName = Record<string, Record<string, string>>;
+export interface SchemeBuildSettingsQuery {
+  projectFilePath: string;
+  scheme: string;
+  buildConfiguration: string;
+  destination: string;
+  derivedDataPath: string;
+  env: BuildStepEnv;
+  logger: bunyan;
+}
+
+type BuildSettings = Record<string, string>;
+type BuildSettingsByTargetName = Record<string, BuildSettings>;
 
 // Without -sdk, xcodebuild answers for the base SDK of a target: for no platform when
 // SDKROOT = auto, for macOS when SDKROOT = macosx. With -sdk iphoneos, it reports no
@@ -55,6 +67,32 @@ export async function readBuildSettingsForSdkAsync(
   return buildSettingsByTargetName;
 }
 
+export async function readSchemeBuildSettingsAsync({
+  projectFilePath,
+  scheme,
+  buildConfiguration,
+  destination,
+  derivedDataPath,
+  env,
+  logger,
+}: SchemeBuildSettingsQuery): Promise<{ target: string; buildSettings: BuildSettings }[]> {
+  return await runShowBuildSettingsAsync(
+    [
+      isWorkspace(projectFilePath) ? '-workspace' : '-project',
+      projectFilePath,
+      '-scheme',
+      scheme,
+      '-configuration',
+      buildConfiguration,
+      '-destination',
+      destination,
+      '-derivedDataPath',
+      derivedDataPath,
+    ],
+    { projectFilePath, buildConfiguration, env, logger }
+  );
+}
+
 export async function readBuildSettingsByTargetNameAsync(
   query: BuildSettingsQuery
 ): Promise<BuildSettingsByTargetName> {
@@ -65,34 +103,19 @@ async function showBuildSettingsAsync(
   { xcodeprojPath, targetNames, buildConfiguration, simulator, env, logger }: BuildSettingsQuery,
   sdk?: string
 ): Promise<BuildSettingsByTargetName> {
-  let stdout: string;
-  try {
-    ({ stdout } = await spawn(
-      'xcodebuild',
-      [
-        '-project',
-        xcodeprojPath,
-        ...targetNames.flatMap(targetName => ['-target', targetName]),
-        '-configuration',
-        buildConfiguration,
-        ...(sdk ? ['-sdk', sdk] : []),
-        // "xcodebuild archive" builds with ACTION = install, and a build setting can use $(ACTION).
-        ...(simulator ? [] : ['install']),
-        '-showBuildSettings',
-        '-json',
-      ],
-      { stdio: 'pipe', env }
-    ));
-  } catch (err: any) {
-    logger.error(err.stderr || err.stdout || err.message);
-    throw new UserError(
-      'XCODE_BUILD_SETTINGS_FAILED',
-      `xcodebuild could not read the build settings of "${xcodeprojPath}" for the configuration "${buildConfiguration}". The xcodebuild output above has the reason. A common cause is a Swift package or an ".xcconfig" file that cannot be resolved on the builder.`,
-      { cause: err }
-    );
-  }
-
-  const buildSettingsOfTargets = ShowBuildSettingsOutputZ.parse(JSON.parse(stdout));
+  const buildSettingsOfTargets = await runShowBuildSettingsAsync(
+    [
+      '-project',
+      xcodeprojPath,
+      ...targetNames.flatMap(targetName => ['-target', targetName]),
+      '-configuration',
+      buildConfiguration,
+      ...(sdk ? ['-sdk', sdk] : []),
+      // "xcodebuild archive" builds with ACTION = install, and a build setting can use $(ACTION).
+      ...(simulator ? [] : ['install']),
+    ],
+    { projectFilePath: xcodeprojPath, buildConfiguration, env, logger }
+  );
   for (const { target, buildSettings } of buildSettingsOfTargets) {
     if (buildSettings.CONFIGURATION !== buildConfiguration) {
       throw new UserError(
@@ -104,4 +127,31 @@ async function showBuildSettingsAsync(
   return Object.fromEntries(
     buildSettingsOfTargets.map(({ target, buildSettings }) => [target, buildSettings])
   );
+}
+
+async function runShowBuildSettingsAsync(
+  xcodebuildArgs: string[],
+  {
+    projectFilePath,
+    buildConfiguration,
+    env,
+    logger,
+  }: { projectFilePath: string; buildConfiguration: string; env: BuildStepEnv; logger: bunyan }
+): Promise<{ target: string; buildSettings: BuildSettings }[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await spawn('xcodebuild', [...xcodebuildArgs, '-showBuildSettings', '-json'], {
+      stdio: 'pipe',
+      env,
+    }));
+  } catch (err: any) {
+    logger.error(err.stderr || err.stdout || err.message);
+    throw new UserError(
+      'XCODE_BUILD_SETTINGS_FAILED',
+      `xcodebuild could not read the build settings of "${projectFilePath}" for the configuration "${buildConfiguration}". The xcodebuild output above has the reason. A common cause is a Swift package or an ".xcconfig" file that cannot be resolved on the builder.`,
+      { cause: err }
+    );
+  }
+
+  return ShowBuildSettingsOutputZ.parse(JSON.parse(stdout));
 }
