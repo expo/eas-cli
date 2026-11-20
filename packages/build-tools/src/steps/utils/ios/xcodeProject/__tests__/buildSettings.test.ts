@@ -1,7 +1,11 @@
 import spawn from '@expo/turtle-spawn';
 
 import { createMockLogger } from '../../../../../__tests__/utils/logger';
-import { readBuildSettingsByTargetNameAsync, readBuildSettingsForSdkAsync } from '../buildSettings';
+import {
+  readBuildSettingsByTargetNameAsync,
+  readBuildSettingsForSdkAsync,
+  readSchemeBuildSettingsAsync,
+} from '../buildSettings';
 
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
 
@@ -213,5 +217,66 @@ describe(readBuildSettingsForSdkAsync, () => {
         '-json',
       ])
     );
+  });
+});
+
+describe(readSchemeBuildSettingsAsync, () => {
+  async function readSchemeAsync(
+    projectFilePath: string
+  ): ReturnType<typeof readSchemeBuildSettingsAsync> {
+    return await readSchemeBuildSettingsAsync({
+      projectFilePath,
+      scheme: 'App Store',
+      buildConfiguration: 'Release',
+      destination: 'generic/platform=iOS Simulator',
+      derivedDataPath: '/build/derived-data',
+      env: {},
+      logger: createMockLogger(),
+    });
+  }
+
+  it.each([
+    ['-workspace', '/project/App.xcworkspace'],
+    ['-project', '/project/App.xcodeproj'],
+  ])(
+    'reads the settings of the targets of the scheme with %s, the destination and the derived data path of the build',
+    async (projectFileFlag, projectFilePath) => {
+      const buildSettings = { ...IOS_BUILD_SETTINGS, TARGET_BUILD_DIR: '/build/products' };
+      mockXcodebuildAnswers({ App: buildSettings });
+
+      await expect(readSchemeAsync(projectFilePath)).resolves.toEqual([
+        { target: 'App', buildSettings },
+      ]);
+      expect(jest.mocked(spawn).mock.calls).toEqual([
+        [
+          'xcodebuild',
+          [
+            projectFileFlag,
+            projectFilePath,
+            '-scheme',
+            'App Store',
+            '-configuration',
+            'Release',
+            '-destination',
+            'generic/platform=iOS Simulator',
+            '-derivedDataPath',
+            '/build/derived-data',
+            '-showBuildSettings',
+            '-json',
+          ],
+          expect.anything(),
+        ],
+      ]);
+    }
+  );
+
+  it('returns the settings of a target that Xcode built with another build configuration', async () => {
+    const toolBuildSettings = { ...IOS_BUILD_SETTINGS, CONFIGURATION: 'Debug' };
+    mockXcodebuildAnswers({ App: IOS_BUILD_SETTINGS, Tool: toolBuildSettings });
+
+    await expect(readSchemeAsync('/project/App.xcworkspace')).resolves.toEqual([
+      { target: 'App', buildSettings: IOS_BUILD_SETTINGS },
+      { target: 'Tool', buildSettings: toolBuildSettings },
+    ]);
   });
 });
