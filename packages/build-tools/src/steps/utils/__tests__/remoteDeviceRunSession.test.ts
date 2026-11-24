@@ -31,6 +31,7 @@ import { endDeviceAppsAsync } from '../endDeviceApps';
 import { sleepAsync } from '../../../utils/retry';
 import { uploadDeviceRunSessionScreenRecordingsAsync } from '../deviceRunSessionScreenRecordings';
 import { DEVICE_RUN_SESSION_TOKEN_HEADER } from '../deviceRunSessionWorkerApi';
+import { recordUnexpectedAndroidEmulatorExit } from '../androidEmulatorExits';
 import {
   NON_EPHEMERAL_PORT_MAX,
   NON_EPHEMERAL_PORT_MIN,
@@ -2111,6 +2112,84 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
       })
     ).rejects.toThrow('Device run session drs-id errored.');
     expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
+  });
+
+  it('ends with a system error when an Android Emulator of the job exits during the wait', async () => {
+    const ctx = createCtxMock();
+    let markRequested!: () => void;
+    const requested = new Promise<void>(resolve => (markRequested = resolve));
+    jest.mocked(turtleFetch).mockImplementation(async (_url, _method, options) => {
+      markRequested();
+      return await new Promise((_resolve, reject) => {
+        options!.signal!.addEventListener('abort', () => reject(new Error('request aborted')), {
+          once: true,
+        });
+      });
+    });
+    const waiting = waitForDeviceRunSessionStoppedAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      logger: createLoggerMock(),
+      maxDurationSeconds: 30,
+    }).catch(err => err);
+    await requested;
+
+    recordUnexpectedAndroidEmulatorExit(ctx, {
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGKILL',
+      exitedAt: new Date(),
+    });
+    const error = await waiting;
+
+    expect(error).toBeInstanceOf(SystemError);
+    expect(error.trackingCode).toBe('EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY');
+    expect(error.message).toBe(
+      'Android Emulator emulator-5554 exited unexpectedly (exit code: none, signal: SIGKILL). The session cannot continue without it.'
+    );
+    // The job error ends the session in www, so the worker does not stop it.
+    expect(workerApiCallCount('stop')).toBe(0);
+    expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
+  });
+
+  it('ends at once when an Android Emulator of the job exited before the wait', async () => {
+    // Without the exit, the wait would poll twice and resolve.
+    const ctx = createStatusCtxMock([{ status: 'in-progress' }, { status: 'stopped' }]);
+    recordUnexpectedAndroidEmulatorExit(ctx, {
+      emulator: 'EasAndroidDevice01',
+      code: 1,
+      signal: null,
+      exitedAt: new Date(),
+    });
+
+    await expect(
+      waitForDeviceRunSessionStoppedAsync({
+        ctx,
+        deviceRunSessionId: 'drs-id',
+        logger: createLoggerMock(),
+      })
+    ).rejects.toThrow(
+      'Android Emulator EasAndroidDevice01 exited unexpectedly (exit code: 1, signal: none).'
+    );
+    expect(workerApiCallCount('session')).toBe(0);
+  });
+
+  it('ignores an Android Emulator exit of another job', async () => {
+    const ctx = createStatusCtxMock([{ status: 'stopped' }]);
+    recordUnexpectedAndroidEmulatorExit(createCtxMock(), {
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGKILL',
+      exitedAt: new Date(),
+    });
+
+    await waitForDeviceRunSessionStoppedAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      logger: createLoggerMock(),
+    });
+
+    expect(workerApiCallCount('session')).toBe(1);
   });
 
   it('clears the duration timeout when the build step is aborted', async () => {
