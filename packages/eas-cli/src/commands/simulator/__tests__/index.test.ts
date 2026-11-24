@@ -11,6 +11,7 @@ import {
   AppPlatform,
   CreateDeviceRunSessionMutation,
   DeviceRunSessionByIdQuery,
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionEgress,
   DeviceRunSessionRequestOrigin,
   DeviceRunSessionResourceClass,
@@ -555,7 +556,8 @@ describe(Simulator, () => {
       ).rejects.toThrow('native action refused');
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(Log.warn).toHaveBeenCalledWith(
         expect.stringContaining('could not be cleaned up: read-only file')
@@ -583,7 +585,8 @@ describe(Simulator, () => {
         expect(process.exitCode).toBe(1);
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
         expect(fs.writeFile).not.toHaveBeenCalled();
@@ -628,7 +631,8 @@ describe(Simulator, () => {
         ).rejects.toThrow('process.exit(130)');
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.UserStopped
         );
         expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
         expect(printJsonOnlyOutput).not.toHaveBeenCalled();
@@ -689,7 +693,10 @@ describe(Simulator, () => {
           expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
           expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
             graphqlClient,
-            'session-123'
+            'session-123',
+            outcome === 'interruption'
+              ? DeviceRunSessionClientStopReason.UserStopped
+              : DeviceRunSessionClientStopReason.ClientError
           );
           expect(process.listeners('SIGINT')).toEqual(listeners);
         } finally {
@@ -874,7 +881,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(process.listeners('SIGINT')).toEqual(listeners);
     });
@@ -887,7 +895,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
     });
 
@@ -941,7 +950,8 @@ describe(Simulator, () => {
         expect(tunnelClosed).toBe(true);
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
         expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
         expect(printJsonOnlyOutput).not.toHaveBeenCalled();
@@ -976,7 +986,8 @@ describe(Simulator, () => {
         expect(applyStartConfigAsync).not.toHaveBeenCalled();
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
       } finally {
         jest.useRealTimers();
@@ -1014,7 +1025,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
       expect(process.listeners('SIGINT')).toEqual(listeners);
@@ -1040,7 +1052,8 @@ describe(Simulator, () => {
       expect(exit).toHaveBeenCalledWith(130);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(process.listenerCount('SIGINT')).toBe(listeners);
     });
@@ -1246,7 +1259,8 @@ describe(Simulator, () => {
       expect(exitCallsDuringFlush).toEqual([]);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockLogEvent).toHaveBeenLastCalledWith(
         SimulatorEvent.REQUEST_CANCELLED,
@@ -1290,7 +1304,8 @@ describe(Simulator, () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       const exitCallsDuringStop = [...processExitSpy.mock.calls];
       finishStop();
@@ -2503,7 +2518,8 @@ describe(Simulator, () => {
       expect(elapsedMs).toBe(35 * 60 * 1_000);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientStartupTimeout
       );
     });
 
@@ -2529,7 +2545,8 @@ describe(Simulator, () => {
 
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
       }
     );
@@ -2564,7 +2581,8 @@ describe(Simulator, () => {
 
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
     expect(process.listeners('SIGINT')).toEqual([...existingSigintListeners]);
@@ -2766,7 +2784,8 @@ describe(Simulator, () => {
       await expect(command.runAsync()).rejects.toBe(failure);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
       expect(process.listeners('SIGINT')).toEqual(listeners);
@@ -3245,7 +3264,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('poll boom');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.ClientError
     );
   });
 
@@ -3677,7 +3697,8 @@ describe(Simulator, () => {
 
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });
@@ -3697,7 +3718,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
   });
 
@@ -3717,7 +3739,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });

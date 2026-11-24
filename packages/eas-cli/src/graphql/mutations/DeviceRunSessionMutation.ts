@@ -6,6 +6,7 @@ import {
   CreateDeviceRunSessionInput,
   CreateDeviceRunSessionMutation,
   CreateDeviceRunSessionMutationVariables,
+  DeviceRunSessionClientStopReason,
   EnsureDeviceRunSessionStoppedMutation,
   EnsureDeviceRunSessionStoppedMutationVariables,
 } from '../generated';
@@ -48,7 +49,8 @@ export const DeviceRunSessionMutation = {
   },
   async ensureDeviceRunSessionStoppedAsync(
     graphqlClient: ExpoGraphqlClient,
-    deviceRunSessionId: string
+    deviceRunSessionId: string,
+    reason: DeviceRunSessionClientStopReason
   ): Promise<
     EnsureDeviceRunSessionStoppedMutation['deviceRunSession']['ensureDeviceRunSessionStopped']
   > {
@@ -59,16 +61,19 @@ export const DeviceRunSessionMutation = {
           EnsureDeviceRunSessionStoppedMutationVariables
         >(
           gql`
-            mutation EnsureDeviceRunSessionStoppedMutation($deviceRunSessionId: ID!) {
+            mutation EnsureDeviceRunSessionStoppedMutation(
+              $deviceRunSessionId: ID!
+              $reason: DeviceRunSessionClientStopReason
+            ) {
               deviceRunSession {
-                ensureDeviceRunSessionStopped(deviceRunSessionId: $deviceRunSessionId) {
+                ensureDeviceRunSessionStopped(deviceRunSessionId: $deviceRunSessionId, reason: $reason) {
                   id
                   status
                 }
               }
             }
           `,
-          { deviceRunSessionId },
+          { deviceRunSessionId, reason },
           { noRetry: true }
         )
         .toPromise()

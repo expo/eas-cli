@@ -53103,6 +53103,35 @@
       },
       {
         "kind": "ENUM",
+        "name": "DeviceRunSessionClientStopReason",
+        "description": "Why a client stopped a session, as reported by that client. Recorded for analytics only\nand never used for authorization.",
+        "fields": null,
+        "inputFields": null,
+        "interfaces": null,
+        "enumValues": [
+          {
+            "name": "CLIENT_ERROR",
+            "description": "The client stopped the session after a local failure.",
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "CLIENT_STARTUP_TIMEOUT",
+            "description": "The client gave up waiting for the session to be ready.",
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "USER_STOPPED",
+            "description": "A person or an agent asked for the stop.",
+            "isDeprecated": false,
+            "deprecationReason": null
+          }
+        ],
+        "possibleTypes": null
+      },
+      {
+        "kind": "ENUM",
         "name": "DeviceRunSessionEgress",
         "description": "Where the virtual device's proxied network traffic exits to the internet. When\nunset, all traffic exits from EAS infrastructure.",
         "fields": null,
@@ -53307,6 +53336,18 @@
                     "name": "ID",
                     "ofType": null
                   }
+                },
+                "defaultValue": null,
+                "isDeprecated": false,
+                "deprecationReason": null
+              },
+              {
+                "name": "reason",
+                "description": "Why the client is stopping the session, recorded for analytics only. Ignored when\nthe session has already finished. If omitted, the end reason is reported as unknown.",
+                "type": {
+                  "kind": "ENUM",
+                  "name": "DeviceRunSessionClientStopReason",
+                  "ofType": null
                 },
                 "defaultValue": null,
                 "isDeprecated": false,

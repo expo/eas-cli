@@ -7523,6 +7523,19 @@ export type DeviceRunSessionArtifactQuery_ByIdArgs = {
 };
 
 /**
+ * Why a client stopped a session, as reported by that client. Recorded for analytics only
+ * and never used for authorization.
+ */
+export enum DeviceRunSessionClientStopReason {
+  /** The client stopped the session after a local failure. */
+  ClientError = 'CLIENT_ERROR',
+  /** The client gave up waiting for the session to be ready. */
+  ClientStartupTimeout = 'CLIENT_STARTUP_TIMEOUT',
+  /** A person or an agent asked for the stop. */
+  UserStopped = 'USER_STOPPED'
+}
+
+/**
  * Where the virtual device's proxied network traffic exits to the internet. When
  * unset, all traffic exits from EAS infrastructure.
  */
@@ -7583,6 +7596,7 @@ export type DeviceRunSessionMutation_DeleteDeviceRunSessionArgs = {
 
 export type DeviceRunSessionMutation_EnsureDeviceRunSessionStoppedArgs = {
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 };
 
 
@@ -15678,6 +15692,7 @@ export type CreateDeviceRunSessionMutation = { __typename?: 'RootMutation', devi
 
 export type EnsureDeviceRunSessionStoppedMutationVariables = Exact<{
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 }>;
 
 
