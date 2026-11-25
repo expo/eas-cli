@@ -7,9 +7,8 @@ import {
   describeError,
   findErrorCode,
   findGraphqlErrorCode,
-  isTransientGraphqlError,
 } from '../../../../utils/networkErrors';
-import { retryOnNetworkFailureAsync } from '../../../../utils/retryOnNetworkFailure';
+import { requestGraphqlDataWithRetriesAsync } from '../../../../utils/retryOnNetworkFailure';
 
 const IOS_APP_CREDENTIALS_QUERY = graphql(`
   query IosAppCredentialsQuery($appId: String!) {
@@ -131,22 +130,9 @@ async function queryStoredCredentialsAsync<TData>(
   queryAsync: () => Promise<OperationResult<TData>>
 ): Promise<TData> {
   try {
-    return await retryOnNetworkFailureAsync(
-      async () => {
-        const { data, error } = await queryAsync();
-        if (error) {
-          throw error;
-        }
-        if (!data) {
-          throw new Error('The response has no data.');
-        }
-        return data;
-      },
-      {
-        operation: 'ios_credentials.read',
-        isRetryable: error => error instanceof CombinedError && isTransientGraphqlError(error),
-      }
-    );
+    return await requestGraphqlDataWithRetriesAsync(queryAsync, {
+      operation: 'ios_credentials.read',
+    });
   } catch (error) {
     // urql puts the body of a response that it cannot parse into the message of the network error.
     const failedRequest = error instanceof CombinedError && error.networkError ? error : undefined;
