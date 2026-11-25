@@ -64,6 +64,12 @@ export function describeCommandError(
       summary: 'GraphQL request failed.',
       error: {
         message: messages.join('\n') || err.message,
+        errorCode:
+          !err.networkError &&
+          err.graphQLErrors.length > 0 &&
+          err.graphQLErrors.every(error => error.extensions?.errorCode === 'UNAUTHORIZED_ERROR')
+            ? 'EAS_PERMISSION_DENIED'
+            : undefined,
         requestId: typeof requestId === 'string' ? requestId : undefined,
       },
     };
