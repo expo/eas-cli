@@ -34,7 +34,7 @@ function createSuccessfulResponse(body: string | Readable, url = DOWNLOAD_URL): 
 }
 
 function createErrorResponse(status: number, text: string): Response {
-  return { ok: false, status, statusText: 'Status Text', text: async () => text } as Response;
+  return new Response(text, { status, statusText: 'Status Text' });
 }
 
 function createSocketFetchError(code: string): FetchError {
@@ -105,7 +105,9 @@ describe(downloadToFileAsync, () => {
   it.each([400, 403, 404, 410, 501])(
     'throws DownloadApiError without a retry on HTTP %s',
     async status => {
-      jest.mocked(fetch).mockResolvedValue(createErrorResponse(status, 'AccessDenied'));
+      jest
+        .mocked(fetch)
+        .mockImplementation(async () => createErrorResponse(status, 'AccessDenied'));
 
       const error = await downloadToFileAsync(
         { url: DOWNLOAD_URL, destinationPath },
@@ -143,7 +145,9 @@ describe(downloadToFileAsync, () => {
   });
 
   it('throws DownloadApiError when a retryable HTTP status persists', async () => {
-    jest.mocked(fetch).mockResolvedValue(createErrorResponse(503, 'Service Unavailable'));
+    jest
+      .mocked(fetch)
+      .mockImplementation(async () => createErrorResponse(503, 'Service Unavailable'));
     const datadogLog = jest.spyOn(Datadog, 'log');
 
     const download = downloadToFileAsync(

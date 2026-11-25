@@ -2,9 +2,12 @@ import { asyncResult } from '@expo/results';
 import fetch, { FetchError, type Response } from 'node-fetch';
 import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delayAsync } from 'node:timers/promises';
 
 import { RETRYABLE_HTTP_STATUSES, findErrorCode, isTransferFailure } from '../utils/networkErrors';
 import { retryOnNetworkFailureAsync } from '../utils/retryOnNetworkFailure';
+
+const RETRY_AFTER_BUDGET_MS = 60_000;
 
 export type DownloadToFileParams = {
   url: string;
@@ -27,11 +30,23 @@ export async function downloadToFileAsync(
 ): Promise<string> {
   signal?.throwIfAborted();
   let filePath: string;
+  let retryAt = 0;
+  let retryAfterBudgetMs = RETRY_AFTER_BUDGET_MS;
   try {
     filePath = await retryOnNetworkFailureAsync(
       async () => {
+        // The retry helper has already waited its usual backoff. Wait out any remaining cooldown.
+        const cooldownMs = Math.ceil(retryAt - performance.now());
+        if (cooldownMs > 0) {
+          await delayAsync(cooldownMs, undefined, { signal });
+          signal?.throwIfAborted();
+        }
+        retryAt = 0;
         const response = await fetch(url, { headers, signal });
         if (!response.ok) {
+          if (response.status === 429 || response.status === 503) {
+            retryAt = performance.now() + parseRetryAfterMs(response.headers.get('retry-after'));
+          }
           const textResult = await asyncResult(response.text());
           throw new DownloadApiError({
             status: response.status,
@@ -50,7 +65,22 @@ export async function downloadToFileAsync(
         }
         return attemptFilePath;
       },
-      { operation, signal, isRetryable: isRetryableError }
+      {
+        operation,
+        signal,
+        isRetryable: error => {
+          if (!isRetryableError(error)) {
+            return false;
+          }
+          // Reserve the remaining server cooldown from one budget for the whole download.
+          const cooldownMs = Math.max(0, Math.ceil(retryAt - performance.now()));
+          if (cooldownMs > retryAfterBudgetMs) {
+            return false;
+          }
+          retryAfterBudgetMs -= cooldownMs;
+          return true;
+        },
+      }
     );
   } catch (error) {
     signal?.throwIfAborted();
@@ -70,8 +100,23 @@ function isRetryableError(error: unknown): boolean {
   return isTransferFailure(error);
 }
 
+function parseRetryAfterMs(header: string | null): number {
+  const value = header?.trim();
+  if (!value) {
+    return 0;
+  }
+  if (/^\d+$/.test(value)) {
+    return Number(value) * 1_000;
+  }
+  // The legacy asctime HTTP-date omits the zone but denotes UTC (RFC 9110).
+  const asctime = /^[A-Za-z]{3} [A-Za-z]{3} (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/;
+  const retryAt = Date.parse(asctime.test(value) ? `${value} GMT` : value);
+  return Number.isNaN(retryAt) ? 0 : Math.max(0, retryAt - Date.now());
+}
+
 // The URL can come from the user, so the caller decides whether a failure is a system error.
 export class DownloadApiError extends Error {
+  readonly code: string;
   readonly status: number;
   readonly statusText: string;
   readonly responseText: string | undefined;
@@ -86,6 +131,7 @@ export class DownloadApiError extends Error {
     responseText: string | undefined;
   }) {
     super(`Download failed: HTTP ${status} ${statusText}.`);
+    this.code = `HTTP_${status}`;
     this.status = status;
     this.statusText = statusText;
     this.responseText = responseText;
