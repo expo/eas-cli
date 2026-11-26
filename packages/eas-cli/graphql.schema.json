@@ -42297,7 +42297,7 @@
           },
           {
             "name": "submissions",
-            "description": null,
+            "description": "The newest submissions of this build, ordered from oldest to newest. Returns at most 100\nsubmissions.",
             "args": [],
             "type": {
               "kind": "NON_NULL",

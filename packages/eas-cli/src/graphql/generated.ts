@@ -5925,7 +5925,11 @@ export type Build = ActivityTimelineProjectActivity & BuildOrBuildJob & {
   /** The active ssh session for this build, if any. */
   sshSession?: Maybe<TurtleSshSession>;
   status: BuildStatus;
-  /** @deprecated Use submissionsPaginated */
+  /**
+   * The newest submissions of this build, ordered from oldest to newest. Returns at most 100
+   * submissions.
+   * @deprecated Use submissionsPaginated
+   */
   submissions: Array<Submission>;
   /** Submissions of this build, ordered from newest to oldest. */
   submissionsPaginated: BuildSubmissionsConnection;
