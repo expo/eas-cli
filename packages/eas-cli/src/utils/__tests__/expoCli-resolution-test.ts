@@ -4,7 +4,7 @@ import path from 'path';
 
 import { shouldUseVersionedExpoCLIExpensive } from '../expoCli';
 
-describe('resolving @expo/cli with a strict (pnpm-style) node_modules layout', () => {
+describe('resolving @expo/cli when it is not visible from the project directory', () => {
   let root: string;
 
   beforeEach(async () => {
@@ -28,6 +28,20 @@ describe('resolving @expo/cli with a strict (pnpm-style) node_modules layout', (
     const projectDir = path.join(root, 'project');
     await fs.ensureDir(path.join(projectDir, 'node_modules'));
     await fs.symlink(path.join(store, 'expo'), path.join(projectDir, 'node_modules', 'expo'));
+
+    expect(shouldUseVersionedExpoCLIExpensive(projectDir, { sdkVersion: '54.0.0' })).toBe(true);
+  });
+
+  it('finds @expo/cli that npm left nested under the expo package', async () => {
+    const projectDir = path.join(root, 'project');
+    const expoDir = path.join(projectDir, 'node_modules', 'expo');
+    const expoCliDir = path.join(expoDir, 'node_modules', '@expo', 'cli');
+    await fs.outputJson(path.join(expoDir, 'package.json'), { name: 'expo' });
+    await fs.outputJson(path.join(expoCliDir, 'package.json'), {
+      name: '@expo/cli',
+      main: 'index.js',
+    });
+    await fs.outputFile(path.join(expoCliDir, 'index.js'), '');
 
     expect(shouldUseVersionedExpoCLIExpensive(projectDir, { sdkVersion: '54.0.0' })).toBe(true);
   });
