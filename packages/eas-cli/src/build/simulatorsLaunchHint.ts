@@ -1,4 +1,3 @@
-
 import { Analytics, BuildEvent } from '../analytics/AnalyticsManager';
 import { createGraphqlClient } from '../commandUtils/context/contextUtils/createGraphqlClient';
 import { UserPreferenceMutation } from '../graphql/mutations/UserPreferenceMutation';
