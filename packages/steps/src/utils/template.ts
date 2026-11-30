@@ -7,7 +7,7 @@ export const BUILD_STEP_OUTPUT_EXPRESSION_REGEXP = /\${\s*(steps\.[\S]+)\s*}/;
 export const BUILD_GLOBAL_CONTEXT_EXPRESSION_REGEXP = /\${\s*(eas\.[\S]+)\s*}/;
 export const BUILD_STEP_OR_BUILD_GLOBAL_CONTEXT_REFERENCE_REGEX = /\${\s*((steps|eas)\.[\S]+)\s*}/;
 
-type PlaceholderResolver = (expression: string) => string;
+export type PlaceholderResolver = (expression: string) => string;
 
 export interface TemplateInterpolation {
   regex: RegExp;

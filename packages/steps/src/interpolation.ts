@@ -5,14 +5,13 @@ import {
   BUILD_GLOBAL_CONTEXT_EXPRESSION_REGEXP,
   BUILD_STEP_INPUT_EXPRESSION_REGEXP,
   BUILD_STEP_OUTPUT_EXPRESSION_REGEXP,
+  PlaceholderResolver,
   interpolateTemplate,
 } from './utils/template';
 
 function isSingleWholeStringInterpolation(value: string): boolean {
   return value.startsWith('${{') && value.endsWith('}}') && !value.includes('${{', 3);
 }
-
-type LegacyResolver = (path: string) => string;
 
 export function interpolateJobContext({
   target,
@@ -22,7 +21,11 @@ export function interpolateJobContext({
   target: unknown;
   context: JobInterpolationContext;
   // A legacy `${ ... }` syntax without a resolver stays literal.
-  legacyResolvers?: { eas?: LegacyResolver; inputs?: LegacyResolver; steps?: LegacyResolver };
+  legacyResolvers?: {
+    eas?: PlaceholderResolver;
+    inputs?: PlaceholderResolver;
+    steps?: PlaceholderResolver;
+  };
 }): unknown {
   if (typeof target === 'string') {
     // If the value is e.g. `build: ${{ inputs.build }}`, we will interpolate the value
