@@ -376,7 +376,7 @@ With local egress, actions wait for the connection and require interactive mode.
       IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier)
     ) {
       throw new EasCommandError(
-        'iOS Simulator UDIDs are not supported because they change when the Simulator images are updated. Pass a Simulator name to --device, such as "iPhone 17 Pro". Run eas simulator:devices to list the devices.'
+        'iOS Simulator UDIDs are not supported. Pass a Simulator name to --device, such as "iPhone 17 Pro". Run eas simulator:devices to list the devices.'
       );
     }
     let egressAllow: string[] = [];
