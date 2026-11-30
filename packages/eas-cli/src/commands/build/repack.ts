@@ -154,6 +154,10 @@ export default class BuildRepack extends EasCommand {
     } = await getDynamicPrivateProjectConfigAsync({ skipPlugins: true });
     const account = await getOwnerAccountForProjectIdAsync(graphqlClient, projectId);
 
+    if (flags.maybeBuildId && flags.sourceProfile) {
+      Log.warn(`${chalk.bold('--source-profile')} is ignored when ${chalk.bold('--id')} is given.`);
+    }
+
     const maybeBuild = flags.maybeBuildId
       ? await getRepackableBuildAsync(graphqlClient, {
           buildId: flags.maybeBuildId,
@@ -410,7 +414,9 @@ async function readBuildProfileAsync({
       profileName
     );
   } catch (err) {
-    Log.debug(`Could not read build profile "${profileName}" from eas.json: ${err}`);
+    Log.warn(
+      `Could not read build profile "${profileName}" from eas.json, so it was not checked against the source build: ${err instanceof Error ? err.message : err}`
+    );
     return undefined;
   }
 }

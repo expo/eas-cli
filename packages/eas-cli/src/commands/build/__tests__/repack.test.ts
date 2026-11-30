@@ -18,6 +18,7 @@ import { WorkflowRevisionMutation } from '../../../graphql/mutations/WorkflowRev
 import { WorkflowRunMutation } from '../../../graphql/mutations/WorkflowRunMutation';
 import { BuildQuery } from '../../../graphql/queries/BuildQuery';
 import { WorkflowRunQuery } from '../../../graphql/queries/WorkflowRunQuery';
+import Log from '../../../log';
 import { getOwnerAccountForProjectIdAsync } from '../../../project/projectUtils';
 import { maybeWarnAboutEasOutagesAsync } from '../../../utils/statuspageService';
 import BuildRepack from '../repack';
@@ -263,6 +264,27 @@ describe(BuildRepack, () => {
     expect(
       jest.mocked(maybeWarnAboutEasOutagesAsync).mock.invocationCallOrder[0]
     ).toBeLessThan(jest.mocked(WorkflowRunMutation.createWorkflowRunAsync).mock.invocationCallOrder[0]);
+  });
+
+  it('warns and continues when the target profile cannot be read from eas.json', async () => {
+    jest
+      .mocked(BuildQuery.byIdAsync)
+      .mockResolvedValue(mockBuild({ isForIosSimulator: true, buildProfile: 'preview' }));
+    jest.mocked(EasJsonUtils.getBuildProfileAsync).mockRejectedValue(new Error('invalid eas.json'));
+
+    await createCommand(['--id', 'build-1', '--no-wait']).runAsync();
+
+    expect(Log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not read build profile "preview" from eas.json')
+    );
+    expect(WorkflowRunMutation.createWorkflowRunAsync).toHaveBeenCalled();
+  });
+
+  it('warns that --source-profile is ignored with --id', async () => {
+    await createCommand(['--id', 'build-1', '--source-profile', 'preview', '--no-wait']).runAsync();
+
+    expect(Log.warn).toHaveBeenCalledWith(expect.stringContaining('--source-profile'));
+    expect(listAndSelectBuildOnAppAsync).not.toHaveBeenCalled();
   });
 
   it('rejects a build profile missing from eas.json', async () => {
