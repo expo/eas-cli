@@ -10,10 +10,9 @@ const DEFAULT_MEASURED_RUNS = 5;
 const SCHEMA_VERSION = 1;
 
 // Highlight changes that exceed typical CI runner jitter:
-// at least 15ms AND 5%, or at least 25ms absolute change.
+// both at least 15ms AND at least 5% relative change.
 const SIGNIFICANT_MIN_DELTA_MS = 15;
 const SIGNIFICANT_MIN_DELTA_PCT = 5;
-const SIGNIFICANT_ABSOLUTE_DELTA_MS = 25;
 
 const MODULE_LOAD_RESULT_PREFIX = 'BENCH_MODULE_LOAD_JSON:';
 
@@ -228,10 +227,9 @@ function classifyDelta(beforeMs, afterMs) {
   const deltaMs = roundMs(afterMs - beforeMs);
   const deltaPct = beforeMs > 0 ? roundMs((deltaMs / beforeMs) * 100) : null;
   const absDeltaMs = Math.abs(deltaMs);
-  const absDeltaPct = deltaPct === null ? 0 : Math.abs(deltaPct);
+  const absDeltaPct = deltaPct === null ? Infinity : Math.abs(deltaPct);
   const isSignificant =
-    absDeltaMs >= SIGNIFICANT_ABSOLUTE_DELTA_MS ||
-    (absDeltaMs >= SIGNIFICANT_MIN_DELTA_MS && absDeltaPct >= SIGNIFICANT_MIN_DELTA_PCT);
+    absDeltaMs >= SIGNIFICANT_MIN_DELTA_MS && absDeltaPct >= SIGNIFICANT_MIN_DELTA_PCT;
 
   let status = 'neutral';
   if (isSignificant) {
@@ -289,17 +287,58 @@ function formatMinMedianMax(stats) {
   return `${stats.minMs.toFixed(1)} / ${stats.medianMs.toFixed(1)} / ${stats.maxMs.toFixed(1)} ms`;
 }
 
+function normalizeFilterIds(filterIds) {
+  if (filterIds === null || filterIds === undefined) {
+    return null;
+  }
+  return Array.from(new Set(filterIds.map(id => String(id).trim()).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b)
+  );
+}
+
+function resolveComparisonFilterScope(beforeMeta, afterMeta) {
+  const beforeFilter = Array.isArray(beforeMeta?.filter)
+    ? normalizeFilterIds(beforeMeta.filter)
+    : null;
+  const afterFilter = Array.isArray(afterMeta?.filter)
+    ? normalizeFilterIds(afterMeta.filter)
+    : null;
+
+  if (beforeFilter === null && afterFilter === null) {
+    return null;
+  }
+  if (beforeFilter === null) {
+    return afterFilter;
+  }
+  if (afterFilter === null) {
+    return beforeFilter;
+  }
+
+  const afterSet = new Set(afterFilter);
+  const intersection = beforeFilter.filter(id => afterSet.has(id));
+  if (intersection.length === 0) {
+    throw new Error(
+      `Cannot compare reports with disjoint filters (before: [${beforeFilter.join(', ')}], after: [${afterFilter.join(', ')}]). Re-run both benchmarks with matching --filter values or without --filter.`
+    );
+  }
+  return intersection;
+}
+
 function compareBenchmarkReports(beforeReport, afterReport) {
+  const filterScope = resolveComparisonFilterScope(beforeReport.meta, afterReport.meta);
+  const scopeSet = filterScope ? new Set(filterScope) : null;
+
   const beforeMap = new Map((beforeReport.commands ?? []).map(cmd => [cmd.id, cmd]));
   const afterMap = new Map((afterReport.commands ?? []).map(cmd => [cmd.id, cmd]));
 
-  const allCommandIds = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()])).sort(
-    (a, b) => a.localeCompare(b)
-  );
+  const allCommandIds = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()]))
+    .filter(id => !scopeSet || scopeSet.has(id))
+    .sort((a, b) => a.localeCompare(b));
 
   const rows = [];
   const summary = {
     totalCommands: allCommandIds.length,
+    filterScope,
     addedCommands: [],
     removedCommands: [],
     cliRegressions: [],
@@ -412,6 +451,20 @@ function compareBenchmarkReports(beforeReport, afterReport) {
   };
 }
 
+function formatRevisionDisplay(meta, fallbackLabel) {
+  const shortSha = meta?.gitSha ? String(meta.gitSha).slice(0, 7) : null;
+  if (meta?.label && shortSha) {
+    return `**${meta.label}** (\`${shortSha}\`)`;
+  }
+  if (meta?.label) {
+    return `**${meta.label}**`;
+  }
+  if (shortSha) {
+    return `\`${shortSha}\``;
+  }
+  return `**${fallbackLabel}**`;
+}
+
 function formatComparisonMarkdown(comparison) {
   const { beforeMeta, afterMeta, rows, summary } = comparison;
   const lines = [];
@@ -419,14 +472,12 @@ function formatComparisonMarkdown(comparison) {
   lines.push('## ⚡ EAS Simulator Commands Speed Benchmark');
   lines.push('');
 
-  const beforeLabel =
-    beforeMeta.label ?? (beforeMeta.gitSha ? `\`${beforeMeta.gitSha.slice(0, 7)}\`` : 'base');
-  const afterLabel =
-    afterMeta.label ?? (afterMeta.gitSha ? `\`${afterMeta.gitSha.slice(0, 7)}\`` : 'head');
+  const beforeDisplay = formatRevisionDisplay(beforeMeta, 'base');
+  const afterDisplay = formatRevisionDisplay(afterMeta, 'head');
   const warmup = afterMeta.warmupRuns ?? beforeMeta.warmupRuns ?? DEFAULT_WARMUP_RUNS;
   const runs = afterMeta.measuredRuns ?? beforeMeta.measuredRuns ?? DEFAULT_MEASURED_RUNS;
   const envDetails = [
-    `Comparing **${beforeLabel}** → **${afterLabel}**`,
+    `Comparing ${beforeDisplay} → ${afterDisplay}`,
     `${warmup} warmup + ${runs} measured runs (median)`,
   ];
   if (afterMeta.nodeVersion) {
@@ -438,13 +489,20 @@ function formatComparisonMarkdown(comparison) {
   lines.push(envDetails.join(' · '));
   lines.push('');
 
+  if (summary.filterScope) {
+    lines.push(
+      `> Filtered comparison: ${summary.filterScope.map(id => `\`${id}\``).join(', ')} (commands outside the shared filter scope are omitted).`
+    );
+    lines.push('');
+  }
+
   const totalRegressions = summary.cliRegressions.length + summary.moduleLoadRegressions.length;
   const totalImprovements = summary.cliImprovements.length + summary.moduleLoadImprovements.length;
 
   const statusNotes = [];
   if (totalRegressions > 0) {
     statusNotes.push(
-      `🔴 **${totalRegressions} regression${totalRegressions === 1 ? '' : 's'}** detected (threshold: ≥${SIGNIFICANT_MIN_DELTA_MS} ms & ≥${SIGNIFICANT_MIN_DELTA_PCT}%, or ≥${SIGNIFICANT_ABSOLUTE_DELTA_MS} ms).`
+      `🔴 **${totalRegressions} regression${totalRegressions === 1 ? '' : 's'}** detected (threshold: ≥${SIGNIFICANT_MIN_DELTA_MS} ms & ≥${SIGNIFICANT_MIN_DELTA_PCT}%).`
     );
   }
   if (totalImprovements > 0) {
@@ -464,7 +522,7 @@ function formatComparisonMarkdown(comparison) {
   }
   if (statusNotes.length === 0) {
     statusNotes.push(
-      `✅ No significant regressions or improvements detected (threshold: ±${SIGNIFICANT_MIN_DELTA_MS} ms & ±${SIGNIFICANT_MIN_DELTA_PCT}%, or ±${SIGNIFICANT_ABSOLUTE_DELTA_MS} ms).`
+      `✅ No significant regressions or improvements detected (threshold: ±${SIGNIFICANT_MIN_DELTA_MS} ms & ±${SIGNIFICANT_MIN_DELTA_PCT}%).`
     );
   }
   for (const note of statusNotes) {
@@ -580,24 +638,67 @@ async function collectFilesRecursivelyAsync(dirPath, rootDir = dirPath) {
   return files;
 }
 
-async function discoverExtraBuiltCommandsAsync(easCliDir, knownIds) {
+async function discoverBuiltCommandsMapAsync(easCliDir) {
   const simulatorBuildDir = path.join(easCliDir, 'build', 'commands', 'simulator');
-  const files = await collectFilesRecursivelyAsync(simulatorBuildDir);
-  const extras = [];
+  const files = (await collectFilesRecursivelyAsync(simulatorBuildDir)).sort((a, b) =>
+    a.localeCompare(b)
+  );
+  const discoveredById = new Map();
 
   for (const relFile of files) {
     if (!relFile.endsWith('.js') || relFile.endsWith('.d.ts')) {
       continue;
     }
     const id = relativeCommandFileToId(relFile);
-    if (knownIds.has(id)) {
+    const normalizedRel = relFile.split(path.sep).join('/');
+    if (!discoveredById.has(id)) {
+      discoveredById.set(id, `build/commands/simulator/${normalizedRel}`);
+    }
+  }
+
+  return discoveredById;
+}
+
+async function resolveBenchmarkDefinitionsAsync(
+  easCliDir,
+  configuredBenchmarks = SIMULATOR_COMMAND_BENCHMARKS
+) {
+  const discoveredById = await discoverBuiltCommandsMapAsync(easCliDir);
+  const configuredIds = new Set();
+  const definitions = [];
+
+  for (const entry of configuredBenchmarks) {
+    configuredIds.add(entry.id);
+    const configuredAbsPath = path.join(easCliDir, entry.modulePath);
+    if (await fileExistsAsync(configuredAbsPath)) {
+      definitions.push({
+        ...entry,
+        existsInBuild: true,
+      });
+    } else if (discoveredById.has(entry.id)) {
+      // Command file moved without changing its command ID (e.g. control.ts <-> control/index.ts).
+      // Retain configured scenarios while using the module path present in this build.
+      definitions.push({
+        ...entry,
+        modulePath: discoveredById.get(entry.id),
+        existsInBuild: true,
+      });
+    } else {
+      definitions.push({
+        ...entry,
+        existsInBuild: false,
+      });
+    }
+  }
+
+  for (const [id, modulePath] of discoveredById.entries()) {
+    if (configuredIds.has(id)) {
       continue;
     }
-    const normalizedRel = relFile.split(path.sep).join('/');
-    extras.push({
+    definitions.push({
       id,
-      sourceFile: normalizedRel.replace(/\.js$/, '.ts'),
-      modulePath: `build/commands/simulator/${normalizedRel}`,
+      sourceFile: modulePath.replace(/^build\/commands\/simulator\//, '').replace(/\.js$/, '.ts'),
+      modulePath,
       scenarios: [
         {
           name: 'help',
@@ -605,10 +706,11 @@ async function discoverExtraBuiltCommandsAsync(easCliDir, knownIds) {
           args: [id, '--help'],
         },
       ],
+      existsInBuild: true,
     });
   }
 
-  return extras.sort((a, b) => a.id.localeCompare(b.id));
+  return definitions.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 async function spawnTimedAsync(command, args, { cwd, env }) {
@@ -644,12 +746,14 @@ async function spawnTimedAsync(command, args, { cwd, env }) {
   });
 }
 
-function buildIsolatedEnv(tempHomeDir) {
-  const env = { ...process.env };
+function buildIsolatedEnv(tempHomeDir, baseEnv = process.env) {
+  const env = { ...baseEnv };
   delete env.EXPO_STAGING;
   delete env.EXPO_LOCAL;
   delete env.EXPO_DEBUG;
+  delete env.EXPO_TOKEN;
   delete env.EAS_SIMULATOR_SESSION_ID;
+  env.DISABLE_EAS_ANALYTICS = '1';
   env.HOME = tempHomeDir;
   env.XDG_CONFIG_HOME = path.join(tempHomeDir, '.config');
   env.XDG_CACHE_HOME = path.join(tempHomeDir, '.cache');
@@ -797,6 +901,24 @@ async function maybeGenerateTemporaryManifestAsync(easCliDir) {
   };
 }
 
+function validateFilterIds(filterIds, availableDefinitions) {
+  const normalized = normalizeFilterIds(filterIds);
+  if (normalized === null) {
+    return null;
+  }
+  if (normalized.length === 0) {
+    throw new Error('--filter requires at least one simulator command ID.');
+  }
+  const validIds = new Set(availableDefinitions.map(def => def.id));
+  const unknownIds = normalized.filter(id => !validIds.has(id));
+  if (unknownIds.length > 0) {
+    throw new Error(
+      `Unknown simulator command ID(s) in --filter: ${unknownIds.join(', ')}. Valid IDs: ${Array.from(validIds).join(', ')}`
+    );
+  }
+  return normalized;
+}
+
 async function runBenchmarkAsync({
   easCliDir,
   warmupRuns = DEFAULT_WARMUP_RUNS,
@@ -818,9 +940,12 @@ async function runBenchmarkAsync({
   const buildCommandsDir = path.join(resolvedEasCliDir, 'build', 'commands', 'simulator');
   if (!(await fileExistsAsync(buildCommandsDir))) {
     throw new Error(
-      `Built simulator commands directory not found at ${buildCommandsDir}. Run \`yarn build\` first.`
+      `Built simulator commands directory not found at ${buildCommandsDir}. Run \`yarn rebuild\` first.`
     );
   }
+
+  const allDefinitions = await resolveBenchmarkDefinitionsAsync(resolvedEasCliDir);
+  const normalizedFilterIds = validateFilterIds(filterIds, allDefinitions);
 
   let hasOclifManifest = await fileExistsAsync(manifestPath);
   let cleanupManifestAsync = async () => {};
@@ -845,13 +970,7 @@ async function runBenchmarkAsync({
   const isolatedEnv = buildIsolatedEnv(tempHomeDir);
 
   try {
-    const knownIds = new Set(SIMULATOR_COMMAND_BENCHMARKS.map(entry => entry.id));
-    const extraCommands = await discoverExtraBuiltCommandsAsync(resolvedEasCliDir, knownIds);
-    const allDefinitions = [...SIMULATOR_COMMAND_BENCHMARKS, ...extraCommands].sort((a, b) =>
-      a.id.localeCompare(b.id)
-    );
-
-    const filterSet = filterIds ? new Set(filterIds) : null;
+    const filterSet = normalizedFilterIds ? new Set(normalizedFilterIds) : null;
     const commandResults = [];
 
     for (const def of allDefinitions) {
@@ -859,12 +978,12 @@ async function runBenchmarkAsync({
         continue;
       }
 
-      const moduleAbsPath = path.join(resolvedEasCliDir, def.modulePath);
-      if (!(await fileExistsAsync(moduleAbsPath))) {
+      if (!def.existsInBuild) {
         // Command does not exist in this build (e.g., new command added in PR head, absent in base).
         continue;
       }
 
+      const moduleAbsPath = path.join(resolvedEasCliDir, def.modulePath);
       process.stderr.write(`Benchmarking ${def.id}...\n`);
       const moduleLoad = await measureModuleLoadAsync({
         moduleAbsPath,
@@ -906,6 +1025,7 @@ async function runBenchmarkAsync({
         generatedAt: new Date().toISOString(),
         label,
         gitSha,
+        filter: normalizedFilterIds,
         nodeVersion: process.version,
         platform: process.platform,
         arch: process.arch,
@@ -995,10 +1115,11 @@ function parseCliArgs(argv) {
       if (!raw) {
         throw new Error('--filter requires a comma-separated list of command IDs');
       }
-      options.filterIds = raw
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
+      const parsedIds = normalizeFilterIds(raw.split(','));
+      if (!parsedIds || parsedIds.length === 0) {
+        throw new Error('--filter requires at least one non-empty command ID');
+      }
+      options.filterIds = parsedIds;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -1089,18 +1210,21 @@ if (require.main === module) {
 module.exports = {
   DEFAULT_MEASURED_RUNS,
   DEFAULT_WARMUP_RUNS,
-  SIGNIFICANT_ABSOLUTE_DELTA_MS,
   SIGNIFICANT_MIN_DELTA_MS,
   SIGNIFICANT_MIN_DELTA_PCT,
   SIMULATOR_COMMAND_BENCHMARKS,
+  buildIsolatedEnv,
   classifyDelta,
   compareBenchmarkReports,
   computeStats,
-  discoverExtraBuiltCommandsAsync,
+  discoverBuiltCommandsMapAsync,
   formatComparisonMarkdown,
   formatDeltaCell,
   formatSingleReportSummary,
+  normalizeFilterIds,
   parseCliArgs,
   relativeCommandFileToId,
+  resolveBenchmarkDefinitionsAsync,
   runBenchmarkAsync,
+  validateFilterIds,
 };

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 interface BenchmarkScenario {
@@ -14,6 +15,7 @@ interface SimulatorCommandBenchmarkConfig {
   sourceFile: string;
   modulePath: string;
   scenarios: BenchmarkScenario[];
+  existsInBuild?: boolean;
 }
 
 interface BenchmarkStats {
@@ -35,6 +37,7 @@ interface BenchmarkReport {
     generatedAt?: string;
     label?: string | null;
     gitSha?: string | null;
+    filter?: string[] | null;
     nodeVersion?: string;
     platform?: string;
     arch?: string;
@@ -57,6 +60,10 @@ interface BenchmarkReport {
 
 interface BenchmarkModule {
   SIMULATOR_COMMAND_BENCHMARKS: SimulatorCommandBenchmarkConfig[];
+  buildIsolatedEnv: (
+    tempHomeDir: string,
+    baseEnv?: Record<string, string | undefined>
+  ) => Record<string, string | undefined>;
   classifyDelta: (beforeMs: number | null, afterMs: number | null) => DeltaInfo;
   compareBenchmarkReports: (
     beforeReport: BenchmarkReport,
@@ -83,6 +90,7 @@ interface BenchmarkModule {
     }[];
     summary: {
       totalCommands: number;
+      filterScope: string[] | null;
       addedCommands: string[];
       removedCommands: string[];
       cliRegressions: {
@@ -107,6 +115,14 @@ interface BenchmarkModule {
   ) => string;
   parseCliArgs: (argv: string[]) => Record<string, unknown>;
   relativeCommandFileToId: (relativeFilePath: string) => string;
+  resolveBenchmarkDefinitionsAsync: (
+    easCliDir: string,
+    configuredBenchmarks?: SimulatorCommandBenchmarkConfig[]
+  ) => Promise<SimulatorCommandBenchmarkConfig[]>;
+  validateFilterIds: (
+    filterIds: string[] | null,
+    availableDefinitions: { id: string }[]
+  ) => string[] | null;
 }
 
 const benchmarkModule: BenchmarkModule = require('../../../../scripts/benchmark-simulator-commands.js');
@@ -189,7 +205,121 @@ describe('simulator commands benchmark coverage', () => {
   });
 });
 
-describe('benchmark statistics and delta classification', () => {
+describe('benchmark environment isolation and module resolution', () => {
+  it('strips EXPO_TOKEN and disables EAS analytics in isolated env', () => {
+    const isolated = benchmarkModule.buildIsolatedEnv('/tmp/bench-home', {
+      PATH: '/usr/bin',
+      EXPO_TOKEN: 'secret-token',
+      EXPO_STAGING: '1',
+      EXPO_LOCAL: '1',
+      EXPO_DEBUG: '1',
+      EAS_SIMULATOR_SESSION_ID: 'stale-session',
+    });
+
+    expect(isolated.EXPO_TOKEN).toBeUndefined();
+    expect(isolated.EXPO_STAGING).toBeUndefined();
+    expect(isolated.EXPO_LOCAL).toBeUndefined();
+    expect(isolated.EXPO_DEBUG).toBeUndefined();
+    expect(isolated.EAS_SIMULATOR_SESSION_ID).toBeUndefined();
+    expect(isolated.DISABLE_EAS_ANALYTICS).toBe('1');
+    expect(isolated.HOME).toBe('/tmp/bench-home');
+    expect(isolated.XDG_CONFIG_HOME).toBe(path.join('/tmp/bench-home', '.config'));
+    expect(isolated.PATH).toBe('/usr/bin');
+  });
+
+  it('falls back to discovered built module path when a command file moved without changing ID', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-sim-bench-test-'));
+    try {
+      const buildSimDir = path.join(tempDir, 'build', 'commands', 'simulator');
+      await fs.mkdir(buildSimDir, { recursive: true });
+      await fs.writeFile(path.join(buildSimDir, 'control.js'), 'module.exports = {};\n');
+      await fs.writeFile(path.join(buildSimDir, 'exec.js'), 'module.exports = {};\n');
+      await fs.writeFile(path.join(buildSimDir, 'removed.js'), 'module.exports = {};\n');
+
+      const configured: SimulatorCommandBenchmarkConfig[] = [
+        {
+          id: 'simulator:control',
+          sourceFile: 'control/index.ts',
+          modulePath: 'build/commands/simulator/control/index.js',
+          scenarios: [
+            {
+              name: 'help',
+              label: 'simulator:control --help',
+              args: ['simulator:control', '--help'],
+            },
+          ],
+        },
+        {
+          id: 'simulator:exec',
+          sourceFile: 'exec/index.ts',
+          modulePath: 'build/commands/simulator/exec/index.js',
+          scenarios: [
+            {
+              name: 'help',
+              label: 'simulator:exec --help',
+              args: ['simulator:exec', '--help'],
+            },
+            {
+              name: 'exec',
+              label: 'simulator:exec echo ok',
+              args: ['simulator:exec', 'echo', 'ok'],
+              useTempProjectDir: true,
+              expectedStdoutIncludes: 'ok',
+            },
+          ],
+        },
+        {
+          id: 'simulator:added',
+          sourceFile: 'added.ts',
+          modulePath: 'build/commands/simulator/added.js',
+          scenarios: [
+            {
+              name: 'help',
+              label: 'simulator:added --help',
+              args: ['simulator:added', '--help'],
+            },
+          ],
+        },
+      ];
+
+      const resolved = await benchmarkModule.resolveBenchmarkDefinitionsAsync(tempDir, configured);
+      const byId = new Map(resolved.map(entry => [entry.id, entry]));
+
+      expect(byId.get('simulator:control')).toEqual(
+        expect.objectContaining({
+          id: 'simulator:control',
+          modulePath: 'build/commands/simulator/control.js',
+          existsInBuild: true,
+        })
+      );
+      expect(byId.get('simulator:exec')).toEqual(
+        expect.objectContaining({
+          id: 'simulator:exec',
+          modulePath: 'build/commands/simulator/exec.js',
+          existsInBuild: true,
+          scenarios: configured[1].scenarios,
+        })
+      );
+      expect(byId.get('simulator:added')).toEqual(
+        expect.objectContaining({
+          id: 'simulator:added',
+          existsInBuild: false,
+        })
+      );
+      expect(byId.get('simulator:removed')).toEqual(
+        expect.objectContaining({
+          id: 'simulator:removed',
+          modulePath: 'build/commands/simulator/removed.js',
+          existsInBuild: true,
+        })
+      );
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('benchmark statistics, filter validation, and delta classification', () => {
   it('computes median, min, and max for odd and even sample counts', () => {
     expect(benchmarkModule.computeStats([210.4, 195.2, 200.1, 220.6, 205.3])).toEqual({
       medianMs: 205.3,
@@ -221,14 +351,26 @@ describe('benchmark statistics and delta classification', () => {
       deltaPct: 2,
       status: 'neutral',
     });
+    // Small relative jitter (<5%) on slower commands stays neutral.
+    expect(benchmarkModule.classifyDelta(3300, 3267)).toEqual({
+      deltaMs: -33,
+      deltaPct: -1,
+      status: 'neutral',
+    });
+    // Small absolute jitter (<15ms) on fast commands stays neutral.
+    expect(benchmarkModule.classifyDelta(80, 88)).toEqual({
+      deltaMs: 8,
+      deltaPct: 10,
+      status: 'neutral',
+    });
     expect(benchmarkModule.classifyDelta(200, 220)).toEqual({
       deltaMs: 20,
       deltaPct: 10,
       status: 'regression',
     });
-    expect(benchmarkModule.classifyDelta(1000, 1030)).toEqual({
-      deltaMs: 30,
-      deltaPct: 3,
+    expect(benchmarkModule.classifyDelta(1000, 1060)).toEqual({
+      deltaMs: 60,
+      deltaPct: 6,
       status: 'regression',
     });
     expect(benchmarkModule.classifyDelta(240, 60)).toEqual({
@@ -247,15 +389,34 @@ describe('benchmark statistics and delta classification', () => {
       status: 'removed',
     });
   });
+
+  it('validates --filter IDs and rejects unknown or empty values', () => {
+    const definitions = [{ id: 'simulator:devices' }, { id: 'simulator:exec' }];
+
+    expect(benchmarkModule.validateFilterIds(null, definitions)).toBeNull();
+    expect(
+      benchmarkModule.validateFilterIds(['simulator:exec', 'simulator:exec'], definitions)
+    ).toEqual(['simulator:exec']);
+    expect(() => benchmarkModule.validateFilterIds(['simulator:device'], definitions)).toThrow(
+      /Unknown simulator command ID\(s\) in --filter: simulator:device/
+    );
+    expect(() => benchmarkModule.validateFilterIds([], definitions)).toThrow(
+      /--filter requires at least one simulator command ID/
+    );
+    expect(() => benchmarkModule.parseCliArgs(['--filter', ' , '])).toThrow(
+      /--filter requires at least one non-empty command ID/
+    );
+  });
 });
 
 describe('benchmark comparison and markdown formatter', () => {
-  it('formats before-vs-after markdown with regressions, improvements, added, and removed commands', () => {
+  it('formats before-vs-after markdown with commit SHAs, regressions, improvements, added, and removed commands', () => {
     const beforeReport: BenchmarkReport = {
       schemaVersion: 1,
       meta: {
         label: 'origin/main',
         gitSha: '1111111abcdef',
+        filter: null,
         nodeVersion: 'v22.23.5',
         platform: 'linux',
         arch: 'x64',
@@ -317,6 +478,7 @@ describe('benchmark comparison and markdown formatter', () => {
       meta: {
         label: 'PR head',
         gitSha: '2222222fedcba',
+        filter: null,
         nodeVersion: 'v22.23.5',
         platform: 'linux',
         arch: 'x64',
@@ -388,7 +550,7 @@ describe('benchmark comparison and markdown formatter', () => {
 
     const markdown = benchmarkModule.formatComparisonMarkdown(comparison);
     expect(markdown).toContain('## ⚡ EAS Simulator Commands Speed Benchmark');
-    expect(markdown).toContain('Comparing **origin/main** → **PR head**');
+    expect(markdown).toContain('Comparing **origin/main** (`1111111`) → **PR head** (`2222222`)');
     expect(markdown).toContain('🔴 **2 regressions** detected');
     expect(markdown).toContain('🟢 **1 improvement** detected');
     expect(markdown).toContain('🆕 Added command: `simulator:new`.');
@@ -406,6 +568,79 @@ describe('benchmark comparison and markdown formatter', () => {
       '| `simulator:old --help` | 180.0 ms | — | 🗑️ Removed | 90.0 ms | — | 🗑️ Removed |'
     );
     expect(markdown).toContain('<summary>Detailed spread (min / median / max)</summary>');
+  });
+
+  it('scopes filtered comparisons without false removals and rejects disjoint filters', () => {
+    const fullBefore: BenchmarkReport = {
+      schemaVersion: 1,
+      meta: { label: 'base', filter: null },
+      commands: [
+        {
+          id: 'simulator:exec',
+          modulePath: 'build/commands/simulator/exec.js',
+          moduleLoad: makeStats(100),
+          scenarios: [
+            {
+              name: 'help',
+              label: 'simulator:exec --help',
+              args: ['simulator:exec', '--help'],
+              stats: makeStats(200),
+            },
+          ],
+        },
+        {
+          id: 'simulator:list',
+          modulePath: 'build/commands/simulator/list.js',
+          moduleLoad: makeStats(110),
+          scenarios: [
+            {
+              name: 'help',
+              label: 'simulator:list --help',
+              args: ['simulator:list', '--help'],
+              stats: makeStats(210),
+            },
+          ],
+        },
+      ],
+    };
+
+    const filteredAfter: BenchmarkReport = {
+      schemaVersion: 1,
+      meta: { label: 'head', filter: ['simulator:exec'] },
+      commands: [
+        {
+          id: 'simulator:exec',
+          modulePath: 'build/commands/simulator/exec.js',
+          moduleLoad: makeStats(98),
+          scenarios: [
+            {
+              name: 'help',
+              label: 'simulator:exec --help',
+              args: ['simulator:exec', '--help'],
+              stats: makeStats(198),
+            },
+          ],
+        },
+      ],
+    };
+
+    const comparison = benchmarkModule.compareBenchmarkReports(fullBefore, filteredAfter);
+    expect(comparison.summary.filterScope).toEqual(['simulator:exec']);
+    expect(comparison.summary.removedCommands).toEqual([]);
+    expect(comparison.rows.map(row => row.commandId)).toEqual(['simulator:exec']);
+
+    const markdown = benchmarkModule.formatComparisonMarkdown(comparison);
+    expect(markdown).toContain('Filtered comparison: `simulator:exec`');
+    expect(markdown).not.toContain('simulator:list');
+
+    const disjointBefore: BenchmarkReport = {
+      ...fullBefore,
+      meta: { label: 'base', filter: ['simulator:list'] },
+      commands: [fullBefore.commands[1]],
+    };
+    expect(() => benchmarkModule.compareBenchmarkReports(disjointBefore, filteredAfter)).toThrow(
+      /Cannot compare reports with disjoint filters/
+    );
   });
 
   it('reports neutral status and notes missing manifest when applicable', () => {

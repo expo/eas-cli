@@ -305,10 +305,10 @@ describe('MyCommand', () => {
 ## Simulator Commands Performance & Benchmark
 
 - **Keep the benchmark list in sync**: Whenever you add or remove a simulator command under `src/commands/simulator/`, update `SIMULATOR_COMMAND_BENCHMARKS` in `scripts/benchmark-simulator-commands.js`. Coverage is enforced by `src/commands/simulator/__tests__/benchmarkCoverage.test.ts`.
-- **Protect CLI responsiveness**: When contributing to or modifying `eas simulator` commands (or shared startup code), run the benchmark locally after building and inspect the before-vs-after PR comment from `.github/workflows/benchmark-simulator-commands.yml`. Actively watch for startup latency regressions, heavy eager imports, telemetry/network overhead on startup, and unnecessary work before command execution.
+- **Protect CLI responsiveness**: When contributing to or modifying `eas simulator` commands (or shared startup code), run the benchmark locally after building (use `yarn rebuild` after removing or moving commands so stale files in `build/` are cleaned up) and inspect the before-vs-after PR comment from `.github/workflows/benchmark-simulator-commands.yml`. Actively watch for startup latency regressions, heavy eager imports, telemetry/network overhead on startup, and unnecessary work before command execution.
 
 ```bash
-yarn build
+yarn rebuild
 yarn benchmark:simulator                                      # Run benchmark against current build
 yarn benchmark:simulator --out /tmp/before.json               # Save baseline JSON
 yarn benchmark:simulator --compare /tmp/before.json /tmp/after.json

@@ -13,21 +13,25 @@ on:
       - packages/turtle-spawn/**
       - package.json
       - yarn.lock
+      - mise.toml
+      - .yarnrc.yml
+      - .github/actions/setup-mise/**
       - .github/workflows/benchmark-simulator-commands.yml
 
 concurrency:
   group: benchmark-simulator-commands-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
-  benchmark-simulator-commands:
+  benchmark:
     name: Benchmark eas simulator commands
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
+      EVENT_NAME: ${{ github.event_name }}
       BASE_REF: origin/${{ github.base_ref || 'main' }}
       HEAD_LABEL: "${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || github.ref_name }}"
     steps:
@@ -48,7 +52,12 @@ jobs:
       - name: Prepare and build base
         run: |
           BASE_WORKTREE="$RUNNER_TEMP/eas-cli-base"
-          git worktree add --detach "$BASE_WORKTREE" "$BASE_REF"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_COMMIT="$(git merge-base HEAD "$BASE_REF")"
+          else
+            BASE_COMMIT="$(git merge-base HEAD "$BASE_REF" 2>/dev/null || git rev-parse "$BASE_REF")"
+          fi
+          git worktree add --detach "$BASE_WORKTREE" "$BASE_COMMIT"
           (
             cd "$BASE_WORKTREE"
             yarn install --immutable
@@ -95,11 +104,35 @@ jobs:
             git worktree remove --force "$BASE_WORKTREE"
           fi
 
-      - name: Post or update PR benchmark comment
-        uses: mshick/add-pr-comment@b8f338c590a895d50bcbfa6c5859251edc8952fc # v2.8.2
+      - name: Upload benchmark report
         if: >-
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulator-commands-benchmark-report
+          path: ${{ runner.temp }}/simulator-benchmark-report.md
+          if-no-files-found: error
+          retention-days: 1
+
+  comment:
+    name: Post PR benchmark comment
+    needs: [benchmark]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download benchmark report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: simulator-commands-benchmark-report
+          path: ${{ runner.temp }}/benchmark-report
+
+      - name: Post or update PR benchmark comment
+        uses: mshick/add-pr-comment@b8f338c590a895d50bcbfa6c5859251edc8952fc # v2.8.2
         with:
           message-id: simulator-commands-benchmark
-          message-path: ${{ runner.temp }}/simulator-benchmark-report.md
+          message-path: ${{ runner.temp }}/benchmark-report/simulator-benchmark-report.md
