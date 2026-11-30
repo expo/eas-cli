@@ -92,6 +92,8 @@ const OUT_CONFIG_TYPE_VALUES = {
   Dotenv: 'dotenv',
 } as const;
 const EGRESS_FLAG_VALUES = ['local'] as const;
+const IOS_SIMULATOR_UDID_PATTERN =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
 export default class Simulator extends EasCommand {
   static override aliases = ['simulator:start', ...getSimulatorCommandAliases('start')];
@@ -141,7 +143,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }),
     device: Flags.string({
       description:
-        'Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 17 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the devices Expo suggests.',
+        'Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the devices Expo suggests.',
     }),
     'system-image': Flags.string({
       description:
@@ -366,6 +368,16 @@ With local egress, actions wait for the connection and require interactive mode.
     }
     if (systemImagePackage && platform !== AppPlatform.Android) {
       throw new EasCommandError('--system-image is only supported with --platform android.');
+    }
+    // Session images get new Simulator UDIDs each time they are updated, so only a name is stable.
+    if (
+      platform === AppPlatform.Ios &&
+      deviceIdentifier &&
+      IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier)
+    ) {
+      throw new EasCommandError(
+        'iOS Simulator UDIDs are not supported because they change when the Simulator images are updated. Pass a Simulator name to --device, such as "iPhone 17 Pro". Run eas simulator:devices to list the devices.'
+      );
     }
     let egressAllow: string[] = [];
     try {
