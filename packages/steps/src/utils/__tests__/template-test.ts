@@ -9,7 +9,6 @@ import {
   findOutputPaths,
   getObjectValueForInterpolation,
   interpolateTemplate,
-  interpolateWithGlobalContext,
   parseOutputPath,
 } from '../template';
 
@@ -83,24 +82,6 @@ describe(interpolateTemplate, () => {
       { regex: BUILD_GLOBAL_CONTEXT_EXPRESSION_REGEXP, resolve: () => "$$ $& $1 $` $'" },
     ]);
     expect(result).toBe("a $$ $& $1 $` $' b");
-  });
-});
-
-describe(interpolateWithGlobalContext, () => {
-  test('interpolation', () => {
-    const result = interpolateWithGlobalContext(
-      'foo${ eas.prop1.prop2.prop3.value4 }${ eas.prop1.prop2.prop3.value5 }',
-      path => {
-        if (path === 'eas.prop1.prop2.prop3.value4') {
-          return 'bar';
-        } else if (path === 'eas.prop1.prop2.prop3.value5') {
-          return 'baz';
-        } else {
-          return 'x';
-        }
-      }
-    );
-    expect(result).toBe('foobarbaz');
   });
 });
 

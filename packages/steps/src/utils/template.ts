@@ -1,5 +1,3 @@
-import cloneDeep from 'lodash.clonedeep';
-
 import { get } from './get';
 import { BuildStepInputValueTypeName } from '../BuildStepInput';
 import { BuildConfigError, BuildStepRuntimeError } from '../errors';
@@ -80,41 +78,6 @@ export function getObjectValueForInterpolation(
   }
 
   return value;
-}
-
-export function interpolateWithGlobalContext<InterpolableType extends string | object>(
-  interpolableValue: InterpolableType,
-  fn: (path: string) => string
-): InterpolableType {
-  if (typeof interpolableValue === 'string') {
-    return interpolateStringWithGlobalContext(interpolableValue, fn) as InterpolableType;
-  } else {
-    return interpolateObjectWithGlobalContext(interpolableValue, fn) as InterpolableType;
-  }
-}
-
-export function interpolateStringWithGlobalContext(
-  templateString: string,
-  fn: (path: string) => string
-): string {
-  return interpolateTemplate(templateString, [
-    { regex: BUILD_GLOBAL_CONTEXT_EXPRESSION_REGEXP, resolve: fn },
-  ]);
-}
-
-export function interpolateObjectWithGlobalContext(
-  templateObject: object,
-  fn: (path: string) => string
-): object {
-  const templateObjectCopy = cloneDeep(templateObject);
-  Object.keys(templateObject).forEach(property => {
-    const propertyValue = templateObject[property as keyof typeof templateObject];
-    if (['string', 'object'].includes(typeof propertyValue)) {
-      templateObjectCopy[property as keyof typeof templateObjectCopy] =
-        interpolateWithGlobalContext(propertyValue, fn);
-    }
-  });
-  return templateObjectCopy;
 }
 
 function isAllowedValueTypeForObjectInterpolation(
