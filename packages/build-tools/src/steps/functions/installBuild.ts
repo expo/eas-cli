@@ -10,6 +10,7 @@ import {
 } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -64,11 +65,14 @@ export async function installBuildAsync({
   logger: bunyan;
 }): Promise<{ applicationIdentifier: string; activityName?: string }> {
   const artifactStat = await fs.promises.stat(artifactPath).catch(err => {
-    throw new UserError(
-      'EAS_INSTALL_BUILD_INVALID_ARTIFACT',
-      `Build artifact does not exist at ${artifactPath}.`,
-      { cause: err }
-    );
+    if (isMissingFileError(err)) {
+      throw new UserError(
+        'EAS_INSTALL_BUILD_INVALID_ARTIFACT',
+        `Build artifact does not exist at ${artifactPath}.`,
+        { cause: err }
+      );
+    }
+    throw err;
   });
 
   if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
@@ -98,7 +102,7 @@ export async function installBuildAsync({
     return { applicationIdentifier };
   }
 
-  if (path.extname(artifactPath).toLowerCase() !== '.apk' || !artifactStat.isFile()) {
+  if (!artifactStat.isFile()) {
     throw new UserError(
       'EAS_INSTALL_BUILD_INVALID_ARTIFACT',
       'Android Emulator sessions require an .apk build artifact.'
@@ -112,16 +116,18 @@ export async function installBuildAsync({
       env,
     }));
   } catch (err) {
-    if (isAapt2NonZeroExitError(err) && (await isReadableFileAsync(artifactPath))) {
-      const stderrDetails = formatAapt2Stderr(err.stderr);
-      const baseMessage =
-        `The build artifact (${path.basename(artifactPath)}) is not a valid Android .apk. ` +
-        'Android Emulator sessions require a valid .apk build artifact (not an .aab, HTML page, or archive download).';
-      throw new UserError(
-        'EAS_INSTALL_BUILD_INVALID_ARTIFACT',
-        stderrDetails ? `${baseMessage} aapt2 stderr: ${stderrDetails}` : baseMessage,
-        { cause: err }
-      );
+    if (isAapt2NonZeroExitError(err)) {
+      const rawStderr = getStderrText(err.stderr);
+      if (rawStderr && isAapt2InvalidArtifactStderr(rawStderr)) {
+        const stderrDetails = truncateAapt2Stderr(rawStderr);
+        throw new UserError(
+          'EAS_INSTALL_BUILD_INVALID_ARTIFACT',
+          `The build artifact (${path.basename(artifactPath)}) is not a valid Android .apk. ` +
+            'Android Emulator sessions require a valid .apk build artifact (not an .aab, HTML page, or archive download). ' +
+            `aapt2 stderr: ${stderrDetails}`,
+          { cause: err }
+        );
+      }
     }
     throw err;
   }
@@ -134,12 +140,24 @@ export async function installBuildAsync({
     );
   }
 
-  logger.info(`Installing ${artifactPath} on the Android Emulator.`);
-  await spawn('adb', ['install', '-r', artifactPath], { env, logger });
+  await withApkInstallPathAsync(artifactPath, async installablePath => {
+    logger.info(`Installing ${artifactPath} on the Android Emulator.`);
+    await spawn('adb', ['install', '-r', installablePath], { env, logger });
+  });
   return { applicationIdentifier, activityName };
 }
 
 const MAX_AAPT2_STDERR_LENGTH = 500;
+
+const AAPT2_INVALID_ARTIFACT_STDERR_PATTERNS = [
+  /failed opening zip:\s*Invalid file/i,
+  /failed opening zip:\s*(?:Empty archive|Invalid offset|Invalid entry name|Unexpected end of file|Truncated file)/i,
+  /failed to open APK:\s*Invalid file/i,
+  /could not identify format of APK/i,
+  /no AndroidManifest\.xml file found/i,
+  /failed to (?:parse|deserialize) (?:binary |proto )?AndroidManifest\.xml/i,
+  /corrupt resources\.arsc/i,
+];
 
 type SpawnExitError = {
   status: number;
@@ -147,6 +165,12 @@ type SpawnExitError = {
   code?: string;
   stderr?: string | Buffer;
 };
+
+function isMissingFileError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null ? (err as NodeJS.ErrnoException).code : undefined;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
 
 function isAapt2NonZeroExitError(err: unknown): err is SpawnExitError {
   if (typeof err !== 'object' || err === null) {
@@ -162,25 +186,43 @@ function isAapt2NonZeroExitError(err: unknown): err is SpawnExitError {
   return typeof candidate.status === 'number' && candidate.status > 0 && candidate.status < 126;
 }
 
-async function isReadableFileAsync(filePath: string): Promise<boolean> {
-  try {
-    await fs.promises.access(filePath, fs.constants.R_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function formatAapt2Stderr(stderr: string | Buffer | undefined): string | undefined {
+function getStderrText(stderr: string | Buffer | undefined): string | undefined {
   if (stderr === undefined) {
     return undefined;
   }
   const text = (typeof stderr === 'string' ? stderr : stderr.toString('utf8')).trim();
-  if (!text) {
-    return undefined;
+  return text || undefined;
+}
+
+function isAapt2InvalidArtifactStderr(stderr: string): boolean {
+  return AAPT2_INVALID_ARTIFACT_STDERR_PATTERNS.some(pattern => pattern.test(stderr));
+}
+
+function truncateAapt2Stderr(stderr: string): string {
+  if (stderr.length <= MAX_AAPT2_STDERR_LENGTH) {
+    return stderr;
   }
-  if (text.length <= MAX_AAPT2_STDERR_LENGTH) {
-    return text;
+  return `…${stderr.slice(-(MAX_AAPT2_STDERR_LENGTH - 1))}`;
+}
+
+async function withApkInstallPathAsync<T>(
+  artifactPath: string,
+  fn: (installablePath: string) => Promise<T>
+): Promise<T> {
+  if (path.extname(artifactPath).toLowerCase() === '.apk') {
+    return await fn(artifactPath);
   }
-  return `…${text.slice(-(MAX_AAPT2_STDERR_LENGTH - 1))}`;
+
+  const tempDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'install_build-apk-'));
+  const installablePath = path.join(tempDirectory, 'application.apk');
+  try {
+    try {
+      await fs.promises.symlink(path.resolve(artifactPath), installablePath);
+    } catch {
+      await fs.promises.copyFile(artifactPath, installablePath);
+    }
+    return await fn(installablePath);
+  } finally {
+    await fs.promises.rm(tempDirectory, { recursive: true, force: true });
+  }
 }
