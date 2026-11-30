@@ -806,6 +806,105 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(sdkCalls).toBe(2);
     });
 
+    it('retries sdkmanager when XML manifest parse errors accompany a package not found warning', async () => {
+      const systemImagePackage = 'system-images;android-34;google_apis_playstore;x86_64';
+      const xmlParseError = Object.assign(new Error('sdkmanager exited with non-zero code: 1'), {
+        stdout: '',
+        stderr: [
+          'Warning: Errors during XML parse:',
+          'Warning: Additionally, the fallback loader failed to parse the XML.',
+          `Warning: Failed to find package '${systemImagePackage}'`,
+        ].join('\n'),
+        status: 1,
+      });
+      let sdkCalls = 0;
+      mockedSpawn.mockImplementation(((command: string) => {
+        if (command === 'sdkmanager') {
+          sdkCalls += 1;
+          if (sdkCalls === 1) {
+            return Promise.reject(xmlParseError);
+          }
+        }
+        return Promise.resolve({ stdout: '', stderr: '' });
+      }) as any);
+
+      await createStep({ system_image_package: systemImagePackage }).executeAsync();
+
+      expect(sdkCalls).toBe(2);
+    });
+
+    it('fails immediately without retrying on cmdline-tools 23 slash-separated package not found (exit 0)', async () => {
+      const systemImagePackage = 'system-images;android-99;google_apis;x86_64';
+      mockedSpawn.mockImplementation(((command: string) => {
+        if (command === 'sdkmanager') {
+          return Promise.resolve({
+            stdout: 'Package system-images/android-99/google_apis/x86_64 not found.\n',
+            stderr: '',
+          });
+        }
+        return Promise.resolve({ stdout: '', stderr: '' });
+      }) as any);
+
+      const error = await createStep({ system_image_package: systemImagePackage })
+        .executeAsync()
+        .catch(err => err);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect(error.errorCode).toBe('EAS_ANDROID_EMULATOR_SYSTEM_IMAGE_NOT_FOUND');
+      expect(mockedSpawn.mock.calls.filter(([command]) => command === 'sdkmanager')).toHaveLength(
+        1
+      );
+    });
+
+    it('fails immediately without retrying on cmdline-tools 23 slash-separated package not found (non-zero exit)', async () => {
+      const systemImagePackage = 'system-images;android-99;google_apis;x86_64';
+      const sdkError = Object.assign(new Error('sdkmanager exited with non-zero code: 1'), {
+        stdout: '',
+        stderr: 'Package system-images/android-99/google_apis/x86_64 not found.\n',
+        status: 1,
+      });
+      mockedSpawn.mockImplementation(((command: string) => {
+        if (command === 'sdkmanager') {
+          return Promise.reject(sdkError);
+        }
+        return Promise.resolve({ stdout: '', stderr: '' });
+      }) as any);
+
+      const error = await createStep({ system_image_package: systemImagePackage })
+        .executeAsync()
+        .catch(err => err);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect(error.errorCode).toBe('EAS_ANDROID_EMULATOR_SYSTEM_IMAGE_NOT_FOUND');
+      expect(mockedSpawn.mock.calls.filter(([command]) => command === 'sdkmanager')).toHaveLength(
+        1
+      );
+    });
+
+    it('retries cmdline-tools 23 exit-0 package not found when paired with transient XML parse errors', async () => {
+      const systemImagePackage = 'system-images;android-35;google_apis_playstore;x86_64';
+      let sdkCalls = 0;
+      mockedSpawn.mockImplementation(((command: string) => {
+        if (command === 'sdkmanager') {
+          sdkCalls += 1;
+          if (sdkCalls === 1) {
+            return Promise.resolve({
+              stdout: 'Package system-images/android-35/google_apis_playstore/x86_64 not found.\n',
+              stderr: [
+                'Warning: Errors during XML parse:',
+                'Warning: Additionally, the fallback loader failed to parse the XML.',
+              ].join('\n'),
+            });
+          }
+        }
+        return Promise.resolve({ stdout: '', stderr: '' });
+      }) as any);
+
+      await createStep({ system_image_package: systemImagePackage }).executeAsync();
+
+      expect(sdkCalls).toBe(2);
+    });
+
     it('proceeds when sdkmanager exits 0 with an unrelated Invalid package.xml warning', async () => {
       const systemImagePackage = 'system-images;android-35;google_apis_playstore;x86_64';
       mockedSpawn.mockImplementation(((command: string) => {
@@ -836,6 +935,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
             stderr: [
               "Warning: Failed to find package 'system-images;android-30;default;x86_64'",
               'Warning: Unknown package: system-images;android-30;default;x86_64',
+              'Package system-images/android-30/default/x86_64 not found.',
             ].join('\n'),
           });
         }

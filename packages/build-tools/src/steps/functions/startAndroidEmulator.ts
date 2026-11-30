@@ -51,6 +51,9 @@ const HOST_ARCH_SUPPORTED_ABIS: Record<
 const SDKMANAGER_TRANSIENT_FAILURE_PATTERNS = [
   /failed to download any source lists/i,
   /io exception while downloading/i,
+  /errors during xml parse/i,
+  /fallback loader failed/i,
+  /failed to parse (?:the )?(?:xml|manifest)/i,
   /connection (?:reset|refused|timed out)/i,
   /sockettimeoutexception/i,
   /unknownhostexception/i,
@@ -65,9 +68,17 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildExactPackagePattern(packageId: string): string {
+  const escaped = escapeRegExp(packageId);
+  return `(?:'${escaped}'|"${escaped}"|${escaped}(?=$|[\\s,;:!?)]|\\.(?:$|\\s)))`;
+}
+
 function getSdkManagerPackageNotFoundPatterns(systemImagePackage: string): RegExp[] {
-  const escapedPackage = escapeRegExp(systemImagePackage);
-  const exactPackagePattern = `(?:'${escapedPackage}'|"${escapedPackage}"|${escapedPackage}(?=$|[\\s,;:!?)]|\\.(?:$|\\s)))`;
+  // cmdline-tools <= 22 uses ';' separators; cmdline-tools >= 23 (`android sdk` wrapper) uses '/'.
+  const slashPackage = systemImagePackage.replace(/;/g, '/');
+  const packageCandidates =
+    slashPackage !== systemImagePackage ? [systemImagePackage, slashPackage] : [systemImagePackage];
+  const exactPackagePattern = `(?:${packageCandidates.map(buildExactPackagePattern).join('|')})`;
   return [
     new RegExp(`failed to find package\\s+${exactPackagePattern}`, 'i'),
     new RegExp(`package\\s+${exactPackagePattern}(?:\\s+with revision\\s+\\S+)?\\s+not found`, 'i'),
