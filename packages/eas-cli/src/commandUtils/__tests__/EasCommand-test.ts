@@ -457,6 +457,22 @@ describe('EasCommand', () => {
         );
       });
 
+      it('preserves the exit status and JSON diagnostic for an aborted workflow wait', async () => {
+        const TestEasCommand = createTestEasCommand(jsonFlags);
+        const { EasCommandError } = require('../errors');
+        const message = 'Aborting wait.';
+        jest
+          .spyOn(TestEasCommand.prototype, 'runAsync')
+          .mockRejectedValue(
+            new EasCommandError(message, { messageAlreadyPrinted: true, exitCode: 13 })
+          );
+
+        await expect(TestEasCommand.run(['--json'], mockConfig)).rejects.toMatchObject({
+          oclif: { exit: 13 },
+        });
+        expect(printJsonErrorOutput).toHaveBeenCalledWith(expect.objectContaining({ message }));
+      });
+
       it('reports the command name when it exits without a reason', async () => {
         const TestEasCommand = createTestEasCommand(jsonFlags);
         jest.spyOn(TestEasCommand.prototype, 'runAsync').mockImplementation(() => Errors.exit(1));

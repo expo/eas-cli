@@ -397,6 +397,9 @@ export default abstract class EasCommand extends Command {
       });
     }
     const sanitizedError = json ? new ReportedJsonError(baseMessage) : new Error(baseMessage);
+    if (err instanceof EasCommandError && err.exitCode !== undefined) {
+      Object.assign(sanitizedError, { oclif: { exit: err.exitCode } });
+    }
     sanitizedError.stack = err.stack;
     throw sanitizedError;
   }

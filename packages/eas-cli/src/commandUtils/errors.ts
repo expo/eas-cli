@@ -4,12 +4,19 @@ export class EasCommandError extends Error {
   /** A stable identifier, printed in the `--json` error output so programs need not match the message. */
   public readonly code?: string;
 
+  public readonly exitCode?: number;
+
   constructor(
     message: string,
-    { messageAlreadyPrinted = false, code }: { messageAlreadyPrinted?: boolean; code?: string } = {}
+    {
+      messageAlreadyPrinted = false,
+      code,
+      exitCode,
+    }: { messageAlreadyPrinted?: boolean; code?: string; exitCode?: number } = {}
   ) {
     super(message);
     this.messageAlreadyPrinted = messageAlreadyPrinted;
     this.code = code;
+    this.exitCode = exitCode;
   }
 }
