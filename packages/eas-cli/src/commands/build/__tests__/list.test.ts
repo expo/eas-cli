@@ -1,10 +1,11 @@
-import { spawnSync } from 'child_process';
+import { type SpawnSyncReturns, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-it('writes unlinked project details to stdout for build:list --json', () => {
-  const configLog = 'Loading the unlinked fixture project';
+const configLog = 'Loading the unlinked fixture project';
+
+function runBuildList(...args: string[]): SpawnSyncReturns<string> {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eas-build-list-'));
   try {
     fs.writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'app' }));
@@ -14,7 +15,7 @@ it('writes unlinked project details to stdout for build:list --json', () => {
     );
     // A fresh update-check cache keeps oclif from spawning a registry request in the fixture.
     fs.writeFileSync(path.join(projectDir, 'version'), '{}');
-    const result = spawnSync(
+    return spawnSync(
       process.execPath,
       [
         '--require',
@@ -22,6 +23,7 @@ it('writes unlinked project details to stdout for build:list --json', () => {
         path.resolve(__dirname, '../../../../bin/dev'),
         'build:list',
         '--json',
+        ...args,
       ],
       {
         cwd: projectDir,
@@ -42,17 +44,28 @@ it('writes unlinked project details to stdout for build:list --json', () => {
         encoding: 'utf8',
       }
     );
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('eas init --id');
-    expect(result.stderr).toContain(configLog);
-    const { error } = JSON.parse(result.stdout);
-    expect(error).toMatchObject({
-      errorCode: 'EAS_PROJECT_NOT_CONFIGURED',
-      accountsWithProjectCreationPermission: ['creator'],
-    });
-    expect(error).not.toHaveProperty('accountName');
   } finally {
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
+}
+
+it('writes unlinked project details to stdout for build:list --json', () => {
+  const result = runBuildList();
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('eas init --id');
+  expect(result.stderr).toContain(configLog);
+  const { error } = JSON.parse(result.stdout);
+  expect(error).toMatchObject({
+    errorCode: 'EAS_PROJECT_NOT_CONFIGURED',
+    accountsWithProjectCreationPermission: ['creator'],
+  });
+  expect(error).not.toHaveProperty('accountName');
+});
+
+it('writes a JSON error when --simulator is passed without --platform ios', () => {
+  const result = runBuildList('--simulator');
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout).error.message).toContain('--platform');
 });
