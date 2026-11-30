@@ -2974,6 +2974,52 @@ describe('cold startup port collision handling', () => {
     );
   });
 
+  it('waits for late output drain after process exit before deciding to retry', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(21_051).mockResolvedValueOnce(21_052);
+    jest.mocked(isProcessRunning).mockImplementation(pid => pid !== 42_051);
+    const defaultSpawn = jest.mocked(spawnDetached).getMockImplementation()!;
+    const drainStarted = deferred<void>();
+    const finishDrain = deferred<void>();
+    let drainedOutput = '';
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_051,
+        getOutput: () => drainedOutput,
+        getExitError: () => new Error('Process exited with code 1.'),
+        waitForOutputDrainAsync: async () => {
+          drainStarted.resolve();
+          await finishDrain.promise;
+          drainedOutput = `Port ${port} is already in use — pick another with --port.\n`;
+        },
+        stopAsync: stopServer,
+      };
+    });
+    jest.mocked(spawnDetached).mockImplementationOnce(defaultSpawn);
+
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      timeoutMs: 10_000,
+    });
+
+    await drainStarted.promise;
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    finishDrain.resolve();
+
+    const host = await starting;
+    expect(spawnDetached).toHaveBeenCalledTimes(2);
+    const secondArgs = jest.mocked(spawnDetached).mock.calls[1][0].args;
+    expect(secondArgs[secondArgs.indexOf('--port') + 1]).toBe('21052');
+    await host.finishAsync();
+  });
+
   it('retries a cold iOS serve-sim launch on a fresh port after an EADDRINUSE exit before control readiness', async () => {
     jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_001).mockResolvedValueOnce(22_002);
     const defaultSpawn = jest.mocked(spawnDetached).getMockImplementation()!;

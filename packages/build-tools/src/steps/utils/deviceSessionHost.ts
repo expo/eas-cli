@@ -93,6 +93,7 @@ const RECORDING_STOP_GRACE_PERIOD_MS =
 const HOST_OUTPUT_TAIL_CHARS = 8_000;
 const WEB_PREVIEW_READY_POLL_INTERVAL_MS = 250;
 const COLD_PORT_COLLISION_MAX_ATTEMPTS = 3;
+const EXIT_OUTPUT_DRAIN_TIMEOUT_MS = 1_000;
 
 class PreviewServerPortInUseError extends SystemError {
   retryable = true;
@@ -317,7 +318,7 @@ export async function waitForWebPreviewReadyAsync({
   startupTimeoutMs,
   signal,
 }: {
-  previewServer: Pick<DetachedProcessHandle, 'pid' | 'getOutput'>;
+  previewServer: Pick<DetachedProcessHandle, 'pid' | 'getOutput' | 'waitForOutputDrainAsync'>;
   serverName: string;
   port: number;
   timeoutMs: number;
@@ -332,6 +333,11 @@ export async function waitForWebPreviewReadyAsync({
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     if (previewServer.pid !== undefined && !isProcessRunning(previewServer.pid)) {
+      await previewServer.waitForOutputDrainAsync?.({
+        timeoutMs: Math.min(EXIT_OUTPUT_DRAIN_TIMEOUT_MS, Math.max(0, deadline - Date.now())),
+        signal,
+      });
+      signal?.throwIfAborted();
       const output = redactPreviewTokens(previewServer.getOutput());
       const message = `${serverName} exited before becoming ready. Last output:\n${
         output || '<empty>'
@@ -1263,6 +1269,11 @@ async function waitForServeSimControlAsync({
       previewServer.getExitError() !== undefined ||
       (previewServer.pid !== undefined && !isProcessRunning(previewServer.pid))
     ) {
+      await previewServer.waitForOutputDrainAsync?.({
+        timeoutMs: Math.min(EXIT_OUTPUT_DRAIN_TIMEOUT_MS, Math.max(0, deadline - Date.now())),
+        signal,
+      });
+      signal?.throwIfAborted();
       const output = redactPreviewTokens(previewServer.getOutput());
       const message = `serve-sim exited before its control API became ready. ${output}`;
       if (isPortInUseOutput(output, port)) {

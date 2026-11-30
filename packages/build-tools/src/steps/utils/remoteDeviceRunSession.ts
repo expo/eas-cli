@@ -27,7 +27,10 @@ import { Sentry } from '../../sentry';
 import { isProcessGroupRunning, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
 import { createProcessOutput } from './processOutput';
-import { withDeviceRunSessionTimeoutAsync } from './deviceRunSessionTimeout';
+import {
+  DeviceRunSessionTimeoutError,
+  withDeviceRunSessionTimeoutAsync,
+} from './deviceRunSessionTimeout';
 import {
   type DeviceRunSessionStatus,
   type DeviceRunSessionStopReason,
@@ -615,6 +618,11 @@ export type DetachedProcessHandle = {
   pid: number | undefined;
   getOutput: () => string;
   getExitError: () => Error | undefined;
+  /** Waits briefly for captured stdout/stderr pipes to close after process exit. */
+  waitForOutputDrainAsync?: (options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }) => Promise<void>;
   stopAsync: () => Promise<void>;
 };
 
@@ -788,6 +796,23 @@ export function spawnDetached({
     pid,
     getOutput: output.getOutput,
     getExitError: () => exitError,
+    waitForOutputDrainAsync: async ({ timeoutMs = 1_000, signal } = {}) => {
+      signal?.throwIfAborted();
+      if (timeoutMs <= 0) {
+        return;
+      }
+      try {
+        await withDeviceRunSessionTimeoutAsync(
+          { name: 'Process output drain', timeoutMs, signal },
+          async () => await outputDrained
+        );
+      } catch (err) {
+        signal?.throwIfAborted();
+        if (!(err instanceof DeviceRunSessionTimeoutError)) {
+          throw err;
+        }
+      }
+    },
     stopAsync: async () => {
       await stopDetachedProcessAsync(pid, stopGracePeriodMs);
       try {
@@ -1000,10 +1025,11 @@ export function describeServeSimLaunch({
   return `serve-sim will launch ${launchAppIdentifier}${withArguments}${thenOpen}.`;
 }
 
-// Unprivileged range strictly below both Linux (32768-60999) and macOS (49152-65535) default
-// ephemeral outbound port ranges, avoiding TOCTOU collisions with transient client sockets.
-export const NON_EPHEMERAL_PORT_MIN = 10_000;
-export const NON_EPHEMERAL_PORT_MAX = 32_767;
+// Unprivileged range above Fetch-blocked ports (notably 10080, which Node's built-in fetch blocks
+// and preview activity polling must reach) and strictly below both Linux (32768-60999) and macOS
+// (49152-65535) default ephemeral outbound port ranges.
+export const NON_EPHEMERAL_PORT_MIN = 20_000;
+export const NON_EPHEMERAL_PORT_MAX = 31_999;
 const NON_EPHEMERAL_PORT_PROBE_ATTEMPTS = 50;
 // Ports already returned in this process. Overlapping callers (for example a session host and
 // local egress) can each allocate a port before either binds it, so a port is not returned twice.
@@ -1040,14 +1066,15 @@ async function tryBindLocalPortAsync(port: number): Promise<number> {
   }
 }
 
-export async function findAvailablePortAsync(options?: {
+export async function findAvailablePortAsync({
+  minPort = NON_EPHEMERAL_PORT_MIN,
+  maxPort = NON_EPHEMERAL_PORT_MAX,
+  maxAttempts = NON_EPHEMERAL_PORT_PROBE_ATTEMPTS,
+}: {
   minPort?: number;
   maxPort?: number;
   maxAttempts?: number;
-}): Promise<number> {
-  const minPort = options?.minPort ?? NON_EPHEMERAL_PORT_MIN;
-  const maxPort = options?.maxPort ?? NON_EPHEMERAL_PORT_MAX;
-  const maxAttempts = options?.maxAttempts ?? NON_EPHEMERAL_PORT_PROBE_ATTEMPTS;
+} = {}): Promise<number> {
   const rangeSize = maxPort >= minPort ? maxPort - minPort + 1 : 0;
   const probeLimit = Math.max(0, Math.min(maxAttempts, rangeSize));
   const tried = new Set<number>();

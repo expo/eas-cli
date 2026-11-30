@@ -161,6 +161,77 @@ describe(spawnDetached, () => {
       expect(handle.getExitError()).toBe(error);
     }
   );
+
+  it('waits for late stderr output to drain after exit before resolving waitForOutputDrainAsync', async () => {
+    jest.useFakeTimers();
+    try {
+      const stderr = new EventEmitter();
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1234,
+        unref: jest.fn(),
+        stderr,
+      });
+      jest.mocked(spawn).mockReturnValue(Object.assign(new Promise(() => {}), { child }) as never);
+
+      const handle = spawnDetached({ command: 'server', args: [], env: {} });
+      child.emit('exit', 1, null);
+      expect(handle.getExitError()).toBeInstanceOf(Error);
+      expect(handle.getOutput()).toBe('');
+
+      let settled = false;
+      const draining = handle.waitForOutputDrainAsync!({ timeoutMs: 1_000 }).then(() => {
+        settled = true;
+      });
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+
+      stderr.emit('data', 'Port 21001 is already in use — pick another with --port.\n');
+      child.emit('close', 1, null);
+
+      await draining;
+      expect(settled).toBe(true);
+      expect(handle.getOutput()).toContain('Port 21001 is already in use');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('resolves waitForOutputDrainAsync after the timeout when stdio pipes stay open', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 1234, unref: jest.fn() });
+      jest.mocked(spawn).mockReturnValue(Object.assign(new Promise(() => {}), { child }) as never);
+
+      const handle = spawnDetached({ command: 'server', args: [], env: {} });
+      let settled = false;
+      const draining = handle.waitForOutputDrainAsync!({ timeoutMs: 500 }).then(() => {
+        settled = true;
+      });
+      await jest.advanceTimersByTimeAsync(499);
+      expect(settled).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(draining).resolves.toBeUndefined();
+      expect(settled).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('propagates signal abort reason from waitForOutputDrainAsync', async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 1234, unref: jest.fn() });
+    jest.mocked(spawn).mockReturnValue(Object.assign(new Promise(() => {}), { child }) as never);
+
+    const handle = spawnDetached({ command: 'server', args: [], env: {} });
+    const controller = new AbortController();
+    const stopReason = new Error('cancelled during output drain');
+    const draining = handle.waitForOutputDrainAsync!({
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    controller.abort(stopReason);
+    await expect(draining).rejects.toBe(stopReason);
+  });
 });
 
 const DEVICE_RUN_SESSION_TOKEN = 'device-run-session-token';
@@ -2708,13 +2779,19 @@ describe(findAvailablePortAsync, () => {
     );
   });
 
-  it('allocates bindable ports strictly below Linux and macOS ephemeral ranges', async () => {
+  it('allocates bindable ports in 20000-31999, excluding fetch-blocked 10080 and OS ephemeral ranges', async () => {
+    expect(NON_EPHEMERAL_PORT_MIN).toBe(20_000);
+    expect(NON_EPHEMERAL_PORT_MAX).toBe(31_999);
+    // Node's built-in fetch blocks port 10080 (bad port), which preview activity polling must reach.
+    expect(NON_EPHEMERAL_PORT_MIN).toBeGreaterThan(10_080);
+
     const findPort = loadFreshFindAvailablePortAsync();
     for (let i = 0; i < 20; i++) {
       const port = await findPort();
       expect(Number.isInteger(port)).toBe(true);
-      expect(port).toBeGreaterThanOrEqual(NON_EPHEMERAL_PORT_MIN);
-      expect(port).toBeLessThanOrEqual(NON_EPHEMERAL_PORT_MAX);
+      expect(port).toBeGreaterThanOrEqual(20_000);
+      expect(port).toBeLessThanOrEqual(31_999);
+      expect(port).not.toBe(10_080);
       // Linux default ephemeral range starts at 32768; macOS starts at 49152.
       expect(port).toBeLessThan(32_768);
     }
