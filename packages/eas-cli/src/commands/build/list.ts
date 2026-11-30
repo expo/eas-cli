@@ -98,10 +98,9 @@ export default class BuildList extends EasCommand {
       );
     }
     if (flags.simulator && requestedPlatform !== RequestedPlatform.Ios) {
-      Log.error(
+      throw new Error(
         `The --simulator flag is only usable with --platform flag set to "ios", as it is used to filter specifically iOS simulator builds`
       );
-      process.exit(1);
     }
     const {
       projectId,
