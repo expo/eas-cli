@@ -26,7 +26,10 @@ import {
 } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
 import { validateControllerVersion } from '../utils/controllerVersion';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import {
   createNetworkCaptureInputProviders,
   parseNetworkCaptureInputs,
@@ -139,6 +142,9 @@ export function createStartArgentRemoteSessionBuildFunction(
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const maxDurationSeconds = inputs.max_duration_seconds?.value as number | undefined;
       const { runtimePlatform } = global;
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
+        runtimePlatform,
+      });
       const startupStop = new AbortController();
       const watchSignal = signal
         ? AbortSignal.any([signal, startupStop.signal])
@@ -149,7 +155,6 @@ export function createStartArgentRemoteSessionBuildFunction(
         logger,
         startup: { signal: watchSignal, abort: reason => startupStop.abort(reason) },
       });
-      const deviceIdentifier = inputs.device_identifier?.value as string | undefined;
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
         resolvedPackageVersion = packageVersion

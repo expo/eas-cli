@@ -705,6 +705,32 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
     expect(vol.toJSON(preparedHome)).toEqual(before);
   });
 
+  it('rejects an iOS Simulator UDID before it watches startup or claims a Simulator', async () => {
+    await expect(
+      createStartAppiumRemoteSessionBuildFunction({} as CustomBuildContext, { warm: true }).fn!(
+        {
+          logger: { info: jest.fn(), warn: jest.fn() },
+          global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+        } as unknown as BuildStepContext,
+        {
+          inputs: {
+            package_version: { value: undefined },
+            max_idle_time_minutes: { value: undefined },
+            device_identifier: { value: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822' },
+          },
+          outputs: {},
+          env: {
+            DEVICE_RUN_SESSION_ID: 'session',
+            EAS_SIMULATOR_NGROK_TUNNEL_DOMAIN: 'tunnel.example',
+            NGROK_AUTHTOKEN: 'ngrok-token',
+          },
+        } as never
+      )
+    ).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(watchDeviceRunSessionStartup).not.toHaveBeenCalled();
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+  });
+
   it('claims the warm Simulator for Appium without its package version', async () => {
     jest.mocked(runOnWarmIosSimulatorAsync).mockResolvedValue(undefined);
     const buildFunction = createStartAppiumRemoteSessionBuildFunction({} as CustomBuildContext, {

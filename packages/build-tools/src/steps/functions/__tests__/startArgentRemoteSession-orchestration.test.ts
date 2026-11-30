@@ -323,6 +323,28 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
   });
 
+  it('rejects an iOS Simulator UDID before it watches startup or claims a Simulator', async () => {
+    await expect(
+      createStartArgentRemoteSessionBuildFunction({} as CustomBuildContext, { warm: true }).fn!(
+        {
+          logger: { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() },
+          global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+        } as never,
+        {
+          inputs: {
+            package_version: { value: undefined },
+            max_idle_time_minutes: { value: undefined },
+            device_identifier: { value: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822' },
+          },
+          outputs: {},
+          env: {},
+        } as never
+      )
+    ).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(watchDeviceRunSessionStartup).not.toHaveBeenCalled();
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+  });
+
   it('uses the resolved Argent version after a warm mismatch', async () => {
     jest
       .mocked(runOnWarmIosSimulatorAsync)
