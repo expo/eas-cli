@@ -44,7 +44,7 @@ export function parseSessionDeviceIdentifierInput(
   ) {
     throw new UserError(
       'EAS_IOS_SIMULATOR_UDID_NOT_SUPPORTED',
-      `iOS Simulator UDIDs are not supported because they change when the Simulator images are updated. Use a Simulator name, such as "iPhone 17 Pro", instead of ${JSON.stringify(deviceIdentifier)}.`
+      `iOS Simulator UDIDs are not supported. Use a Simulator name, such as "iPhone 17 Pro", instead of ${JSON.stringify(deviceIdentifier)}.`
     );
   }
   return deviceIdentifier;
