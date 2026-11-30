@@ -90,7 +90,7 @@ New to EAS? Follow [Create your first build](https://docs.expo.dev/build/setup/)
 
 ## Handling JSON command failures
 
-When an EAS command exits unsuccessfully with `--json`, read the optional `error.errorCode` from stdout to choose a recovery. Display the diagnostic for unknown codes or for older CLI versions that omit the code or JSON output.
+With `--json`, a command error writes one JSON object to stdout. Display `error.message` and use the optional `error.errorCode` to choose a recovery. A command that successfully retrieves a failed build or workflow can return its usual JSON result with a nonzero exit status. If the process exits before producing JSON (for example, it was interrupted), or an older CLI produces no JSON, check stderr.
 
 | Code                         | Recovery                                                                                                                                                                              |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
