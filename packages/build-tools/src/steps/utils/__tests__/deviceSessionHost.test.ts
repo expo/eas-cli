@@ -34,6 +34,8 @@ import {
 } from '../deviceSessionHost';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
 import { readLocalEgressHandoffAsync } from '../localEgress';
+import { FIRST_OPEN_TIMEOUT_MS } from '../ngrokTunnel';
+import { DeviceRunSessionTimeoutError } from '../deviceRunSessionTimeout';
 import {
   ensureFfmpegInstalledOnceAsync,
   fetchWebPreviewTurnArgsAsync,
@@ -2683,7 +2685,7 @@ it.each(['opened', 'late'])(
   }
 );
 
-it.each(['startup failure', 'cancellation', 'opening timeout'])(
+it.each(['startup failure', 'cancellation'])(
   'bounds cleanup after %s while preview opening stays pending, then closes its late listener',
   async failure => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
@@ -2738,22 +2740,14 @@ it.each(['startup failure', 'cancellation', 'opening timeout'])(
           await new Promise(resolve => setImmediate(resolve));
         }
         expect(startDeviceRunSessionPreview).toHaveBeenCalledTimes(1);
-        if (failure === 'cancellation') {
-          controller.abort(startupError);
-        } else {
-          await jest.advanceTimersByTimeAsync(1000);
-        }
+        controller.abort(startupError);
       }
       await jest.advanceTimersByTimeAsync(4_999);
       expect(stopServer).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1);
       const error = await outcome;
       expect(error).toBeInstanceOf(AggregateError);
-      if (failure === 'opening timeout') {
-        expect(error.errors[0].message).toContain('Preview tunnel opening timed out');
-      } else {
-        expect(error.errors).toContain(startupError);
-      }
+      expect(error.errors).toContain(startupError);
       expect(stopServer).toHaveBeenCalledTimes(1);
       expect(finishScreenshots).toHaveBeenCalledWith(true);
       expect(closeTunnel).not.toHaveBeenCalled();
@@ -2768,6 +2762,62 @@ it.each(['startup failure', 'cancellation', 'opening timeout'])(
     }
   }
 );
+
+it('waits for the first preview tunnel open past the host time-out, then fails on the tunnel time-out', async () => {
+  jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+  const tunnel = deferred<Awaited<ReturnType<typeof ngrok.forward>>>();
+  const finishScreenshots = jest.fn().mockResolvedValue(undefined);
+  const screenshots = jest
+    .spyOn(screenshotCollector, 'startDeviceRunSessionScreenshotsAsync')
+    .mockResolvedValueOnce({ directory: '/mock/screenshots', finishAsync: finishScreenshots });
+  jest.mocked(ngrok.forward).mockReturnValueOnce(tunnel.promise);
+  const outcome = startDeviceSessionHostAsync(
+    ctx,
+    {
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      preview: { baseDomain, authtoken },
+      env,
+      logger,
+      timeoutMs: 1000,
+    },
+    {
+      port: 3200,
+      turnArgs: Promise.resolve([]),
+      requiresPreviewRetirement: true,
+      startAsync: async () => ({
+        pid: undefined,
+        getOutput: () => '',
+        getExitError: () => undefined,
+        stopAsync: stopServer,
+      }),
+      stopAsync: stopServer,
+    }
+  ).catch(error => error);
+  try {
+    for (let i = 0; i < 50 && !jest.mocked(startDeviceRunSessionPreview).mock.calls.length; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(startDeviceRunSessionPreview).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS - 1);
+    expect(stopServer).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(DeviceRunSessionTimeoutError);
+    expect(error.message).toBe(`Ngrok tunnel open timed out after ${FIRST_OPEN_TIMEOUT_MS}ms.`);
+    expect(stopServer).toHaveBeenCalledTimes(1);
+    expect(finishScreenshots).toHaveBeenCalledWith(true);
+    tunnel.resolve({ url: () => 'https://late.example.test', close: closeTunnel } as never);
+    for (let i = 0; i < 50 && !closeTunnel.mock.calls.length; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(closeTunnel).toHaveBeenCalledTimes(1);
+  } finally {
+    tunnel.resolve({ url: () => 'https://late.example.test', close: closeTunnel } as never);
+    await jest.advanceTimersByTimeAsync(10_000);
+    await outcome;
+    screenshots.mockRestore();
+  }
+});
 
 it.each([
   { action: 'app.install', tunnelTiming: 'opened' },

@@ -18,11 +18,19 @@ const FAILURE_THRESHOLD = 3;
 const STOP_TIMEOUT_MS = 4_000;
 const OPEN_TIMEOUT_MS = 15_000;
 // @ngrok/ngrok runs one open at a time, so nothing can open again until a timed-out open
-// settles. The first open waits longer instead, and keeps a listener that arrives late. Retries
-// use OPEN_TIMEOUT_MS, so all attempts fit in the 60-second preview opening bound.
-const FIRST_OPEN_TIMEOUT_MS = 19_000;
+// settles. The first open waits longer instead, and keeps a listener that arrives late.
+// An open usually takes less than 1 second. When ngrok is slow, most slow opens finish after
+// about 75 seconds, so the first open waits for them instead of failing the session.
+export const FIRST_OPEN_TIMEOUT_MS = 90_000;
 const INITIAL_OPEN_ATTEMPTS = 3;
 const INITIAL_OPEN_RETRY_DELAY_MS = 1_000;
+/** The longest time the first open of a tunnel can take, with all of its retries. */
+export const INITIAL_OPEN_MAX_DURATION_MS =
+  FIRST_OPEN_TIMEOUT_MS +
+  Array.from(
+    { length: INITIAL_OPEN_ATTEMPTS - 1 },
+    (_, index) => INITIAL_OPEN_RETRY_DELAY_MS * (index + 1) + OPEN_TIMEOUT_MS
+  ).reduce((sum, value) => sum + value, 0);
 /** ngrok error codes for failed control-plane requests that can succeed on a retry. */
 const RETRYABLE_NGROK_ERROR_CODES = new Set(['ERR_NGROK_802']);
 /**

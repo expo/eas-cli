@@ -7,7 +7,7 @@ import { type AddressInfo, createConnection, createServer as createTcpServer } f
 
 import { Datadog } from '../../../datadog';
 import { turtleFetch } from '../../../utils/turtleFetch';
-import { startNgrokTunnelAsync } from '../ngrokTunnel';
+import { FIRST_OPEN_TIMEOUT_MS, startNgrokTunnelAsync } from '../ngrokTunnel';
 
 jest.mock('@ngrok/ngrok');
 jest.mock('node:timers', () => ({
@@ -575,8 +575,10 @@ it('bounds initial tunnel creation, does not retry a timed-out open, and retires
     .mockReturnValueOnce(new Promise(resolve => (resolveOpening = resolve)))
     .mockResolvedValue(replacement as never);
   const opening = startNgrokTunnelAsync(options);
-  const rejected = expect(opening).rejects.toThrow('Ngrok tunnel open timed out after 19000ms');
-  await jest.advanceTimersByTimeAsync(19_000);
+  const rejected = expect(opening).rejects.toThrow(
+    `Ngrok tunnel open timed out after ${FIRST_OPEN_TIMEOUT_MS}ms`
+  );
+  await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS);
   await rejected;
   // ngrok runs opens one at a time, so a retry would only wait behind the stuck open.
   expect(ngrok.forward).toHaveBeenCalledTimes(1);
@@ -588,8 +590,8 @@ it('bounds initial tunnel creation, does not retry a timed-out open, and retires
   await jest.advanceTimersByTimeAsync(0);
   expect(initial.close).toHaveBeenCalledTimes(1);
   expect(logger.info).toHaveBeenCalledWith(
-    expect.objectContaining({ outcome: 'opened', elapsedMs: 19_000 }),
-    'ngrok tunnel open for web-preview-fixed.example.test opened after 19000 ms, after it timed out or was cancelled.'
+    expect.objectContaining({ outcome: 'opened', elapsedMs: FIRST_OPEN_TIMEOUT_MS }),
+    `ngrok tunnel open for web-preview-fixed.example.test opened after ${FIRST_OPEN_TIMEOUT_MS} ms, after it timed out or was cancelled.`
   );
 });
 
@@ -612,6 +614,26 @@ it('keeps a first open that settles after the reopen time-out', async () => {
     await tunnel.stopAsync();
   }
   expect(initial.close).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a first open that settles after 75 seconds', async () => {
+  let resolveOpening!: (value: ngrok.Listener) => void;
+  jest
+    .mocked(ngrok.forward)
+    .mockReset()
+    .mockReturnValueOnce(new Promise(resolve => (resolveOpening = resolve)))
+    .mockResolvedValue(replacement as never);
+  const opening = startNgrokTunnelAsync(options);
+  await jest.advanceTimersByTimeAsync(75_000);
+  resolveOpening(initial as never);
+  const tunnel = await opening;
+  try {
+    expect(tunnel.url).toBe(url);
+    expect(ngrok.forward).toHaveBeenCalledTimes(1);
+    expect(initial.close).not.toHaveBeenCalled();
+  } finally {
+    await tunnel.stopAsync();
+  }
 });
 
 it('fails without a retry when the first open fails for another reason after 15 seconds', async () => {
@@ -640,7 +662,7 @@ it('does not retry a timed-out open that ngrok rejects later', async () => {
     .mockResolvedValue(replacement as never);
   const opening = startNgrokTunnelAsync(options);
   const rejected = expect(opening).rejects.toThrow('Ngrok tunnel open timed out');
-  await jest.advanceTimersByTimeAsync(19_000);
+  await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS);
   await rejected;
   rejectOpening(new Error(ERR_802));
   await jest.advanceTimersByTimeAsync(10_000);
@@ -842,7 +864,7 @@ it('retries a rejected close of a late listener after initial tunnel creation ti
     .mockReturnValueOnce(new Promise(resolve => (resolveOpening = resolve)));
   const opening = startNgrokTunnelAsync(options);
   const rejected = expect(opening).rejects.toThrow('Ngrok tunnel open timed out');
-  await jest.advanceTimersByTimeAsync(19_000);
+  await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS);
   await rejected;
   initial.close.mockRejectedValueOnce(new Error('temporary unlisten failure'));
   resolveOpening(initial as never);
@@ -1069,7 +1091,7 @@ it.each(['resolve', 'reject'])(
     const rejected = expect(opening).rejects.toThrow('open timed out');
     await new Promise<void>(resolve => setImmediate(resolve));
     // The first open times out, and startup does not retry it while it is still pending.
-    await jest.advanceTimersByTimeAsync(19_000);
+    await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS);
     await rejected;
     expect(ngrok.forward).toHaveBeenCalledTimes(1);
     const targetPort = (jest.mocked(ngrok.forward).mock.calls[0][0] as ngrok.Config).addr as number;
@@ -1233,8 +1255,10 @@ describe('metrics', () => {
       .mockReset()
       .mockReturnValueOnce(new Promise(resolve => (resolveOpening = resolve)));
     const opening = startNgrokTunnelAsync(options);
-    const rejected = expect(opening).rejects.toThrow('Ngrok tunnel open timed out after 19000ms');
-    await jest.advanceTimersByTimeAsync(19_000);
+    const rejected = expect(opening).rejects.toThrow(
+      `Ngrok tunnel open timed out after ${FIRST_OPEN_TIMEOUT_MS}ms`
+    );
+    await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS);
     await rejected;
     await jest.advanceTimersByTimeAsync(6_000);
     resolveOpening(initial as never);
@@ -1242,7 +1266,7 @@ describe('metrics', () => {
     expect(metrics()).toEqual([
       [
         'eas.device_run_session.ngrok_tunnel.open',
-        19_000,
+        FIRST_OPEN_TIMEOUT_MS,
         { tunnel: 'web-preview', kind: 'initial_1', result: 'timed_out', error_code: 'none' },
       ],
       [
@@ -1252,7 +1276,7 @@ describe('metrics', () => {
       ],
       [
         'eas.device_run_session.ngrok_tunnel.late_open',
-        25_000,
+        FIRST_OPEN_TIMEOUT_MS + 6_000,
         { tunnel: 'web-preview', kind: 'initial_1', result: 'opened', error_code: 'none' },
       ],
     ]);
@@ -1321,14 +1345,14 @@ describe('metrics', () => {
       .mockReturnValueOnce(new Promise((_, reject) => (rejectOpening = reject)));
     const opening = startNgrokTunnelAsync(options);
     const rejected = expect(opening).rejects.toThrow('Ngrok tunnel open timed out');
-    await jest.advanceTimersByTimeAsync(19_000);
+    await jest.advanceTimersByTimeAsync(FIRST_OPEN_TIMEOUT_MS);
     await rejected;
     await jest.advanceTimersByTimeAsync(2_000);
     rejectOpening(new Error(ERR_802));
     await jest.advanceTimersByTimeAsync(0);
     expect(metrics().at(-1)).toEqual([
       'eas.device_run_session.ngrok_tunnel.late_open',
-      21_000,
+      FIRST_OPEN_TIMEOUT_MS + 2_000,
       { tunnel: 'web-preview', kind: 'initial_1', result: 'failed', error_code: 'ERR_NGROK_802' },
     ]);
   });

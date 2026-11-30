@@ -43,6 +43,7 @@ import {
 import { LOCAL_EGRESS_PROXY_HOST, readLocalEgressHandoffAsync } from './localEgress';
 import { withDeviceRunSessionTimeoutAsync } from './deviceRunSessionTimeout';
 import { EMULATOR_CAPTURE_REQUESTED_ENV } from './emulatorCapture';
+import { INITIAL_OPEN_MAX_DURATION_MS } from './ngrokTunnel';
 import {
   IosSimulatorRecordingUtils,
   SERVE_SIM_STOP_GRACE_PERIOD_MS,
@@ -708,7 +709,12 @@ async function startDeviceSessionHostInternalAsync(
   }
   const earlyPreview = asyncResult(
     withDeviceRunSessionTimeoutAsync(
-      { name: 'Preview tunnel opening', timeoutMs, signal: startup.signal },
+      {
+        name: 'Preview tunnel opening',
+        // The tunnel bounds its own first open, which can take longer than the other startup steps.
+        timeoutMs: Math.max(timeoutMs, INITIAL_OPEN_MAX_DURATION_MS),
+        signal: startup.signal,
+      },
       async () => await openPreviewAsync()
     ).catch(error => {
       if (!finishTask) {
