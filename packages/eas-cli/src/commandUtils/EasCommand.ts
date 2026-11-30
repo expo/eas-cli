@@ -305,7 +305,7 @@ export default abstract class EasCommand extends Command {
     return await super.finally(err);
   }
 
-  protected override catch(err: Error): Promise<any> {
+  protected override catch(err: Error, { json = this.jsonOutputRequested() } = {}): Promise<any> {
     if (err instanceof ReportedJsonError) {
       throw err;
     }
@@ -378,7 +378,6 @@ export default abstract class EasCommand extends Command {
     } else {
       Log.errorToStderr(err.message);
     }
-    const json = this.jsonOutputRequested();
     if (json) {
       printJsonErrorOutput({ message, errorCode: code, requestId });
     }
