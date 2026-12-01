@@ -39,11 +39,6 @@ export default class SimulatorStop extends EasCommand {
     ...this.ContextOptions.ProjectDir,
   };
 
-  /** A local session needs only the project directory, so it stops without a login. */
-  private static readonly localContextDefinition = {
-    ...this.ContextOptions.ProjectDir,
-  };
-
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(SimulatorStop);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
@@ -52,15 +47,17 @@ export default class SimulatorStop extends EasCommand {
       enableJsonOutput();
     }
 
-    const { projectDir: localProjectDir } = await this.getContextAsync(
-      { contextDefinition: SimulatorStop.localContextDefinition },
-      { nonInteractive }
-    );
-    const localSession = await findLocalSimulatorSessionAsync(localProjectDir, flags.id);
+    const {
+      projectDir,
+      loggedIn: { graphqlClient },
+    } = await this.getContextAsync(SimulatorStop, {
+      nonInteractive,
+    });
+    const localSession = await findLocalSimulatorSessionAsync(projectDir, flags.id);
     if (localSession) {
       const localSpinner = ora(`🛑 Stopping local simulator session ${localSession.id}`).start();
       try {
-        await stopLocalSimulatorSessionAsync(localProjectDir, localSession);
+        await stopLocalSimulatorSessionAsync(projectDir, localSession);
         localSpinner.succeed(`🎉 Local simulator session ${localSession.id} is stopped`);
       } catch (err) {
         localSpinner.fail(`Failed to stop local simulator session ${localSession.id}`);
@@ -71,13 +68,6 @@ export default class SimulatorStop extends EasCommand {
       }
       return;
     }
-
-    const {
-      projectDir,
-      loggedIn: { graphqlClient },
-    } = await this.getContextAsync(SimulatorStop, {
-      nonInteractive,
-    });
 
     await loadSimulatorEnvAsync(projectDir);
     const flagId = flags.id || process.env[EAS_SIMULATOR_SESSION_ID];

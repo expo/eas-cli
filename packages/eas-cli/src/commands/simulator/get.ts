@@ -62,11 +62,6 @@ export default class SimulatorGet extends EasCommand {
     ...this.ContextOptions.ProjectDir,
   };
 
-  /** A local session needs only the project directory, so it reads without a login. */
-  private static readonly localContextDefinition = {
-    ...this.ContextOptions.ProjectDir,
-  };
-
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(SimulatorGet);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
@@ -75,11 +70,13 @@ export default class SimulatorGet extends EasCommand {
       enableJsonOutput();
     }
 
-    const { projectDir: localProjectDir } = await this.getContextAsync(
-      { contextDefinition: SimulatorGet.localContextDefinition },
-      { nonInteractive }
-    );
-    const localSession = await findLocalSimulatorSessionAsync(localProjectDir, flags.id);
+    const {
+      projectDir,
+      loggedIn: { graphqlClient },
+    } = await this.getContextAsync(SimulatorGet, {
+      nonInteractive,
+    });
+    const localSession = await findLocalSimulatorSessionAsync(projectDir, flags.id);
     if (localSession) {
       if (jsonFlag) {
         printJsonOnlyOutput({
@@ -95,13 +92,6 @@ export default class SimulatorGet extends EasCommand {
       }
       return;
     }
-
-    const {
-      projectDir,
-      loggedIn: { graphqlClient },
-    } = await this.getContextAsync(SimulatorGet, {
-      nonInteractive,
-    });
 
     await loadSimulatorEnvAsync(projectDir);
     const flagId = flags.id || process.env[EAS_SIMULATOR_SESSION_ID];
