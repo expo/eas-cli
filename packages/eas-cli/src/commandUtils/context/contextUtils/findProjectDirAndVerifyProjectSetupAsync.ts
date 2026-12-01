@@ -1,4 +1,5 @@
 import { EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
+import JsonFile from '@expo/json-file';
 import * as PackageManagerUtils from '@expo/package-manager';
 import chalk from 'chalk';
 import fs from 'fs-extra';
@@ -6,6 +7,7 @@ import getenv from 'getenv';
 import path from 'path';
 import pkgDir from 'pkg-dir';
 import semver from 'semver';
+import * as YAML from 'yaml';
 
 import { learnMore } from '../../../log';
 import { easCliVersion } from '../../../utils/easCli';
@@ -69,13 +71,28 @@ async function ensureEasCliIsNotInDependenciesAsync(projectDir: string): Promise
   }
 }
 
+// A pnpm workspace root can use package.json5 or package.yaml instead of package.json.
+async function readPackageManifestAsync(dir: string): Promise<Record<string, any> | null> {
+  const jsonPath = path.join(dir, 'package.json');
+  if (await fs.pathExists(jsonPath)) {
+    return await JsonFile.readAsync(jsonPath);
+  }
+  const json5Path = path.join(dir, 'package.json5');
+  if (await fs.pathExists(json5Path)) {
+    return await JsonFile.readAsync(json5Path, { json5: true });
+  }
+  const yamlPath = path.join(dir, 'package.yaml');
+  if (await fs.pathExists(yamlPath)) {
+    return YAML.parse(await fs.readFile(yamlPath, 'utf8'));
+  }
+  return null;
+}
+
 async function isEasCliInDependenciesAsync(dir: string): Promise<boolean> {
-  const packageJsonPath = path.join(dir, 'package.json');
-  // A pnpm workspace root can use package.json5 or package.yaml instead of package.json.
-  if (!(await fs.pathExists(packageJsonPath))) {
+  const packageJson = await readPackageManifestAsync(dir);
+  if (!packageJson) {
     return false;
   }
-  const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf8'));
   return (
     packageJson?.dependencies?.['eas-cli'] !== undefined ||
     packageJson?.devDependencies?.['eas-cli'] !== undefined

@@ -178,4 +178,33 @@ describe('eas-cli dependency notice', () => {
       );
     });
   });
+
+  it.each([
+    ['package.json5', "{ devDependencies: { 'eas-cli': '*' } }"],
+    ['package.yaml', "devDependencies:\n  eas-cli: '*'\n"],
+  ])('warns when a workspace root with %s lists eas-cli', async (manifestName, manifest) => {
+    vol.reset();
+    vol.fromJSON(
+      {
+        './pnpm-workspace.yaml': 'packages: ["applications/*"]',
+        [`./${manifestName}`]: manifest,
+        './applications/frontend/eas.json': JSON.stringify({}),
+        './applications/frontend/package.json': JSON.stringify({}),
+      },
+      '/repo'
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // A fresh module copy, so the once-per-process notice runs again.
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@expo/package-manager', () => ({
+        resolveWorkspaceRoot: () => '/repo',
+      }));
+      const { findProjectDirAndVerifyProjectSetupAsync: freshFindProjectDir } =
+        await import('../findProjectDirAndVerifyProjectSetupAsync');
+      process.stderr.isTTY = true;
+      await freshFindProjectDir({ cwd: '/repo/applications/frontend' });
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('in your monorepo dependencies'));
+  });
 });

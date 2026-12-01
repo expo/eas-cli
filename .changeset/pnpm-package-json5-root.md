@@ -2,4 +2,4 @@
 'eas-cli': patch
 ---
 
-Skip the `eas-cli` dependency notice check for a workspace root that has no `package.json`, such as a pnpm root that uses `package.json5`, instead of failing with `ENOENT`.
+Read `package.json5` or `package.yaml` for the `eas-cli` dependency notice when a workspace root has no `package.json`, such as a pnpm root, instead of failing with `ENOENT`.
