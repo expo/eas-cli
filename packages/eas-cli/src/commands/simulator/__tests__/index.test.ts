@@ -2086,6 +2086,32 @@ describe(Simulator, () => {
     expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('android');
   });
 
+  it.each(['ios', 'android'])('forwards a trimmed --locale on %s', async platform => {
+    const { command } = createCommand([
+      '--platform',
+      platform,
+      '--non-interactive',
+      '--locale',
+      '  de-DE  ',
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({ locale: 'de-DE' })
+    );
+  });
+
+  it.each([
+    ['without --locale', []],
+    ['with a blank --locale', ['--locale', '  ']],
+  ])('omits the locale %s', async (_name, localeArgs) => {
+    const { command } = createCommand(['--platform', 'ios', '--non-interactive', ...localeArgs]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('locale');
+  });
+
   it('rejects --system-image for iOS before creating a session', async () => {
     const { command } = createCommand([
       '--platform',

@@ -149,6 +149,10 @@ With local egress, actions wait for the connection and require interactive mode.
       description:
         'Android SDK system image package to use for the emulator (e.g. "system-images;android-35-ext15;google_apis_playstore;x86_64"). Defaults to a system image chosen by the runner. Only supported with --platform android.',
     }),
+    locale: Flags.string({
+      description:
+        'Device language and region as a BCP 47 tag (e.g. "de-DE" or "pt-BR"). The simulator or emulator uses it as its system language and region when the session is ready. Defaults to the language of the system image. On iOS, a session with a locale cannot use a prepared Simulator, so it can take longer to start.',
+    }),
     'build-id': Flags.string({
       description: 'EAS Build to install and launch before the simulator session is ready.',
       exclusive: ['build-fingerprint', 'application-archive-url', 'expo-go'],
@@ -311,6 +315,8 @@ With local egress, actions wait for the connection and require interactive mode.
     const tags = flags.tag?.map(tag => tag.trim()).filter(tag => tag.length > 0);
     const deviceIdentifier = flags.device?.trim() || undefined;
     const systemImagePackage = flags['system-image']?.trim() || undefined;
+    // The server validates and canonicalizes the tag; a blank value keeps the image language.
+    const locale = flags.locale?.trim() || undefined;
     const logSources = flags['log-source'];
     const buildId = flags['build-id']?.trim() || undefined;
     const buildFingerprint = flags['build-fingerprint']?.trim() || undefined;
@@ -489,6 +495,7 @@ With local egress, actions wait for the connection and require interactive mode.
             ...(expoGoSdkVersion ? { expoGo: true, sdkVersion: expoGoSdkVersion } : {}),
             ...(launchArgs?.length ? { launchArgs } : {}),
             ...(openUrl ? { openUrl } : {}),
+            ...(locale ? { locale } : {}),
             ...(resourceClass ? { resourceClass } : {}),
             ...(egress ? { egress } : {}),
             ...(frameAncestors.length ? { frameAncestors } : {}),

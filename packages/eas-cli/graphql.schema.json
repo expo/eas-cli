@@ -48276,6 +48276,18 @@
             "deprecationReason": null
           },
           {
+            "name": "locale",
+            "description": "Device language and region as a BCP 47 tag, such as de-DE or pt-BR. The simulator or emulator\nuses it when the session is ready. Omit it to keep the language of the system image.",
+            "type": {
+              "kind": "SCALAR",
+              "name": "String",
+              "ofType": null
+            },
+            "defaultValue": null,
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "maxIdleTimeMinutes",
             "description": "Stop the session automatically after this many minutes without observed\nsession activity. Must be positive and no greater than the session's maximum\nduration (maxRunTimeMinutes when set). Only supported for\nagent-device, argent, and Appium sessions. If omitted, the session has no idle\ntimeout.",
             "type": {
