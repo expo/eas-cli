@@ -9,6 +9,7 @@ import {
   IosSimulatorUtils,
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
@@ -34,6 +35,7 @@ export async function resolveIosSessionStartupAsync({
   launchAppIdentifier,
   launchArgs,
   openUrl,
+  locale,
   env,
   logger,
   signal,
@@ -45,6 +47,8 @@ export async function resolveIosSessionStartupAsync({
   launchAppIdentifier?: unknown;
   launchArgs?: unknown;
   openUrl?: unknown;
+  /** Canonical BCP 47 tag from `parseDeviceLocaleInput`, written before the Simulator boots. */
+  locale?: string;
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
@@ -54,6 +58,12 @@ export async function resolveIosSessionStartupAsync({
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
       'install_app_path is only supported for iOS Simulator sessions.'
+    );
+  }
+  if (locale && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
+    throw new UserError(
+      'EAS_DEVICE_LOCALE_INVALID_INPUT',
+      'Input "locale" of this step sets the language of the iOS Simulator that it boots. On Android, set "locale" on the eas/start_android_emulator step that starts the emulator.'
     );
   }
   const applicationIdentifier =
@@ -69,6 +79,14 @@ export async function resolveIosSessionStartupAsync({
     runtimePlatform !== BuildRuntimePlatform.DARWIN ||
     (!bootSimulator && !deviceIdentifier && !installAppPath)
   ) {
+    if (locale) {
+      // The session attaches to a Simulator that an earlier step booted, so it is too late for a
+      // locale, and the step must not pick another device for it.
+      throw new UserError(
+        'EAS_DEVICE_LOCALE_INVALID_INPUT',
+        'Input "locale" needs a Simulator that this step boots. Set "boot_simulator: true", or set "locale" on the eas/start_ios_simulator step that boots the Simulator.'
+      );
+    }
     return { launch };
   }
   validateServeSimLaunchOptions(launch);
@@ -92,11 +110,17 @@ export async function resolveIosSessionStartupAsync({
   ).toUpperCase() as IosSimulatorUuid;
   const bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
   signal?.throwIfAborted();
-  if (bootEnv) {
+  if (locale) {
+    // Warmup may still be shutting this Simulator down, so it is changed only after cleanup.
+    await waitForWarmSimulatorCleanupAsync(env, { signal });
+  }
+  if (bootEnv || locale) {
     const device = await IosSimulatorUtils.getDeviceAsync({ udid: iosSimulatorUdid, env });
     signal?.throwIfAborted();
     if (device && device.state !== 'Shutdown') {
-      logger.info(`Shutting down ${iosSimulatorUdid} to apply the local egress guard at boot.`);
+      logger.info(
+        `Shutting down ${iosSimulatorUdid} to apply the ${bootEnv ? 'local egress guard' : 'device locale'} at boot.`
+      );
       try {
         await spawn('xcrun', ['simctl', 'shutdown', iosSimulatorUdid], { env, logger, signal });
       } catch (error) {
@@ -104,6 +128,18 @@ export async function resolveIosSessionStartupAsync({
         throw error;
       }
     }
+  }
+  if (locale) {
+    signal?.throwIfAborted();
+    logger.info(`Setting the locale of ${iosSimulatorUdid} to ${locale}.`);
+    await IosSimulatorUtils.setLocaleAsync({
+      deviceIdentifier: iosSimulatorUdid,
+      locale,
+      env,
+      signal,
+    });
+  }
+  if (bootEnv) {
     signal?.throwIfAborted();
     await startLocalEgressGuardRelayAsync({ logger });
   }

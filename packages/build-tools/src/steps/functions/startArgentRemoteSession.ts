@@ -65,6 +65,7 @@ import {
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
 } from '../utils/remoteDeviceRunSession';
+import { parseDeviceLocaleInput } from '../utils/deviceLocale';
 
 const ARGENT_PACKAGE_NAME = '@swmansion/argent';
 // 0.16.0 is the first version that exposes the tool-server event log flag; keeping the floor
@@ -133,6 +134,7 @@ export function createStartArgentRemoteSessionBuildFunction(
       const ngrokTunnelDomain = getNgrokTunnelDomainOrThrow(stepEnv);
       const ngrokAuthtoken = getNgrokAuthtokenOrThrow(stepEnv);
       const env = omitNgrokAuthtoken(stepEnv);
+      const locale = parseDeviceLocaleInput(inputs.locale?.value);
 
       const packageVersion = inputs.package_version.value as string | undefined;
       // A missing or non-positive value disables the idle timeout (opt-in feature).
@@ -171,6 +173,7 @@ export function createStartArgentRemoteSessionBuildFunction(
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
           openUrl: inputs.open_url?.value,
+          locale,
           env,
           logger,
           signal: startupSignal,
@@ -513,6 +516,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             {
               engine: 'argent',
               requestedDevice: deviceIdentifier,
+              locale,
               packageVersion,
               env,
               logger,

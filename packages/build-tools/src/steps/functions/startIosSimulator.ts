@@ -8,6 +8,7 @@ import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
 
+import { createDeviceLocaleInputProvider, parseDeviceLocaleInput } from '../utils/deviceLocale';
 import { configureSimulatorProxyEnvironmentAsync } from '../utils/localEgress';
 import {
   installLocalEgressGuardAsync,
@@ -20,6 +21,7 @@ import {
   IosSimulatorUtils,
   IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 
 export function createStartIosSimulatorBuildFunction(): BuildFunction {
   return new BuildFunction({
@@ -45,6 +47,7 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
         defaultValue: false,
         allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
       }),
+      createDeviceLocaleInputProvider(),
     ],
     fn: async ({ logger }, { inputs, env }) => {
       const deviceIdentifierInput = inputs.device_identifier.value?.toString() as
@@ -52,10 +55,12 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
         | IosSimulatorName
         | undefined;
       const enableAccessibilitySettings = Boolean(inputs.enable_accessibility_settings.value);
+      const locale = parseDeviceLocaleInput(inputs.locale.value);
       const { deviceIdentifier: originalDeviceIdentifier, displayName: formattedDevice } =
         await bootIosSimulatorAsync({
           deviceIdentifier: deviceIdentifierInput,
           enableAccessibilitySettings,
+          locale,
           env,
           logger,
         });
@@ -116,11 +121,14 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
 export async function bootIosSimulatorAsync({
   deviceIdentifier: deviceIdentifierInput,
   enableAccessibilitySettings = false,
+  locale,
   env,
   logger,
 }: {
   deviceIdentifier?: IosSimulatorUuid | IosSimulatorName;
   enableAccessibilitySettings?: boolean;
+  /** Canonical BCP 47 tag from `parseDeviceLocaleInput`, written before the Simulator boots. */
+  locale?: string;
   env: BuildStepEnv;
   logger: bunyan;
 }): Promise<{
@@ -149,8 +157,33 @@ export async function bootIosSimulatorAsync({
     throw new Error('Could not find an iPhone among available simulator devices.');
   }
 
+  // Preferences are written to a shut down device, so with a locale the device is resolved and
+  // shut down first, and every preference below uses its UDID.
+  let preferencesDeviceIdentifier: IosSimulatorUuid | IosSimulatorName = deviceIdentifier;
+  if (locale) {
+    // Warmup may still be shutting this Simulator down, so it is changed only after cleanup.
+    await waitForWarmSimulatorCleanupAsync(env);
+    const localeUdid = await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier, env });
+    const device = await IosSimulatorUtils.getDeviceAsync({ udid: localeUdid, env });
+    if (device && device.state !== 'Shutdown') {
+      logger.info(`Shutting down ${localeUdid} to apply the device locale at boot.`);
+      await spawn('xcrun', ['simctl', 'shutdown', localeUdid], { env, logger });
+    }
+    preferencesDeviceIdentifier = localeUdid;
+  }
   if (enableAccessibilitySettings) {
-    await IosSimulatorUtils.enableAccessibilitySettingsAsync({ deviceIdentifier, env });
+    await IosSimulatorUtils.enableAccessibilitySettingsAsync({
+      deviceIdentifier: preferencesDeviceIdentifier,
+      env,
+    });
+  }
+  if (locale) {
+    logger.info(`Setting the locale of ${preferencesDeviceIdentifier} to ${locale}.`);
+    await IosSimulatorUtils.setLocaleAsync({
+      deviceIdentifier: preferencesDeviceIdentifier,
+      locale,
+      env,
+    });
   }
   const udid = await bootWithLocalEgressAsync({ deviceIdentifier, env, logger });
 

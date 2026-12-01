@@ -464,6 +464,11 @@ describe(createIosSessionStartupInputProviders, () => {
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       },
+      {
+        id: 'locale',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      },
     ]);
   });
 });

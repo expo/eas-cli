@@ -31,6 +31,7 @@ import {
   DeviceRunSessionTimeoutError,
   withDeviceRunSessionTimeoutAsync,
 } from './deviceRunSessionTimeout';
+import { createDeviceLocaleInputProvider } from './deviceLocale';
 import { endDeviceAppsAsync } from './endDeviceApps';
 import {
   type DeviceRunSessionStatus,
@@ -859,6 +860,7 @@ export function createIosSessionStartupInputProviders(): ReturnType<
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       })
     ),
+    createDeviceLocaleInputProvider(),
   ];
 }
 

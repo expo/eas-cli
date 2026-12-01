@@ -251,6 +251,79 @@ describe('IosSimulatorUtils', () => {
     });
   });
 
+  describe(IosSimulatorUtils.setLocaleAsync, () => {
+    const globalPreferencesPath =
+      '/tmp/eas-test-simulator-data/Library/Preferences/.GlobalPreferences.plist';
+
+    function mockAvailableDevices(state: 'Shutdown' | 'Booted') {
+      mockedSpawn.mockImplementation((async (command: string, args: string[]) => {
+        if (
+          command === 'xcrun' &&
+          args.join(' ') === 'simctl list devices --json --no-escape-slashes available'
+        ) {
+          return {
+            stdout: JSON.stringify({
+              devices: {
+                'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+                  {
+                    dataPath: '/tmp/eas-test-simulator-data',
+                    dataPathSize: 1,
+                    logPath: '/tmp/eas-test-simulator-logs',
+                    udid: 'test-udid',
+                    isAvailable: true,
+                    deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-15',
+                    state,
+                    name: 'iPhone 15',
+                  },
+                ],
+              },
+            }),
+            stderr: '',
+          } as any;
+        }
+        return { stdout: '', stderr: '' } as any;
+      }) as any);
+    }
+
+    it('writes the language and the region to the global preferences of a shutdown simulator', async () => {
+      mockAvailableDevices('Shutdown');
+
+      await IosSimulatorUtils.setLocaleAsync({
+        deviceIdentifier: 'test-udid' as any,
+        locale: 'zh-Hans-CN',
+        env: process.env,
+      });
+
+      expect(waitForWarmSimulatorCleanupAsync).toHaveBeenCalledWith(process.env, {
+        signal: undefined,
+      });
+      expect(mockedSpawn).toHaveBeenCalledWith(
+        'plutil',
+        ['-replace', 'AppleLanguages', '-json', '["zh-Hans-CN"]', globalPreferencesPath],
+        { env: process.env }
+      );
+      expect(mockedSpawn).toHaveBeenCalledWith(
+        'plutil',
+        ['-replace', 'AppleLocale', '-string', 'zh_Hans_CN', globalPreferencesPath],
+        { env: process.env }
+      );
+    });
+
+    it('throws UserError and writes nothing when the simulator is booted', async () => {
+      mockAvailableDevices('Booted');
+
+      await expect(
+        IosSimulatorUtils.setLocaleAsync({
+          deviceIdentifier: 'test-udid' as any,
+          locale: 'de-DE',
+          env: process.env,
+        })
+      ).rejects.toThrow('to be shutdown before updating locale');
+
+      expect(mockedSpawn).not.toHaveBeenCalledWith('plutil', expect.anything(), expect.anything());
+    });
+  });
+
   describe(IosSimulatorUtils.waitForReadyAsync, () => {
     const readinessScreenshotPath = path.join(os.tmpdir(), 'eas-simulator-readiness.png');
 

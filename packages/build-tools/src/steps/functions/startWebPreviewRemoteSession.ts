@@ -39,6 +39,7 @@ import {
   selectXcodeDeveloperDirectoryAsync,
   waitForDeviceRunSessionStoppedAsync,
 } from '../utils/remoteDeviceRunSession';
+import { parseDeviceLocaleInput } from '../utils/deviceLocale';
 
 const STARTUP_TIMEOUT_MS = 60_000;
 
@@ -82,6 +83,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
       const ngrokTunnelDomain = getNgrokTunnelDomainOrThrow(stepEnv);
       const ngrokAuthtoken = getNgrokAuthtokenOrThrow(stepEnv);
       const env = omitNgrokAuthtoken(stepEnv);
+      const locale = parseDeviceLocaleInput(inputs.locale?.value);
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes?.value as number | undefined;
       const maxDurationSeconds = inputs.max_duration_seconds?.value as number | undefined;
       const packageVersion = inputs.package_version?.value as string | undefined;
@@ -111,6 +113,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
           openUrl: inputs.open_url?.value,
+          locale,
           env,
           logger,
           signal: startupSignal,
@@ -223,6 +226,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             {
               engine: 'serve-sim',
               requestedDevice: deviceIdentifier,
+              locale,
               packageVersion,
               env,
               logger,

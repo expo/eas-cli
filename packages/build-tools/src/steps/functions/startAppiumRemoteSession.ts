@@ -73,6 +73,7 @@ import {
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
 } from '../utils/remoteDeviceRunSession';
+import { parseDeviceLocaleInput } from '../utils/deviceLocale';
 
 const APPIUM_HOST = '127.0.0.1';
 const APPIUM_PORT = 4723;
@@ -124,6 +125,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
       const ngrokTunnelDomain = getNgrokTunnelDomainOrThrow(stepEnv);
       const ngrokAuthtoken = getNgrokAuthtokenOrThrow(stepEnv);
       const env = omitNgrokAuthtoken(stepEnv);
+      const locale = parseDeviceLocaleInput(inputs.locale?.value);
       const packageVersion = inputs.package_version.value as string | undefined;
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const { runtimePlatform } = global;
@@ -150,6 +152,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
           openUrl: inputs.open_url?.value,
+          locale,
           env,
           logger,
           signal: startupSignal,
@@ -464,6 +467,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             {
               engine: 'appium',
               requestedDevice: deviceIdentifier,
+              locale,
               env,
               logger,
               signal: watchSignal,
