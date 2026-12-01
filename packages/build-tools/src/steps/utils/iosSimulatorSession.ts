@@ -9,6 +9,7 @@ import {
   IosSimulatorUtils,
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
+import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
@@ -26,6 +27,29 @@ export type IosSessionStartup = {
   installAppPath?: string;
   bootEnv?: Record<string, string>;
 };
+
+/**
+ * The `device_identifier` input of a session. On iOS it is a Simulator name, such as
+ * "iPhone 17 Pro". A UDID is rejected: the session images get new Simulator UDIDs each time
+ * they are updated, so a caller cannot know one ahead of time.
+ */
+export function parseSessionDeviceIdentifierInput(
+  value: unknown,
+  { runtimePlatform }: { runtimePlatform: BuildRuntimePlatform }
+): string | undefined {
+  const deviceIdentifier = value as string | undefined;
+  if (
+    runtimePlatform === BuildRuntimePlatform.DARWIN &&
+    deviceIdentifier &&
+    IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier.trim())
+  ) {
+    throw new UserError(
+      'EAS_IOS_SIMULATOR_UDID_NOT_SUPPORTED',
+      `iOS Simulator UDIDs are not supported. Use a Simulator name, such as "iPhone 17 Pro", instead of ${JSON.stringify(deviceIdentifier)}.`
+    );
+  }
+  return deviceIdentifier;
+}
 
 export async function resolveIosSessionStartupAsync({
   runtimePlatform,

@@ -3,7 +3,10 @@ import spawn from '@expo/turtle-spawn';
 
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { IosSimulatorUtils, type IosSimulatorUuid } from '../../../utils/IosSimulatorUtils';
-import { resolveIosSessionStartupAsync } from '../iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../iosSimulatorSession';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
@@ -317,5 +320,34 @@ describe('serve-sim Simulator preparation', () => {
     await expect(
       resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true })
     ).rejects.toThrow('Could not find an iPhone');
+  });
+});
+
+describe(parseSessionDeviceIdentifierInput, () => {
+  it.each([
+    '8272DEB1-42B5-4F78-AB2D-0BC5F320B822',
+    '8272deb1-42b5-4f78-ab2d-0bc5f320b822',
+    ' 8272DEB1-42B5-4F78-AB2D-0BC5F320B822 ',
+  ])('rejects the iOS Simulator UDID %j', udid => {
+    expect(() =>
+      parseSessionDeviceIdentifierInput(udid, { runtimePlatform: BuildRuntimePlatform.DARWIN })
+    ).toThrow('iOS Simulator UDIDs are not supported');
+  });
+
+  it.each(['iPhone 17 Pro', 'iPad Pro 13-inch (M5)', undefined])(
+    'passes the iOS Simulator name %j through',
+    name => {
+      expect(
+        parseSessionDeviceIdentifierInput(name, { runtimePlatform: BuildRuntimePlatform.DARWIN })
+      ).toBe(name);
+    }
+  );
+
+  it('leaves Android device identifiers alone', () => {
+    expect(
+      parseSessionDeviceIdentifierInput('8272DEB1-42B5-4F78-AB2D-0BC5F320B822', {
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+      })
+    ).toBe('8272DEB1-42B5-4F78-AB2D-0BC5F320B822');
   });
 });

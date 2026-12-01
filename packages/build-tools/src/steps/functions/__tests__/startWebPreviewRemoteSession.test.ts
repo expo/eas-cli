@@ -103,6 +103,16 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     stopAsync.mockResolvedValue(undefined);
   });
 
+  it('rejects an iOS Simulator UDID before it watches startup', async () => {
+    await expect(
+      runAsync(BuildRuntimePlatform.DARWIN, {
+        device_identifier: { value: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822' },
+      })
+    ).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(watchDeviceRunSessionStartup).not.toHaveBeenCalled();
+    expect(startDeviceSessionHostAsync).not.toHaveBeenCalled();
+  });
+
   it('does not start a host when the parent aborts during Xcode selection', async () => {
     const controller = new AbortController();
     const failure = new Error('parent step cancelled');

@@ -21,7 +21,10 @@ import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
 import { readIosApplicationIdentifierAsync } from '../utils/iosAppArtifact';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import { runOnWarmIosSimulatorAsync } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
 import { withLocalEgressSession } from '../utils/localEgressSession';
@@ -80,7 +83,7 @@ export function createStartAgentDeviceSessionBuildFunction(
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
-      // Device. On iOS a Simulator name or UDID, on Android an AVD hardware profile.
+      // Device. On iOS a Simulator name, on Android an AVD hardware profile.
       BuildStepInput.createProvider({
         id: 'device_identifier',
         required: false,
@@ -202,7 +205,9 @@ export function createStartAgentDeviceSessionBuildFunction(
         runtimePlatform,
         fallback: isIos ? [] : ['emulator-output'],
       });
-      const deviceIdentifier = inputs.device_identifier.value as string | undefined;
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier.value, {
+        runtimePlatform,
+      });
       const locale = parseDeviceLocaleInput(inputs.locale.value);
       const capture = parseNetworkCaptureInputs(
         {
