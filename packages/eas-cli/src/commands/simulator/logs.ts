@@ -25,6 +25,8 @@ import {
   isValidLogTime,
   stripTerminalControlCharacters,
 } from '../../simulator/utils';
+import { showLocalLogsAsync } from '../../simulator/local/logs';
+import { findLocalSimulatorSessionAsync } from '../../simulator/local/session';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import {
   getSimulatorCommandAliases,
@@ -53,7 +55,8 @@ interface SimulatorLogsSnapshot {
 export default class SimulatorLogs extends EasCommand {
   static override aliases = getSimulatorCommandAliases('logs');
   static override hiddenAliases = getSimulatorCommandHiddenAliases('logs');
-  static override description = 'show buffered logs from a remote iOS simulator session';
+  static override description =
+    'show buffered logs from a remote iOS simulator session, or from the local session that `eas simulator:start --local` started';
 
   static override examples = [
     '<%= config.bin %> simulator:logs --follow',
@@ -98,6 +101,11 @@ export default class SimulatorLogs extends EasCommand {
     ...this.ContextOptions.ProjectDir,
   };
 
+  /** A local session needs only the project directory, so it reads logs without a login. */
+  private static readonly localContextDefinition = {
+    ...this.ContextOptions.ProjectDir,
+  };
+
   async runAsync(): Promise<void> {
     // Before parsing, so only the JSON result reaches stdout.
     if (this.argv.includes('--json')) {
@@ -105,6 +113,26 @@ export default class SimulatorLogs extends EasCommand {
     }
     const { flags } = await this.parse(SimulatorLogs);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
+
+    const { projectDir: localProjectDir } = await this.getContextAsync(
+      { contextDefinition: SimulatorLogs.localContextDefinition },
+      { nonInteractive }
+    );
+    const localSession = await findLocalSimulatorSessionAsync(localProjectDir, flags.id);
+    if (localSession) {
+      if (jsonFlag || flags.artifact !== undefined || flags.output !== undefined) {
+        throw new Error(
+          'A local session prints its logs as text. Remove --json, --artifact and --output, and redirect the output to save it: `eas simulator:logs > logs.txt`.'
+        );
+      }
+      // Local Simulator and emulator logs always include timestamps, so --timestamp changes nothing.
+      await showLocalLogsAsync(localSession, {
+        follow: !!flags.follow,
+        scope: flags.scope,
+        limit: flags.limit,
+      });
+      return;
+    }
 
     const {
       projectDir,

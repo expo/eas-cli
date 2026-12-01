@@ -55,6 +55,7 @@ import {
 import formatFields from '../../utils/formatFields';
 import { sanitizeTerminalText, truncate } from '../../utils/terminalText';
 import { formatMilliseconds } from '../../utils/timer';
+import { assertRemoteSimulatorSessionId } from '../../simulator/local/session';
 
 export default class SimulatorControl extends EasCommand {
   static override aliases = getSimulatorCommandAliases('control');
@@ -173,6 +174,7 @@ Existing output files are overwritten. When saving to a directory, an existing f
         `No simulator session ID provided. Pass --id, or run \`eas simulator:start\` first to write ${SIMULATOR_DOTENV_FILE_NAME}.`
       );
     }
+    assertRemoteSimulatorSessionId(sessionId, 'simulator:control');
 
     const spinner = ora(`Connecting to simulator session ${sessionId}`).start();
     let connection: HostActionConnection | undefined;

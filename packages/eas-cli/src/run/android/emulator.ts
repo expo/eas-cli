@@ -39,7 +39,7 @@ async function emulatorAsync(...options: string[]): Promise<SpawnResult> {
   }
 }
 
-async function getAvaliableAndroidEmulatorsAsync(): Promise<AndroidEmulator[]> {
+export async function getAvaliableAndroidEmulatorsAsync(): Promise<AndroidEmulator[]> {
   try {
     const { stdout } = await emulatorAsync('-list-avds');
 
