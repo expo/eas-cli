@@ -170,6 +170,35 @@ describe(BuildRepack, () => {
     expect(printBuildResults).toHaveBeenCalledWith([repackedBuild]);
   });
 
+  it.each(['TRUE', 'true', '1'])(
+    'sends the status spinner to stderr when CI=%s',
+    async ciValue => {
+      const originalCI = process.env.CI;
+      process.env.CI = ciValue;
+      jest
+        .mocked(showWorkflowStatusAsync)
+        .mockResolvedValue({ status: WorkflowRunStatus.Success } as any);
+      jest.mocked(WorkflowRunQuery.withJobsByIdAsync).mockResolvedValue({
+        jobs: [{ key: 'repack', turtleBuild: mockBuild() }],
+      } as any);
+
+      try {
+        await createCommand(['--id', 'build-1']).runAsync();
+      } finally {
+        if (originalCI === undefined) {
+          delete process.env.CI;
+        } else {
+          process.env.CI = originalCI;
+        }
+      }
+
+      expect(showWorkflowStatusAsync).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ spinnerUsesStdErr: true })
+      );
+    }
+  );
+
   it('throws when the repack workflow fails', async () => {
     jest
       .mocked(showWorkflowStatusAsync)

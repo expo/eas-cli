@@ -3,7 +3,6 @@ import { BuildProfile, EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
 import { Flags } from '@oclif/core';
 import { CombinedError } from '@urql/core';
 import chalk from 'chalk';
-import { boolish } from 'getenv';
 
 import {
   IosSigningBackend,
@@ -38,6 +37,7 @@ import { toAppPlatform } from '../../graphql/types/AppPlatform';
 import Log, { link } from '../../log';
 import { requestedPlatformDisplayNames, selectPlatformAsync } from '../../platform';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
+import { isCI } from '../../utils/ci';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 import { WorkflowFile } from '../../utils/workflowFile';
@@ -275,7 +275,7 @@ export default class BuildRepack extends EasCommand {
 
     const { status } = await showWorkflowStatusAsync(graphqlClient, {
       workflowRunId,
-      spinnerUsesStdErr: boolish('CI', false) || flags.json,
+      spinnerUsesStdErr: isCI() || flags.json,
     });
 
     const workflowRun = await WorkflowRunQuery.withJobsByIdAsync(graphqlClient, workflowRunId, {
