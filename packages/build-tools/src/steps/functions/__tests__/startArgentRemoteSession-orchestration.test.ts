@@ -34,6 +34,7 @@ import { createStartupWatchMock } from '../../../__tests__/utils/startupWatch';
 import { createStartArgentRemoteSessionBuildFunction } from '../startArgentRemoteSession';
 import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
 
+jest.mock('../../utils/endDeviceApps');
 // Redirect ~/.argent (where the tool-server writes its state file and event log) to a temp
 // home so waitForArgentToolServerStateAsync — which lives in the module under test and cannot
 // be mocked directly — can read a real state file we control.
@@ -320,6 +321,28 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     );
     expect(failure).toBe(failed);
     expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
+  });
+
+  it('rejects an iOS Simulator UDID before it watches startup or claims a Simulator', async () => {
+    await expect(
+      createStartArgentRemoteSessionBuildFunction({} as CustomBuildContext, { warm: true }).fn!(
+        {
+          logger: { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() },
+          global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+        } as never,
+        {
+          inputs: {
+            package_version: { value: undefined },
+            max_idle_time_minutes: { value: undefined },
+            device_identifier: { value: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822' },
+          },
+          outputs: {},
+          env: {},
+        } as never
+      )
+    ).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(watchDeviceRunSessionStartup).not.toHaveBeenCalled();
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
   });
 
   it('uses the resolved Argent version after a warm mismatch', async () => {

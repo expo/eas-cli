@@ -44,7 +44,6 @@ import spawnAsync from '@expo/spawn-async';
 import { Args, Flags } from '@oclif/core';
 import { CombinedError } from '@urql/core';
 import chalk from 'chalk';
-import { boolish } from 'getenv';
 import * as path from 'node:path';
 
 import { getWorkflowRunUrl } from '../../build/utils/url';
@@ -77,6 +76,7 @@ import Log, { link } from '../../log';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import { WorkflowFile } from '../../utils/workflowFile';
+import { isCI } from '../../utils/ci';
 
 export function resolveWorkflowRunSshInput({
   ssh,
@@ -397,7 +397,7 @@ export default class WorkflowRun extends EasCommand {
       process.exit(0);
     }
 
-    const spinnerUsesStdErr = boolish('CI', false) || flags.json;
+    const spinnerUsesStdErr = isCI() || flags.json;
 
     const { status } = await showWorkflowStatusAsync(graphqlClient, {
       workflowRunId,
