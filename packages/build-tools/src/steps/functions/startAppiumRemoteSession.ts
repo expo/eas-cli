@@ -48,6 +48,12 @@ import { turtleFetch } from '../../utils/turtleFetch';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
 import { readPreparedSimulatorToolAsync } from '../../utils/warmSimulator';
 import { startAppiumEventCollectionAsync } from '../utils/appiumEvents';
+import {
+  APPIUM_SERVER_LOG_FILENAME,
+  APPIUM_SERVER_LOG_FILTERS,
+  APPIUM_SERVER_LOG_LEVEL,
+  uploadAppiumServerLogAsync,
+} from '../utils/appiumServerLogs';
 import { preparePreinstalledWdaAsync } from '../utils/preinstalledWda';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
@@ -192,6 +198,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
         let sessionHost: DeviceSessionHost | undefined;
         let appiumProcess: ReturnType<typeof spawnDetached> | undefined;
         let appiumHome: string | undefined;
+        let appiumLogDirectory: string | undefined;
         let eventCollection:
           | Awaited<ReturnType<typeof startAppiumEventCollectionAsync>>
           | undefined;
@@ -282,6 +289,9 @@ export function createStartAppiumRemoteSessionBuildFunction(
           startupSignal?.throwIfAborted();
           const useFdaHelper =
             runtimePlatform === BuildRuntimePlatform.DARWIN && fs.existsSync(FDA_HELPER);
+          appiumLogDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eas-appium-log-'));
+          startupSignal?.throwIfAborted();
+          const appiumLogFilePath = path.join(appiumLogDirectory, APPIUM_SERVER_LOG_FILENAME);
           appiumProcess = spawnDetached({
             command: useFdaHelper ? FDA_HELPER : appiumBinPath,
             args: [
@@ -292,8 +302,12 @@ export function createStartAppiumRemoteSessionBuildFunction(
               String(APPIUM_PORT),
               '--base-path',
               '/',
+              '--log',
+              appiumLogFilePath,
               '--log-level',
-              'error',
+              APPIUM_SERVER_LOG_LEVEL,
+              '--log-filters',
+              APPIUM_SERVER_LOG_FILTERS,
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
               // Appium Event Timings, so enable it for all drivers.
@@ -413,6 +427,21 @@ export function createStartAppiumRemoteSessionBuildFunction(
               }
             }
           })();
+          const logDirectory = appiumLogDirectory;
+          const appiumLogUpload = logDirectory
+            ? Promise.allSettled([appiumTeardown]).then(async () => {
+                try {
+                  await uploadAppiumServerLogAsync(ctx, {
+                    deviceRunSessionId,
+                    filePath: path.join(logDirectory, APPIUM_SERVER_LOG_FILENAME),
+                    platform: device.platformName,
+                    logger,
+                  });
+                } finally {
+                  await fs.promises.rm(logDirectory, { recursive: true, force: true });
+                }
+              })
+            : undefined;
           await finishRemoteSessionAsync({
             logger,
             device: { runtimePlatform, env },
@@ -420,6 +449,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             teardown: [
               ['Appium tunnel', appiumTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
               ['Appium server', appiumTeardown],
+              ['Appium server log', appiumLogUpload, { failsSession: false }],
               [
                 'session host',
                 hostStartup?.then(async result => {
