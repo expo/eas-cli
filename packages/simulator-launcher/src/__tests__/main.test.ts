@@ -575,18 +575,60 @@ test('preparation failure confirms cleanup before publishing disabled with its c
   });
 });
 
-test('cleanup failure leaves stopping with a cause and never publishes disabled', async () => {
+test('cleanup waits for an owned Simulator already shutting down before publishing disabled', async () => {
   const [completion] = await beginSession();
   await status('ready');
-  jest
-    .mocked(processes.stopProcessAndDescendantsAsync)
-    .mockRejectedValue(new Error('child not drained'));
+  const shutdownStarted = deferred();
+  const finishShutdown = deferred();
+  const run = jest.mocked(commands.runAsync);
+  const original = run.getMockImplementation()!;
+  let stateChecks = 0;
+  run.mockImplementation(async (file, args, signal) => {
+    if (args[1] === 'shutdown') {
+      throw new Error('Simulator is already shutting down');
+    }
+    if (args[1] === 'list' && args[2] === 'devices') {
+      if (++stateChecks === 1) {
+        shutdownStarted.resolve();
+        return JSON.stringify({ devices: { ios: [{ udid: 'PHONE', state: 'Shutting Down' }] } });
+      }
+      await finishShutdown.promise;
+      return JSON.stringify({ devices: { ios: [{ udid: 'PHONE', state: 'Shutdown' }] } });
+    }
+    return original(file, args, signal);
+  });
+  const stopping = stopAsync(boot);
+  void stopping.catch(() => {});
+  await shutdownStarted.promise;
+  try {
+    expect(await readLauncherStateAsync(boot)).toMatchObject({ status: 'stopping' });
+  } finally {
+    finishShutdown.resolve();
+  }
+  expect(await completion).toBeUndefined();
+  await expect(stopping).resolves.toBe(0);
+  expect(stateChecks).toBe(2);
+  expect(await readLauncherStateAsync(boot)).toMatchObject({ status: 'disabled' });
+});
+
+test('cleanup failure leaves stopping with a safe step name and never publishes disabled', async () => {
+  const [completion] = await beginSession();
+  await status('ready');
+  const failure = new Error('child not drained; sensitive payload');
+  jest.mocked(processes.stopProcessAndDescendantsAsync).mockImplementation(async handle => {
+    if (handle === jobs[0]) {
+      throw failure;
+    }
+  });
   process.emit('SIGTERM', 'SIGTERM');
-  expect(await completion).toBeInstanceOf(AggregateError);
+  expect(await completion).toMatchObject({ errors: [failure] });
   expect(await readLauncherStateAsync(boot)).toMatchObject({
     status: 'stopping',
-    error: expect.stringContaining('cleanup could not be confirmed'),
+    cleanupFailed: true,
+    error: expect.stringContaining('Failed steps: serve-sim stop.'),
   });
+  expect((await readLauncherStateAsync(boot))?.error).not.toContain('sensitive payload');
+  await expect(stopAsync(boot)).rejects.toThrow('Failed steps: serve-sim stop.');
 });
 
 test('stop waits on a versionless active state', async () => {

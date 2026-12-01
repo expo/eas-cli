@@ -60,6 +60,7 @@ export const LauncherStateSchema = WarmSessionInfoSchema.partial().extend({
   toolsReady: z.boolean().optional(),
   tools: ToolServerSchema.optional(),
   error: z.string().optional(),
+  cleanupFailed: z.literal(true).optional(),
 });
 export type ClaimInput = z.infer<typeof ClaimInputSchema>;
 export type LauncherState = z.infer<typeof LauncherStateSchema>;

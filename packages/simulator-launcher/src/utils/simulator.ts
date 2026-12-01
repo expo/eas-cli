@@ -98,15 +98,25 @@ export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   try {
     await commands.runAsync('xcrun', ['simctl', 'shutdown', udid], signal);
   } catch (error) {
-    const { devices } = SimulatorStatesSchema.parse(
-      JSON.parse(await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal))
-    );
-    if (
-      Object.values(devices)
+    // Another shutdown can still be in progress after its client exits. Observe that
+    // transition within the original deadline before deciding whether teardown failed.
+    for (;;) {
+      signal.throwIfAborted();
+      const { devices } = SimulatorStatesSchema.parse(
+        JSON.parse(
+          await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal)
+        )
+      );
+      const state = Object.values(devices)
         .flat()
-        .find(device => device.udid === udid)?.state !== 'Shutdown'
-    ) {
-      throw error;
+        .find(device => device.udid === udid)?.state;
+      if (state === 'Shutdown') {
+        return;
+      }
+      if (state !== 'Shutting Down') {
+        throw error;
+      }
+      await sleepAsync(250, undefined, { signal });
     }
   }
 }

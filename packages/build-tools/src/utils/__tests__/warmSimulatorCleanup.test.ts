@@ -1,5 +1,6 @@
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
+import timers from 'node:timers/promises';
 
 import { waitForWarmSimulatorCleanupAsync } from '../warmSimulatorCleanup';
 
@@ -88,7 +89,7 @@ it('waits until the launcher records that cleanup finished', async () => {
   });
   await new Promise(resolve => setTimeout(resolve, 30));
   expect(finished).toBe(false);
-  await writeStateAsync({ status: 'stopping' });
+  await writeStateAsync({ status: 'stopping', error: 'Warm preparation failed' });
   await new Promise(resolve => setTimeout(resolve, 30));
   expect(finished).toBe(false);
   await writeStateAsync({ status: 'disabled' });
@@ -101,6 +102,37 @@ it('fails with the recorded error when cleanup does not finish in time', async (
   await expect(waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 20, pollMs: 5 })).rejects.toThrow(
     'Warm Simulator cleanup did not finish (serve-sim did not exit); the Simulator cannot be used.'
   );
+});
+
+it('fails with the confirmed cleanup error from the current boot', async () => {
+  await writeStateAsync({
+    status: 'stopping',
+    cleanupFailed: true,
+    error: 'Failed steps: serve-sim stop.',
+  });
+  const sleep = jest.spyOn(timers, 'setTimeout').mockRejectedValue(new Error('Unexpected poll.'));
+  try {
+    await expect(waitForWarmSimulatorCleanupAsync({})).rejects.toThrow(
+      'Warm Simulator cleanup did not finish (Failed steps: serve-sim stop.); the Simulator cannot be used.'
+    );
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  } finally {
+    sleep.mockRestore();
+  }
+});
+
+it('ignores a confirmed cleanup failure from a previous boot', async () => {
+  await writeStateAsync({ status: 'stopping', cleanupFailed: true, bootUuid: 'old-boot' });
+  let finished = false;
+  const waiting = waitForWarmSimulatorCleanupAsync({}, { pollMs: 5 }).then(() => {
+    finished = true;
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(finished).toBe(false);
+  await writeStateAsync({ status: 'disabled' });
+  await waiting;
+  expect(spawn).toHaveBeenCalledTimes(1);
 });
 
 it('stops waiting when the job is cancelled', async () => {

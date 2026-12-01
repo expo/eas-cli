@@ -7,7 +7,16 @@ export async function stopAsync(bootUuid: string): Promise<number> {
       : { ...current, status: 'stopping' }
   );
   if (state.status !== 'disabled') {
-    await waitForLauncherStateAsync(bootUuid, current => current?.status === 'disabled', 140_000);
+    await waitForLauncherStateAsync(
+      bootUuid,
+      current => {
+        if (current?.status === 'stopping' && current.cleanupFailed) {
+          throw new Error(current.error ?? 'Warm Simulator cleanup could not be confirmed.');
+        }
+        return current?.status === 'disabled';
+      },
+      140_000
+    );
   }
   return 0;
 }

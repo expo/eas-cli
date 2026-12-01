@@ -71,3 +71,25 @@ test('a claim can cancel boot observation without issuing a native command', asy
     run.mockRestore();
   }
 });
+
+test('shutdown in progress still fails when the original shutdown deadline expires', async () => {
+  const { commands } = await import('../utils/processes');
+  const { shutdownSimulatorAsync } = await import('../utils/simulator');
+  const deadline = new AbortController();
+  const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+  const run = jest.spyOn(commands, 'runAsync').mockImplementation(async (_file, args) => {
+    if (args[1] === 'shutdown') {
+      throw new Error('Simulator is already shutting down');
+    }
+    deadline.abort(new DOMException('Shutdown deadline expired', 'TimeoutError'));
+    return JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Shutting Down' }] } });
+  });
+  try {
+    await expect(shutdownSimulatorAsync('DUO')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(timeout).toHaveBeenCalledWith(120_000);
+    expect(run.mock.calls.map(call => call[2])).toEqual([deadline.signal, deadline.signal]);
+  } finally {
+    run.mockRestore();
+    timeout.mockRestore();
+  }
+});
