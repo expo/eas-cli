@@ -58,6 +58,14 @@ import {
   writeSimulatorEnvAsync,
 } from '../../simulator/env';
 import { resolveExpoGoSdkVersionAsync } from '../../simulator/expoGo';
+import { isLocalSimulatorSessionId } from '../../simulator/local/session';
+import {
+  LocalStartCommandFlags,
+  assertLocalStartFlags,
+  formatLocalSessionInstructions,
+  getLocalAppSource,
+  startLocalSimulatorSessionAsync,
+} from '../../simulator/local/start';
 import {
   fetchSimulatorSessionErrorsAsync,
   formatSimulatorSessionError,
@@ -128,6 +136,9 @@ With local egress, actions wait for the connection and require interactive mode.
   ];
 
   static override flags = {
+    local: Flags.boolean({
+      description: `[EXPERIMENTAL] Start the session on a local iOS Simulator or Android emulator, not on EAS. Boots the --device, or reuses a running device, installs and launches the app from --build-id, --build-fingerprint, --application-archive-url or --expo-go, and writes ${SIMULATOR_DOTENV_FILE_NAME}, which pins agent-device to the device for simulator:exec. simulator:get, simulator:stop and simulator:logs work on the session. Needs no Expo Simulators access; --build-id and --build-fingerprint need a login.`,
+    }),
     import: Flags.string({
       description: 'Load start options and actions from a JSON file',
     }),
@@ -278,6 +289,100 @@ With local egress, actions wait for the connection and require interactive mode.
     ...this.ContextOptions.Analytics,
   };
 
+  /** A local session needs only the project directory, so it works without a login. */
+  private static readonly localContextDefinition = {
+    ...this.ContextOptions.ProjectDir,
+  };
+
+  /** Resolved only when a local session installs an EAS build. */
+  private static readonly localEasBuildContextDefinition = {
+    ...this.ContextOptions.ProjectId,
+    ...this.ContextOptions.LoggedIn,
+  };
+
+  private async startLocalSessionAsync(
+    flags: LocalStartCommandFlags,
+    {
+      hasImport,
+      json,
+      nonInteractive,
+    }: { hasImport: boolean; json: boolean; nonInteractive: boolean }
+  ): Promise<void> {
+    assertLocalStartFlags(flags, hasImport);
+    const { projectDir } = await this.getContextAsync(
+      { contextDefinition: Simulator.localContextDefinition },
+      { nonInteractive }
+    );
+    await loadSimulatorEnvAsync(projectDir);
+    const existingSessionId = process.env[EAS_SIMULATOR_SESSION_ID];
+    if (existingSessionId && !flags.force) {
+      throw new Error(
+        'Existing simulator session in environment. Use --force to create a new simulator session.'
+      );
+    }
+    const sdkVersion = flags['sdk-version']?.trim() || undefined;
+    if (sdkVersion && !flags['expo-go']) {
+      throw new EasCommandError('The --sdk-version flag can only be used with --expo-go.');
+    }
+    const appSource = getLocalAppSource({
+      buildId: flags['build-id']?.trim() || undefined,
+      buildFingerprint: flags['build-fingerprint']?.trim() || undefined,
+      applicationArchiveUrl: flags['application-archive-url']?.trim() || undefined,
+      expoGoSdkVersion: flags['expo-go']
+        ? await resolveExpoGoSdkVersionAsync({ projectDir, sdkVersion })
+        : undefined,
+    });
+    const launchArgs = flags['launch-arg'] ?? [];
+    const openUrl = flags['open-url']?.trim() || undefined;
+    if ((launchArgs.length > 0 || openUrl) && !appSource) {
+      throw new EasCommandError(
+        'Launch options require an application source. Pass --build-id, --build-fingerprint, --application-archive-url, or --expo-go.'
+      );
+    }
+    const platform = await resolvePlatformAsync(flags.platform, nonInteractive);
+    if (existingSessionId) {
+      Log.warn(
+        isLocalSimulatorSessionId(existingSessionId)
+          ? `  Overwriting previous local simulator session (id: ${existingSessionId}). Its device keeps running.`
+          : `  Overwriting previous simulator session (id: ${existingSessionId}). The previous remote session will continue running until stopped. To stop it, run: eas simulator:stop --id ${existingSessionId}`
+      );
+      Log.newLine();
+    }
+
+    const session = await startLocalSimulatorSessionAsync({
+      projectDir,
+      platform: platform === AppPlatform.Ios ? 'ios' : 'android',
+      device: flags.device?.trim() || undefined,
+      appSource,
+      launchArgs,
+      openUrl,
+      nonInteractive,
+      getEasBuildContextAsync: async () => {
+        const {
+          projectId,
+          loggedIn: { graphqlClient },
+        } = await this.getContextAsync(
+          { contextDefinition: Simulator.localEasBuildContextDefinition },
+          { nonInteractive }
+        );
+        return { graphqlClient, projectId };
+      },
+    });
+    if (json) {
+      printJsonOnlyOutput({
+        id: session.id,
+        local: true,
+        platform: session.platform,
+        device: { id: session.deviceId, name: session.deviceName },
+        bootedByStart: session.bootedByStart,
+        appId: session.appId ?? null,
+      });
+      return;
+    }
+    Log.newLine();
+    Log.log(formatLocalSessionInstructions(session));
+  }
+
   async runAsync(): Promise<void> {
     // Import preflight can fail before parsing; keep diagnostics off JSON stdout.
     if (this.argv.includes('--json')) {
@@ -286,6 +391,15 @@ With local egress, actions wait for the connection and require interactive mode.
     const imported = await resolveStartConfigAsync(this.argv, Simulator.flags);
     const { flags } = await this.parse(Simulator, imported.argv);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
+
+    if (flags.local) {
+      await this.startLocalSessionAsync(flags, {
+        hasImport: !!imported.config,
+        json: jsonFlag,
+        nonInteractive,
+      });
+      return;
+    }
 
     const {
       projectId,

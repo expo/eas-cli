@@ -30,6 +30,10 @@ import {
   formatRemoteSessionInstructions,
   sanitizeRemoteConfigForJson,
 } from '../../simulator/utils';
+import {
+  LocalSimulatorSession,
+  findLocalSimulatorSessionAsync,
+} from '../../simulator/local/session';
 import formatFields, { FormatFieldsItem } from '../../utils/formatFields';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import {
@@ -44,7 +48,7 @@ export default class SimulatorGet extends EasCommand {
   static override aliases = getSimulatorCommandAliases('get');
   static override hiddenAliases = getSimulatorCommandHiddenAliases('get');
   static override description =
-    "get info about a remote simulator session on EAS by its simulator session ID. Preview links follow the session's saved sharing preference";
+    "get info about a remote simulator session on EAS by its simulator session ID, or the local session that `eas simulator:start --local` started. Preview links follow the session's saved sharing preference";
 
   static override flags = {
     id: Flags.string({
@@ -58,12 +62,38 @@ export default class SimulatorGet extends EasCommand {
     ...this.ContextOptions.ProjectDir,
   };
 
+  /** A local session needs only the project directory, so it reads without a login. */
+  private static readonly localContextDefinition = {
+    ...this.ContextOptions.ProjectDir,
+  };
+
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(SimulatorGet);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
 
     if (jsonFlag) {
       enableJsonOutput();
+    }
+
+    const { projectDir: localProjectDir } = await this.getContextAsync(
+      { contextDefinition: SimulatorGet.localContextDefinition },
+      { nonInteractive }
+    );
+    const localSession = await findLocalSimulatorSessionAsync(localProjectDir, flags.id);
+    if (localSession) {
+      if (jsonFlag) {
+        printJsonOnlyOutput({
+          id: localSession.id,
+          local: true,
+          platform: localSession.platform,
+          device: { id: localSession.deviceId, name: localSession.deviceName },
+          bootedByStart: localSession.bootedByStart,
+          appId: localSession.appId ?? null,
+        });
+      } else {
+        Log.log(formatLocalSessionFields(localSession));
+      }
+      return;
     }
 
     const {
@@ -164,6 +194,20 @@ export default class SimulatorGet extends EasCommand {
 
     printArtifacts('Session artifacts', session.artifacts, formatDeviceRunSessionArtifactFields);
   }
+}
+
+function formatLocalSessionFields(session: LocalSimulatorSession): string {
+  return formatFields([
+    { label: 'ID', value: session.id },
+    { label: 'Location', value: 'local' },
+    { label: 'Platform', value: session.platform },
+    { label: 'Device', value: `${session.deviceName} (${session.deviceId})` },
+    { label: 'App', value: session.appId ?? 'none' },
+    {
+      label: 'On stop',
+      value: session.bootedByStart ? 'shut down the device' : 'leave the device running',
+    },
+  ]);
 }
 
 function formatSessionFields(session: DeviceRunSessionById, deviceRunSessionUrl: string): string {

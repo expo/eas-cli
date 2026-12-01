@@ -21,6 +21,30 @@ export const EAS_SIMULATOR_EGRESS_PORT = 'EAS_SIMULATOR_EGRESS_PORT';
 export const EAS_SIMULATOR_EGRESS_ALLOW = 'EAS_SIMULATOR_EGRESS_ALLOW';
 // "android" or "ios"; older sessions without it are iOS.
 export const EAS_SIMULATOR_EGRESS_PLATFORM = 'EAS_SIMULATOR_EGRESS_PLATFORM';
+// Written for local sessions started with `--local`.
+export const EAS_SIMULATOR_LOCAL_PLATFORM = 'EAS_SIMULATOR_LOCAL_PLATFORM';
+export const EAS_SIMULATOR_LOCAL_DEVICE_ID = 'EAS_SIMULATOR_LOCAL_DEVICE_ID';
+export const EAS_SIMULATOR_LOCAL_DEVICE_NAME = 'EAS_SIMULATOR_LOCAL_DEVICE_NAME';
+export const EAS_SIMULATOR_LOCAL_BOOTED_BY_START = 'EAS_SIMULATOR_LOCAL_BOOTED_BY_START';
+export const EAS_SIMULATOR_LOCAL_APP_ID = 'EAS_SIMULATOR_LOCAL_APP_ID';
+export const AGENT_DEVICE_CONFIG = 'AGENT_DEVICE_CONFIG';
+export const AGENT_DEVICE_SESSION = 'AGENT_DEVICE_SESSION';
+
+/** Keys that only a local session writes. A remote session clears them. */
+export const LOCAL_SESSION_ENV_KEYS = [
+  EAS_SIMULATOR_LOCAL_PLATFORM,
+  EAS_SIMULATOR_LOCAL_DEVICE_ID,
+  EAS_SIMULATOR_LOCAL_DEVICE_NAME,
+  EAS_SIMULATOR_LOCAL_BOOTED_BY_START,
+  EAS_SIMULATOR_LOCAL_APP_ID,
+] as const;
+
+/**
+ * agent-device keys that a local session sets. A remote session leaves them as the user set them,
+ * because a remote agent-device connection can need the user's own AGENT_DEVICE_SESSION.
+ */
+export const LOCAL_AGENT_DEVICE_ENV_KEYS = [AGENT_DEVICE_CONFIG, AGENT_DEVICE_SESSION] as const;
+
 export const SIMULATOR_DOTENV_FILE_HEADER =
   '# Do not commit this file.\n# Do not modify these values manually. They are managed by eas-cli.\n# It holds configuration only for the current simulator session.\n\n';
 
@@ -136,6 +160,7 @@ function applySimulatorEnv(simulatorEnv: Record<string, string> | null): void {
     EAS_SIMULATOR_EGRESS_FINGERPRINT,
     EAS_SIMULATOR_EGRESS_PORT,
     EAS_SIMULATOR_EGRESS_PLATFORM,
+    ...LOCAL_SESSION_ENV_KEYS,
   ]) {
     if (simulatorEnv[key] === undefined) {
       delete process.env[key];
@@ -144,6 +169,11 @@ function applySimulatorEnv(simulatorEnv: Record<string, string> | null): void {
     }
   }
   process.env[EAS_SIMULATOR_EGRESS_ALLOW] = simulatorEnv[EAS_SIMULATOR_EGRESS_ALLOW] ?? '';
+  for (const key of LOCAL_AGENT_DEVICE_ENV_KEYS) {
+    if (simulatorEnv[key] !== undefined) {
+      process.env[key] = simulatorEnv[key];
+    }
+  }
 }
 
 export async function writeSimulatorEnvAsync(

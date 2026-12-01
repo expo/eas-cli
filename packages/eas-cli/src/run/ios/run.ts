@@ -28,7 +28,7 @@ export async function runAppOnIosSimulatorAsync(
   await simulator.launchAppAsync(selectedSimulator.udid, bundleIdentifier);
 }
 
-async function getAppBundleIdentifierAsync(appPath: string): Promise<string> {
+export async function getAppBundleIdentifierAsync(appPath: string): Promise<string> {
   const { stdout, stderr } = await spawnAsync('xcrun', [
     'plutil',
     '-extract',
