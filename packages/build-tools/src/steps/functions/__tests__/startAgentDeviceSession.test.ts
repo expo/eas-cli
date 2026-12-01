@@ -876,6 +876,23 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(launchApplicationAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects an iOS Simulator UDID before it claims or boots a Simulator', async () => {
+    const step = runStep(
+      BuildRuntimePlatform.DARWIN,
+      {
+        install_app_path: '/tmp/App.app',
+        device_identifier: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822',
+      },
+      undefined,
+      ctx,
+      true
+    );
+    await expect(step).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+    expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
+    expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
+  });
+
   it('runs the warm step on the warm Simulator for a local app only', async () => {
     jest.mocked(runOnWarmIosSimulatorAsync).mockImplementation((_claim, run) => run());
     const runWarm = (inputs: Record<string, unknown>) =>
