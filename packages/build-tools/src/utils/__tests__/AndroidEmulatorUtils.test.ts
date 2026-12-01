@@ -969,6 +969,23 @@ describe('AndroidEmulatorUtils', () => {
         ).toHaveLength(2);
       });
 
+      it('bounds the boot and network checks by the deadline too', async () => {
+        let now = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        mockedSpawn.mockImplementation((async (_command: string, args: string[]) => {
+          // Each boot check uses up 3 seconds and finds the boot incomplete.
+          now += 3_000;
+          return { stdout: args[3] === 'getprop' ? '0\n' : '', stderr: '' } as any;
+        }) as any);
+        await expect(waitForLocaleAsync()).rejects.toThrow('boot has not completed');
+        const bootChecks = mockedSpawn.mock.calls.filter(([, args]) => args[3] === 'getprop');
+        expect(bootChecks).toHaveLength(2);
+        for (const [, , options] of bootChecks) {
+          expect(options?.timeout).toBeGreaterThan(0);
+          expect(options?.timeout).toBeLessThanOrEqual(5_000);
+        }
+      });
+
       it.each([
         ['the locale is not set yet', `|1|100|${englishConfig}`],
         ['the framework has not restarted yet', `de-DE|1|100|${englishConfig}`],

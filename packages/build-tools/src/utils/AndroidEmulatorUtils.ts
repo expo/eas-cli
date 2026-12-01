@@ -888,8 +888,12 @@ export namespace AndroidEmulatorUtils {
     // only when two checks in a row see the same framework process in the locale.
     let previousLocaleFrameworkPid: string | undefined;
     // A locale check can take seconds, so with a locale the wait ends at this time, not after a
-    // number of checks.
+    // number of checks, and no check runs past it.
     const localeDeadline = locale ? Date.now() + timeoutMs : undefined;
+    const getCheckTimeoutMs = (maxMs = timeoutMs): number | undefined =>
+      localeDeadline === undefined
+        ? undefined
+        : Math.max(1, Math.min(maxMs, localeDeadline - Date.now()));
 
     try {
       await retryAsync(
@@ -897,11 +901,15 @@ export namespace AndroidEmulatorUtils {
           if (tracker?.hasExited()) {
             throw await tracker.createExitedErrorAsync(serialId);
           }
+          if (localeDeadline !== undefined && Date.now() >= localeDeadline) {
+            throw new Error(`Emulator (${serialId}) has not switched to locale ${locale} yet.`);
+          }
 
+          const bootCheckTimeoutMs = getCheckTimeoutMs();
           const bootCheck = spawn(
             'adb',
             ['-s', serialId, 'shell', 'getprop', 'sys.boot_completed'],
-            { env }
+            bootCheckTimeoutMs === undefined ? { env } : { env, timeout: bootCheckTimeoutMs }
           );
           const { stdout } = tracker
             ? await raceWithEmulatorExitAsync(bootCheck, tracker, serialId)
@@ -915,6 +923,7 @@ export namespace AndroidEmulatorUtils {
             serialId,
             env,
             target: networkReadyTarget,
+            timeoutMs: getCheckTimeoutMs(),
           });
           const hasNetworkConnection = tracker
             ? await raceWithEmulatorExitAsync(networkCheck, tracker, serialId)
@@ -928,10 +937,7 @@ export namespace AndroidEmulatorUtils {
               serialId,
               env,
               locale,
-              timeoutMs: Math.max(
-                1,
-                Math.min(LOCALE_CHECK_TIMEOUT_MS, (localeDeadline ?? 0) - Date.now())
-              ),
+              timeoutMs: getCheckTimeoutMs(LOCALE_CHECK_TIMEOUT_MS) ?? LOCALE_CHECK_TIMEOUT_MS,
             });
             const frameworkPid = tracker
               ? await raceWithEmulatorExitAsync(localeCheck, tracker, serialId)
@@ -1092,15 +1098,19 @@ export namespace AndroidEmulatorUtils {
     serialId,
     env,
     target = { host: '1.1.1.1', port: 443 },
+    timeoutMs,
   }: {
     serialId: AndroidDeviceSerialId;
     env: NodeJS.ProcessEnv;
     target?: { host: string; port: number };
+    /** Stops the check after this time; none when undefined. */
+    timeoutMs?: number;
   }): Promise<boolean> {
+    const timeout = timeoutMs === undefined ? {} : { timeout: timeoutMs };
     const networkReadyCheckCommand = env.ANDROID_EMULATOR_NETWORK_READY_COMMAND?.trim();
     if (networkReadyCheckCommand) {
       const customNetworkCheckResult = await asyncResult(
-        spawn('adb', ['-s', serialId, 'shell', networkReadyCheckCommand], { env })
+        spawn('adb', ['-s', serialId, 'shell', networkReadyCheckCommand], { env, ...timeout })
       );
       return customNetworkCheckResult.ok;
     }
@@ -1110,7 +1120,7 @@ export namespace AndroidEmulatorUtils {
         'adb',
         ['-s', serialId, 'shell', 'nc', '-w', '1', target.host, String(target.port)],
         // Close stdin to make netcat exit cleanly on Android images that don't support `-z`.
-        { env, stdio: ['ignore', 'pipe', 'pipe'] }
+        { env, stdio: ['ignore', 'pipe', 'pipe'], ...timeout }
       )
     );
     return netcatResult.ok;

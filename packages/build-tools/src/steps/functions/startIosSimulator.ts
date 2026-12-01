@@ -185,7 +185,11 @@ export async function bootIosSimulatorAsync({
       env,
     });
   }
-  const udid = await bootWithLocalEgressAsync({ deviceIdentifier, env, logger });
+  const udid = await bootWithLocalEgressAsync({
+    deviceIdentifier: preferencesDeviceIdentifier,
+    env,
+    logger,
+  });
 
   try {
     await IosSimulatorUtils.disableApsdAsync({ udid, env });
@@ -200,7 +204,7 @@ export async function bootIosSimulatorAsync({
   const device = await IosSimulatorUtils.getDeviceAsync({ udid, env });
   const displayName = device?.displayName ?? deviceIdentifier;
   logger.info(`${displayName} is ready.`);
-  return { deviceIdentifier, udid, displayName };
+  return { deviceIdentifier: preferencesDeviceIdentifier, udid, displayName };
 }
 
 /**
