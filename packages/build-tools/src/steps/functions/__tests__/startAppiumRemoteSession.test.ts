@@ -1,3 +1,4 @@
+import { SystemError } from '@expo/eas-build-job';
 import { type WarmIosSession } from '../../utils/warmIosSession';
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
@@ -10,6 +11,7 @@ import * as timersPromises from 'node:timers/promises';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
+import { Sentry } from '../../../sentry';
 import { AndroidEmulatorUtils } from '../../../utils/AndroidEmulatorUtils';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { PackageManager, resolveConfiguredPackageManager } from '../../../utils/packageManager';
@@ -19,7 +21,8 @@ import { turtleFetch } from '../../../utils/turtleFetch';
 import { startAppiumEventCollectionAsync } from '../../utils/appiumEvents';
 import {
   APPIUM_SERVER_LOG_FILENAME,
-  APPIUM_SERVER_LOG_FILTERS,
+  APPIUM_SERVER_LOG_FILTERS_FILENAME,
+  APPIUM_SERVER_LOG_FILTER_RULES,
   APPIUM_SERVER_LOG_LEVEL,
 } from '../../utils/appiumServerLogs';
 import { uploadDeviceRunSessionArtifactAsync } from '../../utils/deviceRunSessionArtifacts';
@@ -551,7 +554,12 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       .mockResolvedValue([{ serialId: 'emulator-5554', state: 'device' }] as never);
     // Stop at the launch boundary; no readiness requests or remote session are needed.
     const launched = new Error('launch captured');
-    jest.mocked(spawnDetached).mockImplementation(() => {
+    let filtersFileContent: string | undefined;
+    jest.mocked(spawnDetached).mockImplementation(({ args }) => {
+      const filtersIndex = args.indexOf('--log-filters');
+      if (filtersIndex >= 0 && fs.existsSync(args[filtersIndex + 1])) {
+        filtersFileContent = fs.readFileSync(args[filtersIndex + 1], 'utf8');
+      }
       throw launched;
     });
     const env = {
@@ -583,9 +591,27 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
     const logFilePath = launch.args[logFlagIndex + 1];
     expect(path.basename(logFilePath)).toBe(APPIUM_SERVER_LOG_FILENAME);
     const logDirectory = path.dirname(logFilePath);
+    const filtersFilePath = path.join(logDirectory, APPIUM_SERVER_LOG_FILTERS_FILENAME);
     expect(path.dirname(logDirectory)).toBe(os.tmpdir());
     expect(path.basename(logDirectory)).toMatch(/^eas-appium-log-/);
+    expect(filtersFileContent).toBeDefined();
+    expect(JSON.parse(filtersFileContent!)).toEqual(APPIUM_SERVER_LOG_FILTER_RULES);
     expect(fs.existsSync(logDirectory)).toBe(false);
+    // Appium splits array-valued CLI flags on commas before running their transformer (e.g. json),
+    // so passing inline JSON to `--log-filters` fails at startup. Ensure no array flag receives a comma.
+    const appiumArrayValuedFlags = [
+      '--allow-insecure',
+      '--deny-insecure',
+      '--log-filters',
+      '--use-drivers',
+      '--use-plugins',
+    ];
+    for (const flag of appiumArrayValuedFlags) {
+      const flagIndex = launch.args.indexOf(flag);
+      if (flagIndex >= 0) {
+        expect(launch.args[flagIndex + 1]).not.toContain(',');
+      }
+    }
     expect(launch).toEqual({
       command: useHelper ? helper : appiumBinPath,
       args: [
@@ -601,7 +627,7 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
         '--log-level',
         APPIUM_SERVER_LOG_LEVEL,
         '--log-filters',
-        APPIUM_SERVER_LOG_FILTERS,
+        filtersFilePath,
         '--allow-insecure',
         '*:session_discovery',
         '--default-capabilities',
@@ -1983,6 +2009,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const logContent = '2026-12-01 12:00:00:000 [HTTP] --> POST /session [REDACTED]\n';
     let appiumStopped = false;
     let sawDirectoryDuringUpload = false;
+    let sawFiltersFileDuringUpload = false;
     let uploadedText = '';
     stopAppium.mockImplementationOnce(async () => {
       fs.writeFileSync(getSpawnedAppiumLogPath(), logContent);
@@ -1992,7 +2019,11 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       .mocked(uploadDeviceRunSessionArtifactAsync)
       .mockImplementationOnce(async (_ctx, { openStream }) => {
         expect(appiumStopped).toBe(true);
-        sawDirectoryDuringUpload = fs.existsSync(path.dirname(getSpawnedAppiumLogPath()));
+        const dir = path.dirname(getSpawnedAppiumLogPath());
+        sawDirectoryDuringUpload = fs.existsSync(dir);
+        sawFiltersFileDuringUpload = fs.existsSync(
+          path.join(dir, APPIUM_SERVER_LOG_FILTERS_FILENAME)
+        );
         const chunks: Buffer[] = [];
         for await (const chunk of openStream()) {
           chunks.push(Buffer.from(chunk));
@@ -2005,7 +2036,9 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const logFilePath = getSpawnedAppiumLogPath();
     const logDirectory = path.dirname(logFilePath);
     expect(sawDirectoryDuringUpload).toBe(true);
+    expect(sawFiltersFileDuringUpload).toBe(true);
     expect(uploadedText).toBe(logContent);
+    expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledTimes(1);
     expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -2072,5 +2105,98 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const logDirectory = path.dirname(getSpawnedAppiumLogPath());
     expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(logDirectory)).toBe(false);
+  });
+
+  it('uploads the Appium server log on a normal stop and aborts an in-flight upload on outer step cancellation', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    const stepController = new AbortController();
+    let uploadStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      uploadStarted = resolve;
+    });
+    let observedUploadSignal: AbortSignal | undefined;
+
+    stopAppium.mockImplementationOnce(async () => {
+      fs.writeFileSync(getSpawnedAppiumLogPath(), 'server log\n');
+    });
+    jest.mocked(uploadDeviceRunSessionArtifactAsync).mockImplementationOnce((_ctx, { signal }) => {
+      observedUploadSignal = signal;
+      uploadStarted();
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+
+    const running = runSessionAsync(
+      logger,
+      undefined,
+      BuildRuntimePlatform.LINUX,
+      {},
+      false,
+      stepController.signal
+    );
+    await started;
+    // Normal stop aborts startupAbortController in finally, but the outer step signal is still live.
+    expect(observedUploadSignal?.aborted).toBe(false);
+
+    // Explicit job cancellation interrupts the in-flight upload immediately instead of waiting 30 s.
+    stepController.abort(new Error('job cancelled'));
+    await expect(running).resolves.toBeUndefined();
+    expect(observedUploadSignal?.aborted).toBe(true);
+    expect(fs.existsSync(path.dirname(getSpawnedAppiumLogPath()))).toBe(false);
+  });
+
+  it('sanitizes the temp directory path when removing the Appium log directory fails', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    stopAppium.mockImplementationOnce(async () => {
+      fs.writeFileSync(getSpawnedAppiumLogPath(), 'server log\n');
+    });
+    jest.mocked(uploadDeviceRunSessionArtifactAsync).mockResolvedValueOnce(undefined);
+
+    const realRm = fs.promises.rm.bind(fs.promises);
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockImplementation(async (targetPath, options) => {
+      const target = String(targetPath);
+      if (path.basename(target).startsWith('eas-appium-log-')) {
+        throw Object.assign(
+          new Error(
+            `EACCES: permission denied, unlink '${path.join(target, 'appium-server.log')}'`
+          ),
+          { code: 'EACCES', path: path.join(target, 'appium-server.log') }
+        );
+      }
+      return await realRm(targetPath, options);
+    });
+
+    try {
+      await expect(runSessionAsync(logger)).resolves.toBeUndefined();
+    } finally {
+      rmSpy.mockRestore();
+      await realRm(path.dirname(getSpawnedAppiumLogPath()), { recursive: true, force: true });
+    }
+
+    const logDirectory = path.dirname(getSpawnedAppiumLogPath());
+    const teardownWarnCall = logger.warn.mock.calls.find(
+      ([, message]) =>
+        message === 'Could not stop the Appium server log during remote session teardown.'
+    );
+    expect(teardownWarnCall).toBeDefined();
+    expect(teardownWarnCall![0].err).toBeInstanceOf(SystemError);
+    expect(teardownWarnCall![0].err.message).toBe(
+      "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
+    );
+    expect(teardownWarnCall![0].err).not.toHaveProperty('path');
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(logDirectory);
+
+    const sentryCalls = (Sentry.capture as jest.Mock).mock.calls;
+    const sentryCall = sentryCalls.find(
+      ([message]: [unknown]) => typeof message === 'string' && message.includes('Appium server log')
+    );
+    expect(sentryCall).toBeDefined();
+    expect(sentryCall[1]).toBeInstanceOf(SystemError);
+    expect((sentryCall[1] as Error).message).toBe(
+      "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
+    );
+    expect(sentryCall[1]).not.toHaveProperty('path');
+    expect(JSON.stringify(sentryCalls)).not.toContain(logDirectory);
   });
 });

@@ -50,8 +50,10 @@ import { readPreparedSimulatorToolAsync } from '../../utils/warmSimulator';
 import { startAppiumEventCollectionAsync } from '../utils/appiumEvents';
 import {
   APPIUM_SERVER_LOG_FILENAME,
-  APPIUM_SERVER_LOG_FILTERS,
+  APPIUM_SERVER_LOG_FILTERS_FILENAME,
+  APPIUM_SERVER_LOG_FILTER_RULES,
   APPIUM_SERVER_LOG_LEVEL,
+  sanitizeAppiumLogError,
   uploadAppiumServerLogAsync,
 } from '../utils/appiumServerLogs';
 import { preparePreinstalledWdaAsync } from '../utils/preinstalledWda';
@@ -292,6 +294,15 @@ export function createStartAppiumRemoteSessionBuildFunction(
           appiumLogDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eas-appium-log-'));
           startupSignal?.throwIfAborted();
           const appiumLogFilePath = path.join(appiumLogDirectory, APPIUM_SERVER_LOG_FILENAME);
+          const appiumLogFiltersPath = path.join(
+            appiumLogDirectory,
+            APPIUM_SERVER_LOG_FILTERS_FILENAME
+          );
+          await fs.promises.writeFile(
+            appiumLogFiltersPath,
+            `${JSON.stringify(APPIUM_SERVER_LOG_FILTER_RULES)}\n`
+          );
+          startupSignal?.throwIfAborted();
           appiumProcess = spawnDetached({
             command: useFdaHelper ? FDA_HELPER : appiumBinPath,
             args: [
@@ -307,7 +318,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
               '--log-level',
               APPIUM_SERVER_LOG_LEVEL,
               '--log-filters',
-              APPIUM_SERVER_LOG_FILTERS,
+              appiumLogFiltersPath,
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
               // Appium Event Timings, so enable it for all drivers.
@@ -436,9 +447,14 @@ export function createStartAppiumRemoteSessionBuildFunction(
                     filePath: path.join(logDirectory, APPIUM_SERVER_LOG_FILENAME),
                     platform: device.platformName,
                     logger,
+                    signal,
                   });
                 } finally {
-                  await fs.promises.rm(logDirectory, { recursive: true, force: true });
+                  try {
+                    await fs.promises.rm(logDirectory, { recursive: true, force: true });
+                  } catch (error) {
+                    throw sanitizeAppiumLogError(error, logDirectory);
+                  }
                 }
               })
             : undefined;
