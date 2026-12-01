@@ -187,7 +187,9 @@ describe(BuildStepGlobalContext, () => {
           job: { name: '${ eas.job.secret }', secret: 'leaked' },
         } as unknown as JobInterpolationContext,
       });
-      expect(ctx.interpolate('name: ${ eas.job.name }')).toBe('name: ${ eas.job.secret }');
+      expect(ctx.interpolate('name: ${ eas.job.name }, secret: ${ eas.job.secret }')).toBe(
+        'name: ${ eas.job.secret }, secret: leaked'
+      );
     });
     it('interpolates nested objects and arrays without mutating the input', () => {
       const ctx = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
