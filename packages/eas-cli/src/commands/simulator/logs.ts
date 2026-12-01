@@ -101,11 +101,6 @@ export default class SimulatorLogs extends EasCommand {
     ...this.ContextOptions.ProjectDir,
   };
 
-  /** A local session needs only the project directory, so it reads logs without a login. */
-  private static readonly localContextDefinition = {
-    ...this.ContextOptions.ProjectDir,
-  };
-
   async runAsync(): Promise<void> {
     // Before parsing, so only the JSON result reaches stdout.
     if (this.argv.includes('--json')) {
@@ -114,11 +109,11 @@ export default class SimulatorLogs extends EasCommand {
     const { flags } = await this.parse(SimulatorLogs);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
 
-    const { projectDir: localProjectDir } = await this.getContextAsync(
-      { contextDefinition: SimulatorLogs.localContextDefinition },
-      { nonInteractive }
-    );
-    const localSession = await findLocalSimulatorSessionAsync(localProjectDir, flags.id);
+    const {
+      projectDir,
+      loggedIn: { graphqlClient },
+    } = await this.getContextAsync(SimulatorLogs, { nonInteractive });
+    const localSession = await findLocalSimulatorSessionAsync(projectDir, flags.id);
     if (localSession) {
       if (jsonFlag || flags.artifact !== undefined || flags.output !== undefined) {
         throw new Error(
@@ -134,10 +129,6 @@ export default class SimulatorLogs extends EasCommand {
       return;
     }
 
-    const {
-      projectDir,
-      loggedIn: { graphqlClient },
-    } = await this.getContextAsync(SimulatorLogs, { nonInteractive });
     await loadSimulatorEnvAsync(projectDir);
     const deviceRunSessionId = flags.id ?? process.env[EAS_SIMULATOR_SESSION_ID];
     if (!deviceRunSessionId) {

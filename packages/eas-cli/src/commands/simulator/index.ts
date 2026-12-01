@@ -143,7 +143,7 @@ With local egress, actions wait for the connection and require interactive mode.
 
   static override flags = {
     local: Flags.boolean({
-      description: `[EXPERIMENTAL] Start the session on a local iOS Simulator or Android emulator, not on EAS. Boots the --device, or reuses a running device, installs and launches the app from --build-id, --build-fingerprint, --application-archive-url or --expo-go, and writes ${SIMULATOR_DOTENV_FILE_NAME}, which pins agent-device to the device for simulator:exec. simulator:get, simulator:stop and simulator:logs work on the session. Needs no Expo Simulators access; --build-id and --build-fingerprint need a login.`,
+      description: `[EXPERIMENTAL] Start the session on a local iOS Simulator or Android emulator, not on EAS. Boots the --device, or reuses a running device, installs and launches the app from --build-id, --build-fingerprint, --application-archive-url or --expo-go, and writes ${SIMULATOR_DOTENV_FILE_NAME}, which pins agent-device to the device for simulator:exec. simulator:get, simulator:stop and simulator:logs work on the session. Needs an Expo login, as eas build --local does, but no Expo Simulators access.`,
     }),
     import: Flags.string({
       description: 'Load start options and actions from a JSON file',
@@ -295,15 +295,15 @@ With local egress, actions wait for the connection and require interactive mode.
     ...this.ContextOptions.Analytics,
   };
 
-  /** A local session needs only the project directory, so it works without a login. */
+  /** A local session needs a login, as `eas build --local` does, but no Expo Simulators access. */
   private static readonly localContextDefinition = {
     ...this.ContextOptions.ProjectDir,
+    ...this.ContextOptions.LoggedIn,
   };
 
   /** Resolved only when a local session installs an EAS build. */
   private static readonly localEasBuildContextDefinition = {
     ...this.ContextOptions.ProjectId,
-    ...this.ContextOptions.LoggedIn,
   };
 
   private async startLocalSessionAsync(
@@ -315,7 +315,10 @@ With local egress, actions wait for the connection and require interactive mode.
     }: { hasImport: boolean; json: boolean; nonInteractive: boolean }
   ): Promise<void> {
     assertLocalStartFlags(flags, hasImport);
-    const { projectDir } = await this.getContextAsync(
+    const {
+      projectDir,
+      loggedIn: { graphqlClient },
+    } = await this.getContextAsync(
       { contextDefinition: Simulator.localContextDefinition },
       { nonInteractive }
     );
@@ -364,10 +367,7 @@ With local egress, actions wait for the connection and require interactive mode.
       openUrl,
       nonInteractive,
       getEasBuildContextAsync: async () => {
-        const {
-          projectId,
-          loggedIn: { graphqlClient },
-        } = await this.getContextAsync(
+        const { projectId } = await this.getContextAsync(
           { contextDefinition: Simulator.localEasBuildContextDefinition },
           { nonInteractive }
         );

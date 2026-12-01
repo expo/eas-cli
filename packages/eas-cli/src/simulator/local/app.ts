@@ -30,7 +30,7 @@ export type LocalAppSource =
   | { kind: 'archive-url'; url: string }
   | { kind: 'expo-go'; sdkVersion: string };
 
-/** Resolves EAS builds; only build sources call it, so other sources need no login. */
+/** Resolves the project of an EAS build; only build sources call it. */
 export type GetEasBuildContextAsync = () => Promise<{
   graphqlClient: ExpoGraphqlClient;
   projectId: string;
