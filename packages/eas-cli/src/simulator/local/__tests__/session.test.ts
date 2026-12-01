@@ -130,7 +130,7 @@ describe('local simulator session', () => {
 
       expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
       expect(process.env[AGENT_DEVICE_CONFIG]).toBe(session.agentDeviceConfigPath);
-      expect(process.env[AGENT_DEVICE_SESSION]).toBe(session.id);
+      expect(process.env[AGENT_DEVICE_SESSION]).toBe(`eas-simulator-${session.deviceId}`);
     });
 
     it('keeps the user agent-device session and clears local keys for a remote session', async () => {

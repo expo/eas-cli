@@ -41,6 +41,15 @@ export function createLocalSimulatorSessionId(): string {
   return `${LOCAL_SESSION_ID_PREFIX}${uuidv4()}`;
 }
 
+/**
+ * agent-device holds a device for one named session until that session closes. One name for each
+ * device lets a new local session reuse the device after an earlier session that `simulator:stop`
+ * ended without closing its agent-device session.
+ */
+export function getAgentDeviceSessionName(deviceId: string): string {
+  return `eas-simulator-${deviceId}`;
+}
+
 /** The agent-device config lives in `.expo`, which Expo projects ignore in git. */
 export function getAgentDeviceConfigPath(projectDir: string, sessionId: string): string {
   return path.join(projectDir, '.expo', 'eas-simulator', `${sessionId}.agent-device.json`);
@@ -73,7 +82,7 @@ export async function writeLocalSimulatorSessionEnvAsync(
     [EAS_SIMULATOR_LOCAL_BOOTED_BY_START]: String(session.bootedByStart),
     ...(session.appId ? { [EAS_SIMULATOR_LOCAL_APP_ID]: session.appId } : {}),
     [AGENT_DEVICE_CONFIG]: session.agentDeviceConfigPath,
-    [AGENT_DEVICE_SESSION]: session.id,
+    [AGENT_DEVICE_SESSION]: getAgentDeviceSessionName(session.deviceId),
   });
 }
 
