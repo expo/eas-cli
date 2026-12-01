@@ -110,13 +110,13 @@ export class BuildStepInput<
       },
     });
 
-    const valueDoesNotRequireInterpolation =
+    const valueDoesNotRequireParsing =
       interpolatedValue === undefined ||
       interpolatedValue === null ||
       typeof interpolatedValue === 'boolean' ||
       typeof interpolatedValue === 'number';
     let returnValue;
-    if (valueDoesNotRequireInterpolation) {
+    if (valueDoesNotRequireParsing) {
       if (
         typeof interpolatedValue !== this.allowedValueTypeName &&
         interpolatedValue !== undefined
@@ -127,8 +127,8 @@ export class BuildStepInput<
       }
       returnValue = interpolatedValue as BuildStepInputValueType<T>;
     } else {
-      // `valueDoesNotRequireInterpolation` checks that `rawValue` is not undefined
-      // so this will never be true.
+      // `valueDoesNotRequireParsing` is true when `interpolatedValue` is undefined,
+      // so this assertion never fails.
       assert(interpolatedValue !== undefined);
       returnValue = this.parseInputValueToAllowedType(
         typeof interpolatedValue === 'object' ? cloneDeep(interpolatedValue) : interpolatedValue
