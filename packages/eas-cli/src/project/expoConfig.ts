@@ -48,19 +48,7 @@ async function getExpoConfigInternalAsync(
 ): Promise<ExpoConfig> {
   let exp: ExpoConfig;
   if (isExpoInstalled(projectDir)) {
-    const { stdout } = await spawnExpoCommand(
-      projectDir,
-      ['config', '--json', ...(opts.isPublicConfig ? ['--type', 'public'] : [])],
-      { env: { ...opts.env, EXPO_NO_DOTENV: '1' } }
-    );
-    try {
-      exp = JSON.parse(stdout);
-    } catch {
-      throw new Error(
-        'The installed Expo CLI returned invalid JSON from `expo config --json`. ' +
-          'Check whether your app config, its plugins, or their subprocesses write logs to stdout. Send those logs to stderr.'
-      );
-    }
+    exp = await readInstalledExpoConfigAsync(projectDir, opts);
   } else {
     const options = {
       skipSDKVersionRequirement: true,
@@ -88,6 +76,46 @@ async function getExpoConfigInternalAsync(
     throw new Error(`Invalid app config.\n${error.message}`);
   }
   return exp;
+}
+
+async function readInstalledExpoConfigAsync(
+  projectDir: string,
+  opts: ExpoConfigOptionsInternal
+): Promise<ExpoConfig> {
+  const command = spawnExpoCommand(
+    projectDir,
+    ['config', '--json', ...(opts.isPublicConfig ? ['--type', 'public'] : [])],
+    {
+      env: { ...opts.env, EXPO_NO_DOTENV: '1', __EXPO_CONFIG_IPC: '1' },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    }
+  );
+  let config: ExpoConfig | undefined;
+  command.child.on('message', message => {
+    if (
+      message &&
+      typeof message === 'object' &&
+      'type' in message &&
+      message.type === 'expo:config' &&
+      'config' in message
+    ) {
+      config = message.config as ExpoConfig;
+    }
+  });
+  const { stdout } = await command;
+  if (config !== undefined) {
+    return config;
+  }
+
+  // Older Expo CLIs return the config on stdout.
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error(
+      'The installed Expo CLI returned invalid JSON from `expo config --json`. ' +
+        'Check whether your app config, its plugins, or their subprocesses write logs to stdout. Send those logs to stderr.'
+    );
+  }
 }
 
 async function readProjectConfigAsync(
