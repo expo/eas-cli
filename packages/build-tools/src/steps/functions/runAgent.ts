@@ -96,7 +96,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         model,
         effort,
       } = parsedInputs.data;
-      const mcpServersError = `The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names.`;
+      const mcpServersError = `The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names made of letters, digits, dots, underscores and hyphens.`;
       const parsedEnv = z
         .object({
           EXPO_TOKEN: z
@@ -126,9 +126,12 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
                         })
                         .default({}),
                       allowed_tools: z
-                        .array(z.string({ error: mcpServersError }), {
-                          error: mcpServersError,
-                        })
+                        .array(
+                          z
+                            .string({ error: mcpServersError })
+                            .regex(/^[A-Za-z0-9._-]{1,128}$/, { error: mcpServersError }),
+                          { error: mcpServersError }
+                        )
                         .optional(),
                     },
                     { error: mcpServersError }

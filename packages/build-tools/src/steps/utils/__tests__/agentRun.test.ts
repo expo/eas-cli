@@ -333,7 +333,7 @@ describe(runAgentAsync, () => {
           linear: {
             url: 'https://mcp.linear.test/mcp',
             headers: {},
-            allowedTools: ['create_issue', 'get_issue'],
+            allowedTools: ['create_issue', 'issues.get'],
           },
           docs_: { url: 'https://docs.example.test/mcp', headers: {}, allowedTools: [] },
           jira: { url: 'https://mcp.jira.test/mcp', headers: {} },
@@ -346,7 +346,7 @@ describe(runAgentAsync, () => {
       '--allowedTools',
       'mcp__expo__*',
       'mcp__linear__create_issue',
-      'mcp__linear__get_issue',
+      'mcp__linear__issues_get',
       'mcp__jira__*',
     ]);
   });
@@ -697,7 +697,7 @@ describe(runAgentAsync, () => {
           '[mcp_servers.expo]',
           '[mcp_servers.expo.http_headers]',
           '[mcp_servers.linear]',
-          'enabled_tools = ["create_issue","get_issue"]',
+          'enabled_tools = ["create_issue","issues.get"]',
           '[mcp_servers.linear.http_headers]',
           '[mcp_servers.docs_]',
           'enabled_tools = []',
@@ -716,7 +716,7 @@ describe(runAgentAsync, () => {
           linear: {
             url: 'https://mcp.linear.test/mcp',
             headers: {},
-            allowedTools: ['create_issue', 'get_issue'],
+            allowedTools: ['create_issue', 'issues.get'],
           },
           docs_: { url: 'https://docs.example.test/mcp', headers: {}, allowedTools: [] },
           jira: { url: 'https://mcp.jira.test/mcp', headers: {} },

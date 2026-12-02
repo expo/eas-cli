@@ -263,6 +263,17 @@ describe(createRunAgentBuildFunction, () => {
       },
     ],
     [
+      'an allowed tool name with a glob',
+      {
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
+            docs: { url: 'https://a.test/mcp', allowed_tools: ['get.*'] },
+          }),
+        },
+      },
+    ],
+    [
       'an MCP server name with a dot',
       {
         env: {
@@ -315,7 +326,7 @@ describe(createRunAgentBuildFunction, () => {
       })
     ).rejects.toMatchObject({
       message:
-        'The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names.',
+        'The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names made of letters, digits, dots, underscores and hyphens.',
     });
   });
 });
