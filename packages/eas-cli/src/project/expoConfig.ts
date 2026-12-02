@@ -113,7 +113,8 @@ async function readProjectConfigAsync(
         resolve(result.exp);
       }
     });
-    child.send({ projectDir, options, env });
+    // JSON IPC preserves an unset value in an entry pair as null.
+    child.send({ projectDir, options, env: Object.entries(env ?? {}) });
   });
 }
 

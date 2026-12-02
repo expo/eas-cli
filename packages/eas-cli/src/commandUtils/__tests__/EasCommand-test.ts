@@ -388,22 +388,23 @@ describe('EasCommand', () => {
         expect(logDebugSpy).toBeCalledWith(error);
       });
 
-      it.each(['--json', '--json=some-id'])(
-        'enables JSON before authentication for %s',
-        async arg => {
-          const TestEasCommand = createTestEasCommand(jsonFlags);
-          const SessionManager = jest.requireMock('../../user/SessionManager').default;
-          SessionManager.prototype.getUserAsync.mockImplementationOnce(() => {
-            expect(enableJsonOutput).toHaveBeenCalled();
-            Errors.error('Log in first.', { code: 'EAS_LOGIN_REQUIRED' });
-          });
+      it.each([
+        { argv: ['--json'] },
+        { argv: ['--json=some-id'] },
+        { argv: ['--json=--channel', 'canary'] },
+      ])('enables JSON before authentication for $argv', async ({ argv }) => {
+        const TestEasCommand = createTestEasCommand({ ...jsonFlags, channel: Flags.string() });
+        const SessionManager = jest.requireMock('../../user/SessionManager').default;
+        SessionManager.prototype.getUserAsync.mockImplementationOnce(() => {
+          expect(enableJsonOutput).toHaveBeenCalled();
+          Errors.error('Log in first.', { code: 'EAS_LOGIN_REQUIRED' });
+        });
 
-          await expect(TestEasCommand.run([arg], mockConfig)).rejects.toThrow();
-          expect(printJsonErrorOutput).toHaveBeenCalledWith(
-            expect.objectContaining({ message: 'Log in first.', errorCode: 'EAS_LOGIN_REQUIRED' })
-          );
-        }
-      );
+        await expect(TestEasCommand.run(argv, mockConfig)).rejects.toThrow();
+        expect(printJsonErrorOutput).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'Log in first.', errorCode: 'EAS_LOGIN_REQUIRED' })
+        );
+      });
 
       it('keeps human output when oclif consumes --json=value as an option value', async () => {
         const TestEasCommand = createTestEasCommand({ ...jsonFlags, channel: Flags.string() });
