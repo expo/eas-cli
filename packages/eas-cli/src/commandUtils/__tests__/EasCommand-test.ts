@@ -388,19 +388,22 @@ describe('EasCommand', () => {
         expect(logDebugSpy).toBeCalledWith(error);
       });
 
-      it('enables JSON before authentication and reports login failures', async () => {
-        const TestEasCommand = createTestEasCommand(jsonFlags);
-        const SessionManager = jest.requireMock('../../user/SessionManager').default;
-        SessionManager.prototype.getUserAsync.mockImplementationOnce(() => {
-          expect(enableJsonOutput).toHaveBeenCalled();
-          Errors.error('Log in first.', { code: 'EAS_LOGIN_REQUIRED' });
-        });
+      it.each(['--json', '--json=some-id'])(
+        'enables JSON before authentication for %s',
+        async arg => {
+          const TestEasCommand = createTestEasCommand(jsonFlags);
+          const SessionManager = jest.requireMock('../../user/SessionManager').default;
+          SessionManager.prototype.getUserAsync.mockImplementationOnce(() => {
+            expect(enableJsonOutput).toHaveBeenCalled();
+            Errors.error('Log in first.', { code: 'EAS_LOGIN_REQUIRED' });
+          });
 
-        await expect(TestEasCommand.run(['--json'], mockConfig)).rejects.toThrow();
-        expect(printJsonErrorOutput).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'Log in first.', errorCode: 'EAS_LOGIN_REQUIRED' })
-        );
-      });
+          await expect(TestEasCommand.run([arg], mockConfig)).rejects.toThrow();
+          expect(printJsonErrorOutput).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Log in first.', errorCode: 'EAS_LOGIN_REQUIRED' })
+          );
+        }
+      );
 
       it('preserves the exit status and JSON diagnostic for an aborted workflow wait', async () => {
         const TestEasCommand = createTestEasCommand(jsonFlags);

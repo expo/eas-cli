@@ -272,12 +272,12 @@ export default abstract class EasCommand extends Command {
     await super.init();
   }
 
-  /** Mirrors oclif's `jsonEnabled`, for commands that declare their own `json` flag. */
+  /** oclif splits --json=value into the boolean flag and a separate argument. */
   private jsonOutputRequested(): boolean {
     if (!this.ctor.flags?.json) {
       return false;
     }
-    const jsonIndex = this.argv.indexOf('--json');
+    const jsonIndex = this.argv.findIndex(arg => arg === '--json' || arg.startsWith('--json='));
     const passThroughIndex = this.argv.indexOf('--');
     return jsonIndex !== -1 && (passThroughIndex === -1 || jsonIndex < passThroughIndex);
   }
