@@ -1,9 +1,8 @@
 import { Command, Errors } from '@oclif/core';
 import { CombinedError } from '@urql/core';
-import chalk from 'chalk';
-import { GraphQLError } from 'graphql/error';
 import nullthrows from 'nullthrows';
 
+import { describeCommandError } from './commandError';
 import AnalyticsContextField from './context/AnalyticsContextField';
 import ContextField from './context/ContextField';
 import DynamicLoggedInContextField from './context/DynamicLoggedInContextField';
@@ -28,7 +27,7 @@ import {
   createAnalyticsAsync,
 } from '../analytics/AnalyticsManager';
 import { markAsParentCommand } from '../analytics/parentCommand';
-import Log, { link } from '../log';
+import Log from '../log';
 import Sentry from '../sentry';
 import SessionManager from '../user/SessionManager';
 import { Actor, getActorDisplayName } from '../user/User';
@@ -54,8 +53,6 @@ export type ContextOutput<
 type GetContextType<Type> = {
   [Property in keyof Type]: any;
 };
-
-const BASE_GRAPHQL_ERROR_MESSAGE: string = 'GraphQL request failed.';
 
 // A nested command (e.g. update:republish inside update:rollback) already reported this failure.
 class ReportedJsonError extends Error {}
@@ -244,10 +241,6 @@ export default abstract class EasCommand extends Command {
 
   // eslint-disable-next-line async-protect/async-suffix
   async run(): Promise<any> {
-    if (this.jsonOutputRequested()) {
-      enableJsonOutput();
-    }
-
     // id is assigned by oclif in constructor based on the filepath:
     // commands/submit === submit, commands/build/list === build:list
     const command = `eas ${this.id}`;
@@ -269,6 +262,14 @@ export default abstract class EasCommand extends Command {
       // The outer command is the parent command again after the inner one ends.
       restoreParentCommand();
     }
+  }
+
+  // eslint-disable-next-line async-protect/async-suffix
+  protected override async init(): Promise<void> {
+    if (this.jsonOutputRequested()) {
+      enableJsonOutput();
+    }
+    await super.init();
   }
 
   /** Mirrors oclif's `jsonEnabled`, for commands that declare their own `json` flag. */
@@ -293,76 +294,17 @@ export default abstract class EasCommand extends Command {
       throw err;
     }
     const commandId = this.id ?? 'unknown';
-    let baseMessage = `${commandId} command failed.`;
-    let message = err.message;
-    let code: string | undefined;
-    let requestId: string | undefined;
-    if (err instanceof Errors.ExitError) {
-      // Errors.exit(1) carries no reason; the code that called it printed the reason already.
-      Log.errorToStderr(err.message);
-      message = baseMessage;
-    } else if (err instanceof EasCommandError || err instanceof Errors.CLIError) {
-      if (!(err instanceof EasCommandError && err.messageAlreadyPrinted)) {
-        Log.errorToStderr(err.message);
-      }
-      // Only codes that eas-cli sets. GraphQL error codes belong to the server and stay out.
-      code = err.code;
-    } else if (err instanceof CombinedError && err?.graphQLErrors) {
-      const cleanGQLErrorsMessage = err?.graphQLErrors
-        .map((graphQLError: GraphQLError) => {
-          const messageLine = graphQLError.message.replace('[GraphQL] ', '');
-          const requestIdLine = graphQLError.extensions?.requestId
-            ? `\nRequest ID: ${err.graphQLErrors[0].extensions.requestId}`
-            : '';
-
-          const defaultMsg = `${messageLine}${requestIdLine}`;
-
-          if (graphQLError.extensions?.errorCode === 'UNAUTHORIZED_ERROR') {
-            if (defaultMsg.includes('ScopedAccountActorViewerContext')) {
-              if (process.env.EAS_BUILD) {
-                // We're within an EAS job, authenticated with our minted scoped account actor access token.
-                // There's a chance that this operation should be allowed, so we want to provide a way for the user to report this to us.
-                return `${chalk.bold(
-                  `You don't have the required permissions to perform this operation.`
-                )}\n\nWe are in the process of migrating EAS to a more granular permissioning system. If you believe what you're doing is a legitimate operation you should be able to perform, report this to us at ${link(
-                  'https://expo.dev/contact'
-                )}\n\nOriginal error message: ${defaultMsg}`;
-              } else {
-                // We're not in EAS, authenticated with a scoped account actor access token.
-                return `${chalk.bold(
-                  `You don't have the required permissions to perform this operation.`
-                )}\n\nThis can sometimes happen if you are logged in as incorrect user or if the permissions granted during authentication are insufficient to perform the operation.\nRun ${chalk.bold(
-                  'eas whoami'
-                )} to check the user you are logged in as and your permission grant.\nRun ${chalk.bold(
-                  'eas login'
-                )} to change the user or permission grant.\n\nOriginal error message: ${defaultMsg}`;
-              }
-            }
-
-            return `${chalk.bold(
-              `You don't have the required permissions to perform this operation.`
-            )}\n\nThis can sometimes happen if you are logged in as incorrect user.\nRun ${chalk.bold(
-              'eas whoami'
-            )} to check the user you are logged in as.\nRun ${chalk.bold(
-              'eas login'
-            )} to change users.\n\nOriginal error message: ${defaultMsg}`;
-          }
-
-          return defaultMsg;
-        })
-        .join('\n');
-      const cleanMessage = err.networkError
-        ? `${cleanGQLErrorsMessage}\n${err.networkError.message}`
-        : cleanGQLErrorsMessage;
-      Log.errorToStderr(cleanMessage);
-      baseMessage = BASE_GRAPHQL_ERROR_MESSAGE;
-      message = cleanMessage;
-      requestId = err.graphQLErrors[0]?.extensions?.requestId as string | undefined;
-    } else {
-      Log.errorToStderr(err.message);
+    const { summary: baseMessage, error } = describeCommandError(err, commandId);
+    if (
+      !(
+        err instanceof Errors.ExitError ||
+        (err instanceof EasCommandError && err.messageAlreadyPrinted)
+      )
+    ) {
+      Log.errorToStderr(error.message);
     }
     if (json) {
-      printJsonErrorOutput({ message, errorCode: code, requestId });
+      printJsonErrorOutput(error);
     }
     Log.debug(err);
     Sentry.withScope(scope => {
@@ -377,8 +319,8 @@ export default abstract class EasCommand extends Command {
       Sentry.captureException(err);
     });
     const sanitizedError = json ? new ReportedJsonError(baseMessage) : new Error(baseMessage);
-    if (err instanceof EasCommandError && err.exitCode !== undefined) {
-      Object.assign(sanitizedError, { oclif: { exit: err.exitCode } });
+    if (err instanceof EasCommandError) {
+      Object.assign(sanitizedError, { oclif: err.oclif });
     }
     sanitizedError.stack = err.stack;
     throw sanitizedError;
