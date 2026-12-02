@@ -96,7 +96,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         model,
         effort,
       } = parsedInputs.data;
-      const mcpServersError = `The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url" and optional string "headers".`;
+      const mcpServersError = `The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names.`;
       const parsedEnv = z
         .object({
           EXPO_TOKEN: z
@@ -116,17 +116,27 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
                   .string()
                   .regex(/^[a-zA-Z0-9_-]+$/)
                   .refine(name => name !== MCP_SERVER_NAME),
-                z.object(
-                  {
-                    url: z.url({ error: mcpServersError }),
-                    headers: z
-                      .record(z.string(), z.string({ error: mcpServersError }), {
-                        error: mcpServersError,
-                      })
-                      .default({}),
-                  },
-                  { error: mcpServersError }
-                ),
+                z
+                  .object(
+                    {
+                      url: z.url({ error: mcpServersError }),
+                      headers: z
+                        .record(z.string(), z.string({ error: mcpServersError }), {
+                          error: mcpServersError,
+                        })
+                        .default({}),
+                      allowed_tools: z
+                        .array(z.string({ error: mcpServersError }), {
+                          error: mcpServersError,
+                        })
+                        .optional(),
+                    },
+                    { error: mcpServersError }
+                  )
+                  .transform(({ allowed_tools: allowedTools, ...server }) => ({
+                    ...server,
+                    allowedTools,
+                  })),
                 { error: mcpServersError }
               )
             ),

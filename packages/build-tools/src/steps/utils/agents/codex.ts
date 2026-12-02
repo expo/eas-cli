@@ -128,6 +128,9 @@ function createMcpServerConfigLines(
     // `approval_policy` would otherwise refuse the server's tools that are not read-only.
     'default_tools_approval_mode = "approve"',
     ...(isRequired ? ['required = true'] : []),
+    ...(server.allowedTools !== undefined
+      ? [`enabled_tools = ${JSON.stringify(server.allowedTools)}`]
+      : []),
     '',
     `[mcp_servers.${name}.http_headers]`,
     ...Object.entries(server.headers).map(

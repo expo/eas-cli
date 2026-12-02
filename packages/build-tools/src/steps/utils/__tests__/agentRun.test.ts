@@ -314,6 +314,43 @@ describe(runAgentAsync, () => {
     ]);
   });
 
+  it('allows Claude Code only the listed tools of the user MCP servers that list them', async () => {
+    leaseMock.mockResolvedValue(anthropicLease);
+    const invocations = mockSpawn({
+      onAgent: agent => {
+        expect(JSON.parse(agent.readHomeFile('mcp.json').content).mcpServers.linear).toEqual({
+          type: 'http',
+          url: 'https://mcp.linear.test/mcp',
+          headers: {},
+        });
+        agent.exit(0);
+      },
+    });
+
+    await runAgentAsync(
+      createOptions({
+        userMcpServers: {
+          linear: {
+            url: 'https://mcp.linear.test/mcp',
+            headers: {},
+            allowedTools: ['create_issue', 'get_issue'],
+          },
+          docs_: { url: 'https://docs.example.test/mcp', headers: {}, allowedTools: [] },
+          jira: { url: 'https://mcp.jira.test/mcp', headers: {} },
+        },
+      })
+    );
+
+    const { args } = invocations[0];
+    expect(args.slice(args.indexOf('--allowedTools'), args.indexOf('--mcp-config'))).toEqual([
+      '--allowedTools',
+      'mcp__expo__*',
+      'mcp__linear__create_issue',
+      'mcp__linear__get_issue',
+      'mcp__jira__*',
+    ]);
+  });
+
   it('stops Claude Code before the task when a user MCP server did not connect, whatever the Expo one did', async () => {
     leaseMock.mockResolvedValue(anthropicLease);
     const invocations = mockClaudeCodeStartingWithMcpServers([
@@ -644,6 +681,45 @@ describe(runAgentAsync, () => {
             url: 'https://mcp.linear.test/mcp',
             headers: { Authorization: 'Bearer "linear" token' },
           },
+        },
+      })
+    );
+  });
+
+  it('enables in Codex only the listed tools of the user MCP servers that list them', async () => {
+    leaseMock.mockResolvedValue(openaiLease);
+    mockSpawn({
+      onAgent: agent => {
+        const config = agent.readHomeFile('.codex/config.toml').content;
+        expect(
+          config.split('\n').filter(line => /^(\[mcp_servers\.|enabled_tools)/.test(line))
+        ).toEqual([
+          '[mcp_servers.expo]',
+          '[mcp_servers.expo.http_headers]',
+          '[mcp_servers.linear]',
+          'enabled_tools = ["create_issue","get_issue"]',
+          '[mcp_servers.linear.http_headers]',
+          '[mcp_servers.docs_]',
+          'enabled_tools = []',
+          '[mcp_servers.docs_.http_headers]',
+          '[mcp_servers.jira]',
+          '[mcp_servers.jira.http_headers]',
+        ]);
+        agent.exit(0);
+      },
+    });
+
+    await runAgentAsync(
+      createOptions({
+        agentKind: 'codex',
+        userMcpServers: {
+          linear: {
+            url: 'https://mcp.linear.test/mcp',
+            headers: {},
+            allowedTools: ['create_issue', 'get_issue'],
+          },
+          docs_: { url: 'https://docs.example.test/mcp', headers: {}, allowedTools: [] },
+          jira: { url: 'https://mcp.jira.test/mcp', headers: {} },
         },
       })
     );
