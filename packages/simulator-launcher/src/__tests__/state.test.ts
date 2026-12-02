@@ -142,10 +142,55 @@ test('stop skips recorded PIDs that now belong to a different process or user', 
   const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
   jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
 
-  await expect(stopAsync(boot)).rejects.toThrow(legacyFailure.error);
+  await expect(stopAsync(boot)).rejects.toThrow(
+    'Skipped recorded processes whose identity did not match'
+  );
   expect(probe).toHaveBeenCalledTimes(2);
   expect(kill).not.toHaveBeenCalled();
   expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
+});
+
+test('stop lets the controller release the state lock after reporting failure before sending SIGKILL', async () => {
+  await updateLauncherStateAsync(boot, () => ({ ...info, bootUuid: boot, status: 'ready' }));
+  const uid = process.getuid!();
+  jest.spyOn(commands, 'runOwnedAsync').mockImplementation(async (_, args) => {
+    const startTime = args[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
+    return `${uid} ${startTime}\n`;
+  });
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  const stopping = stopAsync(boot).catch((error: unknown) => error);
+  await waitForLauncherStateAsync(boot, state => state?.status === 'stopping', 1_000);
+
+  const failureVisible = deferred();
+  const unlockController = deferred();
+  let controllerHoldsLock = false;
+  const mkdir = jest.mocked(fs.mkdir);
+  jest.spyOn(fs, 'rmdir').mockImplementation(async file => {
+    if (controllerHoldsLock) {
+      controllerHoldsLock = false;
+      failureVisible.resolve();
+      await unlockController.promise;
+    }
+    await nativeFs.rmdir(remap(file) as string);
+  });
+  const earlierLockAttempts = mkdir.mock.calls.length;
+  const publishing = updateLauncherStateAsync(boot, current => {
+    controllerHoldsLock = true;
+    return { ...current!, ...legacyFailure };
+  });
+  try {
+    await failureVisible.promise;
+    await until(
+      () => kill.mock.calls.length > 0 || mkdir.mock.calls.length > earlierLockAttempts + 1
+    );
+    expect(kill).not.toHaveBeenCalled();
+  } finally {
+    unlockController.resolve();
+    await publishing;
+    await stopping;
+  }
+  expect(kill).toHaveBeenCalledWith(info.controllerPid, 'SIGKILL');
+  expect(await stopping).toMatchObject({ message: expect.stringContaining('Sent SIGKILL') });
 });
 
 test.each([

@@ -1,5 +1,9 @@
 import { commands } from '../utils/processes';
-import { updateLauncherStateAsync, waitForLauncherStateAsync } from '../utils/state';
+import {
+  type LauncherState,
+  updateLauncherStateAsync,
+  waitForLauncherStateAsync,
+} from '../utils/state';
 
 // The controller baked into the warm image reports terminal failure with this error.
 const LEGACY_CLEANUP_ERROR =
@@ -15,21 +19,26 @@ export async function stopAsync(bootUuid: string): Promise<number> {
     return 0;
   }
 
-  const current = await waitForLauncherStateAsync(
+  const terminal = await waitForLauncherStateAsync(
     bootUuid,
-    current =>
-      current?.status === 'disabled' ||
-      (current?.status === 'stopping' &&
-        current.engine === undefined &&
-        current.launcherVersion === '27.6.0' &&
-        current.error === LEGACY_CLEANUP_ERROR),
+    current => current?.status === 'disabled' || isLegacyCleanupFailure(current),
     140_000
   );
-  if (current?.status === 'disabled') {
+  if (terminal?.status === 'disabled') {
+    return 0;
+  }
+  // A reader can see the terminal record before the controller releases its write lock.
+  const current = await updateLauncherStateAsync(bootUuid, latest => {
+    if (!latest) {
+      throw new Error(LEGACY_CLEANUP_ERROR);
+    }
+    return latest;
+  });
+  if (current.status === 'disabled') {
     return 0;
   }
   if (
-    current?.status !== 'stopping' ||
+    !isLegacyCleanupFailure(current) ||
     current.controllerPid !== state.controllerPid ||
     current.controllerStartTime !== state.controllerStartTime
   ) {
@@ -40,19 +49,34 @@ export async function stopAsync(bootUuid: string): Promise<number> {
     killRecordedProcessAsync(current.server?.pid, current.server?.nativeStartTime),
   ]);
   // Other tools and Simulator ownership cannot be recovered from the recorded PIDs.
-  const signalsSent = results.filter(
-    result => result.status === 'fulfilled' && result.value
-  ).length;
-  const forceKillFailed = results.some(result => result.status === 'rejected');
+  const outcomes = results.map(result => (result.status === 'fulfilled' ? result.value : 'failed'));
+  const signalsSent = outcomes.filter(outcome => outcome === 'signaled').length;
   const count = signalsSent ? ` Sent SIGKILL to ${signalsSent} of the recorded processes.` : '';
-  const error = forceKillFailed ? ' Could not inspect or kill all recorded warm processes.' : '';
-  throw new Error(`${LEGACY_CLEANUP_ERROR}${count}${error}`);
+  const mismatch = outcomes.includes('identity-mismatch')
+    ? ' Skipped recorded processes whose identity did not match.'
+    : '';
+  const error = outcomes.includes('failed')
+    ? ' Could not inspect or kill all recorded warm processes.'
+    : '';
+  throw new Error(`${LEGACY_CLEANUP_ERROR}${count}${mismatch}${error}`);
 }
 
-async function killRecordedProcessAsync(pid?: number, startTime?: string): Promise<boolean> {
+function isLegacyCleanupFailure(state: LauncherState | undefined): boolean {
+  return (
+    state?.status === 'stopping' &&
+    state.engine === undefined &&
+    state.launcherVersion === '27.6.0' &&
+    state.error === LEGACY_CLEANUP_ERROR
+  );
+}
+
+async function killRecordedProcessAsync(
+  pid?: number,
+  startTime?: string
+): Promise<'signaled' | 'identity-mismatch' | undefined> {
   const uid = process.getuid?.();
   if (pid === undefined || !startTime || pid === process.pid || uid === undefined) {
-    return false;
+    return;
   }
   const identity = await commands
     .runOwnedAsync(
@@ -66,15 +90,18 @@ async function killRecordedProcessAsync(pid?: number, startTime?: string): Promi
       }
       throw error;
     });
+  if (!identity) {
+    return;
+  }
   const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(identity);
   if (match?.[1] !== String(uid) || match[2] !== startTime) {
-    return false;
+    return 'identity-mismatch';
   }
   try {
-    return process.kill(pid, 'SIGKILL');
+    return process.kill(pid, 'SIGKILL') ? 'signaled' : undefined;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-      return false;
+      return;
     }
     throw error;
   }
