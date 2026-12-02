@@ -52,7 +52,10 @@ export async function prepareClaudeCodeAsync({
     mcpConfigPath,
     JSON.stringify({
       mcpServers: Object.fromEntries(
-        Object.entries(mcpServers).map(([name, server]) => [name, { type: 'http', ...server }])
+        Object.entries(mcpServers).map(([name, { url, headers }]) => [
+          name,
+          { type: 'http', url, headers },
+        ])
       ),
     }),
     { mode: 0o600 }
@@ -63,13 +66,17 @@ export async function prepareClaudeCodeAsync({
       ...(isResuming ? ['--continue'] : []),
       // Print mode requires `--verbose` for `stream-json`.
       ...['--output-format', 'stream-json', '--verbose'],
-      // No built-in tools. Print mode denies any tool without an allow rule, so each MCP server
-      // gets one.
+      // No built-in tools. Print mode denies any tool without an allow rule, so every MCP tool
+      // the agent may call gets one.
       ...[
         '--tools',
         '',
         '--allowedTools',
-        ...Object.keys(mcpServers).map(name => `mcp__${name}__*`),
+        ...Object.entries(mcpServers).flatMap(([name, { allowedTools }]) =>
+          allowedTools === undefined
+            ? [`mcp__${name}__*`]
+            : allowedTools.map(tool => `mcp__${name}__${tool}`)
+        ),
       ],
       ...['--mcp-config', mcpConfigPath, '--strict-mcp-config'],
     ],

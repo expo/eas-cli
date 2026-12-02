@@ -130,7 +130,7 @@ describe(createRunAgentBuildFunction, () => {
     }
   });
 
-  it('hands the user MCP servers to the agent run, with no headers when none are given', async () => {
+  it('hands the user MCP servers and their allowed tools to the agent run, with no headers when none are given', async () => {
     const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
     try {
       await runAsync({
@@ -141,6 +141,7 @@ describe(createRunAgentBuildFunction, () => {
               linear: {
                 url: 'https://mcp.linear.test/mcp',
                 headers: { Authorization: 'Bearer linear-token' },
+                allowed_tools: ['create_issue', 'get_issue'],
               },
               'my-docs': { url: 'https://docs.example.test/mcp' },
             },
@@ -152,6 +153,7 @@ describe(createRunAgentBuildFunction, () => {
         linear: {
           url: 'https://mcp.linear.test/mcp',
           headers: { Authorization: 'Bearer linear-token' },
+          allowedTools: ['create_issue', 'get_issue'],
         },
         'my-docs': { url: 'https://docs.example.test/mcp', headers: {} },
       });
@@ -251,13 +253,14 @@ describe(createRunAgentBuildFunction, () => {
               expo: { url: 'https://a.test/mcp' },
               linear: { url: 'not a url' },
               jira: { url: 'https://a.test/mcp', headers: { 'X-N': 1, 'X-M': 2 } },
+              docs: { url: 'https://a.test/mcp', allowed_tools: ['get_word', 1] },
             },
           },
         },
       })
     ).rejects.toMatchObject({
       message:
-        'The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url" and optional string "headers".',
+        'The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names.',
     });
   });
 });
