@@ -53,7 +53,14 @@ async function getExpoConfigInternalAsync(
       ['config', '--json', ...(opts.isPublicConfig ? ['--type', 'public'] : [])],
       { env: { ...opts.env, EXPO_NO_DOTENV: '1' } }
     );
-    exp = JSON.parse(stdout);
+    try {
+      exp = JSON.parse(stdout);
+    } catch {
+      throw new Error(
+        'The installed Expo CLI returned invalid JSON from `expo config --json`. ' +
+          'Check whether your app config, its plugins, or their subprocesses write logs to stdout. Send those logs to stderr.'
+      );
+    }
   } else {
     const options = {
       skipSDKVersionRequirement: true,
