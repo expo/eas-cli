@@ -5,6 +5,7 @@ import { GraphQLError } from 'graphql/error';
 import { v4 as uuidv4 } from 'uuid';
 
 import { getErrorAsync } from '../../__tests__/commands/utils';
+import { describeCommandError } from '../../commandUtils/commandError';
 import { EasCommandError } from '../../commandUtils/errors';
 import Build from '../../commands/build';
 import Log, { link } from '../../log';
@@ -593,12 +594,12 @@ describe(Build.name, () => {
         });
       });
 
-      describe('for UNAUTHORIZED', () => {
+      describe.each(['UNAUTHORIZED', 'UNAUTHORIZED_ERROR'])('for %s', code => {
         it('points to the permission grant and permissions.account.role in eas.json', async () => {
           const platform = Platform.ANDROID;
           const graphQLError = getGraphQLError(
             'Cannot create an EXPO_TOKEN for the job: the job requires the "Release Manager" role',
-            'UNAUTHORIZED'
+            code
           );
           const error = new CombinedError({ graphQLErrors: [graphQLError] });
 
@@ -608,6 +609,11 @@ describe(Build.name, () => {
             }
           );
 
+          const { error: jsonError } = describeCommandError(handleBuildRequestErrorThrownError, 'build');
+          expect(jsonError).toMatchObject({
+            errorCode: 'EAS_PERMISSION_DENIED',
+            requestId: mockRequestId,
+          });
           assertReThrownError(
             handleBuildRequestErrorThrownError,
             EasBuildUnauthorizedError,

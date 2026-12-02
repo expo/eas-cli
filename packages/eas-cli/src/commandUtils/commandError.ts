@@ -45,6 +45,20 @@ function formatGraphQLError(graphQLError: GraphQLError): string {
   )} to change users.\n\nOriginal error message: ${defaultMsg}`;
 }
 
+export function isPermissionDenied(
+  graphQLErrors: readonly GraphQLError[],
+  networkError?: Error
+): boolean {
+  return (
+    !networkError &&
+    graphQLErrors.length > 0 &&
+    graphQLErrors.every(
+      ({ extensions }) =>
+        extensions?.errorCode === 'UNAUTHORIZED_ERROR' || extensions?.errorCode === 'UNAUTHORIZED'
+    )
+  );
+}
+
 export function describeCommandError(
   err: Error,
   commandId: string
@@ -60,15 +74,9 @@ export function describeCommandError(
       summary: 'GraphQL request failed.',
       error: {
         message: messages.join('\n') || err.message,
-        errorCode:
-          !err.networkError &&
-          err.graphQLErrors.length > 0 &&
-          err.graphQLErrors.every(({ extensions }) => {
-            const code = extensions?.errorCode;
-            return code === 'UNAUTHORIZED_ERROR' || code === 'UNAUTHORIZED';
-          })
-            ? 'EAS_PERMISSION_DENIED'
-            : undefined,
+        errorCode: isPermissionDenied(err.graphQLErrors, err.networkError)
+          ? 'EAS_PERMISSION_DENIED'
+          : undefined,
         requestId: typeof requestId === 'string' ? requestId : undefined,
       },
     };

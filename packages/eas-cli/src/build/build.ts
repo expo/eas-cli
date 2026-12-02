@@ -51,6 +51,7 @@ import { BuildEvent } from '../analytics/AnalyticsManager';
 import { withAnalyticsAsync } from '../analytics/common';
 import { formatStarterSubscribeCommand } from '../billing/plans';
 import { ExpoGraphqlClient } from '../commandUtils/context/contextUtils/createGraphqlClient';
+import { isPermissionDenied } from '../commandUtils/commandError';
 import { EasCommandError } from '../commandUtils/errors';
 import { LogsState } from '../commandUtils/logs/state';
 import { LogsWatcher } from '../commandUtils/logs/watcher';
@@ -283,7 +284,7 @@ export async function handleBuildRequestErrorAsync(
     throw new EasBuildTooManyPendingBuildsError(
       `You have already reached the maximum number of pending ${requestedPlatformDisplayNames[platform]} builds for your account. Try again later.`
     );
-  } else if (graphQLErrorCode === 'UNAUTHORIZED') {
+  } else if (isPermissionDenied(graphQLErrors, error?.networkError)) {
     const requestId = graphQLErrors[0]?.extensions?.requestId;
     throw new EasBuildUnauthorizedError(
       `${graphQLErrors[0]?.message}${requestId ? `\nRequest ID: ${requestId}` : ''}\n\nRun ${chalk.bold(
@@ -292,7 +293,8 @@ export async function handleBuildRequestErrorAsync(
         'eas login'
       )} to change the user or permission grant.\n\nIf your build profile in eas.json uses ${chalk.bold(
         'permissions.account.role'
-      )}, it may mean your credentials do not grant the requested role.`
+      )}, it may mean your credentials do not grant the requested role.`,
+      typeof requestId === 'string' ? requestId : undefined
     );
   } else if (Array.isArray(error?.graphQLErrors)) {
     const errorDetails = formatBuildRequestErrorDetails(error, graphQLErrors);
