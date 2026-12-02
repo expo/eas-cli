@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { claimAsync } from '../commands/claim';
 import { stopAsync } from '../commands/stop';
+import { commands } from '../utils/processes';
 import * as launcherState from '../utils/state';
 import {
   LAUNCHER_STATE_FILE,
@@ -29,6 +32,10 @@ const info = {
   controllerStartTime: 'Thu Oct 22 10:00:00 2026',
   agentDeviceStateDir: '/agent',
   argentEventLogPath: '/argent/events',
+};
+const legacyFailure = {
+  launcherVersion: '27.6.0',
+  error: 'Warm Simulator cleanup could not be confirmed; services or devices may still be running.',
 };
 const directory = () => path.join(root, 'control');
 const pollLauncherStateAsync = waitForLauncherStateAsync;
@@ -91,6 +98,106 @@ test('a current-boot crash lock times out fail-closed and remains untouched', as
   await expect(stopAsync(boot)).rejects.toThrow('state is locked');
   expect((await fs.stat(lock)).isDirectory()).toBe(true);
   expect(await readLauncherStateAsync(boot)).toBeUndefined();
+});
+
+test('stop force-kills only verified PIDs after the baked launcher reports a cleanup failure', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    ...info,
+    ...legacyFailure,
+    bootUuid: boot,
+    status: 'stopping',
+    tools: { pid: 9002, port: 3201, token: 'fixture-token' },
+  }));
+  const uid = process.getuid!();
+  const probe = jest.spyOn(commands, 'runOwnedAsync').mockImplementation(async (_, args) => {
+    const startTime = args[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
+    return `${uid} ${startTime}\n`;
+  });
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  // If stop keeps waiting after this known legacy failure, end the test without a real sleep.
+  jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
+
+  await expect(stopAsync(boot)).rejects.toThrow('services or devices may still be running');
+  expect(probe.mock.calls.map(([, args]) => args[1]).sort()).toEqual(['9000', '9001']);
+  expect(kill.mock.calls.sort()).toEqual([
+    [9000, 'SIGKILL'],
+    [9001, 'SIGKILL'],
+  ]);
+  expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
+});
+
+test('stop skips recorded PIDs that now belong to a different process or user', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    ...info,
+    ...legacyFailure,
+    bootUuid: boot,
+    status: 'stopping',
+  }));
+  const uid = process.getuid!();
+  const probe = jest
+    .spyOn(commands, 'runOwnedAsync')
+    .mockImplementation(async (_, args) =>
+      args[1] === '9000' ? `${uid} different-start` : `${uid + 1} ${info.server.nativeStartTime}`
+    );
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
+
+  await expect(stopAsync(boot)).rejects.toThrow(legacyFailure.error);
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(kill).not.toHaveBeenCalled();
+  expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
+});
+
+test.each([
+  { error: 'Warm preparation failed' },
+  { error: legacyFailure.error, engine: 'serve-sim' as const },
+])('stop keeps waiting on an unconfirmed failure or a claimed session (%j)', async state => {
+  await updateLauncherStateAsync(boot, () => ({
+    ...info,
+    ...legacyFailure,
+    ...state,
+    bootUuid: boot,
+    status: 'stopping',
+  }));
+  const probe = jest.spyOn(commands, 'runOwnedAsync').mockResolvedValue('');
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
+
+  await expect(stopAsync(boot)).rejects.toThrow('Timed out waiting for the Simulator launcher');
+  expect(probe).not.toHaveBeenCalled();
+  expect(kill).not.toHaveBeenCalled();
+});
+
+test('stop can kill a recorded process whose identity still matches', async () => {
+  const ready = path.join(root, 'child-ready');
+  const child = spawn(process.execPath, [
+    path.join(__dirname, 'fixtures/stubborn-client.cjs'),
+    ready,
+  ]);
+  const exited = once(child, 'exit');
+  try {
+    const pid = child.pid!;
+    const startTime = (
+      await commands.runAsync('/bin/ps', ['-p', String(pid), '-o', 'lstart='])
+    ).trim();
+    await updateLauncherStateAsync(boot, () => ({
+      ...legacyFailure,
+      bootUuid: boot,
+      status: 'stopping',
+      controllerPid: pid,
+      controllerStartTime: startTime,
+    }));
+    jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
+
+    await expect(stopAsync(boot)).rejects.toThrow('Sent SIGKILL to 1 of the recorded processes');
+    await expect(exited).resolves.toEqual([null, 'SIGKILL']);
+    expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+    }
+    await exited;
+  }
 });
 
 for (const operation of ['callback', 'writeFile', 'rename'] as const) {

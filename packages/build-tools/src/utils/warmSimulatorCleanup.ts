@@ -26,7 +26,7 @@ export async function waitForWarmSimulatorCleanupAsync(
   let bootUuid: string | undefined;
   for (;;) {
     signal?.throwIfAborted();
-    let state: { status?: unknown; error?: unknown; bootUuid?: unknown; cleanupFailed?: unknown };
+    let state: { status?: unknown; error?: unknown; bootUuid?: unknown };
     try {
       state = JSON.parse(await fs.readFile(LAUNCHER_STATE_FILE, 'utf8'));
     } catch (error) {
@@ -36,9 +36,7 @@ export async function waitForWarmSimulatorCleanupAsync(
       // Warmup may still be loading; only disabled confirms cleanup on an enabled VM.
       state = {};
     }
-    const cleanupFailed = state.status === 'stopping' && state.cleanupFailed === true;
-    let failedThisBoot = false;
-    if ((state.status === 'disabled' || cleanupFailed) && typeof state.bootUuid === 'string') {
+    if (state.status === 'disabled' && typeof state.bootUuid === 'string') {
       bootUuid ??= (
         await spawn('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], {
           signal,
@@ -49,16 +47,12 @@ export async function waitForWarmSimulatorCleanupAsync(
         throw new SystemError('Could not read the current VM boot ID.');
       }
       if (state.bootUuid === bootUuid) {
-        if (state.status === 'disabled') {
-          return;
-        }
-        failedThisBoot = true;
+        return;
       }
     }
-    if (failedThisBoot || Date.now() >= deadline) {
-      const error = cleanupFailed && !failedThisBoot ? undefined : state.error;
+    if (Date.now() >= deadline) {
       throw new SystemError(
-        `Warm Simulator cleanup did not finish${typeof error === 'string' ? ` (${error})` : ''}; the Simulator cannot be used.`
+        `Warm Simulator cleanup did not finish${typeof state.error === 'string' ? ` (${state.error})` : ''}; the Simulator cannot be used.`
       );
     }
     // The signal is checked at each poll, so a cancelled job stops within one interval.

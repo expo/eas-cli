@@ -35,10 +35,6 @@ import {
 import { type StartedTool, type WarmTool, startTool } from '../utils/tools';
 
 const LAUNCHER_VERSION: string = require('../../package.json').version;
-const CLEANUP_ERROR =
-  'Warm Simulator cleanup could not be confirmed; services or devices may still be running.';
-
-class WarmSimulatorCleanupError extends AggregateError {}
 
 type WarmSimulatorSession = {
   prepareAsync(): Promise<WarmSessionInfo>;
@@ -198,8 +194,7 @@ export async function runWarmSimulatorSessionAsync(
       await updateLauncherStateAsync(bootUuid, state => ({
         ...requireOwnedState(state),
         status: 'stopping',
-        cleanupFailed: true,
-        error: error instanceof WarmSimulatorCleanupError ? error.message : CLEANUP_ERROR,
+        error: error instanceof Error ? error.message : String(error),
       })).catch(() => {});
       throw error;
     }
@@ -569,25 +564,20 @@ export function createWarmSimulatorSession({
       const errors = preinstall.flatMap(result =>
         result.status === 'rejected' ? [result.reason] : []
       );
-      const failedSteps = new Set(errors.length ? ['Expo Go preinstall drain'] : []);
-      const attemptAsync = async (step: string, operation: Promise<void>) => {
-        await operation.catch(error => {
-          errors.push(error);
-          failedSteps.add(step);
-        });
+      const attemptAsync = async (operation: Promise<void>) => {
+        await operation.catch(error => errors.push(error));
       };
       // Keep handles after failure so terminal cleanup never mistakes wrapper exit for drain.
-      for (const [tool, started] of startedTools) {
-        await attemptAsync(`${tool.name} stop`, started.stopAsync());
+      for (const started of startedTools.values()) {
+        await attemptAsync(started.stopAsync());
       }
       for (const tool of warmTools) {
         if (!startedTools.has(tool) && server) {
-          await attemptAsync(`${tool.name} stop`, tool.stopAsync());
+          await attemptAsync(tool.stopAsync());
         }
       }
       if (server) {
         await attemptAsync(
-          'serve-sim stop',
           stopProcessAndDescendantsAsync(server).then(() => {
             server = undefined;
           })
@@ -596,7 +586,6 @@ export function createWarmSimulatorSession({
       await Promise.all(
         [...ownedDevices].map(udid =>
           attemptAsync(
-            'Simulator shutdown',
             shutdownSimulatorAsync(udid).then(() => {
               ownedDevices.delete(udid);
             })
@@ -607,13 +596,11 @@ export function createWarmSimulatorSession({
         commands.throwIfCommandCloseTimedOut();
       } catch (error) {
         errors.push(error);
-        failedSteps.add('subprocess drain');
       }
       if (errors.length) {
-        // The outer message goes into worker logs. Keep the original exceptions as causes.
-        throw new WarmSimulatorCleanupError(
+        throw new AggregateError(
           errors,
-          `${CLEANUP_ERROR} Failed steps: ${[...failedSteps].join(', ')}.`
+          'Warm Simulator cleanup could not be confirmed; services or devices may still be running.'
         );
       }
     },
