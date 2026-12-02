@@ -27,7 +27,7 @@ import { WorkflowRunQuery } from '../../graphql/queries/WorkflowRunQuery';
 import Log, { link } from '../../log';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { promptAsync } from '../../prompts';
-import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import { enableJsonOutput, flushJsonOutputAsync, printJsonOnlyOutput } from '../../utils/json';
 import { isCI } from '../../utils/ci';
 
 export default class WorkflowStatus extends EasCommand {
@@ -93,7 +93,11 @@ export default class WorkflowStatus extends EasCommand {
       );
       const runs = processWorkflowRuns(queryResult);
       if (runs.length === 0) {
-        Log.warn('No workflow runs to show');
+        const message = 'No workflow runs to show';
+        if (flags.json) {
+          throw new Error(message);
+        }
+        Log.warn(message);
         return;
       }
       const answers = await promptAsync({
@@ -129,6 +133,7 @@ export default class WorkflowStatus extends EasCommand {
         ...workflowRun,
         url: getWorkflowRunUrl(account.name, projectName, workflowRunId),
       });
+      await flushJsonOutputAsync();
     }
 
     if (status === WorkflowRunStatus.Failure) {

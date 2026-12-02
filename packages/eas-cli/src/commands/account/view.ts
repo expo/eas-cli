@@ -7,7 +7,7 @@ import Log from '../../log';
 import { getAccessToken } from '../../user/SessionManager';
 import { Actor, getActorDisplayName } from '../../user/User';
 import { logAccountPermissions } from '../../user/accountPermissions';
-import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import { printJsonOnlyOutput } from '../../utils/json';
 
 function isBearerTokenRejected(error: Error): boolean {
   return (
@@ -42,9 +42,6 @@ An unsuccessful lookup exits 1 with status "signed-out", "token-rejected", or "i
     await super.init();
     const { flags } = await this.parse(AccountView);
     this.json = flags.json;
-    if (this.json) {
-      enableJsonOutput();
-    }
   }
 
   protected override catch(error: Error): Promise<void> {
@@ -56,7 +53,8 @@ An unsuccessful lookup exits 1 with status "signed-out", "token-rejected", or "i
       }
       printJsonOnlyOutput({ status: 'indeterminate' });
     }
-    return super.catch(error);
+    // whoami has its own JSON status response, including on lookup failures.
+    return super.catch(error, { json: false });
   }
 
   async runAsync(actor: Actor | undefined): Promise<void> {

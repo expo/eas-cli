@@ -15,6 +15,7 @@ import {
 import { choicesFromJobLogs, stepLogTail } from '../logs/format';
 import { JobLogs } from '../logs/types';
 import { LogsWatcher } from '../logs/watcher';
+import { EasCommandError } from '../errors';
 import { WorkflowRunQuery } from '../../graphql/queries/WorkflowRunQuery';
 import Log, { link } from '../../log';
 import { ora, updateSpinnerText } from '../../ora';
@@ -390,8 +391,12 @@ export async function showWorkflowStatusAsync(
         failedFetchesCount += 1;
 
         if (failedFetchesCount > 6) {
-          spinner.fail('Failed to fetch the workflow run status 6 times in a row. Aborting wait.');
-          process.exit(workflowRunExitCodes.WAIT_ABORTED);
+          const message = `Failed to fetch the workflow run status ${failedFetchesCount} times in a row. Aborting wait.`;
+          spinner.fail(message);
+          throw new EasCommandError(message, {
+            messageAlreadyPrinted: true,
+            exitCode: workflowRunExitCodes.WAIT_ABORTED,
+          });
         }
       }
 

@@ -1,7 +1,7 @@
 const { Config, Errors } = require('@oclif/core');
 const { CombinedError } = require('@urql/core');
-const SessionManager = require('../../../../user/SessionManager').default;
-const AccountView = require('../../view').default;
+const SessionManager = require('../src/user/SessionManager').default;
+const AccountView = require('../src/commands/account/view').default;
 
 // Model a transport failure even when the response also carries an authentication error.
 SessionManager.prototype.getUserAsync = async () => {

@@ -36,7 +36,7 @@ describe(runLocalBuildAsync, () => {
   });
 
   it('passes the job/metadata via EAS_LOCAL_BUILD_PLUGIN_INPUT, never as a command-line argument', async () => {
-    await runLocalBuildAsync(job, metadata, { verbose: true }, {});
+    await runLocalBuildAsync(job, metadata, { logOutput: 'inherit' }, {});
 
     expect(mockSpawnAsync).toHaveBeenCalledTimes(1);
     const [command, args, spawnOptions] = mockSpawnAsync.mock.calls[0];
@@ -49,6 +49,12 @@ describe(runLocalBuildAsync, () => {
     const input = (spawnOptions?.env as Record<string, string>).EAS_LOCAL_BUILD_PLUGIN_INPUT;
     expect(input).toBeDefined();
     expect(decodeInput(input)).toEqual({ job, metadata });
+  });
+
+  it('sends both plugin output streams to stderr when stdout is reserved for JSON', async () => {
+    await runLocalBuildAsync(job, metadata, { logOutput: 'stderr' }, {});
+
+    expect(mockSpawnAsync.mock.calls[0][2]?.stdio).toEqual(['inherit', 2, 2]);
   });
 
   it('logs a non-secret build context summary and re-throws on failure', async () => {
@@ -75,7 +81,7 @@ describe(runLocalBuildAsync, () => {
 
     const logSpy = jest.spyOn(Log, 'log').mockImplementation(() => {});
 
-    await expect(runLocalBuildAsync(richJob, richMetadata, { verbose: true }, {})).rejects.toBe(
+    await expect(runLocalBuildAsync(richJob, richMetadata, { logOutput: 'inherit' }, {})).rejects.toBe(
       buildError
     );
 
