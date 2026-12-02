@@ -501,6 +501,70 @@ describe('StepsConfigParser local composite functions', () => {
       expect(error.message).toContain('"working_directory" is not supported on a step that calls');
     });
 
+    it('rejects __interpolated_inputs on a step that calls a local composite function', async () => {
+      const error = await getErrorAsync<BuildConfigError>(() =>
+        parseCompositeFunctions({
+          catalog: {
+            [SETUP]: {
+              runs: { steps: [{ id: 'inner', run: 'echo hi' }] },
+            },
+          },
+          steps: [{ uses: SETUP, id: 'setup', __interpolated_inputs: [] }],
+        })
+      );
+      expect(error).toBeInstanceOf(BuildConfigError);
+      expect(error.message).toBe(
+        `"__interpolated_inputs" is not supported on a step that calls composite function "${SETUP}".`
+      );
+    });
+
+    it('rejects __interpolated_inputs on a nested local composite function call', async () => {
+      const nested = './.eas/functions/nested';
+      const error = await getErrorAsync<BuildConfigError>(() =>
+        parseCompositeFunctions({
+          catalog: {
+            [SETUP]: {
+              runs: { steps: [{ id: 'inner', uses: nested, __interpolated_inputs: [] }] },
+            },
+            [nested]: {
+              runs: { steps: [{ id: 'inner', run: 'echo hi' }] },
+            },
+          },
+          steps: [{ uses: SETUP, id: 'setup' }],
+        })
+      );
+      expect(error).toBeInstanceOf(BuildConfigError);
+      expect(error.message).toBe(
+        `"__interpolated_inputs" is not supported on a step that calls composite function "${nested}".`
+      );
+    });
+
+    it('applies __interpolated_inputs of a function step inside a composite function', async () => {
+      const workflow = await parseCompositeFunctions({
+        catalog: {
+          [SETUP]: {
+            inputs: [{ name: 'greeting', type: 'string' }],
+            runs: {
+              steps: [
+                {
+                  id: 'inner',
+                  uses: 'test/passthrough',
+                  with: { value: '${{ inputs.greeting }}' },
+                  __interpolated_inputs: [],
+                },
+              ],
+            },
+          },
+        },
+        steps: [{ uses: SETUP, id: 'setup', with: { greeting: 'hello' } }],
+        externalFunctions: [passThroughFunction()],
+      });
+      await workflow.executeAsync();
+      expect(
+        workflow.buildSteps.find(s => s.id === 'setup__inner')?.getOutputValueByName('out')
+      ).toBe('${{ inputs.greeting }}');
+    });
+
     it('resolves a templated inner step working_directory in the composite function scope', async () => {
       const workflow = await parseCompositeFunctions({
         catalog: {

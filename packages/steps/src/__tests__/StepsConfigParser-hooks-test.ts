@@ -296,6 +296,73 @@ describe('StepsConfigParser hook construction', () => {
     expect(error).toBeInstanceOf(BuildConfigError);
     expect(error.message).toMatch(/"\.\/\.eas\/functions\/setup" does not exist/);
   });
+
+  it('applies __interpolated_inputs of a hook function step', async () => {
+    const echoFunction = new BuildFunction({
+      namespace: 'test',
+      id: 'echo',
+      fn: () => {},
+      inputProviders: [
+        BuildStepInput.createProvider({
+          id: 'interpolated',
+          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+          required: true,
+        }),
+        BuildStepInput.createProvider({
+          id: 'literal',
+          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+          required: true,
+        }),
+      ],
+    });
+    const workflow = await parseWorkflowAsync({
+      ctx,
+      steps: [{ uses: 'eas/install_node_modules' }],
+      hooks: {
+        before_install_node_modules: [
+          {
+            uses: 'test/echo',
+            with: {
+              interpolated: '${ eas.runtimePlatform }',
+              literal: '${ eas.runtimePlatform }',
+            },
+            __interpolated_inputs: ['interpolated'],
+          },
+        ],
+      },
+      externalFunctions: [createInstallNodeModulesFunction(), echoFunction],
+    });
+    const [hookStep] = [...workflow.hooksByAnchorStep.values()][0].before[0].steps;
+    const interpolationContext = ctx.getInterpolationContext();
+    expect(
+      Object.fromEntries(
+        (hookStep.inputs ?? []).map(input => [input.id, input.getValue({ interpolationContext })])
+      )
+    ).toEqual({ interpolated: 'linux', literal: '${ eas.runtimePlatform }' });
+  });
+
+  it('rejects __interpolated_inputs on a hook step that calls a function group', async () => {
+    const error = await getErrorAsync<BuildConfigError>(async () => {
+      await parseWorkflowAsync({
+        ctx,
+        steps: [{ uses: 'eas/install_node_modules' }],
+        hooks: {
+          before_install_node_modules: [{ uses: 'test/group', __interpolated_inputs: [] }],
+        },
+        externalFunctionGroups: [
+          new BuildFunctionGroup({
+            namespace: 'test',
+            id: 'group',
+            createBuildStepsFromFunctionGroupCall: () => [],
+          }),
+        ],
+      });
+    });
+    expect(error).toBeInstanceOf(BuildConfigError);
+    expect(error.message).toBe(
+      'Invalid steps in "hooks.before_install_node_modules": "__interpolated_inputs" is not supported on a step that calls function group "test/group".'
+    );
+  });
 });
 
 describe('constructHookEntriesAsync (public API)', () => {

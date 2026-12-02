@@ -114,6 +114,7 @@ export class BuildFunction {
       id,
       name,
       callInputs = {},
+      interpolatedInputIds,
       workingDirectory,
       shell,
       env,
@@ -124,6 +125,7 @@ export class BuildFunction {
       id?: string;
       name?: string;
       callInputs?: BuildFunctionCallInputs;
+      interpolatedInputIds?: readonly string[];
       workingDirectory?: string;
       shell?: string;
       env?: BuildStepEnv;
@@ -139,7 +141,9 @@ export class BuildFunction {
     const inputs = this.inputProviders?.map(inputProvider => {
       const input = inputProvider(ctx, buildStepId);
       if (input.id in callInputs) {
-        input.set(callInputs[input.id]);
+        input.set(callInputs[input.id], {
+          literal: interpolatedInputIds !== undefined && !interpolatedInputIds.includes(input.id),
+        });
       }
       return input;
     });
