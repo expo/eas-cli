@@ -8,6 +8,7 @@ export const MCP_SERVER_NAME = 'expo';
 export interface McpServer {
   url: string;
   headers: Record<string, string>;
+  allowedTools?: string[];
 }
 
 export interface AgentInvocation {
