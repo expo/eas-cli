@@ -75,7 +75,7 @@ export async function prepareClaudeCodeAsync({
         ...Object.entries(mcpServers).flatMap(([name, { allowedTools }]) =>
           allowedTools === undefined
             ? [`mcp__${name}__*`]
-            : allowedTools.map(tool => `mcp__${name}__${tool}`)
+            : allowedTools.map(tool => `mcp__${name}__${tool.replace(/[^a-zA-Z0-9_-]/g, '_')}`)
         ),
       ],
       ...['--mcp-config', mcpConfigPath, '--strict-mcp-config'],

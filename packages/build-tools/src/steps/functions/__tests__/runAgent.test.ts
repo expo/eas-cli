@@ -210,6 +210,15 @@ describe(createRunAgentBuildFunction, () => {
       { inputs: { ...inputs, mcp_servers: { value: { expo: { url: 'https://a.test/mcp' } } } } },
     ],
     [
+      'an allowed tool name with a glob',
+      {
+        inputs: {
+          ...inputs,
+          mcp_servers: { value: { docs: { url: 'https://a.test/mcp', allowed_tools: ['get.*'] } } },
+        },
+      },
+    ],
+    [
       'an MCP server name with a dot',
       {
         inputs: { ...inputs, mcp_servers: { value: { 'my.docs': { url: 'https://a.test/mcp' } } } },
@@ -260,7 +269,7 @@ describe(createRunAgentBuildFunction, () => {
       })
     ).rejects.toMatchObject({
       message:
-        'The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names.',
+        'The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names made of letters, digits, dots, underscores and hyphens.',
     });
   });
 });
