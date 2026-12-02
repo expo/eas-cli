@@ -91,46 +91,49 @@ export async function waitForSimulatorBootAsync(udid: string, signal: AbortSigna
   throw new Error(`Timed out waiting for serve-sim to boot Simulator ${udid}.`);
 }
 
-/** `simctl shutdown` fails for a device that is already shut down; that device is done. */
+async function waitForSettledShutdownStateAsync(
+  udid: string,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  for (;;) {
+    signal.throwIfAborted();
+    const { devices } = SimulatorStatesSchema.parse(
+      JSON.parse(await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal))
+    );
+    const state = Object.values(devices)
+      .flat()
+      .find(device => device.udid === udid)?.state;
+    if (state !== 'Shutting Down') {
+      return state;
+    }
+    await sleepAsync(250, undefined, { signal });
+  }
+}
+
 export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   const signal = AbortSignal.timeout(120_000);
   // Leave time to drain a stuck client and verify the device within the shutdown budget.
-  const attemptSignal = () => AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-  const runShutdownAsync = async (attempt: AbortSignal) =>
-    await commands.runOwnedAsync('xcrun', ['simctl', 'shutdown', udid], attempt);
-  const firstAttempt = attemptSignal();
+  const firstAttempt = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  const args = ['simctl', 'shutdown', udid];
   try {
-    await runShutdownAsync(firstAttempt);
+    await commands.runOwnedAsync('xcrun', args, firstAttempt);
   } catch (error) {
     commands.throwIfCommandCloseTimedOut();
-    let retry = firstAttempt.aborted && error === firstAttempt.reason;
-    let failure = error;
-    // Client exit alone does not prove CoreSimulator finished. Observe the exact owned device.
-    for (;;) {
-      signal.throwIfAborted();
-      const { devices } = SimulatorStatesSchema.parse(
-        JSON.parse(
-          await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal)
-        )
-      );
-      const state = Object.values(devices)
-        .flat()
-        .find(device => device.udid === udid)?.state;
-      if (state === 'Shutdown') {
-        return;
-      }
-      if (state === 'Booted' && retry) {
-        retry = false;
-        await runShutdownAsync(attemptSignal()).catch(error => {
-          commands.throwIfCommandCloseTimedOut();
-          failure = error;
-        });
-        continue;
-      }
-      if (state !== 'Shutting Down') {
-        throw failure;
-      }
-      await sleepAsync(250, undefined, { signal });
+    const state = await waitForSettledShutdownStateAsync(udid, signal);
+    if (state === 'Shutdown') {
+      return;
+    }
+    if (state !== 'Booted' || !firstAttempt.aborted || error !== firstAttempt.reason) {
+      throw error;
+    }
+
+    const retryError = await commands.runOwnedAsync('xcrun', args, signal).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    commands.throwIfCommandCloseTimedOut();
+    if ((await waitForSettledShutdownStateAsync(udid, signal)) !== 'Shutdown') {
+      throw retryError ?? error;
     }
   }
 }

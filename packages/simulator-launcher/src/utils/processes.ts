@@ -1,6 +1,8 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 
+import { untilAbortedAsync } from './tools';
+
 export type ChildProcessHandle = {
   child: ChildProcess;
   resultPromise: Promise<string>;
@@ -83,28 +85,12 @@ export const commands = {
   async runOwnedAsync(file: string, args: string[], signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const handle = commands.start(file, args, { detached: true, captureStdout: true });
-    let stopping: Promise<void> | undefined;
-    let rejectStop!: (error: unknown) => void;
-    const stopFailed = new Promise<never>((_resolve, reject) => {
-      rejectStop = reject;
-    });
-    const stop = (): void => {
-      stopping ??= terminateProcessGroupAsync(handle);
-      // If the group survived SIGKILL, the child can still be alive and never report close.
-      void stopping.catch(rejectStop);
-    };
-    signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) {
-      stop();
-    }
     try {
-      return await Promise.race([handle.resultPromise, stopFailed]);
+      return await untilAbortedAsync(handle.resultPromise, signal);
     } finally {
-      signal.removeEventListener('abort', stop);
       // Also drain descendants after a successful or failed wrapper exit.
       if (handle.child.pid) {
-        stop();
-        await stopping?.catch(error => {
+        await terminateProcessGroupAsync(handle).catch(error => {
           commandCloseDrainError ||= new Error(
             'Simulator command cleanup could not be confirmed.',
             {

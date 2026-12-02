@@ -1,10 +1,17 @@
-import { selectWarmupSimulators } from '../utils/simulator';
+import { commands } from '../utils/processes';
+import {
+  selectWarmupSimulators,
+  shutdownSimulatorAsync,
+  waitForSimulatorBootAsync,
+} from '../utils/simulator';
 
 const devices = [
   { udid: 'DUO', name: 'iPhone Duo' },
   { udid: 'PHONE18', name: 'iPhone 18' },
   { udid: 'PRO18', name: 'iPhone 18 Pro' },
 ];
+
+afterEach(() => jest.restoreAllMocks());
 
 test('keeps the shortest available iPhone as the default when unset', () => {
   expect(selectWarmupSimulators(devices)).toEqual([devices[1]]);
@@ -32,8 +39,6 @@ test.each(['', '  ', '\n'])('keeps the default iPhone for blank configuration %j
 });
 
 test('observes an orphan-owned boot without requesting a new boot', async () => {
-  const { commands } = await import('../utils/processes');
-  const { waitForSimulatorBootAsync } = await import('../utils/simulator');
   const run = jest
     .spyOn(commands, 'runAsync')
     .mockImplementation(async (_file, args) =>
@@ -41,100 +46,81 @@ test('observes an orphan-owned boot without requesting a new boot', async () => 
         ? JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Booted' }] } })
         : ''
     );
-  try {
-    await waitForSimulatorBootAsync('DUO', new AbortController().signal);
-    expect(run).toHaveBeenCalledWith(
-      'xcrun',
-      ['simctl', 'bootstatus', 'DUO'],
-      expect.any(AbortSignal)
-    );
-    expect(run.mock.calls.some(([, args]) => args.includes('-b') || args.includes('boot'))).toBe(
-      false
-    );
-  } finally {
-    run.mockRestore();
-  }
+  await waitForSimulatorBootAsync('DUO', new AbortController().signal);
+  expect(run).toHaveBeenCalledWith(
+    'xcrun',
+    ['simctl', 'bootstatus', 'DUO'],
+    expect.any(AbortSignal)
+  );
+  expect(run.mock.calls.some(([, args]) => args.includes('-b') || args.includes('boot'))).toBe(
+    false
+  );
 });
 
 test('a claim can cancel boot observation without issuing a native command', async () => {
-  const { commands } = await import('../utils/processes');
-  const { waitForSimulatorBootAsync } = await import('../utils/simulator');
   const run = jest
     .spyOn(commands, 'runAsync')
     .mockRejectedValue(new Error('unexpected native command'));
   const cancel = new AbortController();
   cancel.abort(new Error('claimed'));
-  try {
-    await expect(waitForSimulatorBootAsync('DUO', cancel.signal)).rejects.toThrow('claimed');
-    expect(run).not.toHaveBeenCalled();
-  } finally {
-    run.mockRestore();
-  }
+  await expect(waitForSimulatorBootAsync('DUO', cancel.signal)).rejects.toThrow('claimed');
+  expect(run).not.toHaveBeenCalled();
 });
 
 test.each([
-  ['Shutdown', 'Shutdown'],
-  ['Booted', 'Shutdown'],
-  ['Booted', 'Booted'],
-  ['missing', 'missing'],
-])(
-  'after a shutdown client times out, recovery requires the owned Simulator state: %s then %s',
-  async (state, afterRetry) => {
-    const { commands } = await import('../utils/processes');
-    const { shutdownSimulatorAsync } = await import('../utils/simulator');
-    const timedOut = new DOMException('Shutdown client timed out', 'TimeoutError');
-    const attempt = new AbortController();
-    const stop = jest
-      .spyOn(commands, 'runOwnedAsync')
-      .mockImplementationOnce(async () => {
-        attempt.abort(timedOut);
-        throw timedOut;
-      })
-      .mockResolvedValue('');
-    const nativeTimeout = AbortSignal.timeout;
-    jest
-      .spyOn(AbortSignal, 'timeout')
-      .mockImplementation(ms =>
-        ms === 60_000 && stop.mock.calls.length === 0 ? attempt.signal : nativeTimeout(ms)
-      );
-    const list = jest.spyOn(commands, 'runAsync').mockImplementation(async (_file, args) => {
-      if (args[1] === 'shutdown') {
-        throw timedOut;
-      }
-      return JSON.stringify({
-        devices: {
-          ios: [
-            { udid: 'OTHER', state: 'Shutdown' },
-            ...(state === 'missing'
-              ? []
-              : [{ udid: 'DUO', state: stop.mock.calls.length === 2 ? afterRetry : state }]),
-          ],
-        },
-      });
-    });
-    try {
-      const shuttingDown = shutdownSimulatorAsync('DUO');
-      if (afterRetry === 'Shutdown') {
-        await expect(shuttingDown).resolves.toBeUndefined();
-      } else {
-        await expect(shuttingDown).rejects.toBe(timedOut);
-      }
-      expect(stop).toHaveBeenCalledTimes(state === 'Booted' ? 2 : 1);
-      expect(stop.mock.calls.every(([, args]) => args.join(' ') === 'simctl shutdown DUO')).toBe(
-        true
-      );
-      expect(
-        list.mock.calls.every(([, args]) => args.join(' ') === 'simctl list devices --json')
-      ).toBe(true);
-    } finally {
-      jest.restoreAllMocks();
+  { states: ['Shutdown'], done: true },
+  { states: ['Booted', 'Shutdown'], done: true },
+  { states: ['Booted', 'Booted'], done: false },
+  { states: [undefined], done: false },
+])('checks the owned device after a shutdown timeout: $states', async ({ states, done }) => {
+  const timedOut = new DOMException('Shutdown client timed out', 'TimeoutError');
+  const deadline = new AbortController();
+  const attempt = new AbortController();
+  jest
+    .spyOn(AbortSignal, 'timeout')
+    .mockReturnValueOnce(deadline.signal)
+    .mockReturnValueOnce(attempt.signal);
+  const stop = jest
+    .spyOn(commands, 'runOwnedAsync')
+    .mockImplementationOnce(async () => {
+      attempt.abort(timedOut);
+      throw timedOut;
+    })
+    .mockResolvedValue('');
+  const list = jest.spyOn(commands, 'runAsync').mockRejectedValue(new Error('Unexpected command'));
+  for (const state of states) {
+    const ios = [{ udid: 'OTHER', state: 'Shutdown' }];
+    if (state) {
+      ios.push({ udid: 'DUO', state });
     }
+    list.mockResolvedValueOnce(JSON.stringify({ devices: { ios } }));
   }
-);
+
+  const shutdown = shutdownSimulatorAsync('DUO');
+  if (done) {
+    await expect(shutdown).resolves.toBeUndefined();
+  } else {
+    await expect(shutdown).rejects.toBe(timedOut);
+  }
+  expect(stop).toHaveBeenCalledTimes(states.length);
+  expect(stop).toHaveBeenNthCalledWith(
+    1,
+    'xcrun',
+    ['simctl', 'shutdown', 'DUO'],
+    expect.any(AbortSignal)
+  );
+  expect(list).toHaveBeenCalledTimes(states.length);
+  expect(list).toHaveBeenCalledWith(
+    'xcrun',
+    ['simctl', 'list', 'devices', '--json'],
+    deadline.signal
+  );
+  if (states.length === 2) {
+    expect(stop).toHaveBeenLastCalledWith('xcrun', ['simctl', 'shutdown', 'DUO'], deadline.signal);
+  }
+});
 
 test('shutdown in progress still fails when the original shutdown deadline expires', async () => {
-  const { commands } = await import('../utils/processes');
-  const { shutdownSimulatorAsync } = await import('../utils/simulator');
   const deadline = new AbortController();
   const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
   const stop = jest
@@ -145,14 +131,8 @@ test('shutdown in progress still fails when the original shutdown deadline expir
     deadline.abort(new DOMException('Shutdown deadline expired', 'TimeoutError'));
     return JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Shutting Down' }] } });
   });
-  try {
-    await expect(shutdownSimulatorAsync('DUO')).rejects.toMatchObject({ name: 'AbortError' });
-    expect(timeout).toHaveBeenCalledWith(120_000);
-    expect(stop.mock.calls[0][2].aborted).toBe(true);
-    expect(run.mock.calls.map(call => call[2])).toEqual([deadline.signal]);
-  } finally {
-    run.mockRestore();
-    stop.mockRestore();
-    timeout.mockRestore();
-  }
+  await expect(shutdownSimulatorAsync('DUO')).rejects.toMatchObject({ name: 'AbortError' });
+  expect(timeout).toHaveBeenCalledWith(120_000);
+  expect(stop.mock.calls[0][2].aborted).toBe(true);
+  expect(run.mock.calls.map(call => call[2])).toEqual([deadline.signal]);
 });
