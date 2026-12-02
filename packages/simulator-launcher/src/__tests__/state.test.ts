@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -100,31 +101,35 @@ test('a current-boot crash lock times out fail-closed and remains untouched', as
   expect(await readLauncherStateAsync(boot)).toBeUndefined();
 });
 
-test('stop force-kills only verified PIDs after the baked launcher reports a cleanup failure', async () => {
-  await updateLauncherStateAsync(boot, () => ({
-    ...info,
-    ...legacyFailure,
-    bootUuid: boot,
-    status: 'stopping',
-    tools: { pid: 9002, port: 3201, token: 'fixture-token' },
-  }));
-  const uid = process.getuid!();
-  const probe = jest.spyOn(commands, 'runOwnedAsync').mockImplementation(async (_, args) => {
-    const startTime = args[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
-    return `${uid} ${startTime}\n`;
-  });
-  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
-  // If stop keeps waiting after this known legacy failure, end the test without a real sleep.
-  jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
+test.each(['27.6.0', '27.11.0'])(
+  'stop force-kills only verified PIDs after launcher %s reports a cleanup failure',
+  async launcherVersion => {
+    await updateLauncherStateAsync(boot, () => ({
+      ...info,
+      ...legacyFailure,
+      launcherVersion,
+      bootUuid: boot,
+      status: 'stopping',
+      tools: { pid: 9002, port: 3201, token: 'fixture-token' },
+    }));
+    const uid = process.getuid!();
+    const probe = jest.spyOn(commands, 'runOwnedAsync').mockImplementation(async (_, args) => {
+      const startTime = args[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
+      return `${uid} ${startTime}\n`;
+    });
+    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+    // End the test without a real sleep if stop misses the terminal failure.
+    jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
 
-  await expect(stopAsync(boot)).rejects.toThrow('services or devices may still be running');
-  expect(probe.mock.calls.map(([, args]) => args[1]).sort()).toEqual(['9000', '9001']);
-  expect(kill.mock.calls.sort()).toEqual([
-    [9000, 'SIGKILL'],
-    [9001, 'SIGKILL'],
-  ]);
-  expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
-});
+    await expect(stopAsync(boot)).rejects.toThrow('services or devices may still be running');
+    expect(probe.mock.calls.map(([, args]) => args[1]).sort()).toEqual(['9000', '9001']);
+    expect(kill.mock.calls.sort()).toEqual([
+      [9000, 'SIGKILL'],
+      [9001, 'SIGKILL'],
+    ]);
+    expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
+  }
+);
 
 test('stop skips recorded PIDs that now belong to a different process or user', async () => {
   await updateLauncherStateAsync(boot, () => ({
@@ -149,6 +154,34 @@ test('stop skips recorded PIDs that now belong to a different process or user', 
   expect(kill).not.toHaveBeenCalled();
   expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
 });
+
+test.each([
+  [1, false],
+  ['EIO', true],
+] as const)(
+  'stop still kills a matching PID if another PID probe exits with %s',
+  async (code, failed) => {
+    await updateLauncherStateAsync(boot, () => ({
+      ...info,
+      ...legacyFailure,
+      bootUuid: boot,
+      status: 'stopping',
+    }));
+    jest.spyOn(commands, 'runOwnedAsync').mockImplementation(async (_, args) => {
+      if (args[1] === String(info.controllerPid)) {
+        throw Object.assign(new Error('PID probe failed'), { code });
+      }
+      return `${process.getuid!()} ${info.server.nativeStartTime}`;
+    });
+    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+
+    const result = await stopAsync(boot).catch((error: unknown) => error);
+    expect(result).toMatchObject({ message: expect.stringContaining('Sent SIGKILL to 1') });
+    const reportsFailure = (result as Error).message.includes('Could not inspect or kill');
+    expect(reportsFailure).toBe(failed);
+    expect(kill.mock.calls).toEqual([[info.server.pid, 'SIGKILL']]);
+  }
+);
 
 test('stop lets the controller release the state lock after reporting failure before sending SIGKILL', async () => {
   await updateLauncherStateAsync(boot, () => ({ ...info, bootUuid: boot, status: 'ready' }));
@@ -221,6 +254,7 @@ test('stop can kill a recorded process whose identity still matches', async () =
   ]);
   const exited = once(child, 'exit');
   try {
+    await until(() => existsSync(ready));
     const pid = child.pid!;
     const startTime = (
       await commands.runAsync('/bin/ps', ['-p', String(pid), '-o', 'lstart='])
@@ -232,8 +266,6 @@ test('stop can kill a recorded process whose identity still matches', async () =
       controllerPid: pid,
       controllerStartTime: startTime,
     }));
-    jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
-
     await expect(stopAsync(boot)).rejects.toThrow('Sent SIGKILL to 1 of the recorded processes');
     await expect(exited).resolves.toEqual([null, 'SIGKILL']);
     expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');

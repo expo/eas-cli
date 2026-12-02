@@ -2,4 +2,4 @@
 '@expo/simulator-launcher': patch
 ---
 
-Force-stop verified warm Simulator processes after the baked launcher reports a cleanup failure.
+Force-stop verified launcher and serve-sim processes when cleanup fails before a job claims the warm Simulator.

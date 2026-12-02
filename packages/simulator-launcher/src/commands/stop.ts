@@ -5,8 +5,8 @@ import {
   waitForLauncherStateAsync,
 } from '../utils/state';
 
-// The controller baked into the warm image reports terminal failure with this error.
-const LEGACY_CLEANUP_ERROR =
+// The controller writes this error to state when its cleanup fails.
+const CLEANUP_ERROR =
   'Warm Simulator cleanup could not be confirmed; services or devices may still be running.';
 
 export async function stopAsync(bootUuid: string): Promise<number> {
@@ -21,7 +21,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
 
   const terminal = await waitForLauncherStateAsync(
     bootUuid,
-    current => current?.status === 'disabled' || isLegacyCleanupFailure(current),
+    current => current?.status === 'disabled' || isUnclaimedCleanupFailure(current),
     140_000
   );
   if (terminal?.status === 'disabled') {
@@ -30,7 +30,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
   // A reader can see the terminal record before the controller releases its write lock.
   const current = await updateLauncherStateAsync(bootUuid, latest => {
     if (!latest) {
-      throw new Error(LEGACY_CLEANUP_ERROR);
+      throw new Error(CLEANUP_ERROR);
     }
     return latest;
   });
@@ -38,11 +38,11 @@ export async function stopAsync(bootUuid: string): Promise<number> {
     return 0;
   }
   if (
-    !isLegacyCleanupFailure(current) ||
+    !isUnclaimedCleanupFailure(current) ||
     current.controllerPid !== state.controllerPid ||
     current.controllerStartTime !== state.controllerStartTime
   ) {
-    throw new Error(LEGACY_CLEANUP_ERROR);
+    throw new Error(CLEANUP_ERROR);
   }
   const results = await Promise.allSettled([
     killRecordedProcessAsync(current.controllerPid, current.controllerStartTime),
@@ -58,15 +58,12 @@ export async function stopAsync(bootUuid: string): Promise<number> {
   const error = outcomes.includes('failed')
     ? ' Could not inspect or kill all recorded warm processes.'
     : '';
-  throw new Error(`${LEGACY_CLEANUP_ERROR}${count}${mismatch}${error}`);
+  throw new Error(`${CLEANUP_ERROR}${count}${mismatch}${error}`);
 }
 
-function isLegacyCleanupFailure(state: LauncherState | undefined): boolean {
+function isUnclaimedCleanupFailure(state: LauncherState | undefined): boolean {
   return (
-    state?.status === 'stopping' &&
-    state.engine === undefined &&
-    state.launcherVersion === '27.6.0' &&
-    state.error === LEGACY_CLEANUP_ERROR
+    state?.status === 'stopping' && state.engine === undefined && state.error === CLEANUP_ERROR
   );
 }
 
