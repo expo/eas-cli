@@ -93,7 +93,11 @@ export default class WorkflowStatus extends EasCommand {
       );
       const runs = processWorkflowRuns(queryResult);
       if (runs.length === 0) {
-        Log.warn('No workflow runs to show');
+        const message = 'No workflow runs to show';
+        if (flags.json) {
+          throw new Error(message);
+        }
+        Log.warn(message);
         return;
       }
       const answers = await promptAsync({
