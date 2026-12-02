@@ -13,11 +13,12 @@ it('applies project env after startup and finishes when app config leaves a time
     await fs.writeFile(
       path.join(projectDir, 'app.config.js'),
       `setTimeout(() => process.exit(77), 1000);
-       module.exports = { name: process.env.NODE_OPTIONS, slug: 'fixture', extra: { hasPath: process.env.PATH !== undefined } };`
+       module.exports = { name: process.env.NODE_OPTIONS, slug: 'fixture', extra: { sample: 1n, hasPath: process.env.PATH !== undefined } };`
     );
     const env = { NODE_OPTIONS: '--eas-config-fixture', PATH: undefined };
     const config = await getPrivateExpoConfigAsync(projectDir, { env });
     expect(config.extra?.hasPath).toBe(false);
+    expect(config.extra?.sample).toBe(1n);
     expect(config.name).toBe(env.NODE_OPTIONS);
   } finally {
     await fs.rm(projectDir, { recursive: true, force: true });

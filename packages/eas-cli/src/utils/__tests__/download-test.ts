@@ -4,14 +4,31 @@ import path from 'path';
 import fs from 'fs-extra';
 import { create } from 'tar';
 
-import { extractAppFromLocalArchiveAsync } from '../download';
+import { downloadFileWithProgressTrackerAsync, extractAppFromLocalArchiveAsync } from '../download';
 import * as Paths from '../paths';
+import * as Fetch from '../../fetch';
 import { AppPlatform } from '../../graphql/generated';
 import { promptAsync } from '../../prompts';
 
 jest.mock('../../prompts');
 
 const mockPromptAsync = jest.mocked(promptAsync);
+
+it('omits signed URLs from download transport failures', async () => {
+  const url = 'https://storage.example/artifact?signature=private';
+  const fetch = jest
+    .spyOn(Fetch, 'default')
+    .mockRejectedValue(new Error(`request to ${url} failed`));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-download-'));
+  try {
+    await expect(
+      downloadFileWithProgressTrackerAsync(url, path.join(tmpDir, 'app'), 'Downloading', 'Done')
+    ).rejects.toThrow(/^File download failed\. Check your connection and try again\.$/);
+  } finally {
+    fetch.mockRestore();
+    await fs.remove(tmpDir);
+  }
+});
 
 describe(extractAppFromLocalArchiveAsync, () => {
   let tmpDir: string;
