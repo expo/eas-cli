@@ -3,9 +3,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { getMockOclifConfig } from '../../../__tests__/commands/utils';
+import BuildList from '../list';
+
 const configLog = 'Loading the unlinked fixture project';
 
-function runBuildList(...args: string[]): SpawnSyncReturns<string> {
+function runBuildList(): SpawnSyncReturns<string> {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eas-build-list-'));
   try {
     fs.writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'app' }));
@@ -23,7 +26,6 @@ function runBuildList(...args: string[]): SpawnSyncReturns<string> {
         path.resolve(__dirname, '../../../../bin/dev'),
         'build:list',
         '--json',
-        ...args,
       ],
       {
         cwd: projectDir,
@@ -63,9 +65,7 @@ it('writes unlinked project details to stdout for build:list --json', () => {
   expect(error).not.toHaveProperty('accountName');
 });
 
-it('writes a JSON error when --simulator is passed without --platform ios', () => {
-  const result = runBuildList('--simulator');
-  expect(result.error).toBeUndefined();
-  expect(result.status).toBe(1);
-  expect(JSON.parse(result.stdout).error.message).toContain('--platform');
+it('rejects --simulator without --platform ios before fetching builds', async () => {
+  const command = new BuildList(['--json', '--simulator'], getMockOclifConfig());
+  await expect(command.runAsync()).rejects.toThrow('--platform');
 });
