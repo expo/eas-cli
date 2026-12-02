@@ -65,7 +65,7 @@ describe(BuildStepGlobalContext, () => {
         ),
         false
       );
-      ctx.markAsCheckedOut(ctx.baseLogger);
+      ctx.markAsCheckedOut();
       expect(ctx.defaultWorkingDirectory).toBe(workingDirectory);
     });
   });
@@ -136,7 +136,7 @@ describe(BuildStepGlobalContext, () => {
         },
         createMockLogger()
       );
-      ctx.markAsCheckedOut(ctx.baseLogger);
+      ctx.markAsCheckedOut();
       expect(ctx.stepsInternalBuildDirectory).toBe('/m/n/o');
       expect(ctx.defaultWorkingDirectory).toBe('/g/h/i');
       expect(ctx.runtimePlatform).toBe(BuildRuntimePlatform.DARWIN);
@@ -180,6 +180,41 @@ describe(BuildStepGlobalContext, () => {
       expect(ctx.getStepOutputValue('steps.abc.def')).toBe('ghi');
     });
   });
+  describe(BuildStepGlobalContext.prototype.interpolate, () => {
+    it('does not evaluate placeholders inside resolved values', () => {
+      const ctx = createGlobalContextMock({
+        staticContextContent: {
+          job: { name: '${ eas.job.secret }', secret: 'leaked' },
+        } as unknown as JobInterpolationContext,
+      });
+      expect(ctx.interpolate('name: ${ eas.job.name }, secret: ${ eas.job.secret }')).toBe(
+        'name: ${ eas.job.secret }, secret: leaked'
+      );
+    });
+    it('interpolates nested objects and arrays without mutating the input', () => {
+      const ctx = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+      const value = { a: '${ eas.runtimePlatform }', b: ['${ eas.runtimePlatform }', 1] };
+      expect(ctx.interpolate(value)).toEqual({ a: 'darwin', b: ['darwin', 1] });
+      expect(value.a).toBe('${ eas.runtimePlatform }');
+    });
+    it('keeps non-plain objects and null properties intact', () => {
+      const ctx = createGlobalContextMock();
+      const date = new Date(0);
+      const result = ctx.interpolate({ date, empty: null });
+      expect(result.date).toBeInstanceOf(Date);
+      expect(result.date).not.toBe(date);
+      expect(result.date.getTime()).toBe(0);
+      expect(result.empty).toBeNull();
+    });
+    it('resolves a null context value to an empty string', () => {
+      const ctx = createGlobalContextMock({
+        staticContextContent: {
+          job: { name: null },
+        } as unknown as JobInterpolationContext,
+      });
+      expect(ctx.interpolate('name: ${ eas.job.name }')).toBe('name: ');
+    });
+  });
   describe(BuildStepGlobalContext.prototype.stepCtx, () => {
     it('returns a BuildStepContext object', () => {
       const ctx = createGlobalContextMock();
@@ -199,7 +234,7 @@ describe(BuildStepGlobalContext, () => {
       const ctx = createGlobalContextMock({
         relativeWorkingDirectory: 'apps/mobile',
       });
-      ctx.markAsCheckedOut(ctx.baseLogger);
+      ctx.markAsCheckedOut();
 
       const relativeChildCtx = ctx.stepCtx({
         relativeWorkingDirectory: 'scripts',
@@ -230,7 +265,7 @@ describe(BuildStepGlobalContext, () => {
         projectTargetDirectory: tempDir,
         relativeWorkingDirectory: '',
       });
-      ctx.markAsCheckedOut(ctx.baseLogger);
+      ctx.markAsCheckedOut();
     });
 
     afterEach(() => {

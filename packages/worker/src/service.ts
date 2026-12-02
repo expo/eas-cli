@@ -4,6 +4,8 @@ import {
   Datadog,
   Hook,
   findAndUploadXcodeBuildLogsAsync,
+  getDeviceRunSessionTokenFromEnvironmentSecrets,
+  getSandboxWorkerTokenFromEnvironmentSecrets,
   runHookIfPresent,
 } from '@expo/build-tools';
 import {
@@ -273,6 +275,7 @@ export default class BuildService {
     try {
       const {
         logger: buildLogger,
+        addBuildLogMask,
         cleanUp,
         logBuffer,
       } = await createBuildLoggerWithSecretsFilter(job.secrets ?? {});
@@ -280,7 +283,28 @@ export default class BuildService {
 
       const analytics = new Analytics(initiatingUserId, metadata?.trackingContext ?? {});
       const robotAccessToken = job.secrets?.robotAccessToken;
-      if (robotAccessToken) {
+      // Resolves duplicate secrets like the build env does, so metrics and steps use one token.
+      const deviceRunSessionToken = getDeviceRunSessionTokenFromEnvironmentSecrets(
+        job.secrets?.environmentSecrets
+      );
+      const sandboxWorkerToken = getSandboxWorkerTokenFromEnvironmentSecrets(
+        job.secrets?.environmentSecrets
+      );
+      if (!job.platform && deviceRunSessionToken) {
+        // A device run session job reports metrics with its session token, which names the
+        // session and its job run, so it does not need the account-wide robot access token.
+        Datadog.setup({
+          expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
+          deviceRunSessionToken,
+          target: { kind: 'deviceRunSession' },
+        });
+      } else if (!job.platform && sandboxWorkerToken) {
+        Datadog.setup({
+          expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
+          sandboxWorkerToken,
+          target: { kind: 'sandbox' },
+        });
+      } else if (robotAccessToken) {
         Datadog.setup({
           expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
           robotAccessToken,
@@ -300,6 +324,7 @@ export default class BuildService {
         projectId,
         buildId: this.buildId,
         buildLogger,
+        addBuildLogMask,
       });
       this.buildContext = ctx;
 

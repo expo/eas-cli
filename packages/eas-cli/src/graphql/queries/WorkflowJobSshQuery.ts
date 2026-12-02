@@ -106,6 +106,8 @@ function isNotFoundError(error: unknown): boolean {
     const code = e?.extensions?.errorCode ?? e?.extensions?.code;
     return (
       code === 'ENTITY_NOT_FOUND' ||
+      code === 'BUILD_NOT_FOUND' ||
+      code === 'NOT_FOUND_ERROR' ||
       /Entity not found/i.test(e?.message ?? '') ||
       /not found/i.test(e?.message ?? '')
     );
@@ -213,9 +215,10 @@ export const WorkflowJobSshQuery = {
       throw error;
     }
     const build = data.builds.byId;
+    const jobCompleted = FINAL_BUILD_STATUSES.has(build.status);
     return {
-      sshRequested: build.sshSession !== null,
-      jobCompleted: FINAL_BUILD_STATUSES.has(build.status),
+      sshRequested: build.sshSession !== null || jobCompleted,
+      jobCompleted,
       session: build.sshSession,
     };
   },

@@ -1,6 +1,7 @@
 import { Env, JobInterpolationContext, StaticJobInterpolationContext } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import fg from 'fast-glob';
+import cloneDeep from 'lodash.clonedeep';
 import os from 'os';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -12,8 +13,9 @@ import { StepMetric, StepMetricInput, StepMetricResult, WorkflowHookMetric } fro
 import { BuildStepRuntimeError } from './errors';
 import { hashFiles } from './utils/hashFiles';
 import {
+  BUILD_GLOBAL_CONTEXT_EXPRESSION_REGEXP,
   getObjectValueForInterpolation,
-  interpolateWithGlobalContext,
+  interpolateTemplate,
   parseOutputPath,
 } from './utils/template';
 
@@ -186,27 +188,47 @@ export class BuildStepGlobalContext {
     };
   }
 
+  public getEasContextValue(path: string): string {
+    return (
+      getObjectValueForInterpolation(path, {
+        eas: this.getEasContext(this.env),
+      })?.toString() ?? ''
+    );
+  }
+
+  /**
+   * @deprecated Unused internally. Kept because custom JS functions receive this context as
+   * `ctx.global` at runtime and may still call it.
+   */
   public interpolate<InterpolableType extends string | object>(
     value: InterpolableType
   ): InterpolableType {
-    return interpolateWithGlobalContext(value, path => {
-      return (
-        getObjectValueForInterpolation(path, {
-          eas: this.getEasContext(this.env),
-        })?.toString() ?? ''
-      );
-    });
+    if (typeof value === 'string') {
+      return interpolateTemplate(value, [
+        {
+          regex: BUILD_GLOBAL_CONTEXT_EXPRESSION_REGEXP,
+          resolve: path => this.getEasContextValue(path),
+        },
+      ]) as InterpolableType;
+    }
+    const result = cloneDeep(value) as Record<string, unknown>;
+    for (const [key, propertyValue] of Object.entries(value)) {
+      if (
+        typeof propertyValue === 'string' ||
+        (typeof propertyValue === 'object' && propertyValue !== null)
+      ) {
+        result[key] = this.interpolate(propertyValue);
+      }
+    }
+    return result as InterpolableType;
   }
 
   public stepCtx(options: { logger: bunyan; relativeWorkingDirectory?: string }): BuildStepContext {
     return new BuildStepContext(this, options);
   }
 
-  public markAsCheckedOut(logger: bunyan): void {
+  public markAsCheckedOut(): void {
     this.didCheckOut = true;
-    logger.info(
-      `Changing default working directory to ${this.defaultWorkingDirectory} (was ${this.projectTargetDirectory})`
-    );
   }
 
   public get hasAnyPreviousStepFailed(): boolean {

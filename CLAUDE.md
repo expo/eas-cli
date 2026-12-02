@@ -2,6 +2,16 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Customer Privacy
+
+Never name or identify an Expo customer anywhere in this repository or on GitHub. This applies to code, comments, tests and fixtures, docs, changesets, commit messages, branch names, and PR titles, descriptions, and comments.
+
+- Do not include customer, company, or app names; Expo account or project names (for example `@account/project` slugs or `expo.dev/accounts/...` URLs); usernames or emails; account, project, build, job, or session IDs from production; bundle identifiers or Android package names; or target and extension names from a customer's app.
+- Describe affected customers in general terms, such as "one app", "4 apps", or "a customer reported". Counts, dates, and error messages are fine when they cannot identify the customer together.
+- In tests and examples, use invented placeholders, such as `MyApp.app`, `com.example.app`, `@example/my-app`, and `NotificationServiceExtension`.
+- Prefer a minimal reproduction with invented names and IDs over production logs. If you need a log excerpt, include only the lines you need, and check that the remaining details cannot identify the customer together (for example, a rare error message, dates, counts, and an extension name).
+- Before you push, check every commit you push (`git log -p origin/main..HEAD`), not only the final diff. A name that you remove in a later commit stays in the history. Also check the branch name and the PR title, description, comments, and attachments.
+
 ## Monorepo Structure
 
 This is a **Lerna-based monorepo** containing the EAS CLI and all supporting build libraries.
@@ -164,7 +174,7 @@ Each package has independent TypeScript compilation:
 
 TypeScript configs:
 
-- `tsconfig.json` - Base configuration (extends @tsconfig/node20)
+- `tsconfig.json` - Base configuration (extends @tsconfig/node22)
 - `tsconfig.build.json` - Production builds
 - `tsconfig.allowUnused.json` - Development with relaxed rules
 
@@ -215,7 +225,7 @@ if: ${{ steps.previous_step.outputs.success == 'true' && env.ENVIRONMENT == 'pro
 Artifacts tracked as `ArtifactToUpload`:
 
 - Managed artifacts (APK, IPA, AAB) with specific handling
-- Generic artifacts for any file
+- Workflow artifacts for any file
 - Upload via `ctx.uploadArtifact()` or `upload-artifact` step
 
 ## Package Interdependencies
@@ -331,12 +341,13 @@ When creating pull requests, make sure to adhere to [PULL_REQUEST_TEMPLATE](./.g
 
 ## Release Process
 
-1. Update `CHANGELOG.md` in the appropriate package
-2. Version bump is automated based on changelog:
-   - Breaking changes → MAJOR
-   - New features → MINOR
-   - Otherwise → PATCH
-3. GitHub Actions workflow handles release automation
+1. Add a changeset to every PR that changes a package: `yarn changeset`, then commit the file in `.changeset/`. Never edit `CHANGELOG.md` files; the release generates them. See `.changeset/README.md`
+2. All packages share one version. The highest changeset bump wins:
+   - `major` → MAJOR (🛠 Breaking changes)
+   - `minor` → MINOR (🎉 New features)
+   - `patch` → PATCH (🐛 Bug fixes)
+   - `none` → no bump (🧹 Chores)
+3. The "Manually trigger a release" workflow runs `yarn release`, which versions, tags, and pushes. See `RELEASING.md`
 4. Notifications sent to Slack #eas-cli channel
 
 ## Licensing

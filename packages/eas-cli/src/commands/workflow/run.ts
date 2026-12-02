@@ -44,7 +44,6 @@ import spawnAsync from '@expo/spawn-async';
 import { Args, Flags } from '@oclif/core';
 import { CombinedError } from '@urql/core';
 import chalk from 'chalk';
-import { boolish } from 'getenv';
 import * as path from 'node:path';
 import slash from 'slash';
 
@@ -57,6 +56,7 @@ import {
   parseJsonInputs,
   parseWorkflowInputsFromYaml,
 } from '../../commandUtils/workflow/inputs';
+import { collectReferencedWorkflowFilesAsync } from '../../commandUtils/workflow/referencedFiles';
 import {
   fileExistsAsync,
   maybeReadStdinAsync,
@@ -65,7 +65,9 @@ import {
 } from '../../commandUtils/workflow/utils';
 import {
   WorkflowProjectSourceType,
+  WorkflowReferencedFileInput,
   WorkflowRevision,
+  WorkflowRunGitInput,
   WorkflowRunStatus,
 } from '../../graphql/generated';
 import { WorkflowRevisionMutation } from '../../graphql/mutations/WorkflowRevisionMutation';
@@ -77,6 +79,7 @@ import { uploadAccountScopedFileAsync } from '../../project/uploadAccountScopedF
 import { uploadAccountScopedProjectSourceAsync } from '../../project/uploadAccountScopedProjectSourceAsync';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import { WorkflowFile } from '../../utils/workflowFile';
+import { isCI } from '../../utils/ci';
 
 export function resolveWorkflowRunSshInput({
   ssh,
@@ -91,9 +94,28 @@ export function resolveWorkflowRunSshInput({
   return ssh ? { idleTimeoutSeconds } : null;
 }
 
+export function resolveWorkflowRunGitInput({
+  branch,
+  commitHash,
+}: {
+  branch: string | undefined;
+  commitHash: string | undefined;
+}): WorkflowRunGitInput | undefined {
+  if (branch === undefined || commitHash === undefined) {
+    return undefined;
+  }
+  const normalizedCommitHash = commitHash.toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(normalizedCommitHash)) {
+    throw new Error(
+      `--git-commit-hash must be the full 40-character commit SHA, got "${commitHash}".`
+    );
+  }
+  return { branch, commitHash: normalizedCommitHash };
+}
+
 export default class WorkflowRun extends EasCommand {
   static override description =
-    'run an EAS workflow. The entire local project directory will be packaged and uploaded to EAS servers for the workflow run, unless the --ref flag is used.';
+    'run an EAS workflow. The entire local project directory will be packaged and uploaded to EAS servers for the workflow run, unless the --ref flag is used';
 
   static override args = {
     file: Args.string({
@@ -122,6 +144,21 @@ export default class WorkflowRun extends EasCommand {
       description:
         "The git reference must exist in the project's git repository, and the workflow file must exist at that reference. When this flag is used, the local project is not uploaded; instead, the workflow is run from the exact state of the project at the chosen reference.",
       summary: 'Git reference to run the workflow on',
+      exclusive: ['git-branch', 'git-commit-hash'],
+    }),
+    'git-branch': Flags.string({
+      description:
+        'Name of the branch the uploaded project comes from, for example "main". The run is listed under this branch on the EAS dashboard. Requires --git-commit-hash. Cannot be used with --ref.',
+      summary: 'Git branch of the uploaded project',
+      dependsOn: ['git-commit-hash'],
+      exclusive: ['ref'],
+    }),
+    'git-commit-hash': Flags.string({
+      description:
+        "Full 40-character SHA of the commit the uploaded project comes from. The commit must exist in the project's linked GitHub repository. Requires --git-branch. Cannot be used with --ref.",
+      summary: 'Git commit of the uploaded project',
+      dependsOn: ['git-branch'],
+      exclusive: ['ref'],
     }),
     ssh: Flags.boolean({
       default: false,
@@ -156,7 +193,6 @@ export default class WorkflowRun extends EasCommand {
       ssh: flags.ssh,
       idleTimeoutSeconds: flags['ssh-idle-timeout'],
     });
-
     const {
       getDynamicPrivateProjectConfigAsync,
       loggedIn: { graphqlClient },
@@ -179,6 +215,7 @@ export default class WorkflowRun extends EasCommand {
     let workflowRunId: string;
     let workflowRevisionId: string | undefined;
     let gitRef: string | undefined;
+    let referencedFiles: WorkflowReferencedFileInput[] | undefined;
 
     if (flags.ref) {
       // Run from git ref
@@ -230,6 +267,11 @@ export default class WorkflowRun extends EasCommand {
 
         throw err;
       }
+      referencedFiles = await collectReferencedWorkflowFilesAsync({
+        projectDir,
+        rootFileName: path.basename(args.file),
+        rootYamlConfig: yamlConfig,
+      });
     }
 
     // Validate workflow YAML
@@ -237,6 +279,7 @@ export default class WorkflowRun extends EasCommand {
       await WorkflowRevisionMutation.validateWorkflowYamlConfigAsync(graphqlClient, {
         appId: projectId,
         yamlConfig,
+        referencedFiles,
       });
     } catch (error) {
       if (error instanceof CombinedError) {
@@ -310,6 +353,10 @@ export default class WorkflowRun extends EasCommand {
       workflowRunId = runResult.id;
     } else {
       // Run from local file
+      const gitInput = resolveWorkflowRunGitInput({
+        branch: flags['git-branch'],
+        commitHash: flags['git-commit-hash'],
+      });
       try {
         ({ projectArchiveBucketKey } = await uploadAccountScopedProjectSourceAsync({
           graphqlClient,
@@ -362,6 +409,7 @@ export default class WorkflowRun extends EasCommand {
           workflowRevisionInput: {
             fileName: path.basename(args.file),
             yamlConfig,
+            referencedFiles,
           },
           workflowRunInput: {
             inputs,
@@ -373,6 +421,7 @@ export default class WorkflowRun extends EasCommand {
               projectRootDirectory,
             },
             ssh: sshInput,
+            git: gitInput,
           },
         }));
       } catch (err) {
@@ -400,7 +449,7 @@ export default class WorkflowRun extends EasCommand {
       process.exit(0);
     }
 
-    const spinnerUsesStdErr = boolish('CI', false) || flags.json;
+    const spinnerUsesStdErr = isCI() || flags.json;
 
     const { status } = await showWorkflowStatusAsync(graphqlClient, {
       workflowRunId,

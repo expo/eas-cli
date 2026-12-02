@@ -1,7 +1,21 @@
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
+import { resolveSshConnectStatus, terminalSshStatusMessage } from '../../../commands/workflow/ssh';
 import { GraphqlError } from '../../client';
 import { BuildStatus, JobRunStatus, WorkflowJobStatus } from '../../generated';
 import { WorkflowJobSshQuery } from '../WorkflowJobSshQuery';
+
+const workflowJobNotFoundError = {
+  message: 'Entity Not Found: Entity not found: WorkflowJobEntity (id = missing)',
+  extensions: { errorCode: 'NOT_FOUND_ERROR', errorType: 'USER' },
+};
+const buildNotFoundError = {
+  message: "Build with id 'missing' does not exist.",
+  extensions: { errorCode: 'BUILD_NOT_FOUND', errorType: 'USER' },
+};
+const jobRunNotFoundError = {
+  message: 'Entity Not Found: Entity not found: TurtleJobRunEntity (id = missing)',
+  extensions: { errorCode: 'NOT_FOUND_ERROR', errorType: 'USER' },
+};
 
 describe(WorkflowJobSshQuery.connectInfoForWorkflowJobAsync.name, () => {
   function makeClient(byId: unknown): {
@@ -64,9 +78,7 @@ describe(WorkflowJobSshQuery.connectInfoForWorkflowJobAsync.name, () => {
       toPromise: async () => ({
         data: undefined,
         error: new GraphqlError({
-          graphQLErrors: [
-            { message: 'Entity not found', extensions: { errorCode: 'ENTITY_NOT_FOUND' } },
-          ],
+          graphQLErrors: [workflowJobNotFoundError],
           networkError: undefined,
           response: undefined,
         }),
@@ -82,6 +94,7 @@ describe(WorkflowJobSshQuery.connectInfoForWorkflowJobAsync.name, () => {
     for (const graphQLErrors of [
       [{ message: 'Workflow job not found', extensions: {} }],
       [{ message: 'missing', extensions: { code: 'ENTITY_NOT_FOUND' } }],
+      [{ message: 'missing', extensions: { errorCode: 'NOT_FOUND_ERROR' } }],
     ]) {
       const query = jest.fn().mockReturnValue({
         toPromise: async () => ({
@@ -215,6 +228,19 @@ describe(WorkflowJobSshQuery.connectInfoForBuildAsync.name, () => {
     }
   );
 
+  it.each([BuildStatus.Errored, BuildStatus.Finished, BuildStatus.Canceled])(
+    'reports the ssh session as ended for a %s build without an sshSession',
+    async status => {
+      const { graphqlClient } = makeClient({ id: 'build-1', status, sshSession: null });
+
+      const sshStatus = resolveSshConnectStatus(
+        await WorkflowJobSshQuery.connectInfoForBuildAsync(graphqlClient, 'build-1')
+      );
+      expect(sshStatus).toBe('ended');
+      expect(terminalSshStatusMessage(sshStatus, 'build-1')).toBe('This ssh session has ended.');
+    }
+  );
+
   it.each([BuildStatus.New, BuildStatus.InQueue, BuildStatus.PendingCancel])(
     'treats %s as not completed',
     async status => {
@@ -231,9 +257,7 @@ describe(WorkflowJobSshQuery.connectInfoForBuildAsync.name, () => {
       toPromise: async () => ({
         data: undefined,
         error: new GraphqlError({
-          graphQLErrors: [
-            { message: 'Entity not found', extensions: { errorCode: 'ENTITY_NOT_FOUND' } },
-          ],
+          graphQLErrors: [buildNotFoundError],
           networkError: undefined,
           response: undefined,
         }),
@@ -260,11 +284,13 @@ describe(WorkflowJobSshQuery.connectInfoForBuildAsync.name, () => {
 });
 
 describe(WorkflowJobSshQuery.connectInfoForResourceIdAsync.name, () => {
-  const notFound = new GraphqlError({
-    graphQLErrors: [{ message: 'Entity not found', extensions: { errorCode: 'ENTITY_NOT_FOUND' } }],
-    networkError: undefined,
-    response: undefined,
-  });
+  function notFound(graphQLError: typeof workflowJobNotFoundError): GraphqlError {
+    return new GraphqlError({
+      graphQLErrors: [graphQLError],
+      networkError: undefined,
+      response: undefined,
+    });
+  }
   const session = {
     id: 'ts-1',
     connectionConfig: { host: 'relay.expo.dev', secret: 'TOKENx', reconnecting: false },
@@ -279,16 +305,16 @@ describe(WorkflowJobSshQuery.connectInfoForResourceIdAsync.name, () => {
         if ('workflowJobId' in variables) {
           return found.workflowJob
             ? { data: { workflowJobs: { byId: found.workflowJob } } }
-            : { data: undefined, error: notFound };
+            : { data: undefined, error: notFound(workflowJobNotFoundError) };
         }
         if ('buildId' in variables) {
           return found.build
             ? { data: { builds: { byId: found.build } } }
-            : { data: undefined, error: notFound };
+            : { data: undefined, error: notFound(buildNotFoundError) };
         }
         return found.jobRun
           ? { data: { jobRun: { byId: found.jobRun } } }
-          : { data: undefined, error: notFound };
+          : { data: undefined, error: notFound(jobRunNotFoundError) };
       },
     }));
     return { graphqlClient: { query } as unknown as ExpoGraphqlClient, query };

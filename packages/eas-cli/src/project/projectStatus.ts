@@ -238,7 +238,7 @@ function toSubmissionSummary(
     platform: submission.platform,
     status: submission.status,
     appIdentifier:
-      submission.androidConfig?.applicationIdentifier ??
+      (submission.androidConfig ? submission.submittedBuild?.appIdentifier : null) ??
       submission.iosConfig?.ascAppIdentifier ??
       null,
     androidTrack: submission.androidConfig?.track ?? null,
@@ -466,6 +466,7 @@ function colorWorkflowStatus(status: string): string {
     case WorkflowRunStatus.ActionRequired:
       return chalk.yellow('action required');
     case WorkflowRunStatus.New:
+    case WorkflowRunStatus.Waiting:
     case WorkflowRunStatus.InProgress:
       return chalk.blue(status.toLowerCase().replace(/_/g, ' '));
     default:

@@ -1,74 +1,57 @@
-import { Role } from '../graphql/generated';
-import { Choice } from '../prompts';
-import { Actor } from '../user/User';
+import { SelectChoice } from '../prompts';
+import { Actor, getCannotCreateProjectsOnAccountReason, getPersonalAccount } from '../user/User';
 
-export function getAccountNamesWhereUserHasSufficientPermissionsToCreateApp(
-  actor: Actor
-): Set<string> {
-  return new Set(
-    actor.accounts.filter(a => a.viewerUserPermission.role !== Role.ViewOnly).map(it => it.name)
-  );
+function getDisabledProps(
+  account: Actor['accounts'][number]
+): Pick<SelectChoice, 'disabled' | 'disabledReason'> {
+  const disabledReason = getCannotCreateProjectsOnAccountReason(account);
+  return disabledReason ? { disabled: true, disabledReason } : {};
 }
 
-export function getAccountChoices(
-  actor: Actor,
-  namesWithSufficientPermissions: Set<string>
-): Choice[] {
+export function getAccountChoices(actor: Actor): SelectChoice[] {
   const allAccounts = actor.accounts;
 
-  const sortedAccounts =
-    actor.__typename === 'Robot'
-      ? allAccounts
-      : [...allAccounts].sort((a, _b) =>
-          actor.__typename === 'User' ? (a.name === actor.username ? -1 : 1) : 0
-        );
-
   if (actor.__typename !== 'Robot') {
-    const personalAccount = allAccounts?.find(account => account?.ownerUserActor?.id === actor.id);
+    const personalAccount = getPersonalAccount(actor);
 
     const personalAccountChoice = personalAccount
       ? {
           title: personalAccount.name,
           value: personalAccount,
-          description: !namesWithSufficientPermissions.has(personalAccount.name)
-            ? '(Personal) (Viewer Role)'
-            : '(Personal)',
+          description: '(Personal)',
+          ...getDisabledProps(personalAccount),
         }
       : undefined;
 
     const userAccounts = allAccounts
-      ?.filter(account => account.ownerUserActor && account.name !== actor.username)
+      ?.filter(account => account.ownerUserActor && account.id !== personalAccount?.id)
       .map(account => ({
         title: account.name,
         value: account,
-        description: !namesWithSufficientPermissions.has(account.name)
-          ? '(Team) (Viewer Role)'
-          : '(Team)',
+        description: '(Team)',
+        ...getDisabledProps(account),
       }));
 
     const organizationAccounts = allAccounts
-      ?.filter(account => account.name !== actor.username && !account.ownerUserActor)
+      ?.filter(account => account.id !== personalAccount?.id && !account.ownerUserActor)
       .map(account => ({
         title: account.name,
         value: account,
-        description: !namesWithSufficientPermissions.has(account.name)
-          ? '(Organization) (Viewer Role)'
-          : '(Organization)',
+        description: '(Organization)',
+        ...getDisabledProps(account),
       }));
 
-    let choices: Choice[] = [];
+    let choices: SelectChoice[] = [];
     if (personalAccountChoice) {
       choices = [personalAccountChoice];
     }
 
-    return [...choices, ...userAccounts, ...organizationAccounts].sort((a, _b) =>
-      actor.__typename === 'User' ? (a.value.name === actor.username ? -1 : 1) : 0
-    );
+    return [...choices, ...userAccounts, ...organizationAccounts];
   }
 
-  return sortedAccounts.map(account => ({
+  return allAccounts.map(account => ({
     title: account.name,
     value: account,
-    description: !namesWithSufficientPermissions.has(account.name) ? '(Viewer Role)' : undefined,
+    ...getDisabledProps(account),
   }));
 }

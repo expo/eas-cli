@@ -48,6 +48,7 @@ const analytics: AnalyticsWithOrchestration = {
   logEvent: jest.fn((): void => {}),
   setActor: jest.fn((): void => {}),
   flushAsync: jest.fn(async (): Promise<void> => {}),
+  getDeviceId: jest.fn((): string | null => null),
 };
 
 beforeEach(() => {
@@ -82,6 +83,52 @@ const createTestEasCommand = (): any => {
 // instance and calling run() like other command tests, because they cover
 // oclif's catch and finally wiring, which only runs inside the static path.
 describe('EasCommand', () => {
+  describe('parent command', () => {
+    const originalParentCommand = process.env.__EXPO_PARENT_COMMAND;
+
+    afterEach(() => {
+      if (originalParentCommand === undefined) {
+        delete process.env.__EXPO_PARENT_COMMAND;
+      } else {
+        process.env.__EXPO_PARENT_COMMAND = originalParentCommand;
+      }
+    });
+
+    it('is the parent of a command that it runs, then restores the inherited parent', async () => {
+      process.env.__EXPO_PARENT_COMMAND = 'expo run:ios';
+      const ParentCommand = createTestEasCommand();
+      const ChildCommand = createTestEasCommand();
+      ParentCommand.id = 'build';
+      ChildCommand.id = 'update:configure';
+      jest.spyOn(ParentCommand.prototype, 'runAsync').mockImplementation(async () => {
+        expect(process.env.__EXPO_PARENT_COMMAND).toBe('eas build');
+        await ChildCommand.run([], mockConfig);
+        expect(process.env.__EXPO_PARENT_COMMAND).toBe('eas build');
+      });
+
+      await ParentCommand.run([], mockConfig);
+
+      const { createAnalyticsAsync } = jest.requireMock('../../analytics/AnalyticsManager');
+      expect(createAnalyticsAsync).toHaveBeenNthCalledWith(1, 'expo run:ios');
+      expect(createAnalyticsAsync).toHaveBeenNthCalledWith(2, 'eas build');
+      expect(process.env.__EXPO_PARENT_COMMAND).toBe('expo run:ios');
+    });
+
+    it('restores the inherited parent after the command fails', async () => {
+      process.env.__EXPO_PARENT_COMMAND = 'expo run:ios';
+      const TestEasCommand = createTestEasCommand();
+      jest
+        .spyOn(TestEasCommand.prototype, 'runAsync')
+        .mockRejectedValue(new Error('Command failed'));
+
+      await expect(TestEasCommand.run([], mockConfig)).rejects.toThrow(
+        'testEasCommand command failed.'
+      );
+
+      expect(process.env.__EXPO_PARENT_COMMAND).toBe('expo run:ios');
+    });
+  });
+
   describe('without exceptions', () => {
     it('ensures the user data is read', async () => {
       const TestEasCommand = createTestEasCommand();
@@ -199,7 +246,7 @@ describe('EasCommand', () => {
       it('logs the message', async () => {
         const TestEasCommand = createTestEasCommand();
         const Log = jest.requireMock('../../log').default;
-        const logErrorSpy = jest.spyOn(Log, 'error');
+        const logErrorSpy = jest.spyOn(Log, 'errorToStderr');
         const logDebugSpy = jest.spyOn(Log, 'debug');
         const runAsyncMock = jest.spyOn(TestEasCommand.prototype, 'runAsync');
         const error = new Error('Unexpected, internal error message');
@@ -214,10 +261,34 @@ describe('EasCommand', () => {
         expect(logDebugSpy).toBeCalledWith(error);
       });
 
+      it('skips the message when the command already printed it', async () => {
+        const TestEasCommand = createTestEasCommand();
+        const Log = jest.requireMock('../../log').default;
+        const logErrorSpy = jest.spyOn(Log, 'errorToStderr');
+        const logDebugSpy = jest.spyOn(Log, 'debug');
+        const { EasCommandError } = require('../errors');
+        const Sentry = jest.requireMock('../../sentry').default;
+        Sentry.withScope.mockImplementation((cb: (scope: any) => void) => {
+          cb({ setTag: jest.fn(), setExtra: jest.fn() });
+        });
+        const runAsyncMock = jest.spyOn(TestEasCommand.prototype, 'runAsync');
+        const error = new EasCommandError('Already printed', { messageAlreadyPrinted: true });
+        runAsyncMock.mockImplementation(() => {
+          throw error;
+        });
+        try {
+          await TestEasCommand.run([], mockConfig);
+        } catch {}
+
+        expect(logErrorSpy).not.toHaveBeenCalled();
+        expect(logDebugSpy).toBeCalledWith(error);
+        expect(Sentry.captureException).toHaveBeenCalledWith(error);
+      });
+
       it('logs the cleaned message if needed', async () => {
         const TestEasCommand = createTestEasCommand();
         const Log = jest.requireMock('../../log').default;
-        const logErrorSpy = jest.spyOn(Log, 'error');
+        const logErrorSpy = jest.spyOn(Log, 'errorToStderr');
         const logDebugSpy = jest.spyOn(Log, 'debug');
         const runAsyncMock = jest.spyOn(TestEasCommand.prototype, 'runAsync');
         const { CombinedError } = require('@urql/core');
@@ -237,7 +308,7 @@ describe('EasCommand', () => {
       it('logs the cleaned message with request ID if present', async () => {
         const TestEasCommand = createTestEasCommand();
         const Log = jest.requireMock('../../log').default;
-        const logErrorSpy = jest.spyOn(Log, 'error');
+        const logErrorSpy = jest.spyOn(Log, 'errorToStderr');
         const logDebugSpy = jest.spyOn(Log, 'debug');
         const runAsyncMock = jest.spyOn(TestEasCommand.prototype, 'runAsync');
         const { CombinedError } = require('@urql/core');
@@ -272,7 +343,7 @@ describe('EasCommand', () => {
       it('logs the cleaned messages with request IDs if multiple GraphQL errors present', async () => {
         const TestEasCommand = createTestEasCommand();
         const Log = jest.requireMock('../../log').default;
-        const logErrorSpy = jest.spyOn(Log, 'error');
+        const logErrorSpy = jest.spyOn(Log, 'errorToStderr');
         const logDebugSpy = jest.spyOn(Log, 'debug');
         const runAsyncMock = jest.spyOn(TestEasCommand.prototype, 'runAsync');
         const { CombinedError } = require('@urql/core');
