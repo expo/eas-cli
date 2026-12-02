@@ -5,6 +5,10 @@ import Log from '../log';
 
 let stdoutWrite: NodeJS.WriteStream['write'] | undefined;
 
+export function isJsonOutputEnabled(): boolean {
+  return stdoutWrite !== undefined;
+}
+
 export function enableJsonOutput(): void {
   if (stdoutWrite) {
     return;
