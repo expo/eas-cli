@@ -98,7 +98,7 @@ A nonzero exit can also carry a command-specific result. For example, `eas workf
 
 | Code                         | Recovery                                                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EAS_PROJECT_NOT_CONFIGURED` | Link an existing project with `eas init --id`, or use `eas init --account` to create one. |
+| `EAS_PROJECT_NOT_CONFIGURED` | Link an existing project with `eas init --id`, or use `eas init --account` to create one. Check `error.accountName` and `error.accountsWithProjectCreationPermission` before choosing an account. |
 | `EAS_LOGIN_REQUIRED`         | Sign in with `eas login` or provide an Expo access token in `EXPO_TOKEN`.                                                                                                                         |
 
 ## Version policy
