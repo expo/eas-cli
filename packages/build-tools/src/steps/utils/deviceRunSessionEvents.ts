@@ -37,7 +37,10 @@ export type DeviceRunSessionEvent = {
   data?: Record<string, unknown>;
 };
 
-export type DeviceRunSessionEventParseFailure = 'invalid-json' | 'invalid-event';
+export type DeviceRunSessionEventParseFailure =
+  | 'invalid-json'
+  | 'invalid-event'
+  | 'invalid-timestamp';
 
 export type DeviceRunSessionEventParseResult = {
   event?: DeviceRunSessionEvent;
@@ -86,10 +89,8 @@ type EventFileState = {
 export type DeviceRunSessionEventCollection = {
   stopAsync: () => Promise<void>;
   /**
-   * Local arrival time of the most recently collected event, or `undefined`
-   * when no event has been observed yet. Uses the collector's clock rather
-   * than the event's embedded timestamp so producer clock skew cannot affect
-   * idle detection.
+   * Local arrival time of the most recently accepted event, or `undefined`
+   * when no event has been accepted yet. Idle duration uses the collector's clock.
    */
   getLastEventObservedAt: () => Date | undefined;
 };
@@ -179,6 +180,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
   const parseFailureCounts: Record<DeviceRunSessionEventParseFailure, number> = {
     'invalid-json': 0,
     'invalid-event': 0,
+    'invalid-timestamp': 0,
   };
   let didReportCollectionFailure = false;
   const collectAsync = async (): Promise<void> => {
@@ -198,17 +200,8 @@ export async function startDeviceRunSessionEventCollectionAsync({
           state,
           source,
           deviceRunSessionId,
+          sessionStartedAtMs,
           writeEvent: event => {
-            if (sessionStartedAtMs !== undefined) {
-              const eventAtMs = Date.parse(event.ts);
-              if (
-                !Number.isFinite(eventAtMs) ||
-                eventAtMs < sessionStartedAtMs ||
-                !EventTimestampSchema.safeParse(event.ts).success
-              ) {
-                return;
-              }
-            }
             lastEventObservedAt = new Date();
             eventLogStream.write(event);
             realtimeLogStream?.write({ ...event, logId: event.eventId });
@@ -368,6 +361,7 @@ async function collectEventFileAsync({
   state,
   source,
   deviceRunSessionId,
+  sessionStartedAtMs,
   writeEvent,
   onParseFailure,
 }: {
@@ -375,6 +369,7 @@ async function collectEventFileAsync({
   state: EventFileState;
   source: DeviceRunSessionEventSource;
   deviceRunSessionId: string;
+  sessionStartedAtMs?: number;
   writeEvent: (event: DeviceRunSessionEvent) => void;
   onParseFailure: (failure: {
     failure: DeviceRunSessionEventParseFailure;
@@ -424,6 +419,16 @@ async function collectEventFileAsync({
       }
       if (!event) {
         continue;
+      }
+      // The warm claim and the event producers use the same VM clock.
+      if (sessionStartedAtMs !== undefined) {
+        if (!EventTimestampSchema.safeParse(event.ts).success) {
+          onParseFailure({ failure: 'invalid-timestamp', lineNumber });
+          continue;
+        }
+        if (Date.parse(event.ts) < sessionStartedAtMs) {
+          continue;
+        }
       }
       writeEvent(event);
     }

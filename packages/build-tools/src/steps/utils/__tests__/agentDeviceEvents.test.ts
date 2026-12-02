@@ -205,19 +205,21 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     }
   });
 
-  it('publishes buffered session events without treating older or undated rows as activity', async () => {
+  it('reports invalid timestamps and publishes only buffered events at or after session start', async () => {
     const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
     const eventsDir = path.join(stateDir, 'sessions', 'default');
     const eventsFile = path.join(eventsDir, 'events.ndjson');
     const sessionStart = '2026-07-11T12:00:00.000Z';
+    const eventAtSessionStart = '2026-07-11T14:00:00.000+02:00';
     const startupEventTime = '2026-07-11T12:00:01.000Z';
+    const logger = createLogger();
     const startCollection = () =>
       startAgentDeviceEventCollectionAsync({
         ctx: createContext({ realtimeLogs: true }),
         deviceRunSessionId: 'session-id',
         stateDir,
         sessionStartedAtMs: Date.parse(sessionStart),
-        logger: createLogger(),
+        logger,
       });
 
     try {
@@ -225,7 +227,7 @@ describe(startAgentDeviceEventCollectionAsync, () => {
       await fs.promises.writeFile(
         eventsFile,
         `${JSON.stringify(createAgentDeviceEvent())}\n${JSON.stringify(
-          createAgentDeviceEvent({ ts: 'invalid-timestamp' })
+          createAgentDeviceEvent({ ts: '2026-07-12T12:00:00' })
         )}\n`
       );
       const staleOnly = await startCollection();
@@ -234,10 +236,24 @@ describe(startAgentDeviceEventCollectionAsync, () => {
       expect(mockEventLogStream.write).not.toHaveBeenCalled();
       expect(mockRealtimeLogStream.write).not.toHaveBeenCalled();
       expect(staleOnly.getLastEventObservedAt()).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { producer: 'agent-device', eventParseFailure: 'invalid-timestamp', lineNumber: 2 },
+        'Could not parse an agent-device event log record.'
+      );
+      expect(Sentry.capture).toHaveBeenCalledTimes(1);
+      expect(Sentry.capture).toHaveBeenCalledWith(
+        'Could not parse an agent-device event log record',
+        {
+          level: 'warning',
+          tags: { phase: 'agent-device-event-collection', reason: 'invalid-timestamp' },
+          extras: { deviceRunSessionId: 'session-id', lineNumber: 2 },
+        }
+      );
 
       await fs.promises.appendFile(
         eventsFile,
-        `${JSON.stringify(createAgentDeviceEvent({ ts: sessionStart }))}\n${JSON.stringify(
+        `${JSON.stringify(createAgentDeviceEvent({ ts: eventAtSessionStart }))}\n${JSON.stringify(
           createAgentDeviceEvent({ ts: startupEventTime })
         )}\n`
       );
@@ -246,7 +262,7 @@ describe(startAgentDeviceEventCollectionAsync, () => {
 
       for (const stream of [mockEventLogStream, mockRealtimeLogStream]) {
         expect(stream.write.mock.calls.map(([event]) => event.ts)).toEqual([
-          sessionStart,
+          eventAtSessionStart,
           startupEventTime,
         ]);
       }
@@ -481,13 +497,14 @@ describe(startAgentDeviceEventCollectionAsync, () => {
         ts: 123,
         session: 'default',
         kind: 'request.started',
-      })}\n`
+      })}\n${JSON.stringify(createAgentDeviceEvent({ ts: 'invalid-timestamp' }))}\n`
     );
     const logger = createLogger();
     const collection = await startAgentDeviceEventCollectionAsync({
       ctx: createContext(),
       deviceRunSessionId: 'session-id',
       stateDir,
+      sessionStartedAtMs: Date.parse('2026-07-11T12:00:00.000Z'),
       logger,
       pollIntervalMs: 60_000,
     });
@@ -502,10 +519,10 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     expect(logger.warn).toHaveBeenCalledWith(
       {
         producer: 'agent-device',
-        eventParseFailures: { 'invalid-json': 1, 'invalid-event': 1 },
-        parseFailureCount: 2,
+        eventParseFailures: { 'invalid-json': 1, 'invalid-event': 1, 'invalid-timestamp': 1 },
+        parseFailureCount: 3,
       },
-      'Could not parse 2 agent-device event log records.'
+      'Could not parse 3 agent-device event log records.'
     );
     expect(Sentry.capture).toHaveBeenCalledTimes(2);
     expect(Sentry.capture).toHaveBeenNthCalledWith(
@@ -516,8 +533,8 @@ describe(startAgentDeviceEventCollectionAsync, () => {
         tags: { phase: 'agent-device-event-collection' },
         extras: {
           deviceRunSessionId: 'session-id',
-          parseFailureCount: 2,
-          parseFailureCounts: { 'invalid-json': 1, 'invalid-event': 1 },
+          parseFailureCount: 3,
+          parseFailureCounts: { 'invalid-json': 1, 'invalid-event': 1, 'invalid-timestamp': 1 },
         },
       }
     );
