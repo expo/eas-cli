@@ -100,6 +100,7 @@ export const GitHubRepositoryQuery = {
 
   async findRepositoryAsync(
     graphqlClient: ExpoGraphqlClient,
+    registrationId: string | undefined,
     installationIdentifier: number,
     fullName: string
   ): Promise<
@@ -140,7 +141,11 @@ export const GitHubRepositoryQuery = {
                 }
               }
             `,
-            { registrationId: DEFAULT_GITHUB_APP_REGISTRATION_ID, installationIdentifier, after },
+            {
+              registrationId: registrationId ?? DEFAULT_GITHUB_APP_REGISTRATION_ID,
+              installationIdentifier,
+              after,
+            },
             { requestPolicy: 'network-only' }
           )
           .toPromise()

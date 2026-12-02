@@ -2068,7 +2068,7 @@ DESCRIPTION
 EXAMPLES
   $ eas integrations:github:connect --repo owner/repo
 
-  $ eas integrations:github:connect --repo owner/repo --non-interactive --json
+  $ eas integrations:github:connect --repo owner/repo --json
 
   $ eas integrations:github:connect --repo owner/monorepo --base-directory apps/mobile
 ```

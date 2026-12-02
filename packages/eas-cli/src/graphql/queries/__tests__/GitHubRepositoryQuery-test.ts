@@ -39,7 +39,7 @@ describe(GitHubRepositoryQuery.findRepositoryAsync, () => {
       .mockResolvedValueOnce(page([{ ...repository, name: 'other' }], true, 'page-2'))
       .mockResolvedValueOnce(page([repository], true, 'page-3'));
     await expect(
-      GitHubRepositoryQuery.findRepositoryAsync(client, 456, 'EXPO/Mobile')
+      GitHubRepositoryQuery.findRepositoryAsync(client, undefined, 456, 'EXPO/Mobile')
     ).resolves.toEqual(repository);
     expect(query).toHaveBeenNthCalledWith(
       2,
@@ -59,7 +59,7 @@ describe(GitHubRepositoryQuery.findRepositoryAsync, () => {
       .mockResolvedValueOnce(page([], true, 'page-2'))
       .mockResolvedValueOnce(page([], false, null));
     await expect(
-      GitHubRepositoryQuery.findRepositoryAsync(client, 456, 'expo/mobile')
+      GitHubRepositoryQuery.findRepositoryAsync(client, undefined, 456, 'expo/mobile')
     ).resolves.toBeNull();
     expect(query).toHaveBeenCalledTimes(2);
   });
@@ -69,7 +69,7 @@ describe(GitHubRepositoryQuery.findRepositoryAsync, () => {
       page([{ ...repository, owner: { login: 'another-owner' } }], false, null)
     );
     await expect(
-      GitHubRepositoryQuery.findRepositoryAsync(client, 456, 'expo/mobile')
+      GitHubRepositoryQuery.findRepositoryAsync(client, undefined, 456, 'expo/mobile')
     ).resolves.toBeNull();
   });
 
@@ -78,14 +78,14 @@ describe(GitHubRepositoryQuery.findRepositoryAsync, () => {
       error: new CombinedError({ graphQLErrors: ['GitHub authorization expired'] }),
     });
     await expect(
-      GitHubRepositoryQuery.findRepositoryAsync(client, 456, 'expo/mobile')
+      GitHubRepositoryQuery.findRepositoryAsync(client, undefined, 456, 'expo/mobile')
     ).rejects.toThrow('GitHub authorization expired');
   });
 
   it('fails instead of looping when a page is missing its next cursor', async () => {
     toPromise.mockResolvedValue(page([], true, null));
     await expect(
-      GitHubRepositoryQuery.findRepositoryAsync(client, 456, 'expo/mobile')
+      GitHubRepositoryQuery.findRepositoryAsync(client, undefined, 456, 'expo/mobile')
     ).rejects.toThrow('next page');
     expect(query).toHaveBeenCalledTimes(1);
   });
@@ -93,7 +93,7 @@ describe(GitHubRepositoryQuery.findRepositoryAsync, () => {
   it('fails instead of looping when the next cursor does not advance', async () => {
     toPromise.mockResolvedValue(page([], true, 'page-2'));
     await expect(
-      GitHubRepositoryQuery.findRepositoryAsync(client, 456, 'expo/mobile')
+      GitHubRepositoryQuery.findRepositoryAsync(client, undefined, 456, 'expo/mobile')
     ).rejects.toThrow('next page');
     expect(query).toHaveBeenCalledTimes(2);
   });

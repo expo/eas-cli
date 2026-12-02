@@ -86,6 +86,7 @@ describe(IntegrationsGitHubConnect, () => {
     );
     expect(GitHubRepositoryQuery.findRepositoryAsync).toHaveBeenCalledWith(
       graphqlClient,
+      undefined,
       456,
       'expo/mobile'
     );
@@ -107,6 +108,30 @@ describe(IntegrationsGitHubConnect, () => {
     await createCommand([]).runAsync();
     expect(promptAsync).toHaveBeenCalled();
     expect(GitHubRepositoryMutation.createAsync).toHaveBeenCalled();
+  });
+
+  it('fails before prompting when the project is already connected', async () => {
+    jest.mocked(GitHubRepositoryQuery.getAppAsync).mockReset().mockResolvedValue(connectedApp);
+    await expect(createCommand([]).runAsync()).rejects.toThrow(
+      '@expo/mobile is already connected to expo/mobile'
+    );
+    expect(promptAsync).not.toHaveBeenCalled();
+    expect(GitHubRepositoryMutation.createAsync).not.toHaveBeenCalled();
+  });
+
+  it('looks up repositories with the registration of the installation', async () => {
+    jest
+      .mocked(GitHubRepositoryQuery.getAccountInstallationsAsync)
+      .mockResolvedValue([
+        { ...installation, registration: { id: 'registration-id', origin: 'https://github.com' } },
+      ]);
+    await createCommand(['--repo', 'expo/mobile', '--non-interactive']).runAsync();
+    expect(GitHubRepositoryQuery.findRepositoryAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      'registration-id',
+      456,
+      'expo/mobile'
+    );
   });
 
   it('prints the verified connection as JSON without prompting', async () => {

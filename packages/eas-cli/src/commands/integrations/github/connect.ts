@@ -26,7 +26,7 @@ export default class IntegrationsGitHubConnect extends EasCommand {
 
   static override examples = [
     '<%= config.bin %> <%= command.id %> --repo owner/repo',
-    '<%= config.bin %> <%= command.id %> --repo owner/repo --non-interactive --json',
+    '<%= config.bin %> <%= command.id %> --repo owner/repo --json',
     '<%= config.bin %> <%= command.id %> --repo owner/monorepo --base-directory apps/mobile',
   ];
 
@@ -55,18 +55,8 @@ export default class IntegrationsGitHubConnect extends EasCommand {
         '--repo is required in non-interactive mode. Use --repo owner/repo.'
       );
     }
-    const repo = (
-      flags.repo ??
-      (
-        await promptAsync({
-          type: 'text',
-          name: 'repo',
-          message: 'GitHub repository (owner/repo):',
-        })
-      ).repo
-    ).trim();
-    if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
-      throw new EasCommandError('Invalid GitHub repository. Use --repo owner/repo.');
+    if (flags.repo !== undefined) {
+      assertValidRepo(flags.repo.trim());
     }
     const baseDirectory = flags['base-directory'];
     if (baseDirectory !== undefined && !baseDirectory.trim()) {
@@ -80,10 +70,31 @@ export default class IntegrationsGitHubConnect extends EasCommand {
       loggedIn: { graphqlClient },
     } = await this.getContextAsync(IntegrationsGitHubConnect, { nonInteractive });
 
+    const app = await GitHubRepositoryQuery.getAppAsync(graphqlClient, projectId);
+    const projectGitHubSettingsUrl = getProjectGitHubSettingsUrl(app.ownerAccount.name, app.slug);
+    const alreadyConnectedError = (linkedRepo: string): EasCommandError =>
+      new EasCommandError(
+        `${app.fullName} is already connected to ${linkedRepo}. Disconnect it in the EAS dashboard before connecting another repository: ${projectGitHubSettingsUrl}`
+      );
+    if (app.githubRepository && !flags.repo) {
+      const metadata = app.githubRepository.metadata;
+      throw alreadyConnectedError(`${metadata.githubRepoOwnerName}/${metadata.githubRepoName}`);
+    }
+
+    const repo = (
+      flags.repo ??
+      (
+        await promptAsync({
+          type: 'text',
+          name: 'repo',
+          message: 'GitHub repository (owner/repo):',
+        })
+      ).repo
+    ).trim();
+    assertValidRepo(repo);
+
     const spinner = ora('Connecting GitHub repository').start();
     try {
-      const app = await GitHubRepositoryQuery.getAppAsync(graphqlClient, projectId);
-      const projectGitHubSettingsUrl = getProjectGitHubSettingsUrl(app.ownerAccount.name, app.slug);
       if (app.githubRepository) {
         const metadata = app.githubRepository.metadata;
         const linkedRepo = `${metadata.githubRepoOwnerName}/${metadata.githubRepoName}`;
@@ -91,9 +102,7 @@ export default class IntegrationsGitHubConnect extends EasCommand {
           linkedRepo.toLowerCase() !== repo.toLowerCase() ||
           new URL(metadata.githubRepoUrl).origin !== 'https://github.com'
         ) {
-          throw new EasCommandError(
-            `${app.fullName} is already connected to ${linkedRepo}. Disconnect it in the EAS dashboard before connecting another repository: ${projectGitHubSettingsUrl}`
-          );
+          throw alreadyConnectedError(linkedRepo);
         }
       } else {
         const installations = await GitHubRepositoryQuery.getAccountInstallationsAsync(
@@ -115,6 +124,7 @@ export default class IntegrationsGitHubConnect extends EasCommand {
         }
         const repository = await GitHubRepositoryQuery.findRepositoryAsync(
           graphqlClient,
+          installation.registration?.id,
           installation.installationIdentifier,
           repo
         );
@@ -175,5 +185,11 @@ export default class IntegrationsGitHubConnect extends EasCommand {
       }
       throw error;
     }
+  }
+}
+
+function assertValidRepo(repo: string): void {
+  if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    throw new EasCommandError('Invalid GitHub repository. Use --repo owner/repo.');
   }
 }
