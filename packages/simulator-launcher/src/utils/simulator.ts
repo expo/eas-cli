@@ -112,8 +112,9 @@ async function waitForSettledShutdownStateAsync(
 
 export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   const signal = AbortSignal.timeout(120_000);
-  // Leave time to drain a stuck client and verify the device within the shutdown budget.
+  // Both command deadlines start here. Leave time to drain the retry and check the device.
   const firstAttempt = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  const retryDeadline = AbortSignal.timeout(100_000);
   const args = ['simctl', 'shutdown', udid];
   try {
     await commands.runOwnedAsync('xcrun', args, firstAttempt);
@@ -127,7 +128,7 @@ export async function shutdownSimulatorAsync(udid: string): Promise<void> {
       throw error;
     }
 
-    const retryError = await commands.runOwnedAsync('xcrun', args, signal).then(
+    const retryError = await commands.runOwnedAsync('xcrun', args, retryDeadline).then(
       () => undefined,
       (error: unknown) => error
     );

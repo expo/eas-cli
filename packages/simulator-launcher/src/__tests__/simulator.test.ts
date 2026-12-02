@@ -76,10 +76,12 @@ test.each([
   const timedOut = new DOMException('Shutdown client timed out', 'TimeoutError');
   const deadline = new AbortController();
   const attempt = new AbortController();
+  const retry = new AbortController();
   jest
     .spyOn(AbortSignal, 'timeout')
     .mockReturnValueOnce(deadline.signal)
-    .mockReturnValueOnce(attempt.signal);
+    .mockReturnValueOnce(attempt.signal)
+    .mockReturnValueOnce(retry.signal);
   const stop = jest
     .spyOn(commands, 'runOwnedAsync')
     .mockImplementationOnce(async () => {
@@ -116,8 +118,46 @@ test.each([
     deadline.signal
   );
   if (states.length === 2) {
-    expect(stop).toHaveBeenLastCalledWith('xcrun', ['simctl', 'shutdown', 'DUO'], deadline.signal);
+    expect(stop).toHaveBeenLastCalledWith('xcrun', ['simctl', 'shutdown', 'DUO'], retry.signal);
   }
+});
+
+test('checks the Simulator after stopping a timed-out retry', async () => {
+  const timedOut = new DOMException('Shutdown client timed out', 'TimeoutError');
+  const deadline = new AbortController();
+  const firstAttempt = new AbortController();
+  const retry = new AbortController();
+  jest
+    .spyOn(AbortSignal, 'timeout')
+    .mockReturnValueOnce(deadline.signal)
+    .mockReturnValueOnce(firstAttempt.signal)
+    .mockReturnValueOnce(retry.signal);
+  jest
+    .spyOn(commands, 'runOwnedAsync')
+    .mockRejectedValue(new Error('Unexpected shutdown attempt'))
+    .mockImplementationOnce(async () => {
+      firstAttempt.abort(timedOut);
+      throw timedOut;
+    })
+    .mockImplementationOnce(async (_file, _args, signal) => {
+      (signal === deadline.signal ? deadline : retry).abort(timedOut);
+      throw timedOut;
+    });
+  const list = jest
+    .spyOn(commands, 'runAsync')
+    .mockRejectedValue(new Error('Unexpected Simulator command'))
+    .mockResolvedValueOnce(JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Booted' }] } }))
+    .mockResolvedValueOnce(
+      JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Shutdown' }] } })
+    );
+
+  await expect(shutdownSimulatorAsync('DUO')).resolves.toBeUndefined();
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list).toHaveBeenLastCalledWith(
+    'xcrun',
+    ['simctl', 'list', 'devices', '--json'],
+    deadline.signal
+  );
 });
 
 test('shutdown in progress still fails when the original shutdown deadline expires', async () => {
