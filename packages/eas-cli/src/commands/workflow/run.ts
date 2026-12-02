@@ -77,7 +77,7 @@ import Log, { link } from '../../log';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { uploadAccountScopedFileAsync } from '../../project/uploadAccountScopedFileAsync';
 import { uploadAccountScopedProjectSourceAsync } from '../../project/uploadAccountScopedProjectSourceAsync';
-import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import { enableJsonOutput, flushJsonOutputAsync, printJsonOnlyOutput } from '../../utils/json';
 import { WorkflowFile } from '../../utils/workflowFile';
 import { isCI } from '../../utils/ci';
 
@@ -444,6 +444,7 @@ export default class WorkflowRun extends EasCommand {
           id: workflowRunId,
           url: getWorkflowRunUrl(account.name, projectName, workflowRunId),
         });
+        await flushJsonOutputAsync();
       }
 
       process.exit(0);
@@ -465,6 +466,7 @@ export default class WorkflowRun extends EasCommand {
         ...workflowRun,
         url: getWorkflowRunUrl(account.name, projectName, workflowRunId),
       });
+      await flushJsonOutputAsync();
     }
 
     if (status === WorkflowRunStatus.Failure) {

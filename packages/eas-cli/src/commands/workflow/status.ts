@@ -27,7 +27,7 @@ import { WorkflowRunQuery } from '../../graphql/queries/WorkflowRunQuery';
 import Log, { link } from '../../log';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { promptAsync } from '../../prompts';
-import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import { enableJsonOutput, flushJsonOutputAsync, printJsonOnlyOutput } from '../../utils/json';
 import { isCI } from '../../utils/ci';
 
 export default class WorkflowStatus extends EasCommand {
@@ -129,6 +129,7 @@ export default class WorkflowStatus extends EasCommand {
         ...workflowRun,
         url: getWorkflowRunUrl(account.name, projectName, workflowRunId),
       });
+      await flushJsonOutputAsync();
     }
 
     if (status === WorkflowRunStatus.Failure) {

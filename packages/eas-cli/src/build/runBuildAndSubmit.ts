@@ -84,7 +84,7 @@ import { ensureEASUpdateIsConfiguredAsync } from '../update/configure';
 import { Actor } from '../user/User';
 import { downloadAndMaybeExtractAppAsync } from '../utils/download';
 import { truthy } from '../utils/expodash/filter';
-import { printJsonOnlyOutput } from '../utils/json';
+import { flushJsonOutputAsync, printJsonOnlyOutput } from '../utils/json';
 import { ProfileData, getProfilesAsync } from '../utils/profiles';
 import { maybeWarnAboutUsageOveragesAsync } from '../utils/usage/checkForOverages';
 import { Client } from '../vcs/vcs';
@@ -360,6 +360,7 @@ export async function runBuildAndSubmitAsync({
   if (haveAllBuildsFailedOrCanceled || !flags.autoSubmit) {
     if (flags.json) {
       printJsonOnlyOutput(builds);
+      await flushJsonOutputAsync();
     }
     exitWithNonZeroCodeIfSomeBuildsFailed(builds);
   } else {
@@ -375,6 +376,7 @@ export async function runBuildAndSubmitAsync({
             .map(build => BuildQuery.withSubmissionsByIdAsync(graphqlClient, build.id))
         )
       );
+      await flushJsonOutputAsync();
     }
     exitWithNonZeroCodeIfSomeSubmissionsDidntFinish(completedSubmissions);
   }

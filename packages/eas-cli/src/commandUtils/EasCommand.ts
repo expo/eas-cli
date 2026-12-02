@@ -32,7 +32,7 @@ import Log from '../log';
 import Sentry from '../sentry';
 import SessionManager from '../user/SessionManager';
 import { Actor, getActorDisplayName } from '../user/User';
-import { enableJsonOutput, printJsonErrorOutput } from '../utils/json';
+import { enableJsonOutput, flushJsonOutputAsync, printJsonErrorOutput } from '../utils/json';
 import { Client } from '../vcs/vcs';
 
 export type ContextInput<
@@ -299,6 +299,7 @@ export default abstract class EasCommand extends Command {
 
   // eslint-disable-next-line async-protect/async-suffix
   override async finally(err: Error): Promise<any> {
+    await flushJsonOutputAsync();
     await this.analyticsInternal?.flushAsync();
     if (!(this.constructor as typeof EasCommand).skipTelemetry) {
       await Sentry.flush(2000);

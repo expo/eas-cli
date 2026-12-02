@@ -26,6 +26,16 @@ export function printJsonOnlyOutput(
   }
 }
 
+// process.exit() and oclif's top-level error handler can terminate before a piped write finishes.
+export async function flushJsonOutputAsync(): Promise<void> {
+  const write = stdoutWrite;
+  if (write && process.stdout.writableLength > 0) {
+    await new Promise<void>((resolve, reject) => {
+      write.call(process.stdout, '', 'utf8', error => (error ? reject(error) : resolve()));
+    });
+  }
+}
+
 export interface JsonErrorOutput {
   message: string;
   errorCode?: string;
