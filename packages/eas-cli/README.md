@@ -88,6 +88,19 @@ New to EAS? Follow [Create your first build](https://docs.expo.dev/build/setup/)
 - **[EAS Metadata](https://docs.expo.dev/eas/metadata/)** (`eas metadata:push`): maintain your app store presence from the command line (in preview).
 - **Project operations** (`eas env`, `eas credentials`, `eas device`, `eas channel`, …): manage environment variables, signing credentials, Apple devices, update channels, webhooks, and project settings.
 
+## Handling JSON command failures
+
+With `--json`, a command error writes an object to stdout with an `error.message` and an optional `error.errorCode`. Use the code to choose a recovery. Show the message for unknown codes. If stdout is empty, check stderr for a diagnostic.
+
+A successful `eas build --local --json` writes plugin logs and the artifact path to stderr and leaves stdout empty. Pass `--output <path>` to choose where the local build writes the artifact.
+
+A nonzero exit can also carry a command-specific result. For example, `eas workflow:run --wait --json` returns the workflow result when a run fails or is canceled. `eas whoami --json` returns a `status` of `signed-out`, `token-rejected`, or `indeterminate` when the account lookup is unsuccessful.
+
+| Code                         | Recovery                                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EAS_PROJECT_NOT_CONFIGURED` | Link an existing project with `eas init --id`, or use `eas init --account` to create one. |
+| `EAS_LOGIN_REQUIRED`         | Sign in with `eas login` or provide an Expo access token in `EXPO_TOKEN`.                                                                                                                         |
+
 ## Version policy
 
 EAS CLI is designed to be installed globally or run with `npx`. Installing `eas-cli` into project dependencies is strongly discouraged because it can cause dependency conflicts that are difficult to debug.
