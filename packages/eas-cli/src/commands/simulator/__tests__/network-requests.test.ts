@@ -39,7 +39,12 @@ jest.mock('../../../simulator/env', () => ({
   ...jest.requireActual('../../../simulator/env'),
   loadSimulatorEnvAsync: jest.fn(),
 }));
-jest.mock('../../../simulator/networkRequests');
+jest.mock('../../../simulator/networkRequests', () => ({
+  ...jest.requireActual('../../../simulator/networkRequests'),
+  downloadNetworkCaptureAsync: jest.fn(),
+  readNetworkRequestsAsync: jest.fn(),
+  streamNetworkRequestsAsync: jest.fn(),
+}));
 jest.mock('../../../simulator/preview', () => ({
   ...jest.requireActual('../../../simulator/preview'),
   resolveSimulatorPreviewAsync: jest.fn(),

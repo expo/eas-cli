@@ -60,6 +60,14 @@ export type NetworkRequestSummary = {
   responseSize: number;
 };
 
+export function formatRequestNumber(id: string): string {
+  return id.replace(/^r([1-9]\d*)$/, '#$1');
+}
+
+function parseRequestNumber(id?: string): string | undefined {
+  return id?.replace(/^#?([1-9]\d*)$/, 'r$1');
+}
+
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -88,7 +96,7 @@ export async function readNetworkRequestsAsync(
   let response: Response | undefined;
   let lines: readline.Interface | undefined;
   const requests: NetworkRequestSummary[] = [];
-  const captureId = requestId?.replace(/^#?([1-9]\d*)$/, 'r$1');
+  const captureId = parseRequestNumber(requestId);
   let selected: NetworkRequest | undefined;
   try {
     response = await fetchSimulatorPreviewAsync(preview, '/network-capture.ndjson', {

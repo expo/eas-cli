@@ -23,6 +23,7 @@ import {
 import {
   type NetworkRequestSummary,
   downloadNetworkCaptureAsync,
+  formatRequestNumber,
   readNetworkRequestsAsync,
   streamNetworkRequestsAsync,
 } from '../../simulator/networkRequests';
@@ -211,7 +212,7 @@ function formatRequestSummary(request: NetworkRequestSummary, timestamp = false)
   } else if (request.status >= 200) {
     status = chalk.green(status);
   }
-  const id = stripTerminalControlCharacters(request.id ?? '-').replace(/^r([1-9]\d*)$/, '#$1');
+  const id = formatRequestNumber(stripTerminalControlCharacters(request.id ?? '-'));
   const fields = [
     chalk.dim(id.padEnd(5)),
     chalk.bold.cyan(stripTerminalControlCharacters(request.method).padEnd(6)),
