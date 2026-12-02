@@ -1,6 +1,18 @@
 import { EasCommandError } from '../commandUtils/errors';
 import { Actor, getCreatableAccountNames } from '../user/User';
 
+class ProjectNotConfiguredError extends EasCommandError {
+  constructor(
+    message: string,
+    public override readonly details: {
+      accountName?: string;
+      accountsWithProjectCreationPermission: string[];
+    }
+  ) {
+    super(message, { code: 'EAS_PROJECT_NOT_CONFIGURED' });
+  }
+}
+
 /**
  * Build the error shown when an EAS project is not configured and the CLI cannot configure it
  * without more input. Lists the exact commands to run, because bare "eas init" also needs
@@ -21,7 +33,7 @@ export function getUnconfiguredProjectError({
   accountName?: string;
   reason?: string;
   additionalFix?: string;
-}): EasCommandError<{ accountName?: string; accountsWithProjectCreationPermission: string[] }> {
+}): ProjectNotConfiguredError {
   const accountsWithProjectCreationPermission = getCreatableAccountNames(actor);
   const accountsMessage = accountsWithProjectCreationPermission.length
     ? `Accounts you can create projects in: ${accountsWithProjectCreationPermission.join(', ')}`
@@ -32,7 +44,7 @@ export function getUnconfiguredProjectError({
     !accountsWithProjectCreationPermission.includes(accountName)
       ? `\nCreating a project in ${accountName} requires a credential with permission to create projects there.`
       : '';
-  return new EasCommandError(
+  return new ProjectNotConfiguredError(
     `EAS project not configured. ${reason} ` +
       `Run one of the following, then re-run this command:\n\n` +
       `To link an existing project:\n\n` +
@@ -42,9 +54,6 @@ export function getUnconfiguredProjectError({
       accountsMessage +
       targetMessage +
       (additionalFix ? `\n\n${additionalFix}` : ''),
-    {
-      code: 'EAS_PROJECT_NOT_CONFIGURED',
-      details: { accountName, accountsWithProjectCreationPermission },
-    }
+    { accountName, accountsWithProjectCreationPermission }
   );
 }
