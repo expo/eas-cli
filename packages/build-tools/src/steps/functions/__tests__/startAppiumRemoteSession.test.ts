@@ -1054,6 +1054,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const stopWarm = jest.fn().mockResolvedValue(undefined);
     const warm: warmIosSession.WarmIosSession = {
       device: { udid: 'CHOSEN-IOS-UDID', name: 'iPhone 17' },
+      claimedAtMs: 1234,
       server: { pid: 100, port: 3200, token: 'warm-token' },
       agentDeviceStateDir: '/warm/agent-device',
       argentEventLogPath: '/warm/argent-events',

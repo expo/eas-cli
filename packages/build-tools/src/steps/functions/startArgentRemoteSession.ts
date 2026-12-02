@@ -380,6 +380,7 @@ export function createStartArgentRemoteSessionBuildFunction(
           eventCollection = await startArgentEventCollectionAsync({
             ctx,
             deviceRunSessionId,
+            sessionStartedAtMs: warmSession?.claimedAtMs,
             eventLogPath: warmSession?.argentEventLogPath ?? ARGENT_EVENT_LOG_PATH,
             logger,
           });

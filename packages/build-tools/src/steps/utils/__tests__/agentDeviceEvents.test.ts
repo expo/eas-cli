@@ -205,6 +205,57 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     }
   });
 
+  it('publishes buffered session events without treating older or undated rows as activity', async () => {
+    const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
+    const eventsDir = path.join(stateDir, 'sessions', 'default');
+    const eventsFile = path.join(eventsDir, 'events.ndjson');
+    const sessionStart = '2026-07-11T12:00:00.000Z';
+    const startupEventTime = '2026-07-11T12:00:01.000Z';
+    const startCollection = () =>
+      startAgentDeviceEventCollectionAsync({
+        ctx: createContext({ realtimeLogs: true }),
+        deviceRunSessionId: 'session-id',
+        stateDir,
+        sessionStartedAtMs: Date.parse(sessionStart),
+        logger: createLogger(),
+      });
+
+    try {
+      await fs.promises.mkdir(eventsDir, { recursive: true });
+      await fs.promises.writeFile(
+        eventsFile,
+        `${JSON.stringify(createAgentDeviceEvent())}\n${JSON.stringify(
+          createAgentDeviceEvent({ ts: 'invalid-timestamp' })
+        )}\n`
+      );
+      const staleOnly = await startCollection();
+      await staleOnly.stopAsync();
+
+      expect(mockEventLogStream.write).not.toHaveBeenCalled();
+      expect(mockRealtimeLogStream.write).not.toHaveBeenCalled();
+      expect(staleOnly.getLastEventObservedAt()).toBeUndefined();
+
+      await fs.promises.appendFile(
+        eventsFile,
+        `${JSON.stringify(createAgentDeviceEvent({ ts: sessionStart }))}\n${JSON.stringify(
+          createAgentDeviceEvent({ ts: startupEventTime })
+        )}\n`
+      );
+      const withBufferedStartup = await startCollection();
+      await withBufferedStartup.stopAsync();
+
+      for (const stream of [mockEventLogStream, mockRealtimeLogStream]) {
+        expect(stream.write.mock.calls.map(([event]) => event.ts)).toEqual([
+          sessionStart,
+          startupEventTime,
+        ]);
+      }
+      expect(withBufferedStartup.getLastEventObservedAt()).toBeInstanceOf(Date);
+    } finally {
+      await fs.promises.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves unknown kinds and tolerates optional upstream field changes', async () => {
     const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
     const eventsDir = path.join(stateDir, 'sessions', 'default');

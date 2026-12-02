@@ -3,6 +3,7 @@ import { type bunyan } from '@expo/logger';
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
+import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import HttpLogStream from '../../logging/HttpLogStream';
@@ -15,6 +16,7 @@ const POLL_INTERVAL_MS = 1_000;
 const UPLOAD_INTERVAL_MS = 5_000;
 const EAS_LOGS_THREAD = 'session-events';
 const EAS_LOGS_BUFFER_RETENTION_MS = 30_000;
+const EventTimestampSchema = z.iso.datetime({ offset: true });
 
 /**
  * The normalized, producer-agnostic event shape uploaded to the API server.
@@ -95,12 +97,14 @@ export type DeviceRunSessionEventCollection = {
 export async function startDeviceRunSessionEventCollectionAsync({
   ctx,
   deviceRunSessionId,
+  sessionStartedAtMs,
   source,
   logger,
   pollIntervalMs = POLL_INTERVAL_MS,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
+  sessionStartedAtMs?: number;
   source: DeviceRunSessionEventSource;
   logger: bunyan;
   pollIntervalMs?: number;
@@ -195,6 +199,16 @@ export async function startDeviceRunSessionEventCollectionAsync({
           source,
           deviceRunSessionId,
           writeEvent: event => {
+            if (sessionStartedAtMs !== undefined) {
+              const eventAtMs = Date.parse(event.ts);
+              if (
+                !Number.isFinite(eventAtMs) ||
+                eventAtMs < sessionStartedAtMs ||
+                !EventTimestampSchema.safeParse(event.ts).success
+              ) {
+                return;
+              }
+            }
             lastEventObservedAt = new Date();
             eventLogStream.write(event);
             realtimeLogStream?.write({ ...event, logId: event.eventId });
