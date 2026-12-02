@@ -1,0 +1,24 @@
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
+
+import { getPrivateExpoConfigAsync } from '../expoConfig';
+
+jest.mock('../../utils/json', () => ({ isJsonOutputEnabled: () => true }));
+
+it('applies project env after startup and finishes when app config leaves a timer running', async () => {
+  const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-config-'));
+  try {
+    await fs.writeFile(path.join(projectDir, 'package.json'), '{}');
+    await fs.writeFile(
+      path.join(projectDir, 'app.config.js'),
+      `setTimeout(() => process.exit(77), 1000);
+       module.exports = { name: process.env.NODE_OPTIONS, slug: 'fixture' };`
+    );
+    const env = { NODE_OPTIONS: '--eas-config-fixture' };
+    const config = await getPrivateExpoConfigAsync(projectDir, { env });
+    expect(config.name).toBe(env.NODE_OPTIONS);
+  } finally {
+    await fs.rm(projectDir, { recursive: true, force: true });
+  }
+});
