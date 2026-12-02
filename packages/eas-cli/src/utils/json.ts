@@ -28,7 +28,13 @@ export async function flushJsonOutputAsync(): Promise<void> {
   const write = stdoutWrite;
   if (write && process.stdout.writableLength > 0) {
     await new Promise<void>((resolve, reject) => {
-      write.call(process.stdout, '', 'utf8', error => (error ? reject(error) : resolve()));
+      write.call(process.stdout, '', 'utf8', error => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
     });
   }
 }
