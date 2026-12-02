@@ -1,4 +1,4 @@
-import { Command, Errors } from '@oclif/core';
+import { Command, Errors, Flags, Parser } from '@oclif/core';
 import { CombinedError } from '@urql/core';
 import nullthrows from 'nullthrows';
 
@@ -279,22 +279,61 @@ export default abstract class EasCommand extends Command {
     }
   }
 
+  private jsonOutputRequested = false;
+
   // eslint-disable-next-line async-protect/async-suffix
   protected override async init(): Promise<void> {
-    if (this.jsonOutputRequested()) {
+    this.jsonOutputRequested = await this.isJsonOutputRequestedAsync();
+    if (this.jsonOutputRequested) {
       enableJsonOutput();
     }
     await super.init();
   }
 
-  /** oclif splits --json=value into the boolean flag and a separate argument. */
-  private jsonOutputRequested(): boolean {
+  private async isJsonOutputRequestedAsync(): Promise<boolean> {
     if (!this.ctor.flags?.json) {
       return false;
     }
-    const jsonIndex = this.argv.findIndex(arg => arg === '--json' || arg.startsWith('--json='));
-    const passThroughIndex = this.argv.indexOf('--');
-    return jsonIndex !== -1 && (passThroughIndex === -1 || jsonIndex < passThroughIndex);
+    const separator = this.argv.indexOf('--');
+    const exact = this.argv.indexOf('--json');
+    if (exact !== -1 && (separator === -1 || exact < separator)) {
+      return true;
+    }
+    const lastCandidate = this.argv.findLastIndex(
+      arg => arg === '--json' || arg.startsWith('--json=')
+    );
+    if (lastCandidate === -1) {
+      return false;
+    }
+
+    // oclif can split --json=id into a flag and a positional argument, or consume
+    // it as another flag's value. Resolve the syntax without running command
+    // defaults, custom flag parsers, or stdin readers before authentication.
+    const flags: Parser.FlagInput = Object.fromEntries(
+      Object.entries(this.ctor.flags).map(([name, flag]) => {
+        const { aliases, char, charAliases } = flag;
+        const names = { aliases, char, charAliases };
+        return [
+          name,
+          flag.type === 'boolean'
+            ? Flags.boolean({ ...names, allowNo: flag.allowNo })
+            : Flags.string({ ...names, multiple: true, multipleNonGreedy: true }),
+        ];
+      })
+    );
+    try {
+      const parsed = await Parser.parse(this.argv.slice(0, lastCandidate + 1), {
+        flags,
+        strict: false,
+      });
+      return parsed.flags.json === true;
+    } catch (error) {
+      // oclif exposes the parsed flags on validation errors such as an unknown flag.
+      return (
+        (error as { parse?: { output?: { flags: { json?: boolean } } } }).parse?.output?.flags
+          .json === true
+      );
+    }
   }
 
   // eslint-disable-next-line async-protect/async-suffix
@@ -307,7 +346,7 @@ export default abstract class EasCommand extends Command {
     return await super.finally(err);
   }
 
-  protected override catch(err: Error, { json = this.jsonOutputRequested() } = {}): Promise<any> {
+  protected override catch(err: Error, { json = this.jsonOutputRequested } = {}): Promise<any> {
     if (err instanceof ReportedJsonError) {
       throw err;
     }

@@ -461,6 +461,24 @@ describe('EasCommand', () => {
         }
       );
 
+      it('keeps human output when oclif consumes --json=value as an option value', async () => {
+        const TestEasCommand = createTestEasCommand({ ...jsonFlags, channel: Flags.string() });
+        let parsedFlags;
+        jest
+          .spyOn(TestEasCommand.prototype, 'runAsync')
+          .mockImplementation(async function (this: InstanceType<typeof TestEasCommand>) {
+            parsedFlags = (await this.parse(TestEasCommand)).flags;
+            throw new Error('test failure');
+          });
+
+        await expect(
+          TestEasCommand.run(['--channel', '--json=canary'], mockConfig)
+        ).rejects.toThrow();
+        expect(parsedFlags).toEqual({ channel: '--json=canary' });
+        expect(enableJsonOutput).not.toHaveBeenCalled();
+        expect(printJsonErrorOutput).not.toHaveBeenCalled();
+      });
+
       it('preserves the exit status and JSON diagnostic for an aborted workflow wait', async () => {
         const TestEasCommand = createTestEasCommand(jsonFlags);
         const { EasCommandError } = require('../errors');
