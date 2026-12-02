@@ -299,10 +299,7 @@ export default abstract class EasCommand extends Command {
     if (exact !== -1 && (separator === -1 || exact < separator)) {
       return true;
     }
-    const lastCandidate = this.argv.findLastIndex(
-      arg => arg === '--json' || arg.startsWith('--json=')
-    );
-    if (lastCandidate === -1) {
+    if (!this.argv.some(arg => arg.includes('--json'))) {
       return false;
     }
 
@@ -322,7 +319,7 @@ export default abstract class EasCommand extends Command {
       })
     );
     try {
-      const parsed = await Parser.parse(this.argv.slice(0, lastCandidate + 1), {
+      const parsed = await Parser.parse(this.argv, {
         flags,
         strict: false,
       });

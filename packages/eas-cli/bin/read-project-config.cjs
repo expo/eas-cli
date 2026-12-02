@@ -4,7 +4,13 @@ const { getConfig } = require('@expo/config');
 process.once('message', ({ projectDir, options, env }) => {
   try {
     // Apply project settings after Node startup, as in the in-process config reader.
-    Object.assign(process.env, env);
+    for (const [key, value] of env) {
+      if (value === null) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
     process.send({ exp: getConfig(projectDir, options).exp }, finish);
   } catch (error) {
     process.send({ error: error instanceof Error ? error.message : String(error) }, finish);
