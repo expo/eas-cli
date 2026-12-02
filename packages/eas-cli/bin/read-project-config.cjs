@@ -4,14 +4,20 @@ const { getConfig } = require('@expo/config');
 process.once('message', ({ projectDir, options, env }) => {
   try {
     // Apply project settings after Node startup, as in the in-process config reader.
-    for (const [key, value] of env) {
-      if (value === null) {
+    for (const [key, value] of Object.entries(env ?? {})) {
+      if (value === undefined) {
         delete process.env[key];
       } else {
         process.env[key] = value;
       }
     }
-    process.send({ exp: getConfig(projectDir, options).exp }, finish);
+    const { exp } = getConfig(projectDir, options);
+    try {
+      process.send({ exp }, finish);
+    } catch {
+      // Configs with functions used to work because JSON omits those properties.
+      process.send({ exp: JSON.parse(JSON.stringify(exp)) }, finish);
+    }
   } catch (error) {
     process.send({ error: error instanceof Error ? error.message : String(error) }, finish);
   }

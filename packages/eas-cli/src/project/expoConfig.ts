@@ -97,6 +97,7 @@ async function readProjectConfigAsync(
 ): Promise<ExpoConfig> {
   const child = fork(path.resolve(__dirname, '../../bin/read-project-config.cjs'), [], {
     stdio: ['inherit', 2, 2, 'ipc'],
+    serialization: 'advanced',
   });
   return await new Promise((resolve, reject) => {
     let result: { exp: ExpoConfig } | { error: string } | undefined;
@@ -113,8 +114,7 @@ async function readProjectConfigAsync(
         resolve(result.exp);
       }
     });
-    // JSON IPC preserves an unset value in an entry pair as null.
-    child.send({ projectDir, options, env: Object.entries(env ?? {}) });
+    child.send({ projectDir, options, env });
   });
 }
 
