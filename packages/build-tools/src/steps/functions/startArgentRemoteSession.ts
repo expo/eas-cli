@@ -166,7 +166,7 @@ export function createStartArgentRemoteSessionBuildFunction(
         const startupAbortController = new AbortController();
         const startupSignal = AbortSignal.any([watchSignal, startupAbortController.signal]);
         const packageManager = resolveConfiguredPackageManager(env, PackageManager.BUN);
-        // Set only for a local egress Simulator; every Argent command then runs from it.
+        // Set only when the boot inserts libraries; every Argent command then runs from it.
         let argentInstall: ArgentInstall | undefined;
         const installArgentForBootAsync = async (): Promise<string[]> => {
           argentInstall = await installArgentAsync({
@@ -178,15 +178,15 @@ export function createStartArgentRemoteSessionBuildFunction(
           });
           if (!argentInstall.bootstrapPath) {
             logger.warn(
-              `${ARGENT_PACKAGE_NAME}@${versionSpec} has no native devtools bootstrap library, so native devtools tools do not work in this local egress session.`
+              `${ARGENT_PACKAGE_NAME}@${versionSpec} has no native devtools bootstrap library, so native devtools tools do not work in this session.`
             );
             return [];
           }
           return [argentInstall.bootstrapPath];
         };
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
-          // A warm Simulator is already booted, and local egress never uses one.
-          resolveLocalEgressBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
+          // A warm Simulator is already booted, so its boot insert list is fixed.
+          resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
           deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
@@ -584,9 +584,10 @@ type ArgentInstall = {
 };
 
 /**
- * Installs Argent into its own directory. A local egress Simulator needs the
- * path of Argent's bootstrap library before it boots, and the tool-server must
- * run from the same install so that the bootstrap matches it.
+ * Installs Argent into its own directory. A Simulator whose boot inserts
+ * libraries, such as a local egress one, needs the path of Argent's bootstrap
+ * library before it boots, and the tool-server must run from the same install
+ * so that the bootstrap matches it.
  *
  * A successful install is not removed: the Simulator keeps the bootstrap in
  * its boot environment until it shuts down, and a process that cannot load an
@@ -613,7 +614,7 @@ export async function installArgentAsync({
       `${JSON.stringify({ name: 'eas-argent', private: true })}\n`
     );
     logger.info(
-      `Installing ${packageSpec} with ${add.command} before the Simulator boots, so its native devtools load with the local egress guard.`
+      `Installing ${packageSpec} with ${add.command} before the Simulator boots, so its native devtools load with the libraries that the boot inserts.`
     );
     await runArgentSetupCommandAsync(
       add.command,
@@ -621,7 +622,10 @@ export async function installArgentAsync({
       {
         cwd: installDir,
         // Yarn 2+ defaults to Plug'n'Play, which has no node_modules to find the CLI and dylibs in.
-        env: packageManager === PackageManager.YARN ? { ...env, YARN_NODE_LINKER: 'node-modules' } : env,
+        env:
+          packageManager === PackageManager.YARN
+            ? { ...env, YARN_NODE_LINKER: 'node-modules' }
+            : env,
         logger,
       },
       signal

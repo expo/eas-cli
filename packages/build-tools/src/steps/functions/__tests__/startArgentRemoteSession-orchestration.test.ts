@@ -1476,10 +1476,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     const guardPath = '/w/bin/egress-guard.dylib';
     jest
       .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockImplementationOnce(async options => {
-        const libraries = (await options?.resolveAdditionalLibrariesAsync?.()) ?? [];
-        return { SERVE_SIM_ADDITIONAL_DYLIBS: [guardPath, ...libraries].join(':') };
-      });
+      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: guardPath });
     let installDir: string | undefined;
     jest.mocked(spawn).mockImplementation((async (
       command: string,
@@ -1557,18 +1554,20 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
   it('reports Stop, not the killed install, when the session stops during the Argent install', async () => {
     jest
       .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockImplementationOnce(async options => {
-        await options?.resolveAdditionalLibrariesAsync?.();
-        return { SERVE_SIM_ADDITIONAL_DYLIBS: '/w/bin/egress-guard.dylib' };
-      });
+      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/w/bin/egress-guard.dylib' });
     let installDir: string | undefined;
     let rejectInstall!: (error: Error) => void;
+    let installStarted!: () => void;
+    const installStartedPromise = new Promise<void>(resolve => {
+      installStarted = resolve;
+    });
     jest.mocked(spawn).mockImplementationOnce(((
       _command: string,
       _args: string[],
       options: { cwd?: string }
     ) => {
       installDir = options.cwd;
+      installStarted();
       return Object.assign(
         new Promise<never>((_resolve, reject) => {
           rejectInstall = reject;
@@ -1597,10 +1596,12 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       )
     );
     running.catch(() => {});
-    for (let i = 0; i < 20 && !installDir; i++) {
-      await new Promise(resolve => setImmediate(resolve));
-    }
-    expect(spawn).toHaveBeenCalledWith('bun', ['add', '@swmansion/argent@latest'], expect.anything());
+    await installStartedPromise;
+    expect(spawn).toHaveBeenCalledWith(
+      'bun',
+      ['add', '@swmansion/argent@latest'],
+      expect.anything()
+    );
     jest.mocked(watchDeviceRunSessionStartup).mock.results[0].value.stop();
     await expect(running).resolves.toBeUndefined();
     expect(killProcessGroup).toHaveBeenCalledTimes(1);
@@ -1638,10 +1639,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     const guardPath = '/w/bin/egress-guard.dylib';
     jest
       .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockImplementationOnce(async options => {
-        const libraries = (await options?.resolveAdditionalLibrariesAsync?.()) ?? [];
-        return { SERVE_SIM_ADDITIONAL_DYLIBS: [guardPath, ...libraries].join(':') };
-      });
+      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: guardPath });
     let installDir: string | undefined;
     jest.mocked(spawn).mockImplementationOnce((async (
       _command: string,
