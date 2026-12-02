@@ -338,6 +338,23 @@ describe('terminateProcessGroupAsync', () => {
     expect((await stopping).message).toContain('process group 90001 is still running');
   });
 
+  it('reports a surviving owned command even if the child never closes', async () => {
+    const signals = group(new Set([90001]), { ignoresTerm: true, survivesKill: true });
+    let now = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => (now += 5_001));
+    const controller = new AbortController();
+    const result = commands.runOwnedAsync('command', [], controller.signal);
+    controller.abort();
+    await expect(result).rejects.toThrow('process group 90001 is still running');
+    expect(signals).toEqual([
+      [-90001, 'SIGTERM'],
+      [-90001, 'SIGKILL'],
+    ]);
+    expect(() => commands.throwIfCommandCloseTimedOut()).toThrow(
+      'Simulator command cleanup could not be confirmed'
+    );
+  });
+
   it('never signals a reused PID after its group has exited', async () => {
     jest.useRealTimers();
     const members = new Set([90001, 90002]);

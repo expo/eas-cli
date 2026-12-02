@@ -120,6 +120,9 @@ beforeEach(async () => {
     }
     return '';
   });
+  jest
+    .spyOn(commands, 'runOwnedAsync')
+    .mockImplementation((file, args, signal) => commands.runAsync(file, args, signal));
   jest.spyOn(commands, 'start').mockImplementation((_file, args) => {
     const job = {
       child: Object.assign(new EventEmitter(), {

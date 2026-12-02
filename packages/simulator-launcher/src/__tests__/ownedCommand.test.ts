@@ -54,3 +54,35 @@ test('already cancelled preparation starts no command', async () => {
     start.mockRestore();
   }
 });
+
+test('an owned client that ignores TERM is killed and closed on cancellation', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owned-shutdown-client-'));
+  const ready = path.join(directory, 'ready');
+  const controller = new AbortController();
+  const start = jest.spyOn(commands, 'start');
+  const command = commands.runOwnedAsync(
+    process.execPath,
+    [
+      '-e',
+      "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], 'ready'); setInterval(() => {}, 1000);",
+      ready,
+    ],
+    controller.signal
+  );
+  const result = command.catch(error => error);
+  const child = start.mock.results[0].value.child;
+  try {
+    await until(() => fs.existsSync(ready));
+    controller.abort(new Error('shutdown client timed out'));
+    expect(await result).toMatchObject({ message: 'shutdown client timed out' });
+    expect(child.signalCode).toBe('SIGKILL');
+    expect(() => commands.throwIfCommandCloseTimedOut()).not.toThrow();
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) {
+      child.kill('SIGKILL');
+    }
+    await result;
+    start.mockRestore();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}, 10_000);

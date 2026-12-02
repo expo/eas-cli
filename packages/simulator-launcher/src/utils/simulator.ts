@@ -93,13 +93,19 @@ export async function waitForSimulatorBootAsync(udid: string, signal: AbortSigna
 
 /** `simctl shutdown` fails for a device that is already shut down; that device is done. */
 export async function shutdownSimulatorAsync(udid: string): Promise<void> {
-  // A shutdown that cannot finish fails instead of blocking cleanup forever.
   const signal = AbortSignal.timeout(120_000);
+  // Leave time to drain a stuck client and verify the device within the shutdown budget.
+  const attemptSignal = () => AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  const runShutdownAsync = async (attempt: AbortSignal) =>
+    await commands.runOwnedAsync('xcrun', ['simctl', 'shutdown', udid], attempt);
+  const firstAttempt = attemptSignal();
   try {
-    await commands.runAsync('xcrun', ['simctl', 'shutdown', udid], signal);
+    await runShutdownAsync(firstAttempt);
   } catch (error) {
-    // Another shutdown can still be in progress after its client exits. Observe that
-    // transition within the original deadline before deciding whether teardown failed.
+    commands.throwIfCommandCloseTimedOut();
+    let retry = firstAttempt.aborted && error === firstAttempt.reason;
+    let failure = error;
+    // Client exit alone does not prove CoreSimulator finished. Observe the exact owned device.
     for (;;) {
       signal.throwIfAborted();
       const { devices } = SimulatorStatesSchema.parse(
@@ -113,8 +119,16 @@ export async function shutdownSimulatorAsync(udid: string): Promise<void> {
       if (state === 'Shutdown') {
         return;
       }
+      if (state === 'Booted' && retry) {
+        retry = false;
+        await runShutdownAsync(attemptSignal()).catch(error => {
+          commands.throwIfCommandCloseTimedOut();
+          failure = error;
+        });
+        continue;
+      }
       if (state !== 'Shutting Down') {
-        throw error;
+        throw failure;
       }
       await sleepAsync(250, undefined, { signal });
     }
