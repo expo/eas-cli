@@ -24,7 +24,8 @@ import {
   type NetworkRequestSummary,
   downloadNetworkCaptureAsync,
   formatRequestNumber,
-  readNetworkRequestsAsync,
+  getNetworkRequestAsync,
+  listNetworkRequestsAsync,
   streamNetworkRequestsAsync,
 } from '../../simulator/networkRequests';
 import { resolveSimulatorPreviewAsync } from '../../simulator/preview';
@@ -65,7 +66,7 @@ export default class SimulatorNetworkRequests extends EasCommand {
     follow: Flags.boolean({
       char: 'f',
       description: 'Stream completed requests, including those retained by the current capture.',
-      exclusive: ['request-id', 'output', 'limit'],
+      exclusive: ['request-id', 'output', 'limit', 'json'],
     }),
     limit: Flags.integer({
       description: 'Maximum number of recent live requests to list without --follow.',
@@ -90,9 +91,7 @@ export default class SimulatorNetworkRequests extends EasCommand {
     }
     const { flags } = await this.parse(SimulatorNetworkRequests);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
-    if (jsonFlag && flags.follow) {
-      throw new Error('Use either --json or --follow, not both.');
-    }
+    const requestId = flags['request-id'];
 
     const {
       projectDir,
@@ -107,7 +106,7 @@ export default class SimulatorNetworkRequests extends EasCommand {
     }
     const session = await DeviceRunSessionQuery.byIdAsync(graphqlClient, deviceRunSessionId);
     if (hasSimulatorArtifacts(session)) {
-      if (flags.follow || flags['request-id']) {
+      if (flags.follow || requestId) {
         throw new Error(
           'The session has stopped. --follow and --request-id are only available while it runs. Use --output <path> to download its capture artifact.'
         );
@@ -171,30 +170,35 @@ export default class SimulatorNetworkRequests extends EasCommand {
       return;
     }
 
-    const result = await readNetworkRequestsAsync(preview, {
-      limit: flags.limit,
-      requestId: flags['request-id'],
-    });
+    if (requestId) {
+      const request = await getNetworkRequestAsync(preview, requestId);
+      if (jsonFlag) {
+        printJsonOnlyOutput(
+          { deviceRunSessionId: preview.deviceRunSessionId, request },
+          { preserveNulls: true }
+        );
+      } else {
+        Log.log(
+          stripTerminalControlCharacters(JSON.stringify(request, null, 2), {
+            keepNewlinesAndTabs: true,
+          })
+        );
+      }
+      return;
+    }
+
+    const requests = await listNetworkRequestsAsync(preview, { limit: flags.limit });
     if (jsonFlag) {
       printJsonOnlyOutput(
-        {
-          deviceRunSessionId: preview.deviceRunSessionId,
-          ...(Array.isArray(result) ? { requests: result } : { request: result }),
-        },
+        { deviceRunSessionId: preview.deviceRunSessionId, requests },
         { preserveNulls: true }
       );
-    } else if (!Array.isArray(result)) {
-      Log.log(
-        stripTerminalControlCharacters(JSON.stringify(result, null, 2), {
-          keepNewlinesAndTabs: true,
-        })
-      );
-    } else if (result.length === 0) {
+    } else if (requests.length === 0) {
       Log.log(
         'No completed network requests were captured. Initial-launch requests may have been missed.'
       );
     } else {
-      for (const request of result) {
+      for (const request of requests) {
         Log.log(formatRequestSummary(request, flags.timestamp));
       }
     }

@@ -11,7 +11,8 @@ import { ora } from '../../../ora';
 import { loadSimulatorEnvAsync } from '../../../simulator/env';
 import {
   downloadNetworkCaptureAsync,
-  readNetworkRequestsAsync,
+  getNetworkRequestAsync,
+  listNetworkRequestsAsync,
   streamNetworkRequestsAsync,
 } from '../../../simulator/networkRequests';
 import { resolveSimulatorPreviewAsync } from '../../../simulator/preview';
@@ -42,7 +43,8 @@ jest.mock('../../../simulator/env', () => ({
 jest.mock('../../../simulator/networkRequests', () => ({
   ...jest.requireActual('../../../simulator/networkRequests'),
   downloadNetworkCaptureAsync: jest.fn(),
-  readNetworkRequestsAsync: jest.fn(),
+  getNetworkRequestAsync: jest.fn(),
+  listNetworkRequestsAsync: jest.fn(),
   streamNetworkRequestsAsync: jest.fn(),
 }));
 jest.mock('../../../simulator/preview', () => ({
@@ -54,7 +56,8 @@ jest.mock('../../../utils/json');
 const mockLoadSimulatorEnvAsync = jest.mocked(loadSimulatorEnvAsync);
 const mockOra = jest.mocked(ora);
 const mockResolvePreviewAsync = jest.mocked(resolveSimulatorPreviewAsync);
-const mockReadRequestsAsync = jest.mocked(readNetworkRequestsAsync);
+const mockGetRequestAsync = jest.mocked(getNetworkRequestAsync);
+const mockListRequestsAsync = jest.mocked(listNetworkRequestsAsync);
 const mockDownloadCaptureAsync = jest.mocked(downloadNetworkCaptureAsync);
 const mockStreamRequestsAsync = jest.mocked(streamNetworkRequestsAsync);
 const mockEnableJsonOutput = jest.mocked(enableJsonOutput);
@@ -115,7 +118,7 @@ describe(SimulatorNetworkRequests, () => {
         ReturnType<typeof DeviceRunSessionQuery.byIdAsync>
       >);
     mockResolvePreviewAsync.mockResolvedValue(preview);
-    mockReadRequestsAsync.mockResolvedValue([]);
+    mockListRequestsAsync.mockResolvedValue([]);
     mockDownloadCaptureAsync.mockResolvedValue('/test/capture.har');
   });
 
@@ -170,11 +173,11 @@ describe(SimulatorNetworkRequests, () => {
     await expect(createCommand(['--artifact', '1']).runAsync()).rejects.toThrow(
       'only available for stopped sessions'
     );
-    expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
   });
 
   it('prints a JSON list for an explicit session with the default limit', async () => {
-    mockReadRequestsAsync.mockResolvedValue([requestSummary]);
+    mockListRequestsAsync.mockResolvedValue([requestSummary]);
 
     await createCommand(['--id', 'session-id', '--json']).runAsync();
 
@@ -183,10 +186,8 @@ describe(SimulatorNetworkRequests, () => {
     expect(mockResolvePreviewAsync).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'session-id' })
     );
-    expect(mockReadRequestsAsync).toHaveBeenCalledWith(preview, {
-      limit: 100,
-      requestId: undefined,
-    });
+    expect(mockListRequestsAsync).toHaveBeenCalledWith(preview, { limit: 100 });
+    expect(mockGetRequestAsync).not.toHaveBeenCalled();
     expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
       { deviceRunSessionId: 'session-id', requests: [requestSummary] },
       { preserveNulls: true }
@@ -196,14 +197,12 @@ describe(SimulatorNetworkRequests, () => {
   });
 
   it('prints a full request detail including captured headers and bodies as JSON', async () => {
-    mockReadRequestsAsync.mockResolvedValue(request);
+    mockGetRequestAsync.mockResolvedValue(request);
 
     await createCommand(['--request-id', 'request-id', '--json']).runAsync();
 
-    expect(mockReadRequestsAsync).toHaveBeenCalledWith(preview, {
-      limit: 100,
-      requestId: 'request-id',
-    });
+    expect(mockGetRequestAsync).toHaveBeenCalledWith(preview, 'request-id');
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
     expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
       {
         deviceRunSessionId: 'session-id',
@@ -222,7 +221,7 @@ describe(SimulatorNetworkRequests, () => {
       deviceRunSessionId: 'session-id',
       filePath: '/test/capture.har',
     });
-    expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
     expect(mockLog).not.toHaveBeenCalled();
     expect(mockOra).not.toHaveBeenCalled();
   });
@@ -234,11 +233,11 @@ describe(SimulatorNetworkRequests, () => {
     expect(mockOra).toHaveBeenCalledWith('Saving network capture');
     expect(spinner.succeed).toHaveBeenCalledWith('Saved network capture to /test/capture.har');
     expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
-    expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
   });
 
   it('forwards an explicit limit and uses the dotenv session ID', async () => {
-    mockReadRequestsAsync.mockResolvedValue([requestSummary]);
+    mockListRequestsAsync.mockResolvedValue([requestSummary]);
     mockLoadSimulatorEnvAsync.mockImplementation(async () => {
       process.env.EAS_SIMULATOR_SESSION_ID = 'dotenv-id';
     });
@@ -247,14 +246,14 @@ describe(SimulatorNetworkRequests, () => {
 
     expect(mockLoadSimulatorEnvAsync).toHaveBeenCalledWith(projectDir);
     expect(DeviceRunSessionQuery.byIdAsync).toHaveBeenCalledWith(graphqlClient, 'dotenv-id');
-    expect(mockReadRequestsAsync).toHaveBeenCalledWith(preview, { limit: 3, requestId: undefined });
+    expect(mockListRequestsAsync).toHaveBeenCalledWith(preview, { limit: 3 });
     expect(mockLog).toHaveBeenCalledWith(
       'request-id  POST    https://example.test/posts  201  50ms'
     );
   });
 
   it('sanitizes terminal controls in human request summaries', async () => {
-    mockReadRequestsAsync.mockResolvedValue([
+    mockListRequestsAsync.mockResolvedValue([
       { ...requestSummary, url: '\u001b[31mhttps://example.test/posts\u001b[0m\u0007' },
     ]);
 
@@ -267,7 +266,7 @@ describe(SimulatorNetworkRequests, () => {
 
   it('rounds floating-point HAR timing noise only in human summaries', async () => {
     const summary = { ...requestSummary, duration: 2.8999999999999995 };
-    mockReadRequestsAsync.mockResolvedValue([summary]);
+    mockListRequestsAsync.mockResolvedValue([summary]);
 
     await createCommand([]).runAsync();
 
@@ -289,7 +288,7 @@ describe(SimulatorNetworkRequests, () => {
   it('adds intentional colors after sanitizing remote text and preserves full URLs', async () => {
     chalk.level = 1;
     const url = `https://example.test/${'long-path/'.repeat(30)}`;
-    mockReadRequestsAsync.mockResolvedValue([
+    mockListRequestsAsync.mockResolvedValue([
       {
         ...requestSummary,
         id: '\u001b[35mr1\u001b[0m\u0007',
@@ -332,7 +331,7 @@ describe(SimulatorNetworkRequests, () => {
     [0, '\u001b[31m'],
   ])('colors numeric status %i by response class', async (status, color) => {
     chalk.level = 1;
-    mockReadRequestsAsync.mockResolvedValue([{ ...requestSummary, status }]);
+    mockListRequestsAsync.mockResolvedValue([{ ...requestSummary, status }]);
 
     await createCommand([]).runAsync();
 
@@ -342,7 +341,7 @@ describe(SimulatorNetworkRequests, () => {
   it('leaves JSON data untouched when terminal color is enabled', async () => {
     chalk.level = 1;
     const summary = { ...requestSummary, id: 'r1' };
-    mockReadRequestsAsync.mockResolvedValue([summary]);
+    mockListRequestsAsync.mockResolvedValue([summary]);
 
     await createCommand(['--json']).runAsync();
 
@@ -358,7 +357,7 @@ describe(SimulatorNetworkRequests, () => {
   });
 
   it('shows request start timestamps only when requested in human output', async () => {
-    mockReadRequestsAsync.mockResolvedValue([requestSummary]);
+    mockListRequestsAsync.mockResolvedValue([requestSummary]);
 
     await createCommand(['--timestamp']).runAsync();
 
@@ -384,7 +383,7 @@ describe(SimulatorNetworkRequests, () => {
       expect(mockLog).toHaveBeenCalledWith(
         '2026-10-05T12:00:00.000Z  #19    POST    https://example.test/posts  201  50ms'
       );
-      expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+      expect(mockListRequestsAsync).not.toHaveBeenCalled();
       expect(mockDownloadCaptureAsync).not.toHaveBeenCalled();
       expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
     }
@@ -418,7 +417,7 @@ describe(SimulatorNetworkRequests, () => {
 
   it('enables JSON output before rejecting JSON follow output', async () => {
     await expect(createCommand(['--json', '--follow']).runAsync()).rejects.toThrow(
-      'Use either --json or --follow, not both.'
+      '--json=true cannot also be provided when using --follow'
     );
 
     expect(mockEnableJsonOutput).toHaveBeenCalled();
@@ -426,7 +425,7 @@ describe(SimulatorNetworkRequests, () => {
   });
 
   it('prints a full request detail for human output', async () => {
-    mockReadRequestsAsync.mockResolvedValue(request);
+    mockGetRequestAsync.mockResolvedValue(request);
 
     await createCommand(['--request-id', 'request-id']).runAsync();
 
@@ -448,7 +447,7 @@ describe(SimulatorNetworkRequests, () => {
     ).rejects.toThrow();
 
     expect(mockResolvePreviewAsync).not.toHaveBeenCalled();
-    expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
     expect(mockDownloadCaptureAsync).not.toHaveBeenCalled();
   });
 
@@ -459,7 +458,7 @@ describe(SimulatorNetworkRequests, () => {
   });
 
   it('propagates a missing capture error without printing an empty list', async () => {
-    mockReadRequestsAsync.mockRejectedValue(
+    mockListRequestsAsync.mockRejectedValue(
       new Error('No network capture was found. Start the session with --network-capture.')
     );
 
@@ -480,7 +479,7 @@ describe(SimulatorNetworkRequests, () => {
 
     expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
     expect(mockLog).not.toHaveBeenCalled();
-    expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
   });
 
   it('fails the spinner when the HAR download fails', async () => {
@@ -501,7 +500,7 @@ describe(SimulatorNetworkRequests, () => {
     await expect(createCommand([]).runAsync()).rejects.toThrow('No simulator session ID provided.');
 
     expect(mockResolvePreviewAsync).not.toHaveBeenCalled();
-    expect(mockReadRequestsAsync).not.toHaveBeenCalled();
+    expect(mockListRequestsAsync).not.toHaveBeenCalled();
     expect(mockDownloadCaptureAsync).not.toHaveBeenCalled();
   });
 });

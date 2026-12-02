@@ -64,8 +64,8 @@ export function formatRequestNumber(id: string): string {
   return id.replace(/^r([1-9]\d*)$/, '#$1');
 }
 
-function parseRequestNumber(id?: string): string | undefined {
-  return id?.replace(/^#?([1-9]\d*)$/, 'r$1');
+function parseRequestNumber(id: string): string {
+  return id.replace(/^#?([1-9]\d*)$/, 'r$1');
 }
 
 function parseJson(text: string): unknown {
@@ -84,10 +84,50 @@ function compareRequestStarts(a: NetworkRequestSummary, b: NetworkRequestSummary
   );
 }
 
-export async function readNetworkRequestsAsync(
+export async function listNetworkRequestsAsync(
   preview: SimulatorPreview,
-  { limit, requestId }: { limit: number; requestId?: string }
-): Promise<NetworkRequestSummary[] | NetworkRequest> {
+  { limit }: { limit: number }
+): Promise<NetworkRequestSummary[]> {
+  const requests: NetworkRequestSummary[] = [];
+  await forEachCaptureEntryAsync(preview, entry => {
+    requests.push({
+      id: entry._captureId ?? null,
+      startedAt: entry._captureStartedAt ?? null,
+      startedDateTime: entry.startedDateTime,
+      method: entry.request.method,
+      url: entry.request.url,
+      status: entry.response.status,
+      duration: entry.time,
+      requestSize: entry.request.bodySize,
+      responseSize: entry.response.bodySize,
+    });
+  });
+  return requests.sort(compareRequestStarts).slice(-limit);
+}
+
+export async function getNetworkRequestAsync(
+  preview: SimulatorPreview,
+  requestId: string
+): Promise<NetworkRequest> {
+  const captureId = parseRequestNumber(requestId);
+  let selected: NetworkRequest | undefined;
+  await forEachCaptureEntryAsync(preview, entry => {
+    if (entry._captureId === captureId) {
+      selected = entry;
+    }
+  });
+  if (!selected) {
+    throw new Error(
+      'The request was not found in the network capture. The ID does not match a completed request in the current capture. Run `eas simulator:network-requests` to see current request IDs.'
+    );
+  }
+  return selected;
+}
+
+async function forEachCaptureEntryAsync(
+  preview: SimulatorPreview,
+  onEntry: (entry: NetworkRequest) => void
+): Promise<void> {
   const controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
@@ -95,9 +135,6 @@ export async function readNetworkRequestsAsync(
   ]);
   let response: Response | undefined;
   let lines: readline.Interface | undefined;
-  const requests: NetworkRequestSummary[] = [];
-  const captureId = parseRequestNumber(requestId);
-  let selected: NetworkRequest | undefined;
   try {
     response = await fetchSimulatorPreviewAsync(preview, '/network-capture.ndjson', {
       signal,
@@ -112,24 +149,7 @@ export async function readNetworkRequestsAsync(
       if (!result.success) {
         throw new Error(INVALID_NETWORK_CAPTURE_MESSAGE);
       }
-      const entry = result.data;
-      if (captureId) {
-        if (entry._captureId === captureId) {
-          selected = entry;
-        }
-        continue;
-      }
-      requests.push({
-        id: entry._captureId ?? null,
-        startedAt: entry._captureStartedAt ?? null,
-        startedDateTime: entry.startedDateTime,
-        method: entry.request.method,
-        url: entry.request.url,
-        status: entry.response.status,
-        duration: entry.time,
-        requestSize: entry.request.bodySize,
-        responseSize: entry.response.bodySize,
-      });
+      onEntry(result.data);
     }
   } catch (error) {
     if (signal.aborted) {
@@ -146,15 +166,6 @@ export async function readNetworkRequestsAsync(
     response?.body.once('error', () => {});
     controller.abort();
   }
-  if (!captureId) {
-    return requests.sort(compareRequestStarts).slice(-limit);
-  }
-  if (!selected) {
-    throw new Error(
-      'The request was not found in the network capture. The ID does not match a completed request in the current capture. Run `eas simulator:network-requests` to see current request IDs.'
-    );
-  }
-  return selected;
 }
 
 export async function streamNetworkRequestsAsync(

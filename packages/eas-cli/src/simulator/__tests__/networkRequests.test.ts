@@ -10,7 +10,8 @@ import {
   type NetworkRequest,
   type NetworkRequestSummary,
   downloadNetworkCaptureAsync,
-  readNetworkRequestsAsync,
+  getNetworkRequestAsync,
+  listNetworkRequestsAsync,
   streamNetworkRequestsAsync,
 } from '../networkRequests';
 import { fetchSimulatorPreviewAsync, streamSimulatorPreviewAsync } from '../preview';
@@ -108,7 +109,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-describe(readNetworkRequestsAsync, () => {
+describe('network capture snapshots', () => {
   it('closes a real HTTP response immediately after a malformed capture frame', async () => {
     let markClosed: () => void = () => {};
     const closed = new Promise<void>(resolve => {
@@ -132,7 +133,7 @@ describe(readNetworkRequestsAsync, () => {
     let timeout: NodeJS.Timeout | undefined;
     try {
       await expect(
-        readNetworkRequestsAsync(
+        listNetworkRequestsAsync(
           {
             ...preview,
             baseUrl: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`),
@@ -161,7 +162,7 @@ describe(readNetworkRequestsAsync, () => {
 
   it('keeps recent summaries without retaining captured bodies, including a final line without a newline', async () => {
     reply([entry('r1'), entry('r2'), entry('r3')].map(value => JSON.stringify(value)).join('\n'));
-    const requests = await readNetworkRequestsAsync(preview, { limit: 2 });
+    const requests = await listNetworkRequestsAsync(preview, { limit: 2 });
     expect(fetchSimulatorPreviewAsync).toHaveBeenCalledWith(preview, '/network-capture.ndjson', {
       signal: expect.any(AbortSignal),
       notFoundMessage: NOT_ENABLED_MESSAGE,
@@ -188,13 +189,13 @@ describe(readNetworkRequestsAsync, () => {
       { ...entry('r2'), startedDateTime: '2026-10-05T20:54:23.000Z', _captureStartedAt: 2 },
     ];
     reply(entries.map(value => JSON.stringify(value)).join('\n'));
-    expect(await readNetworkRequestsAsync(preview, { limit: 2 })).toEqual([
+    expect(await listNetworkRequestsAsync(preview, { limit: 2 })).toEqual([
       expect.objectContaining({ id: 'r2' }),
       expect.objectContaining({ id: 'r3' }),
     ]);
 
     reply(entries.map(value => JSON.stringify(value)).join('\n'));
-    expect(await readNetworkRequestsAsync(preview, { limit: 1 })).toEqual([
+    expect(await listNetworkRequestsAsync(preview, { limit: 1 })).toEqual([
       expect.objectContaining({ id: 'r3' }),
     ]);
   });
@@ -207,7 +208,7 @@ describe(readNetworkRequestsAsync, () => {
     ];
     reply(entries.map(value => JSON.stringify(value)).join('\n'));
 
-    expect(await readNetworkRequestsAsync(preview, { limit: 2 })).toEqual([
+    expect(await listNetworkRequestsAsync(preview, { limit: 2 })).toEqual([
       expect.objectContaining({ id: 'r10' }),
       expect.objectContaining({ id: 'r3' }),
     ]);
@@ -218,7 +219,7 @@ describe(readNetworkRequestsAsync, () => {
     async requestId => {
       const request = entry('r1');
       reply(JSON.stringify(request));
-      expect(await readNetworkRequestsAsync(preview, { limit: 100, requestId })).toEqual(request);
+      expect(await getNetworkRequestAsync(preview, requestId)).toEqual(request);
     }
   );
 
@@ -231,17 +232,15 @@ describe(readNetworkRequestsAsync, () => {
     );
     const split = bytes.indexOf(Buffer.from('é')) + 1;
     reply(Readable.from([bytes.subarray(0, split), bytes.subarray(split)]));
-    const result = await readNetworkRequestsAsync(preview, { limit: 1 });
+    const result = await listNetworkRequestsAsync(preview, { limit: 1 });
     expect(result).toEqual([expect.objectContaining({ url: 'https://example.test/é' })]);
   });
 
   it('returns an empty list for an empty capture and reports a missing request', async () => {
     reply('');
-    expect(await readNetworkRequestsAsync(preview, { limit: 100 })).toEqual([]);
+    expect(await listNetworkRequestsAsync(preview, { limit: 100 })).toEqual([]);
     reply('');
-    await expect(
-      readNetworkRequestsAsync(preview, { limit: 100, requestId: 'r1' })
-    ).rejects.toThrow('not found');
+    await expect(getNetworkRequestAsync(preview, 'r1')).rejects.toThrow('not found');
   });
 
   it.each([
@@ -250,14 +249,22 @@ describe(readNetworkRequestsAsync, () => {
     JSON.stringify({ ...entry('r1'), startedDateTime: 'secret-body' }),
   ])('reports malformed data without echoing decrypted traffic %#', async data => {
     reply(data);
-    const error = readNetworkRequestsAsync(preview, { limit: 100 });
+    const error = listNetworkRequestsAsync(preview, { limit: 100 });
     await expect(error).rejects.toThrow('Could not read the network capture.');
     await expect(error).rejects.not.toThrow('secret-body');
   });
 
+  it('rejects a malformed capture even after finding the requested entry', async () => {
+    reply(`${JSON.stringify(entry('r1'))}\nmalformed-frame`);
+
+    await expect(getNetworkRequestAsync(preview, 'r1')).rejects.toThrow(
+      'Could not read the network capture.'
+    );
+  });
+
   it('reports a capture deadline', async () => {
     const controller = rejectOnTimeout();
-    const pending = readNetworkRequestsAsync(preview, { limit: 100 });
+    const pending = listNetworkRequestsAsync(preview, { limit: 100 });
     const rejected = expect(pending).rejects.toThrow('The network capture request timed out.');
     controller.abort();
     await rejected;
@@ -268,7 +275,7 @@ describe(readNetworkRequestsAsync, () => {
     jest
       .mocked(fetchSimulatorPreviewAsync)
       .mockRejectedValue(new Error('Preview API access was refused.'));
-    await expect(readNetworkRequestsAsync(preview, { limit: 100 })).rejects.toThrow(
+    await expect(listNetworkRequestsAsync(preview, { limit: 100 })).rejects.toThrow(
       'Preview API access was refused.'
     );
   });
