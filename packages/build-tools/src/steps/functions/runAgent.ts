@@ -51,7 +51,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         agentRunId: `The "agent_run_id" input must be the UUID of an agent run, but received "${String(inputs.agent_run_id.value)}".`,
         maxDurationSeconds: `The "max_duration_seconds" input must be a positive whole number of seconds, but received "${String(inputs.max_duration_seconds.value)}".`,
         prompt: 'The "prompt" input must be a non-empty string.',
-        mcpServers: `The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url" and optional string "headers".`,
+        mcpServers: `The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names.`,
       };
       const parsedInputs = z
         .object({
@@ -68,17 +68,27 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
                 .string()
                 .regex(/^[a-zA-Z0-9_-]+$/)
                 .refine(name => name !== MCP_SERVER_NAME),
-              z.object(
-                {
-                  url: z.url({ error: inputErrors.mcpServers }),
-                  headers: z
-                    .record(z.string(), z.string({ error: inputErrors.mcpServers }), {
-                      error: inputErrors.mcpServers,
-                    })
-                    .default({}),
-                },
-                { error: inputErrors.mcpServers }
-              ),
+              z
+                .object(
+                  {
+                    url: z.url({ error: inputErrors.mcpServers }),
+                    headers: z
+                      .record(z.string(), z.string({ error: inputErrors.mcpServers }), {
+                        error: inputErrors.mcpServers,
+                      })
+                      .default({}),
+                    allowed_tools: z
+                      .array(z.string({ error: inputErrors.mcpServers }), {
+                        error: inputErrors.mcpServers,
+                      })
+                      .optional(),
+                  },
+                  { error: inputErrors.mcpServers }
+                )
+                .transform(({ allowed_tools: allowedTools, ...server }) => ({
+                  ...server,
+                  allowedTools,
+                })),
               { error: inputErrors.mcpServers }
             )
             .default({}),
