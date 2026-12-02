@@ -98,7 +98,9 @@ async function waitForSettledShutdownStateAsync(
   for (;;) {
     signal.throwIfAborted();
     const { devices } = SimulatorStatesSchema.parse(
-      JSON.parse(await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal))
+      JSON.parse(
+        await commands.runOwnedAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal)
+      )
     );
     const state = Object.values(devices)
       .flat()

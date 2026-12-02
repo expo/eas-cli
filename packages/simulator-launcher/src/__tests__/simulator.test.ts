@@ -11,6 +11,9 @@ const devices = [
   { udid: 'PRO18', name: 'iPhone 18 Pro' },
 ];
 
+beforeEach(() => {
+  jest.spyOn(commands, 'runAsync').mockRejectedValue(new Error('Unexpected Simulator command'));
+});
 afterEach(() => jest.restoreAllMocks());
 
 test('keeps the shortest available iPhone as the default when unset', () => {
@@ -82,20 +85,22 @@ test.each([
     .mockReturnValueOnce(deadline.signal)
     .mockReturnValueOnce(attempt.signal)
     .mockReturnValueOnce(retry.signal);
-  const stop = jest
+  const run = jest
     .spyOn(commands, 'runOwnedAsync')
+    .mockRejectedValue(new Error('Unexpected owned command'))
     .mockImplementationOnce(async () => {
       attempt.abort(timedOut);
       throw timedOut;
-    })
-    .mockResolvedValue('');
-  const list = jest.spyOn(commands, 'runAsync').mockRejectedValue(new Error('Unexpected command'));
-  for (const state of states) {
+    });
+  for (const [index, state] of states.entries()) {
+    if (index > 0) {
+      run.mockResolvedValueOnce('');
+    }
     const ios = [{ udid: 'OTHER', state: 'Shutdown' }];
     if (state) {
       ios.push({ udid: 'DUO', state });
     }
-    list.mockResolvedValueOnce(JSON.stringify({ devices: { ios } }));
+    run.mockResolvedValueOnce(JSON.stringify({ devices: { ios } }));
   }
 
   const shutdown = shutdownSimulatorAsync('DUO');
@@ -104,21 +109,20 @@ test.each([
   } else {
     await expect(shutdown).rejects.toBe(timedOut);
   }
-  expect(stop).toHaveBeenCalledTimes(states.length);
-  expect(stop).toHaveBeenNthCalledWith(
+  expect(run).toHaveBeenCalledTimes(2 * states.length);
+  expect(run).toHaveBeenNthCalledWith(
     1,
     'xcrun',
     ['simctl', 'shutdown', 'DUO'],
     expect.any(AbortSignal)
   );
-  expect(list).toHaveBeenCalledTimes(states.length);
-  expect(list).toHaveBeenCalledWith(
+  expect(run).toHaveBeenLastCalledWith(
     'xcrun',
     ['simctl', 'list', 'devices', '--json'],
     deadline.signal
   );
   if (states.length === 2) {
-    expect(stop).toHaveBeenLastCalledWith('xcrun', ['simctl', 'shutdown', 'DUO'], retry.signal);
+    expect(run).toHaveBeenNthCalledWith(3, 'xcrun', ['simctl', 'shutdown', 'DUO'], retry.signal);
   }
 });
 
@@ -132,47 +136,49 @@ test('checks the Simulator after stopping a timed-out retry', async () => {
     .mockReturnValueOnce(deadline.signal)
     .mockReturnValueOnce(firstAttempt.signal)
     .mockReturnValueOnce(retry.signal);
-  jest
+  const run = jest
     .spyOn(commands, 'runOwnedAsync')
-    .mockRejectedValue(new Error('Unexpected shutdown attempt'))
+    .mockRejectedValue(new Error('Unexpected owned command'))
     .mockImplementationOnce(async () => {
       firstAttempt.abort(timedOut);
       throw timedOut;
     })
+    .mockResolvedValueOnce(JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Booted' }] } }))
     .mockImplementationOnce(async (_file, _args, signal) => {
       (signal === deadline.signal ? deadline : retry).abort(timedOut);
       throw timedOut;
-    });
-  const list = jest
-    .spyOn(commands, 'runAsync')
-    .mockRejectedValue(new Error('Unexpected Simulator command'))
-    .mockResolvedValueOnce(JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Booted' }] } }))
+    })
     .mockResolvedValueOnce(
       JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Shutdown' }] } })
     );
 
   await expect(shutdownSimulatorAsync('DUO')).resolves.toBeUndefined();
-  expect(list).toHaveBeenCalledTimes(2);
-  expect(list).toHaveBeenLastCalledWith(
+  expect(run).toHaveBeenCalledTimes(4);
+  expect(run).toHaveBeenLastCalledWith(
     'xcrun',
     ['simctl', 'list', 'devices', '--json'],
     deadline.signal
   );
 });
 
-test('shutdown in progress still fails when the original shutdown deadline expires', async () => {
+test('fails when the shutdown state query reaches the deadline', async () => {
   const deadline = new AbortController();
   const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
-  const stop = jest
+  const timedOut = new DOMException('Shutdown deadline expired', 'TimeoutError');
+  const run = jest
     .spyOn(commands, 'runOwnedAsync')
-    .mockRejectedValue(new Error('Simulator is already shutting down'));
-  const run = jest.spyOn(commands, 'runAsync').mockImplementation(async (_file, args) => {
-    expect(args).toEqual(['simctl', 'list', 'devices', '--json']);
-    deadline.abort(new DOMException('Shutdown deadline expired', 'TimeoutError'));
-    return JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Shutting Down' }] } });
-  });
-  await expect(shutdownSimulatorAsync('DUO')).rejects.toMatchObject({ name: 'AbortError' });
+    .mockRejectedValue(new Error('Unexpected owned command'))
+    .mockRejectedValueOnce(new Error('Simulator is already shutting down'))
+    .mockImplementationOnce(async () => {
+      deadline.abort(timedOut);
+      throw timedOut;
+    });
+  await expect(shutdownSimulatorAsync('DUO')).rejects.toBe(timedOut);
   expect(timeout).toHaveBeenCalledWith(120_000);
-  expect(stop.mock.calls[0][2].aborted).toBe(true);
-  expect(run.mock.calls.map(call => call[2])).toEqual([deadline.signal]);
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenLastCalledWith(
+    'xcrun',
+    ['simctl', 'list', 'devices', '--json'],
+    deadline.signal
+  );
 });
