@@ -1,5 +1,6 @@
 ---
 '@expo/simulator-launcher': patch
+'@expo/build-tools': patch
 ---
 
-Force-stop verified launcher and serve-sim processes when cleanup fails before a job claims the warm Simulator.
+Give workers time to force-stop verified launcher and serve-sim processes after a late warm Simulator cleanup failure.

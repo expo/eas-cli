@@ -1,7 +1,10 @@
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 
-import { waitForWarmSimulatorCleanupAsync } from '../warmSimulatorCleanup';
+import {
+  WarmSimulatorCleanupTimeoutError,
+  waitForWarmSimulatorCleanupAsync,
+} from '../warmSimulatorCleanup';
 
 const STATE_FILE = '/tmp/expo-simulator-startup.json';
 const STARTUP_SCRIPT = '/usr/local/share/vm-tools/startup.sh';
@@ -41,9 +44,9 @@ it('ignores a previous boot cleanup record and reads the current boot only once'
 
 it('does not accept a cleanup record without a boot ID', async () => {
   await writeStateAsync({ status: 'disabled', bootUuid: undefined });
-  await expect(waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 20, pollMs: 5 })).rejects.toThrow(
-    'Warm Simulator cleanup did not finish'
-  );
+  const timedOut = waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 20, pollMs: 5 });
+  await expect(timedOut).rejects.toBeInstanceOf(WarmSimulatorCleanupTimeoutError);
+  await expect(timedOut).rejects.toMatchObject({ errorCode: 'SERVER_ERROR' });
 });
 
 it.each(['failed', 'empty'])('fails closed when the current boot ID is %s', async mode => {

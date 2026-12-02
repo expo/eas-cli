@@ -9,7 +9,7 @@ import {
 const CLEANUP_ERROR =
   'Warm Simulator cleanup could not be confirmed; services or devices may still be running.';
 
-export async function stopAsync(bootUuid: string): Promise<number> {
+export async function stopAsync(bootUuid: string, extendedWait = false): Promise<number> {
   const state = await updateLauncherStateAsync(bootUuid, current =>
     !current || current.status === 'disabled'
       ? { ...current, bootUuid, status: 'disabled' }
@@ -22,7 +22,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
   const terminal = await waitForLauncherStateAsync(
     bootUuid,
     current => current?.status === 'disabled' || isUnclaimedCleanupFailure(current),
-    140_000
+    extendedWait && state.engine === undefined ? 270_000 : 140_000
   );
   if (terminal?.status === 'disabled') {
     return 0;

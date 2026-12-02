@@ -34,7 +34,8 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
   const env = { ...process.env, ...job.builderEnvironment?.env };
   const { command, args } = resolvePackageExec(
     resolveConfiguredPackageManager(env, PackageManager.BUN),
-    ['@expo/simulator-launcher@latest', 'stop']
+    ['@expo/simulator-launcher@latest', 'stop', '--extended-wait']
   );
-  await spawn(command, args, { env, stdio: 'pipe', timeout: 150_000 });
+  // Reserve time beyond the launcher's wait for package resolution and the final PID checks.
+  await spawn(command, args, { env, stdio: 'pipe', signal: AbortSignal.timeout(300_000) });
 }

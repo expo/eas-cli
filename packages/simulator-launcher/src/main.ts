@@ -35,7 +35,7 @@ export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
     command !== 'prepare-tools'
   ) {
     throw new Error(
-      'Usage: simulator-launcher <warmup|start|stop|claim ENGINE [DEVICE]|prepare-tools|prefetch>'
+      'Usage: simulator-launcher <warmup|start|stop [--extended-wait]|claim ENGINE [DEVICE]|prepare-tools|prefetch>'
     );
   }
   if (command === 'warmup' && args.length !== 1) {
@@ -55,7 +55,7 @@ export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
     case 'start':
       return await startAsync(bootUuid);
     case 'stop':
-      return await stopAsync(bootUuid);
+      return await stopAsync(bootUuid, engine === '--extended-wait');
     case 'claim':
       return await claimAsync(bootUuid, engine, requestedDevice);
     case 'prepare-tools':

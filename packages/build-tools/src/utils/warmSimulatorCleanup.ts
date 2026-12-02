@@ -7,6 +7,8 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 const LAUNCHER_STATE_FILE = '/tmp/expo-simulator-startup.json';
 const STARTUP_SCRIPT = '/usr/local/share/vm-tools/startup.sh';
 
+export class WarmSimulatorCleanupTimeoutError extends SystemError {}
+
 /**
  * The worker stops warmup in the background for a job that does not use the warm Simulator. Wait
  * here, before the job changes a Simulator, until the launcher records that its cleanup finished.
@@ -51,7 +53,7 @@ export async function waitForWarmSimulatorCleanupAsync(
       }
     }
     if (Date.now() >= deadline) {
-      throw new SystemError(
+      throw new WarmSimulatorCleanupTimeoutError(
         `Warm Simulator cleanup did not finish${typeof state.error === 'string' ? ` (${state.error})` : ''}; the Simulator cannot be used.`
       );
     }

@@ -39,14 +39,21 @@ afterEach(() => {
 });
 
 it('delegates state and boot handling to one launcher stop command', async () => {
-  await maybeStopWarmSimulatorAsync({} as Job);
-  expect(fs.readFile).not.toHaveBeenCalled();
-  expect(spawn).toHaveBeenCalledTimes(1);
-  expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@latest', 'stop'], {
-    env: expect.objectContaining({ PATH: process.env.PATH }),
-    stdio: 'pipe',
-    timeout: 150_000,
-  });
+  const deadline = new AbortController().signal;
+  const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline);
+  try {
+    await maybeStopWarmSimulatorAsync({} as Job);
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(
+      'bun',
+      ['x', '@expo/simulator-launcher@latest', 'stop', '--extended-wait'],
+      { env: expect.objectContaining({ PATH: process.env.PATH }), stdio: 'pipe', signal: deadline }
+    );
+    expect(timeout).toHaveBeenCalledWith(300_000);
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it('waits for the launcher to confirm cleanup', async () => {
@@ -127,9 +134,13 @@ it('preserves the job package-manager override and environment', async () => {
     ...baseJob,
     builderEnvironment: { image: 'test-image', env: { EAS_OVERRIDE_PACKAGE_MANAGER: 'npm' } },
   });
-  expect(spawn).toHaveBeenCalledWith('npx', ['--yes', '@expo/simulator-launcher@latest', 'stop'], {
-    env: expect.objectContaining({ EAS_OVERRIDE_PACKAGE_MANAGER: 'npm', PATH: process.env.PATH }),
-    stdio: 'pipe',
-    timeout: 150_000,
-  });
+  expect(spawn).toHaveBeenCalledWith(
+    'npx',
+    ['--yes', '@expo/simulator-launcher@latest', 'stop', '--extended-wait'],
+    {
+      env: expect.objectContaining({ EAS_OVERRIDE_PACKAGE_MANAGER: 'npm', PATH: process.env.PATH }),
+      stdio: 'pipe',
+      signal: expect.any(AbortSignal),
+    }
+  );
 });

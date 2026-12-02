@@ -8,6 +8,7 @@ import {
   getSandboxWorkerTokenFromEnvironmentSecrets,
   runHookIfPresent,
 } from '@expo/build-tools';
+import { WarmSimulatorCleanupTimeoutError } from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
 import {
   BuildJob,
   BuildMode,
@@ -272,6 +273,7 @@ export default class BuildService {
     projectId: string;
     initiatingUserId: string;
   }): Promise<void> {
+    let warmSimulatorStop: Promise<void> | undefined;
     try {
       const {
         logger: buildLogger,
@@ -316,7 +318,7 @@ export default class BuildService {
         });
       }
 
-      const ctx = await createBuildContext({
+      const { ctx, warmSimulatorStop: stopping } = await createBuildContext({
         job,
         logBuffer,
         analytics,
@@ -326,6 +328,7 @@ export default class BuildService {
         buildLogger,
         addBuildLogMask,
       });
+      warmSimulatorStop = stopping;
       this.buildContext = ctx;
 
       const artifacts = await build({
@@ -335,6 +338,13 @@ export default class BuildService {
       });
       await this.finishSuccess(artifacts);
     } catch (error: any) {
+      if (error instanceof WarmSimulatorCleanupTimeoutError && warmSimulatorStop) {
+        // Reporting the result releases the VM. Let the existing stop finish its bounded wait.
+        await warmSimulatorStop;
+        if (this.state.stateResponse().abortReason || this.shouldCloseWorker) {
+          return;
+        }
+      }
       const maybeArtifacts = (error.artifacts as Artifacts | undefined) ?? null;
       const err =
         error instanceof errors.ExpoError
