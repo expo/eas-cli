@@ -62,11 +62,7 @@ test('an owned client that ignores TERM is killed and closed on cancellation', a
   const start = jest.spyOn(commands, 'start');
   const command = commands.runOwnedAsync(
     process.execPath,
-    [
-      '-e',
-      "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], 'ready'); setInterval(() => {}, 1000);",
-      ready,
-    ],
+    [path.join(__dirname, 'fixtures/stubborn-client.cjs'), ready],
     controller.signal
   );
   const result = command.catch(error => error);
