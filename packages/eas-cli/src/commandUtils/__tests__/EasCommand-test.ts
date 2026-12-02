@@ -392,9 +392,10 @@ describe('EasCommand', () => {
           throw error;
         });
         await expect(TestEasCommand.run(['--json'], mockConfig)).rejects.toThrow();
-        expect(printJsonErrorOutput).toHaveBeenCalledWith(
-          expect.objectContaining({ requestId: mockRequestId, errorCode: undefined })
-        );
+        expect(printJsonErrorOutput).toHaveBeenCalledWith({
+          message: `Unexpected GraphQL error message\nRequest ID: ${mockRequestId}`,
+          requestId: mockRequestId,
+        });
 
         expect(logErrorSpy).toBeCalledWith(
           `Unexpected GraphQL error message\nRequest ID: ${mockRequestId}`
@@ -471,6 +472,24 @@ describe('EasCommand', () => {
           oclif: { exit: 13 },
         });
         expect(printJsonErrorOutput).toHaveBeenCalledWith(expect.objectContaining({ message }));
+      });
+
+      it('reports a nested JSON command failure once, with its original reason', async () => {
+        const Parent = createTestEasCommand(jsonFlags);
+        const Child = createTestEasCommand(jsonFlags);
+        const { CombinedError } = require('@urql/core');
+        jest
+          .spyOn(Parent.prototype, 'runAsync')
+          .mockImplementation(() => Child.run(['--json'], mockConfig));
+        jest
+          .spyOn(Child.prototype, 'runAsync')
+          .mockRejectedValue(new CombinedError({ networkError: new Error('offline') }));
+
+        await expect(Parent.run(['--json'], mockConfig)).rejects.toThrow('GraphQL request failed.');
+        expect(printJsonErrorOutput).toHaveBeenCalledTimes(1);
+        expect(printJsonErrorOutput).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'offline' })
+        );
       });
 
       it('reports the command name when it exits without a reason', async () => {

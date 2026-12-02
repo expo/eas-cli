@@ -50,7 +50,8 @@ This means that it will most likely produce an AAB and you will not be able to i
     Log.newLine();
     const confirmed = await toggleConfirmAsync({ message: 'Would you like to proceed?' });
     if (!confirmed) {
-      throw new Error('Update eas.json and come back again.');
+      Log.error('Update eas.json and come back again.');
+      process.exit(1);
     }
   }
 
