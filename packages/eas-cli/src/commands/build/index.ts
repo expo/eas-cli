@@ -20,7 +20,7 @@ import Log, { link } from '../../log';
 import { RequestedPlatform, selectRequestedPlatformAsync } from '../../platform';
 import { selectAsync } from '../../prompts';
 import uniq from '../../utils/expodash/uniq';
-import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import { enableJsonOutput } from '../../utils/json';
 import { ProfileData } from '../../utils/profiles';
 import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 
@@ -188,11 +188,6 @@ export default class Build extends EasCommand {
       experimentation,
       authenticationInfo,
     });
-
-    if (flags.json && flags.localBuildOptions.localBuildMode === LocalBuildMode.LOCAL_BUILD_PLUGIN) {
-      // The local plugin produces an artifact without creating an EAS Build record.
-      printJsonOnlyOutput(builds ?? []);
-    }
 
     this.maybeSuggestUsingEasBuildDev({
       buildProfiles,

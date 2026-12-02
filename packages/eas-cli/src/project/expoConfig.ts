@@ -95,11 +95,9 @@ async function readProjectConfigAsync(
   options: Parameters<typeof getConfig>[1],
   env: Env | undefined
 ): Promise<ExpoConfig> {
-  const child = fork(
-    path.resolve(__dirname, '../../bin/read-project-config.cjs'),
-    [projectDir, JSON.stringify(options)],
-    { stdio: ['inherit', 2, 2, 'ipc'], env: { ...process.env, ...env } }
-  );
+  const child = fork(path.resolve(__dirname, '../../bin/read-project-config.cjs'), [], {
+    stdio: ['inherit', 2, 2, 'ipc'],
+  });
   return await new Promise((resolve, reject) => {
     let result: { exp: ExpoConfig } | { error: string } | undefined;
     child.on('message', message => {
@@ -115,6 +113,7 @@ async function readProjectConfigAsync(
         resolve(result.exp);
       }
     });
+    child.send({ projectDir, options, env });
   });
 }
 
