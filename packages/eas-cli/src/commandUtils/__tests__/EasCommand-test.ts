@@ -390,6 +390,8 @@ describe('EasCommand', () => {
 
       it.each([
         { codes: ['UNAUTHORIZED_ERROR'], expected: 'EAS_PERMISSION_DENIED' },
+        { codes: ['UNAUTHORIZED'], expected: 'EAS_PERMISSION_DENIED' },
+        { codes: ['AUTHENTICATION_ERROR'], expected: undefined },
         { codes: ['UNAUTHORIZED_ERROR', 'OTHER_ERROR'], expected: undefined },
         { codes: ['UNAUTHORIZED_ERROR'], networkError: new Error('offline'), expected: undefined },
       ])(

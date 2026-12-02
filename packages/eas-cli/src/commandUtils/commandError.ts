@@ -67,7 +67,10 @@ export function describeCommandError(
         errorCode:
           !err.networkError &&
           err.graphQLErrors.length > 0 &&
-          err.graphQLErrors.every(error => error.extensions?.errorCode === 'UNAUTHORIZED_ERROR')
+          err.graphQLErrors.every(({ extensions }) => {
+            const code = extensions?.errorCode;
+            return code === 'UNAUTHORIZED_ERROR' || code === 'UNAUTHORIZED';
+          })
             ? 'EAS_PERMISSION_DENIED'
             : undefined,
         requestId: typeof requestId === 'string' ? requestId : undefined,
