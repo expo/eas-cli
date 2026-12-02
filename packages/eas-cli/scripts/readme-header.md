@@ -90,13 +90,15 @@ New to EAS? Follow [Create your first build](https://docs.expo.dev/build/setup/)
 
 ## Handling JSON command failures
 
-With `--json`, a command error writes one JSON object to stdout. Display `error.message` and use the optional `error.errorCode` to choose a recovery. A command that successfully retrieves a failed build or workflow can return its usual JSON result with a nonzero exit status. If the process exits before producing JSON (for example, it was interrupted), or an older CLI produces no JSON, check stderr.
+With `--json`, a command error writes an object to stdout with an `error.message` and an optional `error.errorCode`. Use the code to choose a recovery. Show the message for unknown codes. If stdout is empty, check stderr for a diagnostic.
 
-| Code                         | Recovery                                                                                                                                                                              |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EAS_PROJECT_NOT_CONFIGURED` | Link an existing project with `eas init --id`, or use `eas init --account` to create one. Check `accountName` and `accountsWithProjectCreationPermission` before choosing an account. |
-| `EAS_LOGIN_REQUIRED`         | Sign in with `eas login` or provide an Expo access token in `EXPO_TOKEN`.                                                                                                             |
-| `EAS_PERMISSION_DENIED`      | Verify the account and token have access to the requested resource. Ask the project owner for the required permissions.                                                               |
+A nonzero exit can also carry a command-specific result. For example, `eas workflow:run --wait --json` returns the workflow result when a run fails or is canceled. `eas whoami --json` returns a `status` of `signed-out`, `token-rejected`, or `indeterminate` when the account lookup is unsuccessful.
+
+| Code                         | Recovery                                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EAS_PROJECT_NOT_CONFIGURED` | Link an existing project with `eas init --id`, or use `eas init --account` to create one. Check `error.accountName` and `error.accountsWithProjectCreationPermission` before choosing an account. |
+| `EAS_LOGIN_REQUIRED`         | Sign in with `eas login` or provide an Expo access token in `EXPO_TOKEN`.                                                                                                                         |
+| `EAS_PERMISSION_DENIED`      | Verify the account and token have access to the requested resource. Ask the project owner for the required permissions.                                                                           |
 
 ## Version policy
 
