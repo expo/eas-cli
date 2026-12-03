@@ -31,6 +31,7 @@ import { runAgentDeviceRemoteSessionAsync } from '../startAgentDeviceRemoteSessi
 
 // The daemon entry path and the state directory are resolved from the home directory when
 // the module loads, so point it at a temp home we can populate.
+jest.mock('../../utils/endDeviceApps');
 jest.mock('node:os', () => {
   const actual = jest.requireActual('node:os');
   const actualPath = jest.requireActual('node:path');
@@ -201,11 +202,57 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('does not fail a session when only the agent-device tunnel cannot stop', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const tunnelError = new Error('Ngrok tunnel stop timed out after 4000ms.');
+    mockTunnelStopAsync.mockRejectedValueOnce(tunnelError);
+
+    await expect(runAsync(logger, BuildRuntimePlatform.LINUX)).resolves.toBeUndefined();
+
+    expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
+    expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { err: tunnelError },
+      'Could not stop the agent-device tunnel during remote session teardown.'
+    );
+  });
+
+  it.each([
+    [
+      BuildRuntimePlatform.DARWIN,
+      {
+        iosSimulatorUdid: 'selected-udid',
+        application: Promise.resolve({
+          installAppPath: '/tmp/App.app',
+          launchAppIdentifier: 'com.example.archive',
+        }),
+      },
+    ],
+    [
+      BuildRuntimePlatform.LINUX,
+      { booted: Promise.resolve(), ready: Promise.resolve('com.example.archive') },
+    ],
+  ])(
+    'reports the identifier of the app the %s device launched',
+    async (runtimePlatform, device) => {
+      const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+
+      await runAsync(logger, runtimePlatform, { device });
+
+      expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remoteConfig: expect.objectContaining({ applicationIdentifier: 'com.example.archive' }),
+        })
+      );
+    }
+  );
+
   it('uses the warm daemon after adoption and starts no daemon of its own', async () => {
     const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
     const warmServer = { port: 3200 } as never;
     jest.mocked(createWarmDeviceSessionServer).mockReturnValue(warmServer);
     const warm = {
+      claimedAtMs: 1234,
       agentDeviceStateDir: '/warm/agent',
       tools: { pid: 20, port: 4310, token: 'warm-token' },
     } as WarmIosSession;
@@ -235,7 +282,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       })
     );
     expect(startAgentDeviceEventCollectionAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ stateDir: '/warm/agent' })
+      expect.objectContaining({ stateDir: '/warm/agent', sessionStartedAtMs: warm.claimedAtMs })
     );
     expect(mockEventCollectionStopAsync).toHaveBeenCalledTimes(1);
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
@@ -916,6 +963,21 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       mockDaemonStopAsync.mockRejectedValueOnce(failed);
       tasks.abort(stopped);
       await expect(session).rejects.toBe(failed);
+    });
+
+    it('reports a startup Stop when only the agent-device tunnel cannot stop', async () => {
+      const stopped = new DeviceRunSessionStoppedError('stopped during startup');
+      let tasks!: StartupTasks;
+      const session = startSession(startup => {
+        tasks = startup;
+        return { booted: Promise.resolve(), ready: tasks.untilAborted(new Promise(() => {})) };
+      });
+      session.catch(() => {});
+      await flushAsync();
+      mockTunnelStopAsync.mockRejectedValueOnce(new Error('tunnel stop timed out'));
+      tasks.abort(stopped);
+      await expect(session).rejects.toBe(stopped);
+      expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
     });
 
     it('retires startup monitoring after reporting and before lifetime waiting', async () => {

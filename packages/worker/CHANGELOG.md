@@ -1,5 +1,19 @@
 # @expo/worker
 
+## 28.0.0
+
+### Patch Changes
+
+- Tag the Sentry events of a device run session job with `deviceRunSessionId` and `jobRunId`, so an error in Sentry can be traced to one session. ([#4948](https://github.com/expo/eas-cli/pull/4948) by [@sjkim-expo](https://github.com/sjkim-expo))
+
+## 27.11.0
+
+No changes in this release.
+
+## 27.10.0
+
+No changes in this release.
+
 ## 27.9.0
 
 No changes in this release.

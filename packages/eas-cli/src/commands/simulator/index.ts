@@ -66,11 +66,14 @@ import {
   simulatorRequestProperties,
 } from '../../simulator/requestAnalytics';
 import {
+  DEVICE_RUN_SESSION_PLATFORM_BY_FLAG_VALUE,
+  DEVICE_RUN_SESSION_PLATFORM_FLAG_VALUES,
   DEVICE_RUN_SESSION_RESOURCE_CLASS_BY_FLAG_VALUE,
   DEVICE_RUN_SESSION_RESOURCE_CLASS_FLAG_VALUES,
   DEVICE_RUN_SESSION_TYPE_BY_FLAG_VALUE,
   DEVICE_RUN_SESSION_TYPE_FLAG_OPTIONS,
   DEVICE_RUN_SESSION_TYPE_FLAG_VALUES,
+  DeviceRunSessionPlatformFlagValue,
   DeviceRunSessionRemoteConfig,
   formatRemoteSessionInstructions,
   formatSimulatorUnavailableMessage,
@@ -91,13 +94,9 @@ const OUT_CONFIG_TYPE_VALUES = {
   Env: 'env',
   Dotenv: 'dotenv',
 } as const;
-const PLATFORM_FLAG_VALUES = ['android', 'ios'] as const;
-type PlatformFlagValue = (typeof PLATFORM_FLAG_VALUES)[number];
 const EGRESS_FLAG_VALUES = ['local'] as const;
-const APP_PLATFORM_BY_FLAG_VALUE: Record<PlatformFlagValue, AppPlatform> = {
-  android: AppPlatform.Android,
-  ios: AppPlatform.Ios,
-};
+const IOS_SIMULATOR_UDID_PATTERN =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
 export default class Simulator extends EasCommand {
   static override aliases = ['simulator:start', ...getSimulatorCommandAliases('start')];
@@ -134,7 +133,7 @@ With local egress, actions wait for the connection and require interactive mode.
     platform: Flags.option({
       char: 'p',
       description: 'Device platform',
-      options: PLATFORM_FLAG_VALUES,
+      options: DEVICE_RUN_SESSION_PLATFORM_FLAG_VALUES,
     })(),
     name: Flags.string({
       description:
@@ -147,7 +146,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }),
     device: Flags.string({
       description:
-        'Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 16 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_7"). Defaults to a device chosen by the runner.',
+        'Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the devices Expo suggests.',
     }),
     'system-image': Flags.string({
       description:
@@ -204,7 +203,11 @@ With local egress, actions wait for the connection and require interactive mode.
     'network-capture': Flags.boolean({
       allowNo: true,
       description:
-        'Record HTTP(S) traffic from apps on the device (iOS only). HTTPS is decrypted, so recordings contain credentials in cleartext and certificate-pinned apps fail to connect.',
+        'Capture HTTP(S) traffic from apps on the device for live inspection (iOS only). HTTPS is decrypted, so captured traffic can contain credentials in cleartext and certificate-pinned apps fail to connect.',
+    }),
+    'network-capture-recording': Flags.boolean({
+      description: 'Save network capture as HAR artifacts for access after the session ends.',
+      dependsOn: ['network-capture'],
     }),
     'network-capture-field': Flags.string({
       description:
@@ -355,6 +358,9 @@ With local egress, actions wait for the connection and require interactive mode.
     if (networkCaptureFields.length && !flags['network-capture']) {
       throw new EasCommandError('--network-capture-field requires --network-capture.');
     }
+    if (flags['network-capture-recording'] && !flags['network-capture']) {
+      throw new EasCommandError('--network-capture-recording requires --network-capture.');
+    }
 
     const platform = await resolvePlatformAsync(flags.platform, nonInteractive);
     const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
@@ -365,6 +371,16 @@ With local egress, actions wait for the connection and require interactive mode.
     }
     if (systemImagePackage && platform !== AppPlatform.Android) {
       throw new EasCommandError('--system-image is only supported with --platform android.');
+    }
+    // Session images get new Simulator UDIDs each time they are updated, so only a name is stable.
+    if (
+      platform === AppPlatform.Ios &&
+      deviceIdentifier &&
+      IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier)
+    ) {
+      throw new EasCommandError(
+        'iOS Simulator UDIDs are not supported. Pass a Simulator name to --device, such as "iPhone 17 Pro". Run eas simulator:devices to list the devices.'
+      );
     }
     let egressAllow: string[] = [];
     try {
@@ -465,6 +481,7 @@ With local egress, actions wait for the connection and require interactive mode.
             publicPreview: flags['public-link'] ?? false,
             packageVersion: flags['package-version'],
             networkCapture: flags['network-capture'],
+            ...(flags['network-capture-recording'] ? { networkCaptureRecording: true } : {}),
             ...(networkCaptureFields.length ? { networkCaptureFields } : {}),
             ...platformInput,
             ...(buildId ? { buildId } : {}),
@@ -517,7 +534,7 @@ With local egress, actions wait for the connection and require interactive mode.
       );
       if (flags['network-capture']) {
         Log.warn(
-          'Network capture was requested. HTTPS is decrypted, so recordings contain credentials in cleartext. Relaunch an installed app to record its traffic.'
+          'Network capture was requested. HTTPS is decrypted, so captured traffic can contain credentials in cleartext. Relaunch an installed app to capture its traffic.'
         );
       }
     } catch (err) {
@@ -914,11 +931,11 @@ async function formatJobRunErrorsAsync(
 }
 
 async function resolvePlatformAsync(
-  platform: PlatformFlagValue | undefined,
+  platform: DeviceRunSessionPlatformFlagValue | undefined,
   nonInteractive: boolean
 ): Promise<AppPlatform> {
   if (platform) {
-    return APP_PLATFORM_BY_FLAG_VALUE[platform];
+    return DEVICE_RUN_SESSION_PLATFORM_BY_FLAG_VALUE[platform];
   }
 
   if (nonInteractive) {

@@ -1768,6 +1768,52 @@ describe(Simulator, () => {
     );
   });
 
+  it('passes --network-capture-recording when requested', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--network-capture',
+      '--network-capture-recording',
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({ networkCapture: true, networkCaptureRecording: true })
+    );
+  });
+
+  it.each([false, true])('omits recording without the flag (capture: %s)', async capture => {
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      ...(capture ? ['--network-capture'] : []),
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty(
+      'networkCaptureRecording'
+    );
+  });
+
+  it.each([false, true])(
+    'rejects --network-capture-recording when capture is disabled (explicit: %s)',
+    async explicitlyDisabled => {
+      const { command } = createCommand([
+        '--platform',
+        'ios',
+        '--non-interactive',
+        '--network-capture-recording',
+        ...(explicitlyDisabled ? ['--no-network-capture'] : []),
+      ]);
+
+      await expect(command.runAsync()).rejects.toThrow(/--network-capture(?!-recording)\b/);
+      expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
+    }
+  );
+
   it('passes the requested capture fields, splitting a comma-separated value', async () => {
     const { command } = createCommand([
       '--platform',
@@ -2060,6 +2106,21 @@ describe(Simulator, () => {
     );
     expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
   });
+
+  it.each(['8272DEB1-42B5-4F78-AB2D-0BC5F320B822', '8272deb1-42b5-4f78-ab2d-0bc5f320b822'])(
+    'rejects the iOS Simulator UDID %s in --device before creating a session',
+    async udid => {
+      const { command } = createCommand([
+        '--platform',
+        'ios',
+        '--non-interactive',
+        '--device',
+        udid,
+      ]);
+      await expect(command.runAsync()).rejects.toThrow('iOS Simulator UDIDs are not supported');
+      expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
+    }
+  );
 
   it('trims --device before sending it', async () => {
     const { command } = createCommand([
