@@ -667,21 +667,23 @@ With local egress, actions wait for the connection and require interactive mode.
       if (flags['out-config-type'] !== OUT_CONFIG_TYPE_VALUES.Dotenv) {
         return false;
       }
-      return await writeSimulatorEnvSafelyAsync(projectDir, {
+      const written = await writeSimulatorEnvSafelyAsync(projectDir, {
         ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
         [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
       });
+      if (!written) {
+        // Do not print the connection variables here: they hold the session's credentials, and
+        // the user did not ask for them in the output.
+        Log.warn(
+          `\`eas simulator:exec\` cannot use this session, because the session is not in ${getSimulatorEnvFilePath(projectDir)}. ` +
+            'To get the connection variables in the output instead, start a session with `--out-config-type env`.'
+        );
+      }
+      return written;
     };
     try {
-      let instructionsConfigType = flags['out-config-type'];
-      if (
-        !jsonFlag &&
-        !imported.config?.actions?.length &&
-        !(await writeReadySimulatorEnvAsync())
-      ) {
-        // `eas simulator:exec` cannot use a session that is not in the file. Print the
-        // connection variables instead of instructions that need the file.
-        instructionsConfigType = OUT_CONFIG_TYPE_VALUES.Env;
+      if (!jsonFlag && !imported.config?.actions?.length) {
+        await writeReadySimulatorEnvAsync();
       }
 
       if (sessionInterrupt.signal.aborted && !egressError) {
@@ -698,7 +700,7 @@ With local egress, actions wait for the connection and require interactive mode.
       if (!jsonFlag) {
         Log.newLine();
         Log.log(
-          formatRemoteSessionInstructions(remoteConfig, instructionsConfigType, {
+          formatRemoteSessionInstructions(remoteConfig, flags['out-config-type'], {
             egressAllow,
             egressClientRunsInline: !nonInteractive,
             sessionUrl: deviceRunSessionUrl,
