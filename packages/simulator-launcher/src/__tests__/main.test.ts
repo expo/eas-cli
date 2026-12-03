@@ -351,11 +351,10 @@ test('stop before start makes late startup a resource-free disabled no-op', asyn
   expect(await readLauncherStateAsync(boot)).toEqual({ bootUuid: boot, status: 'disabled' });
 });
 
-test('plain stop reports unconfirmed cleanup with a nonzero exit after a claimed session fails cleanup', async () => {
+test('plain stop reports unconfirmed cleanup with a nonzero exit after warmup fails cleanup', async () => {
   await updateLauncherStateAsync(boot, () => ({
     bootUuid: boot,
     status: 'stopping',
-    engine: 'serve-sim',
     controllerPid: 90_000,
     error:
       'Warm Simulator cleanup could not be confirmed; services or devices may still be running.',

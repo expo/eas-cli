@@ -126,7 +126,7 @@ it.each([
     expect(spawn).toHaveBeenCalledWith(
       command,
       [...prefix, '@expo/simulator-launcher@latest', 'stop'],
-      expect.objectContaining({ env })
+      expect.objectContaining({ env: expect.objectContaining(env) })
     );
   }
 );
@@ -135,6 +135,40 @@ it('rejects when the launcher cannot confirm cleanup', async () => {
   jest.spyOn(fs, 'readFile').mockResolvedValue('{}');
   jest.mocked(spawn).mockRejectedValue(new Error('cleanup failed'));
   await expect(stopWarmSimulatorAsync({})).rejects.toThrow('cleanup failed');
+});
+
+it('stops with the recorded launcher and uses the host locale and time zone for PID checks', async () => {
+  const hostEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    TZ: 'UTC',
+    LANG: 'en_US.UTF-8',
+    LC_TIME: 'C',
+  };
+  delete hostEnv.LC_ALL;
+  jest.replaceProperty(process, 'env', hostEnv);
+  jest.spyOn(fs, 'readFile').mockResolvedValue('{"launcherVersion":"27.6.0"}');
+
+  await stopWarmSimulatorAsync({
+    EAS_OVERRIDE_PACKAGE_MANAGER: 'npm',
+    TZ: 'America/Los_Angeles',
+    LANG: 'de_DE.UTF-8',
+    LC_TIME: 'de_DE.UTF-8',
+    LC_ALL: 'de_DE.UTF-8',
+  });
+
+  expect(spawn).toHaveBeenCalledWith(
+    'npx',
+    ['--yes', '@expo/simulator-launcher@27.6.0', 'stop'],
+    expect.objectContaining({
+      env: expect.objectContaining({
+        EAS_OVERRIDE_PACKAGE_MANAGER: 'npm',
+        TZ: 'UTC',
+        LANG: 'en_US.UTF-8',
+        LC_TIME: 'C',
+      }),
+    })
+  );
+  expect(jest.mocked(spawn).mock.calls[0][2]?.env).not.toHaveProperty('LC_ALL');
 });
 
 it('does nothing on other platforms', async () => {

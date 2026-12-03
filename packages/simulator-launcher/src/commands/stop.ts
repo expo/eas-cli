@@ -10,6 +10,7 @@ import {
 const CLEANUP_ERROR =
   'Warm Simulator cleanup could not be confirmed; services or devices may still be running.';
 const GRACEFUL_STOP_WAIT_MS = 30_000;
+const CLAIMED_STOP_WAIT_MS = 140_000;
 
 export async function stopAsync(bootUuid: string): Promise<number> {
   const deadline = Date.now() + GRACEFUL_STOP_WAIT_MS;
@@ -19,6 +20,15 @@ export async function stopAsync(bootUuid: string): Promise<number> {
       : { ...current, status: 'stopping' }
   );
   if (state.status === 'disabled') {
+    return 0;
+  }
+  // Claim records the engine before adoption. Preserve the recording finalization window.
+  if (state.engine !== undefined) {
+    await waitForLauncherStateAsync(
+      bootUuid,
+      current => current?.status === 'disabled',
+      CLAIMED_STOP_WAIT_MS
+    );
     return 0;
   }
 
@@ -59,6 +69,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
       }
       if (
         latest?.status !== 'stopping' ||
+        latest.engine !== undefined ||
         (!timedOut && !isCleanupFailure(latest)) ||
         latest.controllerPid !== state.controllerPid ||
         latest.controllerStartTime !== state.controllerStartTime

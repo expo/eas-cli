@@ -709,70 +709,63 @@ test('an interrupted claim reports the launcher error', async () => {
   await claim;
 });
 
-test.each(['ready', 'claimed'] as const)(
-  'stop force-stops a %s session once after 30 seconds',
-  async status => {
-    await updateLauncherStateAsync(boot, () => ({
-      ...info,
-      bootUuid: boot,
-      status,
-      engine: status === 'claimed' ? 'serve-sim' : undefined,
-    }));
-    jest.spyOn(childProcess, 'execFileSync').mockImplementation((_, args) => {
-      const startTime =
-        args?.[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
-      return `${process.getuid!()} ${startTime}\n`;
-    });
-    const kill = jest.spyOn(process, 'kill').mockImplementation(() => {
-      expect(existsSync(remap(`${LAUNCHER_STATE_FILE}.${boot}.lock`) as string)).toBe(true);
-      return true;
-    });
-    const wait = jest.spyOn(launcherState, 'waitForLauncherStateAsync');
-    const checkedAt29Seconds = deferred();
-    let now = 0;
-    jest.spyOn(Date, 'now').mockImplementation(() => {
-      if (now === 29_000) {
-        checkedAt29Seconds.resolve();
-      }
-      return now;
-    });
-    const stopping = Promise.all([
-      stopAsync(boot).catch((error: unknown) => error),
-      stopAsync(boot).catch((error: unknown) => error),
-    ]);
-    try {
-      await until(() => wait.mock.calls.length === 2);
-      expect(wait).toHaveBeenCalledWith(boot, expect.any(Function), 30_000);
-      now = 29_000;
-      await checkedAt29Seconds.promise;
-      expect(kill).not.toHaveBeenCalled();
-
-      now = 30_000;
-      const outcomes = await stopping;
-      expect(outcomes.every(outcome => outcome instanceof Error)).toBe(true);
-      expect(outcomes).toContainEqual(
-        expect.objectContaining({
-          message: expect.stringContaining('Sent SIGKILL to 2 of the recorded processes'),
-        })
-      );
-      expect(kill.mock.calls).toEqual([
-        [info.controllerPid, 'SIGKILL'],
-        [info.server.pid, 'SIGKILL'],
-      ]);
-      expect(await readLauncherStateAsync(boot)).toMatchObject({
-        status: 'stopping',
-        forcedStopAttempted: true,
-      });
-      await expect(stopAsync(boot)).rejects.toThrow(
-        'Warm Simulator cleanup could not be confirmed'
-      );
-      expect(kill).toHaveBeenCalledTimes(2);
-    } finally {
-      now = 60_000;
-      await stopping;
+test('stop force-stops unclaimed warmup once after 30 seconds', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    ...info,
+    bootUuid: boot,
+    status: 'ready',
+  }));
+  jest.spyOn(childProcess, 'execFileSync').mockImplementation((_, args) => {
+    const startTime = args?.[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
+    return `${process.getuid!()} ${startTime}\n`;
+  });
+  const kill = jest.spyOn(process, 'kill').mockImplementation(() => {
+    expect(existsSync(remap(`${LAUNCHER_STATE_FILE}.${boot}.lock`) as string)).toBe(true);
+    return true;
+  });
+  const wait = jest.spyOn(launcherState, 'waitForLauncherStateAsync');
+  const checkedAt29Seconds = deferred();
+  let now = 0;
+  jest.spyOn(Date, 'now').mockImplementation(() => {
+    if (now === 29_000) {
+      checkedAt29Seconds.resolve();
     }
+    return now;
+  });
+  const stopping = Promise.all([
+    stopAsync(boot).catch((error: unknown) => error),
+    stopAsync(boot).catch((error: unknown) => error),
+  ]);
+  try {
+    await until(() => wait.mock.calls.length === 2);
+    expect(wait).toHaveBeenCalledWith(boot, expect.any(Function), 30_000);
+    now = 29_000;
+    await checkedAt29Seconds.promise;
+    expect(kill).not.toHaveBeenCalled();
+
+    now = 30_000;
+    const outcomes = await stopping;
+    expect(outcomes.every(outcome => outcome instanceof Error)).toBe(true);
+    expect(outcomes).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('Sent SIGKILL to 2 of the recorded processes'),
+      })
+    );
+    expect(kill.mock.calls).toEqual([
+      [info.controllerPid, 'SIGKILL'],
+      [info.server.pid, 'SIGKILL'],
+    ]);
+    expect(await readLauncherStateAsync(boot)).toMatchObject({
+      status: 'stopping',
+      forcedStopAttempted: true,
+    });
+    await expect(stopAsync(boot)).rejects.toThrow('Warm Simulator cleanup could not be confirmed');
+    expect(kill).toHaveBeenCalledTimes(2);
+  } finally {
+    now = 60_000;
+    await stopping;
   }
-);
+});
 
 test('stop accepts confirmed cleanup from a previously claimed session', async () => {
   await updateLauncherStateAsync(boot, () => ({
@@ -785,6 +778,40 @@ test('stop accepts confirmed cleanup from a previously claimed session', async (
 
   await expect(stopAsync(boot)).resolves.toBe(0);
   expect(kill).not.toHaveBeenCalled();
+});
+
+test('stop gives an adopted recording time to finalize past the cold-start deadline', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    ...info,
+    bootUuid: boot,
+    status: 'claimed',
+    engine: 'serve-sim',
+  }));
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  const probe = jest.spyOn(childProcess, 'execFileSync').mockReturnValue('');
+  const wait = jest.spyOn(launcherState, 'waitForLauncherStateAsync');
+  const checkedAt45Seconds = deferred();
+  let now = 0;
+  jest.spyOn(Date, 'now').mockImplementation(() => {
+    if (now === 45_000) {
+      checkedAt45Seconds.resolve();
+    }
+    return now;
+  });
+  const stopping = stopAsync(boot).catch((error: unknown) => error);
+  try {
+    await until(() => wait.mock.calls.length === 1);
+    expect(wait).toHaveBeenCalledWith(boot, expect.any(Function), 140_000);
+    now = 45_000;
+    await checkedAt45Seconds.promise;
+    expect(kill).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'disabled' }));
+    expect(await stopping).toBe(0);
+  } finally {
+    now = 150_000;
+    await stopping;
+  }
 });
 
 test.each([

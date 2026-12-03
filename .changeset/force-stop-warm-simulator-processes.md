@@ -3,4 +3,4 @@
 '@expo/build-tools': patch
 ---
 
-Give warm Simulator cleanup 30 seconds, force-stop verified leftover processes, and try cold startup on the same worker.
+Give unclaimed warm Simulator cleanup 30 seconds, force-stop verified leftover processes, and try cold startup on the same worker.
