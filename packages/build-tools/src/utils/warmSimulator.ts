@@ -3,6 +3,7 @@ import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import semver from 'semver';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { type ZodType, z } from 'zod';
 
@@ -40,14 +41,20 @@ export async function readPreparedSimulatorToolAsync<T>(
  */
 export async function runSimulatorLauncherAsync(
   launcherArgs: string[],
-  { env, signal }: { env: BuildStepEnv; signal?: AbortSignal }
+  {
+    env,
+    signal,
+    timeoutMs = 425_000,
+  }: { env: BuildStepEnv; signal?: AbortSignal; timeoutMs?: number }
 ): Promise<string> {
   signal?.throwIfAborted();
   const contents = await fs
     .readFile('/tmp/expo-simulator-startup.json', 'utf8')
     .catch(async error => {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
       if (
-        error.code === 'ENOENT' &&
         launcherArgs[0] === 'claim' &&
         env.EAS_USE_WARM_SIMULATOR === '1' &&
         process.platform === 'darwin' &&
@@ -61,18 +68,18 @@ export async function runSimulatorLauncherAsync(
       }
       return undefined;
     });
-  let version: unknown;
-  try {
-    version = JSON.parse(contents ?? '{}').launcherVersion;
-  } catch {}
+  const state = contents ? JSON.parse(contents) : undefined;
+  const version: unknown = state?.launcherVersion;
+  const validVersion =
+    typeof version === 'string' && semver.valid(version) === version ? version : undefined;
+  if (state?.residentEgress === true && !validVersion) {
+    throw new Error('The resident Simulator state is missing an exact launcher version.');
+  }
   const { command, args } = resolvePackageExec(
     resolveConfiguredPackageManager(env, PackageManager.BUN),
-    [
-      `@expo/simulator-launcher@${typeof version === 'string' ? version : 'latest'}`,
-      ...launcherArgs,
-    ]
+    [`@expo/simulator-launcher@${validVersion ?? 'latest'}`, ...launcherArgs]
   );
-  const { stdout } = await spawn(command, args, { env, stdio: 'pipe', signal, timeout: 425_000 });
+  const { stdout } = await spawn(command, args, { env, stdio: 'pipe', signal, timeout: timeoutMs });
   return stdout;
 }
 

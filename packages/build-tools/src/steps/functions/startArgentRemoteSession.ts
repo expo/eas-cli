@@ -159,7 +159,8 @@ export function createStartArgentRemoteSessionBuildFunction(
       });
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
-        resolvedPackageVersion = packageVersion
+        resolvedPackageVersion = packageVersion,
+        residentFallbackDevice?: string
       ): Promise<void> => {
         const versionSpec = resolvedPackageVersion ?? 'latest';
         validateControllerVersion({
@@ -194,7 +195,7 @@ export function createStartArgentRemoteSessionBuildFunction(
           resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
-          deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
+          deviceIdentifier: warmSession?.device.udid ?? residentFallbackDevice ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
@@ -244,6 +245,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             ctx,
             {
               ...iosStartup,
+              ...(residentFallbackDevice ? { recoverResidentEgress: true } : {}),
               separateLogPhase: true,
               runtimePlatform,
               env,

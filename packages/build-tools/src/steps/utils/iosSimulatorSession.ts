@@ -1,7 +1,6 @@
 import { UserError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
-import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
 
 import {
@@ -10,10 +9,6 @@ import {
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
-import {
-  resolveLocalEgressServeSimBootEnvironmentAsync,
-  startLocalEgressGuardRelayAsync,
-} from './localEgressGuard';
 import { readIosApplicationIdentifierAsync } from './iosAppArtifact';
 import {
   type ServeSimLaunchOptions,
@@ -24,7 +19,6 @@ import {
 export type IosSessionStartup = {
   iosSimulatorUdid: string;
   installAppPath?: string;
-  bootEnv?: Record<string, string>;
 };
 
 /**
@@ -59,7 +53,6 @@ export async function resolveIosSessionStartupAsync({
   launchArgs,
   openUrl,
   env,
-  logger,
   signal,
   resolveBootLibrariesAsync,
 }: {
@@ -123,34 +116,9 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
-  let bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
-  signal?.throwIfAborted();
-  if (bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS && resolveBootLibrariesAsync) {
-    const libraries = await resolveBootLibrariesAsync();
-    signal?.throwIfAborted();
-    bootEnv = {
-      ...bootEnv,
-      SERVE_SIM_ADDITIONAL_DYLIBS: [bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries].join(':'),
-    };
-  }
-  if (bootEnv) {
-    const device = await IosSimulatorUtils.getDeviceAsync({ udid: iosSimulatorUdid, env });
-    signal?.throwIfAborted();
-    if (device && device.state !== 'Shutdown') {
-      logger.info(`Shutting down ${iosSimulatorUdid} to apply the local egress guard at boot.`);
-      try {
-        await spawn('xcrun', ['simctl', 'shutdown', iosSimulatorUdid], { env, logger, signal });
-      } catch (error) {
-        signal?.throwIfAborted();
-        throw error;
-      }
-    }
-    signal?.throwIfAborted();
-    await startLocalEgressGuardRelayAsync({ logger });
-  }
   signal?.throwIfAborted();
   return {
     launch,
-    iosStartup: { iosSimulatorUdid, installAppPath, bootEnv: bootEnv ?? undefined },
+    iosStartup: { iosSimulatorUdid, installAppPath },
   };
 }

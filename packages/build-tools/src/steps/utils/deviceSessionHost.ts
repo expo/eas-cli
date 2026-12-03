@@ -40,7 +40,12 @@ import {
   spawnDetached,
   startNgrokTunnelAsync,
 } from './remoteDeviceRunSession';
-import { LOCAL_EGRESS_PROXY_HOST, readLocalEgressHandoffAsync } from './localEgress';
+import {
+  LOCAL_EGRESS_PROXY_HOST,
+  type LocalEgressHandoff,
+  configureRequiredSimulatorProxyEnvironmentAsync,
+  readLocalEgressHandoffAsync,
+} from './localEgress';
 import {
   DeviceRunSessionTimeoutError,
   withDeviceRunSessionTimeoutAsync,
@@ -61,10 +66,18 @@ import {
 } from './iosAppArtifact';
 import { createServeSimPreviewCapture } from './serveSimPreviewCapture';
 import { type PreviewActivityPolling, startPreviewActivityPolling } from './previewActivity';
-import { verifyLocalEgressGuardAsync } from './localEgressGuard';
 import { type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import { createColdIosSessionAsync } from './coldIosSession';
+import {
+  EXIT_OUTPUT_DRAIN_TIMEOUT_MS,
+  PreviewServerPortInUseError,
+  WEB_PREVIEW_READY_POLL_INTERVAL_MS,
+  isPortInUseOutput,
+  redactPreviewTokens,
+  waitForServeSimControlAsync,
+} from './serveSimControl';
+import { verifyLocalEgressGuardAsync } from './localEgressGuard';
 import { createStartupTasks } from './startupTasks';
 
 const WEB_PREVIEW_HOST = '127.0.0.1';
@@ -91,37 +104,7 @@ const EXPO_DEVICE_HUB_EXIT_LEEWAY_MS = 10_000;
 const RECORDING_STOP_GRACE_PERIOD_MS =
   EXPO_DEVICE_HUB_SIGTERM_FINALIZE_DEADLINE_MS + EXPO_DEVICE_HUB_EXIT_LEEWAY_MS;
 const HOST_OUTPUT_TAIL_CHARS = 8_000;
-const WEB_PREVIEW_READY_POLL_INTERVAL_MS = 250;
 const COLD_PORT_COLLISION_MAX_ATTEMPTS = 3;
-const EXIT_OUTPUT_DRAIN_TIMEOUT_MS = 1_000;
-
-class PreviewServerPortInUseError extends SystemError {
-  retryable = true;
-
-  constructor(
-    message: string,
-    readonly port: number
-  ) {
-    super(message);
-    this.name = 'PreviewServerPortInUseError';
-  }
-}
-
-function isPortInUseOutput(output: string, port: number): boolean {
-  const portMessagePattern = new RegExp(
-    `\\bport\\s+${port}\\s+(?:is\\s+)?(?:already\\s+)?in\\s+use\\b`,
-    'i'
-  );
-  const bindErrorPortPattern = new RegExp(`(?::|\\bport\\s+)${port}\\b`, 'i');
-  return output.split(/\r?\n/).some(line => {
-    if (portMessagePattern.test(line)) {
-      return true;
-    }
-    return (
-      /\b(?:EADDRINUSE|address already in use)\b/i.test(line) && bindErrorPortPattern.test(line)
-    );
-  });
-}
 
 export function websiteOrigin(env: BuildStepEnv): string {
   return env.EXPO_LOCAL
@@ -303,13 +286,6 @@ const WebPreviewReadyResponseSchema = z.object({
   device: z.string(),
 });
 
-// Startup output includes bearer URLs (or a token field with --quiet).
-function redactPreviewTokens(output: string): string {
-  return output
-    .replace(/([?&#]token=)[^\s&"'<>]+/g, '$1[redacted]')
-    .replace(/("token"\s*:\s*")[^"]*/g, '$1[redacted]');
-}
-
 export async function waitForWebPreviewReadyAsync({
   previewServer,
   serverName,
@@ -452,10 +428,11 @@ export type DeviceSessionHostOptions = {
   /** Origins whose pages may call the preview host's API, in addition to the website origins. */
   corsOrigins?: string[];
   iosSimulatorUdid?: string;
+  /** Launcher stopped an enrolled device after its warm adoption failed. */
+  recoverResidentEgress?: boolean;
   /** Selected preview target; does not enable Simulator boot or setup. */
   previewDeviceId?: string;
   installAppPath?: string;
-  bootEnv?: Record<string, string>;
   application?: Promise<ServeSimApplicationOptions | void>;
   onStartupError?: (error: unknown) => void;
   networkCapture?: boolean;
@@ -473,6 +450,7 @@ export type DeviceSessionServerLaunch = {
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
+  localEgress?: LocalEgressHandoff;
   /** Redacted from server output. The host adds the preview token after launch. */
   secrets: string[];
   stopGracePeriodMs: number;
@@ -487,6 +465,7 @@ export type DeviceSessionServer = {
   port: number;
   /** The exact serve-sim version prepared by the warm launcher. */
   serveSimVersion?: string;
+  usesLegacyEgressGuard?: boolean;
   turnArgs: Promise<string[]>;
   /** Cold iOS setup runs after control readiness, alongside app installation and before launch. */
   setupSimulatorAsync?(options: { signal: AbortSignal; logger: bunyan }): Promise<void>;
@@ -612,6 +591,7 @@ async function startDeviceSessionHostInternalAsync(
     signal,
     packageVersion,
     iosSimulatorUdid,
+    recoverResidentEgress,
     previewDeviceId,
     installAppPath,
     application,
@@ -625,7 +605,6 @@ async function startDeviceSessionHostInternalAsync(
     openUrl,
     networkCapture = false,
     networkCaptureFields = [],
-    bootEnv = {},
     preview,
     emulatorCapture = false,
   }: DeviceSessionHostOptions,
@@ -644,15 +623,6 @@ async function startDeviceSessionHostInternalAsync(
     throw new UserError(
       'EAS_EMULATOR_CAPTURE_UNSUPPORTED_SESSION',
       `The experimental emulator capture (expo-emulator-capture@${requestedEmulatorCapture}) works only in web preview sessions for now. Remove experimental_emulator_capture_version from eas/start_android_emulator, or start a web preview session.`
-    );
-  }
-  if (
-    Object.keys(bootEnv).length > 0 &&
-    (runtimePlatform !== BuildRuntimePlatform.DARWIN || !iosSimulatorUdid)
-  ) {
-    throw new UserError(
-      'EAS_IOS_SIMULATOR_BOOT_INVALID_INPUT',
-      'Simulator boot options require an explicit iOS Simulator.'
     );
   }
   // Unreachable from the step functions, which reject a non-Darwin launch while parsing.
@@ -694,11 +664,25 @@ async function startDeviceSessionHostInternalAsync(
   const subdomainId = randomBytes(16).toString('hex');
   const previewPageUrl = simulatorPreviewPageUrl(env, subdomainId);
   const sharePageUrl = disableShare ? privatePreviewUrl : previewPageUrl;
+  const handoff = !isAndroid ? await readLocalEgressHandoffAsync() : null;
+  const localEgress = handoff?.platform !== 'android' ? (handoff ?? undefined) : undefined;
+  signal?.throwIfAborted();
+  // An attached local-egress preview still needs its exact device for native admission and
+  // proxy setup. Only a workflow that requested boot setup runs the rest of Simulator setup.
+  const controlDevice = iosSimulatorUdid ?? (localEgress ? previewDevice : undefined);
   const server =
     providedServer ??
     (isAndroid
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
-      : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
+      : await createColdIosSessionAsync(ctx, {
+          env,
+          logger,
+          iosSimulatorUdid: controlDevice,
+          packageVersion,
+          localEgress,
+          recoverResidentEgress,
+          signal: startup.signal,
+        }));
   const port = server.port;
   packageVersion = server.serveSimVersion ?? packageVersion;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
@@ -844,7 +828,6 @@ async function startDeviceSessionHostInternalAsync(
   let previewServer: DetachedProcessHandle;
   try {
     const turnArgs = (await turnArgsResult).enforceValue();
-    const localEgress = !isAndroid ? await readLocalEgressHandoffAsync() : null;
     const previewExec = resolvePackageExec(
       resolveConfiguredPackageManager(env, PackageManager.NPM),
       isAndroid
@@ -869,10 +852,10 @@ async function startDeviceSessionHostInternalAsync(
             // serve-sim adds its bearer token to --share-url; private links are for worker logs only.
             shareUrl: disableShare ? undefined : previewPageUrl,
             disableShare,
-            installAppPath: iosSimulatorUdid ? undefined : installAppPath,
-            launchAppIdentifier: iosSimulatorUdid ? undefined : launchAppIdentifier,
-            launchArgs: iosSimulatorUdid ? [] : launchArgs,
-            openUrl: iosSimulatorUdid ? undefined : openUrl,
+            installAppPath: controlDevice ? undefined : installAppPath,
+            launchAppIdentifier: controlDevice ? undefined : launchAppIdentifier,
+            launchArgs: controlDevice ? [] : launchArgs,
+            openUrl: controlDevice ? undefined : openUrl,
             networkCapture,
             networkCaptureFields,
             networkCaptureProxy: localEgress
@@ -894,7 +877,6 @@ async function startDeviceSessionHostInternalAsync(
       args: previewExec.args,
       env: {
         ...env,
-        ...bootEnv,
         // The emulator start turns the experimental emulator capture on in the job env. Otherwise
         // keep it off, so a Hub build with the capture on by default does not try to attach the
         // agent with a debugger.
@@ -918,6 +900,7 @@ async function startDeviceSessionHostInternalAsync(
     previewServer = await server.startAsync({
       ...launchOptions,
       signal: startup.signal,
+      ...(localEgress ? { localEgress } : {}),
       secrets,
       // Only an Android host records through expo-device-hub; serve-sim records on iOS.
       stopGracePeriodMs: recording
@@ -1034,9 +1017,9 @@ async function startDeviceSessionHostInternalAsync(
         throw error;
       })
     );
-    if (iosSimulatorUdid) {
+    if (controlDevice) {
       const token = await waitForServeSimControlAsync({
-        device: iosSimulatorUdid,
+        device: controlDevice,
         port,
         previewServer,
         stateDir: serveSimStateDir,
@@ -1045,14 +1028,23 @@ async function startDeviceSessionHostInternalAsync(
       });
       previewToken = token;
       secrets.push(token);
-      if (Object.keys(bootEnv).length > 0) {
-        await startup.untilAborted(
-          verifyLocalEgressGuardAsync({ udid: iosSimulatorUdid as IosSimulatorUuid, env, logger })
-        );
+      startup.signal.throwIfAborted();
+      if (!providedServer && localEgress) {
+        const udid = controlDevice as IosSimulatorUuid;
+        if (server.usesLegacyEgressGuard) {
+          await startup.untilAborted(verifyLocalEgressGuardAsync({ udid, env, logger }));
+        } else {
+          await configureRequiredSimulatorProxyEnvironmentAsync({
+            udid,
+            env,
+            handoff: localEgress,
+            signal: startup.signal,
+          });
+        }
       }
       signal?.throwIfAborted();
       // APSD cleanup runs alongside app startup and readiness; teardown joins the task.
-      const setupSimulatorAsync = server.setupSimulatorAsync;
+      const setupSimulatorAsync = iosSimulatorUdid ? server.setupSimulatorAsync : undefined;
       if (setupSimulatorAsync) {
         simulatorSetup = asyncResult(
           startup.untilAborted(
@@ -1098,7 +1090,7 @@ async function startDeviceSessionHostInternalAsync(
         const staged = await stageServeSimAppAsync(app.installAppPath, serveSimTmpdir);
         stagedAppDirectory = staged.directory;
         signal?.throwIfAborted();
-        await action('app.install', { udid: iosSimulatorUdid, path: staged.path });
+        await action('app.install', { udid: controlDevice, path: staged.path });
         notYetLaunched = await readIosApplicationIdentifierAsync({
           artifactPath: app.installAppPath,
           env,
@@ -1108,7 +1100,7 @@ async function startDeviceSessionHostInternalAsync(
       if (app.launchAppIdentifier) {
         signal?.throwIfAborted();
         await action('app.launch', {
-          udid: iosSimulatorUdid,
+          udid: controlDevice,
           bundleId: app.launchAppIdentifier,
           launchArgs: app.launchArgs ?? [],
           openUrl: app.openUrl,
@@ -1245,55 +1237,6 @@ async function startDeviceSessionHostInternalAsync(
     }
     throw error;
   }
-}
-
-async function waitForServeSimControlAsync({
-  device,
-  port,
-  stateDir,
-  previewServer,
-  timeoutMs,
-  signal,
-}: {
-  device: string;
-  port: number;
-  stateDir: string;
-  previewServer: DetachedProcessHandle;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    signal?.throwIfAborted();
-    if (
-      previewServer.getExitError() !== undefined ||
-      (previewServer.pid !== undefined && !isProcessRunning(previewServer.pid))
-    ) {
-      await previewServer.waitForOutputDrainAsync?.({
-        timeoutMs: Math.min(EXIT_OUTPUT_DRAIN_TIMEOUT_MS, Math.max(0, deadline - Date.now())),
-        signal,
-      });
-      signal?.throwIfAborted();
-      const output = redactPreviewTokens(previewServer.getOutput());
-      const message = `serve-sim exited before its control API became ready. ${output}`;
-      if (isPortInUseOutput(output, port)) {
-        throw new PreviewServerPortInUseError(message, port);
-      }
-      throw new SystemError(message);
-    }
-    const servers = await readServeSimServersAsync(stateDir);
-    const server = servers.find(
-      server =>
-        server.udid.toLowerCase() === device.toLowerCase() &&
-        server.url === `http://${WEB_PREVIEW_HOST}:${port}`
-    );
-    if (server?.token) {
-      return server.token;
-    }
-    await sleepAsync(WEB_PREVIEW_READY_POLL_INTERVAL_MS);
-  }
-  signal?.throwIfAborted();
-  throw new SystemError('Timed out waiting for serve-sim control readiness.');
 }
 
 async function finishDeviceSessionHostAsync(

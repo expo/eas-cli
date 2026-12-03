@@ -25,6 +25,7 @@ beforeEach(() => {
         bootUuid: 'current-boot',
         status: 'disabled',
         launcherVersion: '25.3.0',
+        residentEgress: true,
       })
     );
   jest
@@ -38,11 +39,11 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', { value: originalPlatform });
 });
 
-it('delegates state and boot handling to one launcher stop command', async () => {
+it('stops with the launcher version that wrote the resident state', async () => {
   await maybeStopWarmSimulatorAsync({} as Job);
-  expect(fs.readFile).not.toHaveBeenCalled();
+  expect(fs.readFile).toHaveBeenCalledWith(state, 'utf8');
   expect(spawn).toHaveBeenCalledTimes(1);
-  expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@latest', 'stop'], {
+  expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@25.3.0', 'stop'], {
     env: expect.objectContaining({ PATH: process.env.PATH }),
     stdio: 'pipe',
     timeout: 150_000,
@@ -127,9 +128,27 @@ it('preserves the job package-manager override and environment', async () => {
     ...baseJob,
     builderEnvironment: { image: 'test-image', env: { EAS_OVERRIDE_PACKAGE_MANAGER: 'npm' } },
   });
-  expect(spawn).toHaveBeenCalledWith('npx', ['--yes', '@expo/simulator-launcher@latest', 'stop'], {
+  expect(spawn).toHaveBeenCalledWith('npx', ['--yes', '@expo/simulator-launcher@25.3.0', 'stop'], {
     env: expect.objectContaining({ EAS_OVERRIDE_PACKAGE_MANAGER: 'npm', PATH: process.env.PATH }),
     stdio: 'pipe',
     timeout: 150_000,
   });
+});
+
+it('uses the latest launcher for legacy warmup without a version receipt', async () => {
+  jest
+    .mocked(fs.readFile)
+    .mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+  await maybeStopWarmSimulatorAsync(baseJob);
+  expect(spawn).toHaveBeenCalledWith(
+    'bun',
+    ['x', '@expo/simulator-launcher@latest', 'stop'],
+    expect.objectContaining({ timeout: 150_000 })
+  );
+});
+
+it('refuses to stop a resident warmup with an unknown launcher version', async () => {
+  jest.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ residentEgress: true }));
+  await expect(maybeStopWarmSimulatorAsync(baseJob)).rejects.toThrow('exact launcher version');
+  expect(spawn).not.toHaveBeenCalled();
 });

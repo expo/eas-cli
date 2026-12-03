@@ -1,10 +1,5 @@
-import {
-  PackageManager,
-  resolveConfiguredPackageManager,
-  resolvePackageExec,
-} from '@expo/build-tools/dist/utils/packageManager';
+import { runSimulatorLauncherAsync } from '@expo/build-tools/dist/utils/warmSimulator';
 import { type Job } from '@expo/eas-build-job';
-import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 
 /** Request warmup shutdown unless this job opts into warm Simulator adoption. */
@@ -32,9 +27,5 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
     return;
   }
   const env = { ...process.env, ...job.builderEnvironment?.env };
-  const { command, args } = resolvePackageExec(
-    resolveConfiguredPackageManager(env, PackageManager.BUN),
-    ['@expo/simulator-launcher@latest', 'stop']
-  );
-  await spawn(command, args, { env, stdio: 'pipe', timeout: 150_000 });
+  await runSimulatorLauncherAsync(['stop'], { env, timeoutMs: 150_000 });
 }

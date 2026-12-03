@@ -327,9 +327,9 @@ export function buildNetworksetupProxyArgs({
 
 /**
  * Point the macOS system HTTP and HTTPS proxy at the loopback egress port. The
- * simulator reads these settings when it boots, so this must run before
- * `start_ios_simulator`. Existing bypass and automatic proxy settings are left
- * unchanged. Requests that bypass this proxy can leave from this host's address.
+ * proxy is configured before job app actions. Existing clients may retain their
+ * previous proxy settings; this does not reconfigure every live session.
+ * Existing bypass and automatic proxy settings are left unchanged.
  */
 export async function configureSystemProxyAsync({
   env,
@@ -376,6 +376,45 @@ export function buildLocalEgressSimulatorEnvironment(port: number): Record<strin
     no_proxy: LOCAL_EGRESS_NO_PROXY,
     NO_PROXY: LOCAL_EGRESS_NO_PROXY,
   };
+}
+
+export function buildLocalEgressSimulatorBootEnvironment(port: number): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(buildLocalEgressSimulatorEnvironment(port)).map(([name, value]) => [
+      `SIMCTL_CHILD_${name}`,
+      value,
+    ])
+  );
+}
+
+export async function configureRequiredSimulatorProxyEnvironmentAsync({
+  udid,
+  env,
+  handoff,
+  signal,
+}: {
+  udid: IosSimulatorUuid;
+  env: BuildStepEnv;
+  handoff: LocalEgressHandoff;
+  signal?: AbortSignal;
+}): Promise<void> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(15_000);
+  const commandSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    await IosSimulatorUtils.setLaunchdEnvironmentAsync({
+      udid,
+      env,
+      variables: buildLocalEgressSimulatorEnvironment(handoff.port),
+      signal: commandSignal,
+    });
+    commandSignal.throwIfAborted();
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error('Could not set the local egress proxy environment in the Simulator.', {
+      cause: deadline.aborted ? deadline.reason : cause,
+    });
+  }
 }
 
 /**

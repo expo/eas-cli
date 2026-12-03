@@ -6,7 +6,12 @@ import {
   commands,
   isProcessOwnedByServiceAsync,
 } from '../utils/processes';
-import { getServeSimLogPath, waitForServeSimReadyAsync } from '../utils/serveSim';
+import {
+  getServeSimLogPath,
+  prepareResidentEgressVersionAsync,
+  startServeSim,
+  waitForServeSimReadyAsync,
+} from '../utils/serveSim';
 import { deferred, until } from './helpers';
 
 jest.mock('node:fs/promises');
@@ -114,4 +119,52 @@ it('retries HTTP errors, a refused connection and readiness for another device',
     );
   await waitForServeSimReadyAsync('PHONE', server, controller.signal, 3202);
   expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it('starts ordinary multi-device pools without passing egress flags', () => {
+  startServeSim(['PHONE', 'OTHER'], controller.signal);
+  expect(jest.mocked(commands.start).mock.calls[0][1]).toEqual(
+    expect.arrayContaining(['PHONE', 'OTHER', '--orphan'])
+  );
+  expect(jest.mocked(commands.start).mock.calls[0][1]).not.toContain('egressGuard');
+});
+
+it('preloads a verified resident package in pass-through before any job is known', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    SERVE_SIM_RESIDENT_EGRESS_VERSION: '0.20.0',
+  });
+  jest.mocked(commands.runOwnedAsync).mockResolvedValue('resident-egress-v1\n');
+  const version = await prepareResidentEgressVersionAsync(1, controller.signal);
+  expect(commands.runOwnedAsync).toHaveBeenCalledWith(
+    'bunx',
+    ['@expo/serve-sim@0.20.0', '--egress-guard-support'],
+    expect.any(AbortSignal)
+  );
+  startServeSim(['PHONE'], controller.signal, version);
+  expect(commands.start).toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining([
+      '@expo/serve-sim@0.20.0',
+      'PHONE',
+      '--orphan',
+      '--disable',
+      'egressGuard',
+    ]),
+    expect.objectContaining({ detached: true })
+  );
+});
+
+it('rejects a pinned legacy package and leaves multi-device pools on ordinary warmup', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    SERVE_SIM_RESIDENT_EGRESS_VERSION: '0.14.0',
+  });
+  await expect(prepareResidentEgressVersionAsync(2, controller.signal)).resolves.toBeUndefined();
+  expect(commands.runOwnedAsync).not.toHaveBeenCalled();
+  jest.mocked(commands.runOwnedAsync).mockResolvedValue('');
+  await expect(prepareResidentEgressVersionAsync(1, controller.signal)).rejects.toThrow(
+    'does not support resident egress'
+  );
+  expect(commands.start).not.toHaveBeenCalled();
 });

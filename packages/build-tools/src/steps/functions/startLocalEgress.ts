@@ -77,10 +77,10 @@ function awaitLocalEgressAcquisitionAsync<T>(
 
 /**
  * Points the device host's system HTTP(S) proxy at the EAS CLI's egress client.
- * Must run before iOS simulator startup: the simulator reads the system proxy
- * at boot. Startup supplies proxy variables for gRPC/libcurl and the guard that
- * refuses connections bypassing the proxy. Serve-sim-owned startup passes this
- * boot configuration to serve-sim.
+ * Run before job app actions. CFNetwork follows the system proxy on an already
+ * booted Simulator; existing clients may retain previous proxy settings.
+ * Simulator startup also sets launchd's proxy variables for newly launched
+ * gRPC/libcurl clients and enables the guard for covered external connections.
  * On Linux it starts the Android emulator relay and fence instead; see
  * androidLocalEgress.ts. The shared session cleanup releases the resources
  * started here when the session ends, with a job finalizer as a fallback.
@@ -226,8 +226,8 @@ export function createStartLocalEgressBuildFunction(): BuildFunction {
             'requests that honor the system proxy (WebKit, URLSession and other CFNetwork clients) ' +
             'fail until the EAS CLI egress client connects, then exit from that machine. Once the ' +
             'Simulator boots, proxy environment variables are set inside it for clients that read ' +
-            'them (gRPC, libcurl), and the local egress guard is installed so that connections which ' +
-            'ignore both are refused in the process that makes them and reported here.'
+            'them (gRPC, libcurl). The guard blocks covered external connection attempts that bypass ' +
+            'these proxies. The legacy guard also reports refusals here.'
         );
       } catch (error) {
         finishSetup();

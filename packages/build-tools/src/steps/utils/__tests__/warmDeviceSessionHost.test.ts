@@ -11,6 +11,7 @@ import {
   createWarmDeviceSessionServer,
   runOnWarmIosSimulatorAsync,
 } from '../warmDeviceSessionHost';
+import { configureRequiredSimulatorProxyEnvironmentAsync } from '../localEgress';
 import { type WarmIosSession, tryClaimWarmIosSessionAsync } from '../warmIosSession';
 
 jest.mock('@expo/turtle-spawn');
@@ -18,6 +19,7 @@ jest.mock('../../../utils/simulatorPackageVersion');
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../IosSimulatorRecordingUtils');
 jest.mock('../warmIosSession');
+jest.mock('../localEgress');
 jest.mock('../remoteDeviceRunSession', () => ({
   ...jest.requireActual('../remoteDeviceRunSession'),
   fetchWebPreviewTurnArgsAsync: jest.fn(),
@@ -26,6 +28,12 @@ jest.mock('../remoteDeviceRunSession', () => ({
 const ctx = {} as CustomBuildContext;
 const logger = { warn: jest.fn() } as unknown as bunyan;
 let warm: WarmIosSession;
+const handoff = {
+  port: 8899,
+  url: 'https://tunnel.example',
+  token: 'secret',
+  fingerprint: 'fingerprint',
+};
 
 function launch(signal?: AbortSignal) {
   return {
@@ -65,6 +73,25 @@ beforeEach(() => {
       stopAsync: jest.fn().mockResolvedValue(undefined),
     },
   };
+});
+
+it('sets proxy environment on the exact adopted Simulator before preparing tools', async () => {
+  warm.residentEgress = true;
+  const controller = new AbortController();
+  const server = createWarmDeviceSessionServer(ctx, logger, warm);
+  await server.startAsync({ ...launch(controller.signal), localEgress: handoff });
+  expect(configureRequiredSimulatorProxyEnvironmentAsync).toHaveBeenCalledWith({
+    udid: 'UDID',
+    env: {},
+    handoff,
+    signal: controller.signal,
+  });
+  expect(jest.mocked(spawn).mock.invocationCallOrder[0]).toBeLessThan(
+    jest.mocked(configureRequiredSimulatorProxyEnvironmentAsync).mock.invocationCallOrder[0]!
+  );
+  expect(
+    jest.mocked(configureRequiredSimulatorProxyEnvironmentAsync).mock.invocationCallOrder[0]
+  ).toBeLessThan(jest.mocked(warm.prepareToolsAsync).mock.invocationCallOrder[0]!);
 });
 
 it('adopts the warm device on the warm port with its recording, then prepares tools', async () => {
@@ -306,4 +333,60 @@ it('attaches warm server output to the existing preview step logger', async () =
   });
   expect(warm.forwardServerLogs).toHaveBeenCalledWith(previewLogger);
   expect(warm.redactLogs).toHaveBeenCalledWith(['adoption-secret']);
+});
+
+it('enables the resident guard for a local egress adoption and retains the proxy argument', async () => {
+  warm.residentEgress = true;
+  const options = launch();
+  options.args.push('--network-capture-proxy', 'http://127.0.0.1:8899');
+  await createWarmDeviceSessionServer(ctx, logger, warm).startAsync({
+    ...options,
+    localEgress: handoff,
+  });
+  expect(spawn).toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining([
+      '--network-capture-proxy',
+      'http://127.0.0.1:8899',
+      '--adopt',
+      '--enable',
+      'egressGuard',
+    ]),
+    expect.anything()
+  );
+});
+
+it('does not prepare tools after resident policy admission rejects', async () => {
+  warm.residentEgress = true;
+  jest.mocked(spawn).mockRejectedValue(new Error('Resident egress enforcement is unavailable'));
+  await expect(
+    createWarmDeviceSessionServer(ctx, logger, warm).startAsync({
+      ...launch(),
+      localEgress: handoff,
+    })
+  ).rejects.toBeInstanceOf(WarmSessionAdoptionError);
+  expect(warm.prepareToolsAsync).not.toHaveBeenCalled();
+});
+
+it('does not prepare tools after proxy setup fails', async () => {
+  warm.residentEgress = true;
+  jest
+    .mocked(configureRequiredSimulatorProxyEnvironmentAsync)
+    .mockRejectedValueOnce(new Error('proxy setup failed'));
+  await expect(
+    createWarmDeviceSessionServer(ctx, logger, warm).startAsync({
+      ...launch(),
+      localEgress: handoff,
+    })
+  ).rejects.toBeInstanceOf(WarmSessionAdoptionError);
+  expect(warm.prepareToolsAsync).not.toHaveBeenCalled();
+});
+
+it('selects pass-through on a resident warm Simulator for an ordinary job', async () => {
+  warm.residentEgress = true;
+  await createWarmDeviceSessionServer(ctx, logger, warm).startAsync(launch());
+  expect(jest.mocked(spawn).mock.calls[0][1]).toEqual(
+    expect.arrayContaining(['--adopt', '--disable', 'egressGuard'])
+  );
+  expect(configureRequiredSimulatorProxyEnvironmentAsync).not.toHaveBeenCalled();
 });

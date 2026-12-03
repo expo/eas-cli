@@ -10,7 +10,11 @@ import {
   commands,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
-import { startServeSim, waitForServeSimReadyAsync } from '../utils/serveSim';
+import {
+  prepareResidentEgressVersionAsync,
+  startServeSim,
+  waitForServeSimReadyAsync,
+} from '../utils/serveSim';
 import {
   disableApsdAsync,
   shutdownSimulatorAsync,
@@ -53,10 +57,11 @@ let env: NodeJS.ProcessEnv;
 let onPreparationFailure: jest.Mock;
 const starts = (word: string) =>
   jest.mocked(commands.start).mock.calls.filter(([, args]) => args.includes(word));
-function createSession() {
+function createSession(recordResidentIntentAsync = jest.fn()) {
   return createWarmSimulatorSession({
     signal: controller.signal,
     throwIfStoppingAsync: async () => controller.signal.throwIfAborted(),
+    recordResidentIntentAsync,
     onPreparationFailure,
   });
 }
@@ -223,7 +228,11 @@ it('stop joins pending device selection without starting a late server', async (
 it('starts one orphan with all configured devices and keeps its identity separate from selection', async () => {
   const session = createSession();
   const info = await session.prepareAsync();
-  expect(startServeSim).toHaveBeenCalledWith(['DUO', 'PHONE18'], expect.any(AbortSignal));
+  expect(startServeSim).toHaveBeenCalledWith(
+    ['DUO', 'PHONE18'],
+    expect.any(AbortSignal),
+    undefined
+  );
   expect(info).toMatchObject({
     device: defaultDevice,
     server: serverInfo,
@@ -686,4 +695,20 @@ it('stop joins a pending manifest read and never starts a late native process', 
   await expect(preparing).rejects.toThrow();
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(startServeSim).not.toHaveBeenCalled();
+});
+
+it('records the exact resident target before starting serve-sim', async () => {
+  process.env.EXPO_SIMULATOR_DEVICE = 'iPhone Duo';
+  jest.mocked(prepareResidentEgressVersionAsync).mockResolvedValue('0.20.0');
+  const record = jest.fn().mockResolvedValue(undefined);
+  const session = createSession(record);
+  try {
+    await session.prepareAsync();
+    expect(record).toHaveBeenCalledWith(defaultDevice, '0.20.0');
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(startServeSim).mock.invocationCallOrder[0]!
+    );
+  } finally {
+    await session.stopAsync();
+  }
 });

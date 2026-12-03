@@ -10,11 +10,13 @@ import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../utils/w
 import { readLocalEgressHandoffAsync } from './localEgress';
 import { type DetachedProcessHandle, isProcessRunning } from './remoteDeviceRunSession';
 import { followWarmLog } from './warmLogReader';
+import { residentEgressVersion } from './residentEgressSupport';
 
 const ServiceSchema = z.object({ pid: z.number(), port: z.number(), token: z.string() });
 const PackageVersionSchema = z.string().refine(version => semver.valid(version) !== null);
 const ClaimSchema = z.object({
   serveSimVersion: PackageVersionSchema.optional(),
+  residentEgress: z.literal(true).optional(),
   agentDeviceVersion: PackageVersionSchema.optional(),
   argentVersion: PackageVersionSchema.optional(),
   device: z.object({ udid: z.string(), name: z.string() }),
@@ -28,6 +30,12 @@ const ClaimSchema = z.object({
 });
 
 type Service = z.infer<typeof ServiceSchema>;
+
+export class WarmResidentToolMismatchError extends Error {
+  constructor(readonly udid: string) {
+    super('The warm tool does not match the requested package version.');
+  }
+}
 
 /** The warm Simulator that the launcher handed to this job. */
 export type WarmIosSession = z.infer<typeof ClaimSchema> & {
@@ -63,6 +71,7 @@ export async function tryClaimWarmIosSessionAsync({
   if (env.EAS_USE_WARM_SIMULATOR !== '1') {
     return undefined;
   }
+  let claimedResident = false;
   try {
     const setting = Object.keys(env).find(
       name => name === 'SERVE_SIM_ADDITIONAL_DYLIBS' || name.startsWith('SIMCTL_CHILD_')
@@ -70,8 +79,11 @@ export async function tryClaimWarmIosSessionAsync({
     if (setting) {
       throw new Error(`${setting} needs a cold start.`);
     }
-    if (await readLocalEgressHandoffAsync()) {
-      throw new Error('A local egress session needs a cold start.');
+    const egressVersion = residentEgressVersion(env);
+    const handoff = await readLocalEgressHandoffAsync();
+    const localEgress = handoff?.platform !== 'android' ? handoff : null;
+    if (localEgress && !egressVersion) {
+      throw new Error('Local egress needs a cold start without resident warmup.');
     }
     logger.info('Waiting for the warm Simulator launcher.');
     const claimArgs = ['claim', engine, ...(requestedDevice ? [requestedDevice] : [])];
@@ -79,6 +91,13 @@ export async function tryClaimWarmIosSessionAsync({
       JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
     );
     const claimedAtMs = Date.now();
+    claimedResident = claim.residentEgress === true;
+    if (claim.residentEgress && (!egressVersion || claim.serveSimVersion !== egressVersion)) {
+      throw new Error('The launcher and worker do not share a resident serve-sim version.');
+    }
+    if (localEgress && !claim.residentEgress) {
+      throw new Error('The warm Simulator was not enrolled for local egress.');
+    }
     const selectedVersion = {
       'serve-sim': claim.serveSimVersion,
       'agent-device': claim.agentDeviceVersion,
@@ -86,6 +105,9 @@ export async function tryClaimWarmIosSessionAsync({
       appium: undefined,
     }[engine];
     if (packageVersion !== undefined && selectedVersion !== packageVersion) {
+      if (claim.residentEgress && engine !== 'serve-sim') {
+        throw new WarmResidentToolMismatchError(claim.device.udid);
+      }
       throw new Error('The warm tool does not match the requested package version.');
     }
     logger.info(`Claimed the warm Simulator ${claim.device.name} (${claim.device.udid}).`);
@@ -182,6 +204,10 @@ export async function tryClaimWarmIosSessionAsync({
     logger.warn({ err: error }, 'Could not use the warm Simulator; stopping it for a cold start.');
     await stopWarmSimulatorAsync(env);
     signal?.throwIfAborted();
+    // A legacy CLI cannot safely start the same device after a resident claim is stopped.
+    if (claimedResident) {
+      throw error;
+    }
     return undefined;
   }
 }
