@@ -29,21 +29,18 @@ export type SandboxArtifactSource =
   | { artifactId: string; agentRunId?: never; name?: never }
   | { artifactId?: never; agentRunId: string; name: string };
 
-const AGENT_RUN_SANDBOX_ARTIFACTS_QUERY = graphql(`
-  query DownloadSandboxArtifactAgentRunSandboxesQuery($agentRunId: ID!) {
+const AGENT_RUN_ARTIFACT_BY_NAME_QUERY = graphql(`
+  query DownloadSandboxArtifactByNameQuery($agentRunId: ID!, $name: String!) {
     agentRuns {
       byId(agentRunId: $agentRunId) {
         id
-        sandboxes {
+        artifactByName(name: $name) {
           id
-          status
-          createdAt
-          artifacts {
+          filename
+          downloadUrl
+          sandbox {
             id
-            name
-            filename
-            downloadUrl
-            fileSizeBytes
+            status
           }
         }
       }
@@ -72,19 +69,6 @@ type SandboxArtifact = {
   filename: string;
   downloadUrl: string | null;
   sandbox: { id: string; status: string };
-};
-
-type AgentRunSandbox = {
-  id: string;
-  status: string;
-  createdAt: unknown;
-  artifacts: {
-    id: string;
-    name: string;
-    filename: string;
-    downloadUrl: string | null;
-    fileSizeBytes: unknown;
-  }[];
 };
 
 export async function downloadSandboxArtifactAsync(
@@ -228,49 +212,24 @@ async function findSandboxArtifactByNameAsync({
   logger.info(`Looking for sandbox artifact ${JSON.stringify(name)} in agent run ${agentRunId}...`);
   const data = await queryAsync({
     operation: 'download_sandbox_artifact.agent_run_lookup',
-    failureMessage: `Could not fetch the sandboxes of agent run ${agentRunId}`,
+    failureMessage: `Could not fetch the artifacts of agent run ${agentRunId}`,
     signal,
     queryAsync: () =>
       graphqlClient
-        .query(AGENT_RUN_SANDBOX_ARTIFACTS_QUERY, { agentRunId }, graphqlAbortContext(signal))
+        .query(AGENT_RUN_ARTIFACT_BY_NAME_QUERY, { agentRunId, name }, graphqlAbortContext(signal))
         .toPromise(),
   });
-  const sandboxes: AgentRunSandbox[] = data.agentRuns.byId.sandboxes;
-  const nameMatches = sandboxes.flatMap(sandbox =>
-    sandbox.artifacts
-      .filter(artifact => artifact.name === name)
-      .map(artifact => ({ sandbox, artifact }))
-  );
-  // www keeps the artifact record of a failed upload, with no file
-  const matchesWithFile = nameMatches.filter(({ artifact }) => artifact.fileSizeBytes !== null);
-  const matches = matchesWithFile.length > 0 ? matchesWithFile : nameMatches;
-
-  if (matches.length === 0) {
+  const artifact = data.agentRuns.byId.artifactByName;
+  if (!artifact) {
     throw new UserError(
       'EAS_DOWNLOAD_SANDBOX_ARTIFACT_NOT_FOUND',
-      `No sandbox of agent run ${agentRunId} has an artifact named ${JSON.stringify(name)} ` +
-        `(sandboxes checked: ${sandboxes.length}). ` +
+      `Agent run ${agentRunId} has no artifact named ${JSON.stringify(name)}. ` +
         'Check the logs of the agent job to see if the agent uploaded the artifact.'
     );
   }
-  if (matches.length > 1) {
-    throw new UserError(
-      'EAS_DOWNLOAD_SANDBOX_ARTIFACT_AMBIGUOUS_NAME',
-      `Agent run ${agentRunId} has ${matches.length} artifacts named ${JSON.stringify(name)}, ` +
-        'expected one:\n' +
-        matches
-          .map(
-            ({ sandbox, artifact }) =>
-              `- artifact ${artifact.id} in sandbox ${sandbox.id} (${sandbox.status}, created ${sandbox.createdAt})`
-          )
-          .join('\n') +
-        '\nReview the artifacts, then pass the ID of the correct one as artifact_id.'
-    );
-  }
 
-  const [{ sandbox, artifact }] = matches;
-  logger.info(`Found sandbox artifact ${artifact.id} in sandbox ${sandbox.id}.`);
-  return { ...artifact, sandbox };
+  logger.info(`Found sandbox artifact ${artifact.id} in sandbox ${artifact.sandbox.id}.`);
+  return artifact;
 }
 
 async function fetchSandboxArtifactAsync({

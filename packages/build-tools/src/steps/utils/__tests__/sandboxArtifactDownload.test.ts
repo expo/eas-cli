@@ -26,21 +26,6 @@ import {
 
 const DOWNLOAD_URL = 'https://storage.example.test/sandbox-artifacts/file?signature=secret';
 
-type SandboxArtifactFixture = {
-  id: string;
-  name: string;
-  filename: string;
-  downloadUrl: string | null;
-  fileSizeBytes: number | null;
-};
-
-type SandboxFixture = {
-  id: string;
-  status: string;
-  createdAt: string;
-  artifacts: SandboxArtifactFixture[];
-};
-
 type ArtifactFixture = {
   id: string;
   filename: string;
@@ -58,39 +43,23 @@ function createArtifact(overrides: Partial<ArtifactFixture> = {}): ArtifactFixtu
   };
 }
 
-function createSandbox(
-  artifacts: (Pick<SandboxArtifactFixture, 'id' | 'name'> & Partial<SandboxArtifactFixture>)[]
-): SandboxFixture {
-  return {
-    id: randomUUID(),
-    status: 'STOPPED',
-    createdAt: '2026-11-12T10:00:00.000Z',
-    artifacts: artifacts.map(artifact => ({
-      filename: artifact.name,
-      downloadUrl: DOWNLOAD_URL,
-      fileSizeBytes: 14,
-      ...artifact,
-    })),
-  };
-}
-
 function createMockGraphqlClient({
-  sandboxes = [],
   artifact,
   error,
 }: {
-  sandboxes?: SandboxFixture[];
-  artifact?: ArtifactFixture;
+  artifact?: ArtifactFixture | null;
   error?: CombinedError;
 }): Client {
   return {
-    query: jest.fn((_query, variables: { agentRunId?: string; sandboxArtifactId?: string }) => ({
+    query: jest.fn((_query, variables: { agentRunId?: string }) => ({
       toPromise: async () => {
         if (error) {
           return { error, data: undefined };
         }
         if (variables.agentRunId) {
-          return { data: { agentRuns: { byId: { id: variables.agentRunId, sandboxes } } } };
+          return {
+            data: { agentRuns: { byId: { id: variables.agentRunId, artifactByName: artifact } } },
+          };
         }
         return { data: { sandboxArtifacts: { byId: artifact } } };
       },
@@ -144,18 +113,10 @@ describe(downloadSandboxArtifactAsync, () => {
     expect(fetch).toHaveBeenCalledWith(DOWNLOAD_URL, { signal });
   });
 
-  it('finds an artifact by name in the sandboxes of an agent run', async () => {
-    const artifactId = randomUUID();
+  it('finds an artifact of an agent run by name', async () => {
+    const artifact = createArtifact({ filename: 'upload.bundle' });
     const agentRunId = randomUUID();
-    const graphqlClient = createMockGraphqlClient({
-      sandboxes: [
-        createSandbox([{ id: randomUUID(), name: 'other.bundle' }]),
-        createSandbox([
-          { id: randomUUID(), name: 'sentry-123.bundle.sha256' },
-          { id: artifactId, name: 'sentry-123.bundle', filename: 'upload.bundle' },
-        ]),
-      ],
-    });
+    const graphqlClient = createMockGraphqlClient({ artifact });
     mockDownload();
     const signal = new AbortController().signal;
 
@@ -167,23 +128,21 @@ describe(downloadSandboxArtifactAsync, () => {
       signal,
     });
 
-    expect(result.artifactId).toBe(artifactId);
+    expect(result.artifactId).toBe(artifact.id);
     expect(path.basename(result.artifactPath)).toBe('upload.bundle');
     expect(await fs.promises.readFile(result.artifactPath, 'utf8')).toBe('bundle content');
     expect(graphqlClient.query).toHaveBeenCalledTimes(1);
     expect(graphqlClient.query).toHaveBeenCalledWith(
       expect.anything(),
-      { agentRunId },
+      { agentRunId, name: 'sentry-123.bundle' },
       { fetch: expect.any(Function) }
     );
     expect(fetch).toHaveBeenCalledWith(DOWNLOAD_URL, { signal });
   });
 
-  it('fails when no sandbox of the agent run has an artifact with the name', async () => {
+  it('fails when the agent run has no artifact with the name', async () => {
     const agentRunId = randomUUID();
-    const graphqlClient = createMockGraphqlClient({
-      sandboxes: [createSandbox([{ id: randomUUID(), name: 'other.bundle' }]), createSandbox([])],
-    });
+    const graphqlClient = createMockGraphqlClient({ artifact: null });
 
     const download = downloadSandboxArtifactAsync({
       logger: createMockLogger(),
@@ -196,86 +155,19 @@ describe(downloadSandboxArtifactAsync, () => {
     await expect(download).rejects.toMatchObject({
       errorCode: 'EAS_DOWNLOAD_SANDBOX_ARTIFACT_NOT_FOUND',
       message:
-        `No sandbox of agent run ${agentRunId} has an artifact named "sentry-123.bundle" ` +
-        '(sandboxes checked: 2). ' +
+        `Agent run ${agentRunId} has no artifact named "sentry-123.bundle". ` +
         'Check the logs of the agent job to see if the agent uploaded the artifact.',
     });
     expect(graphqlClient.query).toHaveBeenCalledTimes(1);
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('fails and lists each match when several sandboxes have an artifact with the name', async () => {
-    const agentRunId = randomUUID();
-    const firstSandbox = createSandbox([{ id: randomUUID(), name: 'sentry-123.bundle' }]);
-    const secondSandbox = {
-      ...createSandbox([{ id: randomUUID(), name: 'sentry-123.bundle' }]),
-      status: 'RUNNING',
-      createdAt: '2026-11-12T10:05:00.000Z',
-    };
-    const graphqlClient = createMockGraphqlClient({ sandboxes: [firstSandbox, secondSandbox] });
-
-    const download = downloadSandboxArtifactAsync({
-      logger: createMockLogger(),
-      graphqlClient,
-      agentRunId,
-      name: 'sentry-123.bundle',
+  it('reports the unfinished upload when the artifact with the name has no file', async () => {
+    const artifact = createArtifact({
+      downloadUrl: null,
+      sandbox: { id: randomUUID(), status: 'ERRORED' },
     });
-
-    await expect(download).rejects.toBeInstanceOf(UserError);
-    await expect(download).rejects.toMatchObject({
-      errorCode: 'EAS_DOWNLOAD_SANDBOX_ARTIFACT_AMBIGUOUS_NAME',
-      message:
-        `Agent run ${agentRunId} has 2 artifacts named "sentry-123.bundle", expected one:\n` +
-        `- artifact ${firstSandbox.artifacts[0].id} in sandbox ${firstSandbox.id} (STOPPED, created 2026-11-12T10:00:00.000Z)\n` +
-        `- artifact ${secondSandbox.artifacts[0].id} in sandbox ${secondSandbox.id} (RUNNING, created 2026-11-12T10:05:00.000Z)\n` +
-        'Review the artifacts, then pass the ID of the correct one as artifact_id.',
-    });
-    expect(graphqlClient.query).toHaveBeenCalledTimes(1);
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it.each(['RUNNING', 'STOPPED', 'ERRORED'])(
-    'ignores an artifact with the name that has no file when its sandbox is %s',
-    async status => {
-      const artifactId = randomUUID();
-      const failedSandbox = {
-        ...createSandbox([
-          {
-            id: randomUUID(),
-            name: 'sentry-123.bundle',
-            downloadUrl: null,
-            fileSizeBytes: null,
-          },
-        ]),
-        status,
-      };
-      // An empty file is a finished upload.
-      const sandbox = createSandbox([
-        { id: artifactId, name: 'sentry-123.bundle', fileSizeBytes: 0 },
-      ]);
-      const graphqlClient = createMockGraphqlClient({ sandboxes: [sandbox, failedSandbox] });
-      mockDownload('');
-
-      const result = await downloadSandboxArtifactAsync({
-        logger: createMockLogger(),
-        graphqlClient,
-        agentRunId: randomUUID(),
-        name: 'sentry-123.bundle',
-      });
-
-      expect(result.artifactId).toBe(artifactId);
-      expect(graphqlClient.query).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  it('reports the unfinished upload when the only artifact with the name has no file', async () => {
-    const sandbox = {
-      ...createSandbox([
-        { id: randomUUID(), name: 'sentry-123.bundle', downloadUrl: null, fileSizeBytes: null },
-      ]),
-      status: 'ERRORED',
-    };
-    const graphqlClient = createMockGraphqlClient({ sandboxes: [sandbox] });
+    const graphqlClient = createMockGraphqlClient({ artifact });
 
     const download = downloadSandboxArtifactAsync({
       logger: createMockLogger(),
@@ -287,8 +179,8 @@ describe(downloadSandboxArtifactAsync, () => {
     await expect(download).rejects.toMatchObject({
       errorCode: 'EAS_DOWNLOAD_SANDBOX_ARTIFACT_UPLOAD_NOT_FINISHED',
       message:
-        `Sandbox artifact ${sandbox.artifacts[0].id} has no file to download: the upload did not finish. ` +
-        `Sandbox ${sandbox.id} has the status ERRORED. ` +
+        `Sandbox artifact ${artifact.id} has no file to download: the upload did not finish. ` +
+        `Sandbox ${artifact.sandbox.id} has the status ERRORED. ` +
         'Check the logs of the agent job to see why the upload did not finish.',
     });
     expect(graphqlClient.query).toHaveBeenCalledTimes(1);

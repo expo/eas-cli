@@ -32,22 +32,12 @@ function createMockGraphqlClient({
               agentRuns: {
                 byId: {
                   id: agentRunId,
-                  sandboxes: [
-                    {
-                      id: randomUUID(),
-                      status: 'STOPPED',
-                      createdAt: '2026-11-12T10:00:00.000Z',
-                      artifacts: [
-                        {
-                          id: artifactId,
-                          name: 'sentry-123.bundle',
-                          filename: 'sentry-123.bundle',
-                          downloadUrl: 'https://storage.example.test/file',
-                          fileSizeBytes: 14,
-                        },
-                      ],
-                    },
-                  ],
+                  artifactByName: {
+                    id: artifactId,
+                    filename: 'sentry-123.bundle',
+                    downloadUrl: 'https://storage.example.test/file',
+                    sandbox: { id: randomUUID(), status: 'STOPPED' },
+                  },
                 },
               },
             }
