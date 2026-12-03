@@ -1,5 +1,13 @@
 # @expo/eas-build-job
 
+## 28.0.0
+
+### Minor Changes
+
+- Add `builder` to the build metadata. ([#4918](https://github.com/expo/eas-cli/pull/4918) by [@hSATAC](https://github.com/hSATAC))
+- Add the job schema for `builder: gradle`: `builder`, `projectDirectory`, `appIdentifier`, `keystoreName`, and `autoIncrement`. ([#4917](https://github.com/expo/eas-cli/pull/4917) by [@hSATAC](https://github.com/hSATAC))
+- Add the job schema for `builder: xcode`: `builder`, `projectDirectory`, `projectFile`, `appIdentifier`, `distribution`, `enterpriseProvisioning`, and `autoIncrement`. ([#4916](https://github.com/expo/eas-cli/pull/4916) by [@hSATAC](https://github.com/hSATAC))
+
 ## 27.11.0
 
 ### Minor Changes

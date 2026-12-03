@@ -28,6 +28,7 @@ type Service = z.infer<typeof ServiceSchema>;
 
 /** The warm Simulator that the launcher handed to this job. */
 export type WarmIosSession = z.infer<typeof ClaimSchema> & {
+  claimedAtMs: number;
   /** The selected tool's server; set by prepareToolsAsync. */
   tools?: Service;
   /** Runs after adoption: the launcher prepares the selected tool for the adopted device. */
@@ -72,6 +73,7 @@ export async function tryClaimWarmIosSessionAsync({
     const claim = ClaimSchema.parse(
       JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
     );
+    const claimedAtMs = Date.now();
     const selectedVersion = {
       'serve-sim': claim.serveSimVersion,
       'agent-device': claim.agentDeviceVersion,
@@ -85,6 +87,7 @@ export async function tryClaimWarmIosSessionAsync({
     let stopping: Promise<void> | undefined;
     const session: WarmIosSession = {
       ...claim,
+      claimedAtMs,
       async prepareToolsAsync(prepareSignal = signal) {
         const prepared = ClaimSchema.pick({ preinstalledExpoGo: true })
           .extend({ tools: ServiceSchema.optional() })
