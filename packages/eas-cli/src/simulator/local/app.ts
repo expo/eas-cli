@@ -1,4 +1,4 @@
-import { quoteAndroidShellCommand } from '@expo/eas-build-job';
+import { getIosUrlSchemeApprovalCommand, quoteAndroidShellCommand } from '@expo/eas-build-job';
 import * as fs from 'fs-extra';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -171,6 +171,7 @@ export async function installAndLaunchLocalAppAsync(
     await simctlAsync(['install', deviceId, appPath]);
     await simctlAsync(['launch', deviceId, bundleIdentifier, ...launchArgs]);
     if (openUrl) {
+      await approveIosUrlSchemeAsync(deviceId, bundleIdentifier, openUrl);
       await simctlAsync(['openurl', deviceId, openUrl]);
     }
     return bundleIdentifier;
@@ -205,4 +206,23 @@ export async function installAndLaunchLocalAppAsync(
     );
   }
   return packageName;
+}
+
+/** Approves the URL scheme for the app, so the Simulator opens the URL without a prompt. */
+async function approveIosUrlSchemeAsync(
+  deviceId: string,
+  applicationIdentifier: string,
+  openUrl: string
+): Promise<void> {
+  const approval = getIosUrlSchemeApprovalCommand({ applicationIdentifier, openUrl });
+  if (!approval) {
+    return;
+  }
+  try {
+    await simctlAsync(['spawn', deviceId, ...approval.command]);
+  } catch (err) {
+    Log.warn(
+      `Could not approve the ${approval.urlScheme} URL scheme for ${applicationIdentifier}. Opening the URL anyway; the Simulator may ask you to confirm. ${err}`
+    );
+  }
 }

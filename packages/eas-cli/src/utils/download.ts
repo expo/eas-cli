@@ -33,7 +33,7 @@ function wrapFetchWithProgress(): (
       if (!totalDownloadSize || isNaN(total) || total < 0) {
         Log.warn(
           'Progress callback not supported for network request because "Content-Length" header missing or invalid in response from URL:',
-          url.toString()
+          formatUrlForLog(url)
         );
         return response;
       }
@@ -91,7 +91,7 @@ export async function downloadFileWithProgressTrackerAsync(
     );
 
     if (!response.ok) {
-      throw new Error(`Failed to download file from ${url}`);
+      throw new Error(`Failed to download file from ${formatUrlForLog(url)}`);
     }
 
     await pipeline(response.body, fs.createWriteStream(outputPath));
@@ -100,6 +100,29 @@ export async function downloadFileWithProgressTrackerAsync(
       await fs.remove(outputPath);
     }
     throw error;
+  }
+}
+
+/** Drops the query and fragment, which hold the credentials of a signed URL. */
+function formatUrlForLog(url: string): string {
+  try {
+    const { origin, pathname } = new URL(url);
+    return `${origin}${pathname}`;
+  } catch {
+    return url.split(/[?#]/)[0];
+  }
+}
+
+const ZIP_FILE_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
+async function isZipFileAsync(filePath: string): Promise<boolean> {
+  const file = await fs.promises.open(filePath, 'r');
+  try {
+    const header = Buffer.alloc(ZIP_FILE_SIGNATURE.length);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    return bytesRead === header.length && header.equals(ZIP_FILE_SIGNATURE);
+  } finally {
+    await file.close();
   }
 }
 
@@ -112,6 +135,10 @@ async function maybeCacheAppAsync(appPath: string, cachedAppPath?: string): Prom
   return appPath;
 }
 
+/**
+ * Downloads an app: an APK, or a tarball that holds an `.app` or `.apk`. An APK is a zip file, so
+ * the content decides the format, as a signed or redirecting URL need not end in `.apk`.
+ */
 export async function downloadAndMaybeExtractAppAsync(
   url: string,
   platform: AppPlatform,
@@ -119,35 +146,26 @@ export async function downloadAndMaybeExtractAppAsync(
 ): Promise<string> {
   const outputDir = path.join(getTmpDirectory(), uuidv4());
   await fs.promises.mkdir(outputDir, { recursive: true });
+  const downloadDir = path.join(getTmpDirectory(), uuidv4());
+  await fs.promises.mkdir(downloadDir, { recursive: true });
+  const downloadPath = path.join(downloadDir, uuidv4());
 
-  if (url.endsWith('apk')) {
+  await downloadFileWithProgressTrackerAsync(
+    url,
+    downloadPath,
+    (ratio, total) => `Downloading app (${formatBytes(total * ratio)} / ${formatBytes(total)})`,
+    'Successfully downloaded app'
+  );
+
+  if (platform === AppPlatform.Android && (await isZipFileAsync(downloadPath))) {
     const apkFilePath = path.join(outputDir, `${uuidv4()}.apk`);
-    await downloadFileWithProgressTrackerAsync(
-      url,
-      apkFilePath,
-      (ratio, total) => `Downloading app (${formatBytes(total * ratio)} / ${formatBytes(total)})`,
-      'Successfully downloaded app'
-    );
+    await fs.move(downloadPath, apkFilePath);
     return await maybeCacheAppAsync(apkFilePath, cachedAppPath);
-  } else {
-    const tmpArchivePathDir = path.join(getTmpDirectory(), uuidv4());
-    await fs.mkdir(tmpArchivePathDir, { recursive: true });
-
-    const tmpArchivePath = path.join(tmpArchivePathDir, `${uuidv4()}.tar.gz`);
-
-    await downloadFileWithProgressTrackerAsync(
-      url,
-      tmpArchivePath,
-      (ratio, total) =>
-        `Downloading app archive (${formatBytes(total * ratio)} / ${formatBytes(total)})`,
-      'Successfully downloaded app archive'
-    );
-    await tarExtractAsync(tmpArchivePath, outputDir);
-
-    const appPath = await getAppPathAsync(outputDir, platform === AppPlatform.Ios ? 'app' : 'apk');
-
-    return await maybeCacheAppAsync(appPath, cachedAppPath);
   }
+
+  await tarExtractAsync(downloadPath, outputDir);
+  const appPath = await getAppPathAsync(outputDir, platform === AppPlatform.Ios ? 'app' : 'apk');
+  return await maybeCacheAppAsync(appPath, cachedAppPath);
 }
 
 export async function extractAppFromLocalArchiveAsync(

@@ -184,11 +184,30 @@ export async function writeSimulatorEnvAsync(
   const simulatorDotenvContent =
     SIMULATOR_DOTENV_FILE_HEADER +
     Object.entries(environmentVariables)
-      .map(([key, value]) => `${key}='${value}'`)
+      .map(([key, value]) => `${key}=${quoteDotenvValue(key, value)}`)
       .join('\n') +
     '\n';
 
   await fs.writeFile(simulatorDotenvFilePath, simulatorDotenvContent);
+}
+
+/**
+ * dotenv reads a quoted value up to the next matching quote and keeps the characters inside as
+ * they are, except that double quotes expand `\n`. So the value takes the first quote character
+ * that it does not contain, and double quotes only when it has no `\n`.
+ */
+function quoteDotenvValue(key: string, value: string): string {
+  for (const quote of ["'", '`']) {
+    if (!value.includes(quote)) {
+      return `${quote}${value}${quote}`;
+    }
+  }
+  if (!value.includes('"') && !value.includes('\\n')) {
+    return `"${value}"`;
+  }
+  throw new Error(
+    `${key} cannot be written to ${SIMULATOR_DOTENV_FILE_NAME}, because its value contains single quotes, double quotes and backticks: ${value}`
+  );
 }
 
 export async function resetSimulatorEnvAsync(

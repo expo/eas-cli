@@ -14,7 +14,11 @@ import {
   getIosSimulatorByIdOrNameAsync,
   selectSimulatorAsync,
 } from '../../../run/ios/simulator';
-import { prepareLocalDeviceAsync, shutDownLocalDeviceAsync } from '../device';
+import {
+  isLocalDeviceRunningAsync,
+  prepareLocalDeviceAsync,
+  shutDownLocalDeviceAsync,
+} from '../device';
 
 jest.mock('../../../run/android/adb');
 jest.mock('../../../run/android/emulator');
@@ -22,6 +26,7 @@ jest.mock('../../../run/android/systemRequirements');
 jest.mock('../../../run/ios/simctl');
 jest.mock('../../../run/ios/simulator');
 jest.mock('../../../run/ios/systemRequirements');
+jest.mock('../../../log');
 
 function createSimulator(overrides: Partial<IosSimulator> = {}): IosSimulator {
   return {
@@ -89,6 +94,33 @@ describe('iOS', () => {
     );
     expect(selectSimulatorAsync).not.toHaveBeenCalled();
     expect(ensureSimulatorBootedAsync).not.toHaveBeenCalled();
+  });
+
+  it('shuts down a Simulator that it booted when the boot does not finish', async () => {
+    const simulator = createSimulator();
+    jest.mocked(getIosSimulatorByIdOrNameAsync).mockResolvedValue(simulator);
+    jest.mocked(simctlAsync).mockImplementation(async args => {
+      if (args[0] === 'bootstatus') {
+        throw new Error('bootstatus failed');
+      }
+      return {} as Awaited<ReturnType<typeof simctlAsync>>;
+    });
+
+    await expect(
+      prepareLocalDeviceAsync('ios', { device: 'iPhone 17', nonInteractive: true })
+    ).rejects.toThrow('bootstatus failed');
+    expect(simctlAsync).toHaveBeenCalledWith(['shutdown', simulator.udid]);
+  });
+
+  it('leaves a Simulator that was already booted when the boot check fails', async () => {
+    const simulator = createSimulator({ state: 'Booted' });
+    jest.mocked(getIosSimulatorByIdOrNameAsync).mockResolvedValue(simulator);
+    jest.mocked(simctlAsync).mockRejectedValue(new Error('bootstatus failed'));
+
+    await expect(
+      prepareLocalDeviceAsync('ios', { device: 'iPhone 17', nonInteractive: true })
+    ).rejects.toThrow('bootstatus failed');
+    expect(simctlAsync).not.toHaveBeenCalledWith(['shutdown', simulator.udid]);
   });
 });
 
@@ -190,5 +222,32 @@ describe(shutDownLocalDeviceAsync, () => {
 
     expect(simctlAsync).toHaveBeenCalledWith(['shutdown', 'udid-1']);
     expect(adbAsync).toHaveBeenCalledWith('-s', 'emulator-5554', 'emu', 'kill');
+  });
+});
+
+describe(isLocalDeviceRunningAsync, () => {
+  it('finds a booted iOS Simulator by UDID', async () => {
+    jest
+      .mocked(getAvaliableIosSimulatorsListAsync)
+      .mockResolvedValue([createSimulator({ state: 'Booted' })]);
+
+    await expect(
+      isLocalDeviceRunningAsync('ios', { id: '00000000-0000-0000-0000-000000000001', name: 'x' })
+    ).resolves.toBe(true);
+    await expect(isLocalDeviceRunningAsync('ios', { id: 'other', name: 'x' })).resolves.toBe(false);
+    expect(getAvaliableIosSimulatorsListAsync).toHaveBeenCalledWith('booted');
+  });
+
+  it('does not take another AVD on the same adb serial for the session emulator', async () => {
+    jest
+      .mocked(getRunningEmulatorsAsync)
+      .mockResolvedValue([{ pid: 'emulator-5554', name: 'pixel_9_replacement' }]);
+
+    await expect(
+      isLocalDeviceRunningAsync('android', { id: 'emulator-5554', name: 'pixel_9' })
+    ).resolves.toBe(false);
+    await expect(
+      isLocalDeviceRunningAsync('android', { id: 'emulator-5554', name: 'pixel_9_replacement' })
+    ).resolves.toBe(true);
   });
 });

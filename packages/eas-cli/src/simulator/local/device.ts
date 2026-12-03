@@ -15,6 +15,7 @@ import {
   getIosSimulatorByIdOrNameAsync,
   selectSimulatorAsync,
 } from '../../run/ios/simulator';
+import Log from '../../log';
 import { validateSystemRequirementsAsync } from '../../run/ios/systemRequirements';
 import { LocalPlatform } from './session';
 
@@ -44,6 +45,22 @@ export async function prepareLocalDeviceAsync(
     : await prepareAndroidEmulatorAsync(options);
 }
 
+/**
+ * Returns true when the session device still runs. On Android, an emulator serial names an adb
+ * port that another emulator can take, so the emulator must also run the session's AVD.
+ */
+export async function isLocalDeviceRunningAsync(
+  platform: LocalPlatform,
+  { id, name }: Pick<LocalDevice, 'id' | 'name'>
+): Promise<boolean> {
+  if (platform === 'ios') {
+    const booted = await getAvaliableIosSimulatorsListAsync('booted');
+    return booted.some(simulator => simulator.udid === id);
+  }
+  const running = await getRunningEmulatorsAsync();
+  return running.some(emulator => emulator.pid === id && emulator.name === name);
+}
+
 export async function shutDownLocalDeviceAsync(
   platform: LocalPlatform,
   deviceId: string
@@ -63,10 +80,19 @@ async function prepareIosSimulatorAsync({
   const simulator = await selectIosSimulatorAsync(device, nonInteractive);
   const bootedByStart = simulator.state !== 'Booted';
   await ensureSimulatorBootedAsync(simulator);
-  // Waits until the Simulator finishes booting, so the app install does not fail.
-  await simctlAsync(['bootstatus', simulator.udid, '-b']);
-  if (!nonInteractive) {
-    await ensureSimulatorAppOpenedAsync(simulator.udid);
+  try {
+    // Waits until the Simulator finishes booting, so the app install does not fail.
+    await simctlAsync(['bootstatus', simulator.udid, '-b']);
+    if (!nonInteractive) {
+      await ensureSimulatorAppOpenedAsync(simulator.udid);
+    }
+  } catch (err) {
+    if (bootedByStart) {
+      await shutDownLocalDeviceAsync('ios', simulator.udid).catch(shutDownError => {
+        Log.warn(`Could not shut down ${simulator.name}: ${shutDownError}`);
+      });
+    }
+    throw err;
   }
   return { id: simulator.udid, name: simulator.name, bootedByStart };
 }
