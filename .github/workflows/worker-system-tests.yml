@@ -7,8 +7,10 @@ on:
 jobs:
   # Starts an Expo Simulators session on each platform with a pinned Expo Go build, then checks
   # that the worker installed and launched it and the device responds. The EAS CLI (this commit),
-  # the Expo Go build, the device, and the agent-device version are pinned. Other packages on the
-  # simulator host (for example the web preview host) still use their default versions.
+  # the Expo Go build, and the agent-device version are pinned. The Android device is pinned. On
+  # iOS, the worker picks its default iPhone, because the iOS image does not always have the
+  # devices that `eas simulator:devices` suggests. Other packages on the simulator host (for
+  # example the web preview host) still use their default versions.
   simulator-tests:
     name: simulator-tests (${{ matrix.platform }})
     runs-on: ubuntu-latest
@@ -18,7 +20,8 @@ jobs:
       matrix:
         include:
           - platform: ios
-            device: iPhone 17 Pro
+            # Empty: the worker picks the available iPhone with the shortest name.
+            device: ""
             expo_go_url: https://github.com/expo/expo-go-releases/releases/download/Expo-Go-57.0.9/Expo-Go-57.0.9.tar.gz
             expo_go_id: host.exp.Exponent
           - platform: android
@@ -65,10 +68,14 @@ jobs:
         working-directory: ${{ runner.temp }}/simulator-test-app
         run: |
           set -euo pipefail
+          DEVICE_ARGS=()
+          if [ -n "$DEVICE" ]; then
+            DEVICE_ARGS=(--device "$DEVICE")
+          fi
           # Waits until the session is ready. Expo Go is installed and launched before that.
           START_JSON=$("$EAS" simulator:start \
             --platform "$PLATFORM" \
-            --device "$DEVICE" \
+            "${DEVICE_ARGS[@]}" \
             --application-archive-url "$EXPO_GO_URL" \
             --type agent-device \
             --package-version "$AGENT_DEVICE_VERSION" \
