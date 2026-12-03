@@ -60,6 +60,7 @@ export class BuildStepInput<
   public readonly required: R;
 
   private _value?: unknown;
+  private _isLiteral = false;
 
   public static createProvider(params: BuildStepInputProviderParams): BuildStepInputProvider {
     return (ctx, stepDisplayName) => new BuildStepInput(ctx, { ...params, stepDisplayName });
@@ -98,17 +99,19 @@ export class BuildStepInput<
       );
     }
 
-    const interpolatedValue = interpolateJobContext({
-      target: rawValue,
-      context: interpolationContext,
-      legacyResolvers: {
-        eas: path => this.ctx.getEasContextValue(path),
-        // Composite functions support only `${{ }}`; legacy `${ steps.* }` stays literal in composite-function-scoped inputs.
-        steps: skipLegacyOutputInterpolation
-          ? undefined
-          : path => this.ctx.getStepOutputValue(path) ?? '',
-      },
-    });
+    const interpolatedValue = this.isValueLiteral()
+      ? rawValue
+      : interpolateJobContext({
+          target: rawValue,
+          context: interpolationContext,
+          legacyResolvers: {
+            eas: path => this.ctx.getEasContextValue(path),
+            // Composite functions support only `${{ }}`; legacy `${ steps.* }` stays literal in composite-function-scoped inputs.
+            steps: skipLegacyOutputInterpolation
+              ? undefined
+              : path => this.ctx.getStepOutputValue(path) ?? '',
+          },
+        });
 
     const valueDoesNotRequireParsing =
       interpolatedValue === undefined ||
@@ -141,7 +144,7 @@ export class BuildStepInput<
     return this._value ?? this.defaultValue;
   }
 
-  public set(value: unknown): BuildStepInput {
+  public set(value: unknown, { literal = false }: { literal?: boolean } = {}): BuildStepInput {
     if (this.required && value === undefined) {
       throw new BuildStepRuntimeError(
         `Input parameter "${this.id}" for step "${this.stepDisplayName}" is required.`
@@ -149,7 +152,12 @@ export class BuildStepInput<
     }
 
     this._value = value;
+    this._isLiteral = literal;
     return this;
+  }
+
+  private isValueLiteral(): boolean {
+    return this._isLiteral && this._value !== undefined && this._value !== null;
   }
 
   public isRawValueOneOfAllowedValues(): boolean {
@@ -162,6 +170,7 @@ export class BuildStepInput<
 
   public isRawValueStepOrContextReference(): boolean {
     return (
+      !this.isValueLiteral() &&
       typeof this.rawValue === 'string' &&
       (!!BUILD_STEP_OR_BUILD_GLOBAL_CONTEXT_REFERENCE_REGEX.exec(this.rawValue) ||
         // If value is an interpolation reference we're going to render whatever it evaluates to.
