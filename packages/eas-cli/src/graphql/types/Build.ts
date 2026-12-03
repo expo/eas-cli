@@ -29,7 +29,7 @@ export const BuildFragmentNode = gql`
       id
       displayName
     }
-    logFiles
+    logFileUrls
     app {
       __typename
       id
@@ -57,9 +57,6 @@ export const BuildFragmentNode = gql`
     }
     gitCommitHash
     gitCommitMessage
-    initialQueuePosition
-    queuePosition
-    estimatedWaitTimeLeftSeconds
     priority
     createdAt
     updatedAt
@@ -82,9 +79,13 @@ export const BuildFragmentWithSubmissionsNode = gql`
   fragment BuildWithSubmissionsFragment on Build {
     id
     ...BuildFragment
-    submissions {
-      id
-      ...SubmissionFragment
+    submissionsPaginated(first: 100) {
+      edges {
+        node {
+          id
+          ...SubmissionFragment
+        }
+      }
     }
   }
 `;
