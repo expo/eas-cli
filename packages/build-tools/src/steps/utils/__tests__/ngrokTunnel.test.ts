@@ -7,12 +7,14 @@ import { type AddressInfo, createConnection, createServer as createTcpServer } f
 
 import { Datadog } from '../../../datadog';
 import { turtleFetch } from '../../../utils/turtleFetch';
-import { startNgrokTunnelAsync } from '../ngrokTunnel';
+import { createTunnelActivityRecorder, startNgrokTunnelAsync } from '../ngrokTunnel';
 
 jest.mock('@ngrok/ngrok');
 jest.mock('node:timers', () => ({
   setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
   clearTimeout: (...args: Parameters<typeof clearTimeout>) => clearTimeout(...args),
+  setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
+  clearInterval: (...args: Parameters<typeof clearInterval>) => clearInterval(...args),
 }));
 jest.mock('../../../utils/turtleFetch');
 jest.mock('../../../datadog');
@@ -1360,5 +1362,124 @@ describe('metrics', () => {
       4_000,
       { tunnel: 'web-preview', result: 'timed_out' },
     ]);
+  });
+});
+
+describe('activity sink', () => {
+  function createSink() {
+    const finalFlushes: (() => void)[] = [];
+    return {
+      writeHealthEvent: jest.fn(),
+      onStopObserving: jest.fn((finalFlush: () => void) => finalFlushes.push(finalFlush)),
+      stopObserving: () => finalFlushes.forEach(finalFlush => finalFlush()),
+    };
+  }
+  const connectionErrors = {
+    type: 'tunnel.connection_errors',
+    summary: 'Connections to the tool failed.',
+    data: { side: 'upstream', family: 'refused' },
+  };
+
+  it('registers the final flush with the sink and stops observing at the tunnel stop', async () => {
+    const sink = createSink();
+    const tunnel = await startNgrokTunnelAsync({ ...options, activitySink: sink });
+    expect(sink.onStopObserving).toHaveBeenCalledTimes(1);
+
+    await tunnel.stopAsync();
+    // The session's own stop after the tunnel stop is harmless and writes nothing more.
+    sink.stopObserving();
+    await jest.advanceTimersByTimeAsync(120_000);
+
+    expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+  });
+
+  it('stops observing when startup fails', async () => {
+    jest.mocked(ngrok.forward).mockReset().mockRejectedValue(new Error('denied'));
+    const sink = createSink();
+
+    await expect(startNgrokTunnelAsync({ ...options, activitySink: sink })).rejects.toThrow(
+      'denied'
+    );
+
+    expect(sink.onStopObserving).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('writes aggregates at the periodic flush with their counts', async () => {
+    const sink = createSink();
+    const recorder = createTunnelActivityRecorder({ sink, logger, flushIntervalMs: 30_000 });
+
+    recorder.increment('upstream:refused', connectionErrors);
+    recorder.increment('upstream:refused', connectionErrors);
+    expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(30_000);
+    recorder.increment('upstream:refused', connectionErrors);
+    await jest.advanceTimersByTimeAsync(30_000);
+    await jest.advanceTimersByTimeAsync(30_000);
+    recorder.stopObserving();
+
+    expect(sink.writeHealthEvent.mock.calls).toEqual([
+      [{ ...connectionErrors, count: 2 }],
+      [{ ...connectionErrors, count: 1 }],
+    ]);
+  });
+
+  it('keeps the final aggregate when observation stops before the periodic flush', () => {
+    const sink = createSink();
+    const recorder = createTunnelActivityRecorder({ sink, logger, flushIntervalMs: 30_000 });
+    sink.onStopObserving(recorder.stopObserving);
+
+    recorder.record({ type: 'tunnel.reopened', summary: 'The tunnel was reopened.' });
+    recorder.increment('upstream:refused', connectionErrors);
+    sink.stopObserving();
+    recorder.increment('upstream:refused', connectionErrors);
+    recorder.record({ type: 'tunnel.reopened', summary: 'The tunnel was reopened.' });
+    recorder.stopObserving();
+
+    expect(sink.writeHealthEvent.mock.calls).toEqual([
+      [{ type: 'tunnel.reopened', summary: 'The tunnel was reopened.' }],
+      [{ ...connectionErrors, count: 1 }],
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('counts increments of keys over the limit', () => {
+    const sink = createSink();
+    const recorder = createTunnelActivityRecorder({ sink, logger });
+
+    for (let i = 0; i < 66; i += 1) {
+      recorder.increment(`key-${i}`, connectionErrors);
+    }
+    recorder.stopObserving();
+
+    expect(sink.writeHealthEvent).toHaveBeenCalledTimes(65);
+    expect(sink.writeHealthEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'health_events.dropped', count: 2 })
+    );
+  });
+
+  it('never throws when the sink throws', () => {
+    const sink = createSink();
+    sink.writeHealthEvent.mockImplementation(() => {
+      throw new Error('closed');
+    });
+    const recorder = createTunnelActivityRecorder({ sink, logger });
+
+    expect(() => {
+      recorder.record({ type: 'tunnel.reopened', summary: 'The tunnel was reopened.' });
+      recorder.record({ type: 'tunnel.reopened', summary: 'The tunnel was reopened.' });
+    }).not.toThrow();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    recorder.stopObserving();
+  });
+
+  it('does nothing and starts no timer without a sink', () => {
+    const recorder = createTunnelActivityRecorder({ sink: undefined, logger });
+
+    recorder.increment('upstream:refused', connectionErrors);
+    recorder.record({ type: 'tunnel.reopened', summary: 'The tunnel was reopened.' });
+    recorder.stopObserving();
+
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

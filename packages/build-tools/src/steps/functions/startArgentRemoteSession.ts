@@ -46,6 +46,7 @@ import { isProcessDescendantOfAsync, killProcessGroup } from '../../utils/proces
 import { sleepAsync } from '../../utils/retry';
 import { pollArgentArtifactsForUploadAsync } from '../utils/argentArtifacts';
 import { ARGENT_EVENT_LOG_FILENAME, startArgentEventCollectionAsync } from '../utils/argentEvents';
+import { createDeviceRunSessionHealthEventChannel } from '../utils/deviceRunSessionEvents';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
   DeviceRunSessionStoppedError,
@@ -234,6 +235,8 @@ export function createStartArgentRemoteSessionBuildFunction(
         let eventCollection:
           | Awaited<ReturnType<typeof startArgentEventCollectionAsync>>
           | undefined;
+        // Session health events, such as the tunnel's, go through this channel to the collection.
+        const healthEvents = createDeviceRunSessionHealthEventChannel();
         let toolsTunnel: Awaited<ReturnType<typeof startNgrokTunnelAsync>> | undefined;
         let argentServer: ReturnType<typeof spawnDetached> | undefined;
         let hostStartup: Promise<Result<DeviceSessionHost>> | undefined;
@@ -398,6 +401,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             eventLogPath: warmSession?.argentEventLogPath ?? ARGENT_EVENT_LOG_PATH,
             logger,
           });
+          healthEvents.attach(eventCollection);
 
           toolsTunnel = await startNgrokTunnelAsync({
             port: toolServerPort,
@@ -408,6 +412,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             healthCheck: { path: '/tools', statuses: [200, 401] },
             logger,
             signal: startupSignal,
+            activitySink: healthEvents,
           });
           const publicToolsUrl = toolsTunnel.url;
           logger.info(`Tunnel is ready at ${publicToolsUrl}.`);
@@ -475,6 +480,8 @@ export function createStartArgentRemoteSessionBuildFunction(
               : error;
         } finally {
           startupAbortController.abort(new Error('Argent session ended.'));
+          // Final aggregates go to the writer before it closes; the tunnel stop runs on without it.
+          healthEvents.stopObserving();
           const toolTeardown = (async () => {
             try {
               if (eventCollection) {

@@ -77,6 +77,7 @@ const mockPreviewStopAsync = jest.fn();
 const mockTunnelStopAsync = jest.fn();
 const mockDaemonStopAsync = jest.fn();
 const mockEventCollectionStopAsync = jest.fn();
+const mockWriteHealthEvent = jest.fn();
 
 type CaptureInputs = Parameters<typeof runAgentDeviceRemoteSessionAsync>[1]['capture'];
 const NO_CAPTURE: CaptureInputs = { networkCapture: false, networkCaptureFields: [] };
@@ -130,6 +131,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     jest.mocked(startAgentDeviceEventCollectionAsync).mockResolvedValue({
       stopAsync: mockEventCollectionStopAsync,
       getLastEventObservedAt: () => undefined,
+      writeHealthEvent: mockWriteHealthEvent,
     });
     jest.mocked(getDeviceRunSessionIdOrThrow).mockReturnValue('device-run-session-id');
     jest.mocked(getNgrokTunnelDomainOrThrow).mockReturnValue('tunnel.example.com');
@@ -200,6 +202,44 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
     expect(mockEventCollectionStopAsync).toHaveBeenCalledTimes(1);
     expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires the tunnel to the session writer: early records reach the collector, and the final aggregate comes before it stops', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const order: string[] = [];
+    mockWriteHealthEvent.mockImplementation(event => order.push(`write ${event.type}`));
+    mockEventCollectionStopAsync.mockImplementationOnce(async () => {
+      order.push('collector stop');
+    });
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async ({ activitySink }) => {
+      // Tunnel observation starts when the tunnel opens.
+      activitySink?.writeHealthEvent({ type: 'tunnel.opened_test', summary: 'Opened.' });
+      activitySink?.onStopObserving(() =>
+        activitySink.writeHealthEvent({
+          type: 'tunnel.connection_errors',
+          summary: 'Connections to the tool failed.',
+          count: 2,
+        })
+      );
+      return {
+        url: 'https://agent-device-abc.tunnel.example.com',
+        subdomainId: 'agent-device-abc',
+        stopAsync: mockTunnelStopAsync,
+      };
+    });
+
+    await runAsync(logger, BuildRuntimePlatform.LINUX);
+
+    // The agent-device tunnel opens before its collector, so its first record waits for it.
+    expect(jest.mocked(startNgrokTunnelAsync).mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(startAgentDeviceEventCollectionAsync).mock.invocationCallOrder[0]
+    );
+    expect(order).toEqual([
+      'write tunnel.opened_test',
+      'write tunnel.connection_errors',
+      'collector stop',
+    ]);
+    mockWriteHealthEvent.mockReset();
   });
 
   it('does not fail a session when only the agent-device tunnel cannot stop', async () => {
