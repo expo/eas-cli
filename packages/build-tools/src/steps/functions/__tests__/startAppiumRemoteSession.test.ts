@@ -42,6 +42,7 @@ import {
   resolveAppiumDeviceAsync,
 } from '../startAppiumRemoteSession';
 
+jest.mock('../../utils/endDeviceApps');
 jest.mock('node:timers/promises', () => ({
   ...jest.requireActual('node:timers/promises'),
   setTimeout: jest.fn(jest.requireActual('node:timers/promises').setTimeout),
@@ -584,7 +585,9 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
         '--log-level',
         'error',
         '--allow-insecure',
-        '*:session_discovery',
+        runtimePlatform === BuildRuntimePlatform.DARWIN
+          ? '*:session_discovery'
+          : '*:session_discovery,uiautomator2:chromedriver_autodownload',
         '--default-capabilities',
         runtimePlatform === BuildRuntimePlatform.DARWIN
           ? '{"appium:eventTimings":true,"appium:isHeadless":true}'
@@ -702,6 +705,32 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       expect(installs[0][1]).toContain('appium@3.10.0');
     }
     expect(vol.toJSON(preparedHome)).toEqual(before);
+  });
+
+  it('rejects an iOS Simulator UDID before it watches startup or claims a Simulator', async () => {
+    await expect(
+      createStartAppiumRemoteSessionBuildFunction({} as CustomBuildContext, { warm: true }).fn!(
+        {
+          logger: { info: jest.fn(), warn: jest.fn() },
+          global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+        } as unknown as BuildStepContext,
+        {
+          inputs: {
+            package_version: { value: undefined },
+            max_idle_time_minutes: { value: undefined },
+            device_identifier: { value: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822' },
+          },
+          outputs: {},
+          env: {
+            DEVICE_RUN_SESSION_ID: 'session',
+            EAS_SIMULATOR_NGROK_TUNNEL_DOMAIN: 'tunnel.example',
+            NGROK_AUTHTOKEN: 'ngrok-token',
+          },
+        } as never
+      )
+    ).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(watchDeviceRunSessionStartup).not.toHaveBeenCalled();
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
   });
 
   it('claims the warm Simulator for Appium without its package version', async () => {
@@ -1025,6 +1054,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const stopWarm = jest.fn().mockResolvedValue(undefined);
     const warm: warmIosSession.WarmIosSession = {
       device: { udid: 'CHOSEN-IOS-UDID', name: 'iPhone 17' },
+      claimedAtMs: 1234,
       server: { pid: 100, port: 3200, token: 'warm-token' },
       agentDeviceStateDir: '/warm/agent-device',
       argentEventLogPath: '/warm/argent-events',

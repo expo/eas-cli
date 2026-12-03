@@ -29,6 +29,7 @@ import { createStartAgentDeviceSessionBuildFunction } from '../startAgentDeviceS
 import { startAndroidEmulatorAsync } from '../startAndroidEmulator';
 import { bootIosSimulatorAsync } from '../startIosSimulator';
 
+jest.mock('../../utils/endDeviceApps');
 jest.mock('../../utils/localEgress', () => ({
   stopLocalEgressResourcesAsync: jest.fn().mockResolvedValue(undefined),
 }));
@@ -873,6 +874,23 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect.objectContaining({ artifactPath: '/tmp/Downloaded.apk' })
     );
     expect(launchApplicationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an iOS Simulator UDID before it claims or boots a Simulator', async () => {
+    const step = runStep(
+      BuildRuntimePlatform.DARWIN,
+      {
+        install_app_path: '/tmp/App.app',
+        device_identifier: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822',
+      },
+      undefined,
+      ctx,
+      true
+    );
+    await expect(step).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+    expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
+    expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
 
   it('runs the warm step on the warm Simulator for a local app only', async () => {
