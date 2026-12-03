@@ -47,8 +47,8 @@ import { parseEgressAllowList, runLocalEgressAsync } from '../../simulator/egres
 import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/frameAncestors';
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
-  EAS_SIMULATOR_SESSION_ID,
   EAS_SIMULATOR_EGRESS_ALLOW,
+  EAS_SIMULATOR_SESSION_ID,
   EAS_SIMULATOR_SESSION_STATUS,
   EAS_SIMULATOR_SESSION_STATUS_STARTING,
   SIMULATOR_DOTENV_FILE_NAME,
