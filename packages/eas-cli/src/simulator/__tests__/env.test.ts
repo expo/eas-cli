@@ -250,16 +250,22 @@ describe(loadSimulatorExecEnvAsync, () => {
   });
 
   it('applies the session after the project env files', async () => {
+    // The project env files must not add connection variables that the session does not have.
     await realFs.writeFile(
       path.join(projectDir, '.env'),
       'AGENT_DEVICE_DAEMON_BASE_URL=https://from-project-env.example.com\n' +
         'EAS_SIMULATOR_EXEC_ENV_TEST_PROJECT_VALUE=from-project-env\n'
     );
+    await writeSessionFileAsync(
+      simulatorDotenvPath,
+      `ARGENT_TOOLS_URL='https://argent.example.com'\n${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
+    );
 
     await loadSimulatorExecEnvAsync(projectDir);
 
     expect(process.env.EAS_SIMULATOR_EXEC_ENV_TEST_PROJECT_VALUE).toBe('from-project-env');
-    expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('https://agent.example.com');
+    expect(process.env.ARGENT_TOOLS_URL).toBe('https://argent.example.com');
+    expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
   });
 
   it('keeps already set values for variables that are not session variables', async () => {
