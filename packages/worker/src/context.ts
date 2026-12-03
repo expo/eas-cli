@@ -43,14 +43,14 @@ export async function createBuildContext<TJob extends Job>({
   buildId: string;
   buildLogger: bunyan;
   addBuildLogMask: (secret: string) => void;
-}): Promise<{ ctx: BuildContext<TJob>; warmSimulatorStop: Promise<void> }> {
+}): Promise<BuildContext<TJob>> {
   const childLogger = buildLogger.child({ buildId });
   await RuntimeSettings.loadAsync({
     environment: config.env,
     env: job.builderEnvironment?.env,
   });
   // Build-tools waits for the launcher's own cleanup record before it changes a Simulator.
-  const warmSimulatorStop = maybeStopWarmSimulatorAsync(job).catch(err => {
+  void maybeStopWarmSimulatorAsync(job).catch(err => {
     childLogger.warn({ err }, 'Could not stop warm Simulator services.');
   });
   await prepareRuntimeEnvironmentConfigFiles();
@@ -120,7 +120,7 @@ export async function createBuildContext<TJob extends Job>({
     addBuildLogMask,
   });
   setDeviceRunSessionSentryTags(ctx, buildId);
-  return { ctx, warmSimulatorStop };
+  return ctx;
 }
 
 /**

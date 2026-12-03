@@ -15,7 +15,6 @@ import { type ChildProcessHandle, commands } from '../utils/processes';
 import * as processes from '../utils/processes';
 import * as serveSim from '../utils/serveSim';
 import { shutdownSimulatorAsync } from '../utils/simulator';
-import * as launcherState from '../utils/state';
 import {
   LAUNCHER_STATE_FILE,
   readLauncherStateAsync,
@@ -350,55 +349,6 @@ test('stop before start makes late startup a resource-free disabled no-op', asyn
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(commands.start).not.toHaveBeenCalled();
   expect(await readLauncherStateAsync(boot)).toEqual({ bootUuid: boot, status: 'disabled' });
-});
-
-test.each([250_000, 270_000])('extended stop handles a cleanup check at %i ms', async elapsed => {
-  const controllerPid = 90003;
-  const controllerStartTime = 'Thu Oct 22 10:00:00 2026';
-  await updateLauncherStateAsync(boot, () => ({
-    bootUuid: boot,
-    status: 'ready',
-    controllerPid,
-    controllerStartTime,
-  }));
-  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
-  jest
-    .spyOn(commands, 'runOwnedAsync')
-    .mockResolvedValue(`${process.getuid!()} ${controllerStartTime}`);
-  const waiter = jest.spyOn(launcherState, 'waitForLauncherStateAsync');
-  const checkedDeadline = deferred();
-  let now = 0;
-  jest.spyOn(Date, 'now').mockImplementation(() => {
-    if (now === elapsed) {
-      checkedDeadline.resolve();
-    }
-    return now;
-  });
-  const stopping = mainAsync(['stop', '--extended-wait']).catch((error: unknown) => error);
-  try {
-    await until(() => waiter.mock.calls.length === 1);
-    now = elapsed;
-    await checkedDeadline.promise;
-    if (elapsed === 250_000) {
-      expect(kill).not.toHaveBeenCalled();
-      await updateLauncherStateAsync(boot, state => ({
-        ...state!,
-        error:
-          'Warm Simulator cleanup could not be confirmed; services or devices may still be running.',
-      }));
-      expect(await stopping).toMatchObject({ message: expect.stringContaining('Sent SIGKILL') });
-      expect(kill).toHaveBeenCalledWith(controllerPid, 'SIGKILL');
-    } else {
-      expect(await stopping).toMatchObject({
-        message: expect.stringContaining('Timed out waiting for the Simulator launcher'),
-      });
-      expect(kill).not.toHaveBeenCalled();
-    }
-    expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
-  } finally {
-    now = 270_000;
-    await stopping;
-  }
 });
 
 test('stop under different HOME and TMPDIR waits for the same active session cleanup', async () => {

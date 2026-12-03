@@ -162,7 +162,7 @@ describe(createBuildContext.name, () => {
   });
 
   it('adds the MCP server URL to the build context', async () => {
-    const { ctx } = await createBuildContext({
+    const ctx = await createBuildContext({
       ...baseOptions,
       job: {
         platform: Platform.ANDROID,
@@ -175,7 +175,7 @@ describe(createBuildContext.name, () => {
   });
 
   it('routes managed source maps to the source-map uploader', async () => {
-    const { ctx } = await createBuildContext({
+    const ctx = await createBuildContext({
       ...baseOptions,
       job: {
         platform: Platform.ANDROID,
@@ -199,7 +199,7 @@ describe(createBuildContext.name, () => {
     });
   });
   it('uploads named artifacts to workflow storage and returns their ID', async () => {
-    const { ctx } = await createBuildContext({
+    const ctx = await createBuildContext({
       ...baseOptions,
       job: {
         type: Workflow.GENERIC,

@@ -1,5 +1,4 @@
 import { Datadog } from '@expo/build-tools';
-import { WarmSimulatorCleanupTimeoutError } from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
 import { Job, errors } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
@@ -7,7 +6,6 @@ import path from 'path';
 
 import { build } from '../build';
 import { createBuildContext } from '../context';
-import { LauncherMessage, Worker, WorkerMessage } from '../external/turtle';
 import { createBuildLoggerWithSecretsFilter } from '../logger';
 import BuildService, { getExpoPackageVersionAsync } from '../service';
 
@@ -28,7 +26,7 @@ jest.mock('../build', () => ({
   build: jest.fn(),
 }));
 jest.mock('../context', () => ({
-  createBuildContext: jest.fn(),
+  createBuildContext: jest.fn(async () => ({ job: {} })),
 }));
 jest.mock('../config', () => {
   const actual = jest.requireActual('../config').default;
@@ -107,16 +105,13 @@ describe(getExpoPackageVersionAsync, () => {
   });
 });
 
-describe('BuildService job execution', () => {
+describe('BuildService Datadog setup', () => {
   const buildLogger = { child: jest.fn(() => buildLogger) } as any;
 
   beforeEach(() => {
     jest.clearAllMocks();
     buildMock.mockResolvedValue({});
-    createBuildContextMock.mockResolvedValue({
-      ctx: { job: {} } as any,
-      warmSimulatorStop: Promise.resolve(),
-    });
+    createBuildContextMock.mockResolvedValue({ job: {} } as any);
     createBuildLoggerWithSecretsFilterMock.mockResolvedValue({
       logger: buildLogger,
       addBuildLogMask: jest.fn(),
@@ -125,70 +120,6 @@ describe('BuildService job execution', () => {
       outputStream: {} as any,
     });
   });
-
-  it.each(['cleanup timeout', 'cancelled cleanup', 'unrelated error'] as const)(
-    'preserves the result while the background stop is pending for a %s',
-    async scenario => {
-      const error =
-        scenario === 'unrelated error'
-          ? new errors.SystemError('Unrelated error')
-          : new WarmSimulatorCleanupTimeoutError('Warm Simulator cleanup did not finish');
-      let finishStop!: () => void;
-      const warmSimulatorStop = new Promise<void>(resolve => {
-        finishStop = resolve;
-      });
-      createBuildContextMock.mockResolvedValueOnce({ ctx: { job: {} } as any, warmSimulatorStop });
-      buildMock.mockRejectedValueOnce(error);
-      const service = new BuildService();
-      const send = jest.fn();
-      service.setWS({ send } as any);
-      service.checkForHangingWorker = jest.fn(async () => {});
-      const finishError = jest.spyOn(service, 'finishError').mockResolvedValue();
-      // Use the actual dispatch path, so state queries have a live job to report.
-      service.startBuild({
-        type: LauncherMessage.MessageType.DISPATCH,
-        job: {} as any,
-        jobType: 'jobRun',
-        jobRunId: 'build-id',
-        metadata: {} as any,
-        projectId: 'project-id',
-        initiatingUserId: 'user-id',
-      });
-      try {
-        await new Promise(resolve => setImmediate(resolve));
-        if (scenario === 'unrelated error') {
-          expect(finishError).toHaveBeenCalledWith(error, null);
-          return;
-        }
-        expect(finishError).not.toHaveBeenCalled();
-        service.syncLauncherState({
-          type: LauncherMessage.MessageType.STATE_QUERY,
-          buildId: 'build-id',
-        });
-        expect(send).toHaveBeenLastCalledWith(
-          expect.objectContaining({ status: Worker.Status.IN_PROGRESS })
-        );
-        if (scenario === 'cancelled cleanup') {
-          await service.finishAbort({
-            type: LauncherMessage.MessageType.ABORT,
-            reason: LauncherMessage.AbortReason.CANCEL,
-          });
-          expect(send).toHaveBeenLastCalledWith(
-            expect.objectContaining({ type: WorkerMessage.MessageType.ABORTED })
-          );
-        }
-        finishStop();
-        await new Promise(resolve => setImmediate(resolve));
-        if (scenario === 'cancelled cleanup') {
-          expect(finishError).not.toHaveBeenCalled();
-        } else {
-          expect(finishError).toHaveBeenCalledWith(error, null);
-        }
-      } finally {
-        finishStop();
-      }
-    }
-  );
 
   it('configures Datadog for build jobs', async () => {
     const service = new BuildService();
