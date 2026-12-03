@@ -2529,7 +2529,6 @@ __metadata:
     "@expo/plist": "npm:^0.3.5"
     "@expo/repack-app": "npm:~0.9.0"
     "@expo/results": "npm:^1.0.0"
-    "@expo/simulator-launcher": "npm:28.0.0"
     "@expo/spawn-async": "npm:1.7.2"
     "@expo/steps": "npm:28.0.0"
     "@expo/template-file": "npm:28.0.0"
@@ -3123,7 +3122,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@expo/simulator-launcher@npm:28.0.0, @expo/simulator-launcher@workspace:packages/simulator-launcher":
+"@expo/simulator-launcher@workspace:packages/simulator-launcher":
   version: 0.0.0-use.local
   resolution: "@expo/simulator-launcher@workspace:packages/simulator-launcher"
   dependencies:

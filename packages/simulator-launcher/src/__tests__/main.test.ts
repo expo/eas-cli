@@ -8,7 +8,7 @@ import { claimAsync, prepareToolsAsync } from '../commands/claim';
 import * as prefetch from '../commands/prefetch';
 import { runWarmSimulatorSessionAsync, startAsync } from '../commands/start';
 import { stopAsync } from '../commands/stop';
-import { mainAsync } from '../main';
+import { mainAsync, runCliAsync } from '../main';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { type ChildProcessHandle, commands } from '../utils/processes';
@@ -349,6 +349,33 @@ test('stop before start makes late startup a resource-free disabled no-op', asyn
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(commands.start).not.toHaveBeenCalled();
   expect(await readLauncherStateAsync(boot)).toEqual({ bootUuid: boot, status: 'disabled' });
+});
+
+test('the worker stop command returns a distinct exit code for a claimed session', async () => {
+  const [completion] = await beginSession();
+  await status('ready');
+  await updateLauncherStateAsync(boot, current => ({
+    ...current!,
+    status: 'claimed',
+    engine: 'serve-sim',
+  }));
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  jest.replaceProperty(process, 'argv', [
+    process.argv[0],
+    'simulator-launcher',
+    'stop-for-cold-start',
+  ]);
+  const previousExitCode = process.exitCode;
+  try {
+    await runCliAsync();
+    expect(process.exitCode).toBe(2);
+    expect(stderr).toHaveBeenCalledWith('The warm Simulator session has already been claimed.\n');
+    expect((await readLauncherStateAsync(boot))?.status).toBe('claimed');
+  } finally {
+    process.exitCode = previousExitCode;
+    await stopAsync(boot);
+    await completion;
+  }
 });
 
 test('stop under different HOME and TMPDIR waits for the same active session cleanup', async () => {

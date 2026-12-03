@@ -2,69 +2,87 @@ import { SystemError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 const LAUNCHER_STATE_FILE = '/tmp/expo-simulator-startup.json';
 const STARTUP_SCRIPT = '/usr/local/share/vm-tools/startup.sh';
 
-export const waitForWarmSimulatorCleanupAsync = createWarmSimulatorCleanup();
+let workerStop: Promise<void> | undefined;
 
-/** The worker starts cleanup in the background. Every cold start in its job shares the result. */
-export function createWarmSimulatorCleanup() {
-  let cleanup: Promise<void> | undefined;
-  return async (
-    env: NodeJS.ProcessEnv,
-    { signal }: { signal?: AbortSignal } = {}
-  ): Promise<void> => {
+/** A worker handles one job and runs the launcher stop command in the background. */
+export function setWarmSimulatorStop(stop: Promise<void> | undefined): void {
+  workerStop = stop;
+  // The job might never use a Simulator. Observe errors even when nobody joins the stop.
+  void stop?.catch(() => {});
+}
+
+/**
+ * Join the worker's stop before using a cold Simulator. Without a worker, wait for the launcher
+ * to record that cleanup finished.
+ */
+export async function waitForWarmSimulatorCleanupAsync(
+  env: NodeJS.ProcessEnv,
+  {
+    timeoutMs = 150_000,
+    pollMs = 250,
+    signal,
+  }: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {}
+): Promise<void> {
+  if (process.platform !== 'darwin' || env.EAS_USE_WARM_SIMULATOR === '1') {
+    return;
+  }
+  if (workerStop) {
     signal?.throwIfAborted();
-    if (process.platform !== 'darwin' || env.EAS_USE_WARM_SIMULATOR === '1') {
-      return;
-    }
-    if (!existsSync(STARTUP_SCRIPT) && !existsSync(LAUNCHER_STATE_FILE)) {
-      return;
-    }
-    const stopping = (cleanup ??= stopWarmSimulatorAsync().catch(error => {
-      cleanup = undefined;
-      throw error;
-    }));
     if (!signal) {
-      return await stopping;
+      return await workerStop;
     }
     const listener = new AbortController();
     try {
       await Promise.race([
-        stopping,
+        workerStop,
         once(signal, 'abort', { signal: listener.signal }).then(() => signal.throwIfAborted()),
       ]);
       signal.throwIfAborted();
+      return;
     } finally {
       listener.abort();
     }
-  };
-}
-
-async function stopWarmSimulatorAsync(): Promise<void> {
-  const { stopForColdStartAsync, WarmSimulatorAlreadyClaimedError } =
-    await import('@expo/simulator-launcher');
-  let warning: string | undefined;
-  try {
-    const bootUuid = (
-      await spawn('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], {
-        signal: AbortSignal.timeout(1_000),
-      })
-    ).stdout.trim();
-    if (!bootUuid) {
-      throw new Error('Missing VM boot ID');
-    }
-    warning = await stopForColdStartAsync(bootUuid);
-  } catch (error) {
-    if (error instanceof WarmSimulatorAlreadyClaimedError) {
-      throw new SystemError(error.message);
-    }
-    warning = 'Could not verify or stop the warm Simulator processes.';
   }
-  if (warning) {
-    process.stderr.write(
-      `[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] ${warning} Attempting cold Simulator startup.\n`
-    );
+  const deadline = Date.now() + timeoutMs;
+  let bootUuid: string | undefined;
+  for (;;) {
+    signal?.throwIfAborted();
+    let state: { status?: unknown; error?: unknown; bootUuid?: unknown };
+    try {
+      state = JSON.parse(await fs.readFile(LAUNCHER_STATE_FILE, 'utf8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(STARTUP_SCRIPT)) {
+        return;
+      }
+      // Warmup may still be loading; only disabled confirms cleanup on an enabled VM.
+      state = {};
+    }
+    if (state.status === 'disabled' && typeof state.bootUuid === 'string') {
+      bootUuid ??= (
+        await spawn('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], {
+          signal,
+          timeout: Math.max(1, deadline - Date.now()),
+        })
+      ).stdout.trim();
+      if (!bootUuid) {
+        throw new SystemError('Could not read the current VM boot ID.');
+      }
+      if (state.bootUuid === bootUuid) {
+        return;
+      }
+    }
+    if (Date.now() >= deadline) {
+      throw new SystemError(
+        `Warm Simulator cleanup did not finish${typeof state.error === 'string' ? ` (${state.error})` : ''}; the Simulator cannot be used.`
+      );
+    }
+    // The signal is checked at each poll, so a cancelled job stops within one interval.
+    await sleepAsync(pollMs);
   }
 }

@@ -17,17 +17,15 @@ export class WarmSimulatorAlreadyClaimedError extends Error {
   }
 }
 
-export async function stopAsync(bootUuid: string): Promise<number> {
-  const warning = await stopSessionAsync(bootUuid, false);
+export async function stopAsync(
+  bootUuid: string,
+  { forColdStart = false }: { forColdStart?: boolean } = {}
+): Promise<number> {
+  const warning = await stopSessionAsync(bootUuid, forColdStart);
   if (warning) {
-    throw new Error(warning);
+    throw new Error(forColdStart ? `[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] ${warning}` : warning);
   }
   return 0;
-}
-
-/** Request warm cleanup and return a warning if the cold start needs to proceed after force-stop. */
-export async function stopForColdStartAsync(bootUuid: string): Promise<string | undefined> {
-  return await stopSessionAsync(bootUuid, true);
 }
 
 async function stopSessionAsync(

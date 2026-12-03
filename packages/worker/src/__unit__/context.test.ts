@@ -1,14 +1,18 @@
 import { RuntimeSettings, Sentry } from '@expo/build-tools';
-import { waitForWarmSimulatorCleanupAsync } from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
+import {
+  setWarmSimulatorStop,
+  waitForWarmSimulatorCleanupAsync,
+} from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
 import { ManagedArtifactType, Platform, Workflow } from '@expo/eas-build-job';
 
 import config from '../config';
 import { createBuildContext } from '../context';
 import { getBuildEnv } from '../env';
+import { maybeStopWarmSimulatorAsync } from '../warmSimulator';
 import { prepareRuntimeEnvironmentConfigFiles } from '../runtimeEnvironment';
 import { uploadSourceMapAsync, uploadWorkflowArtifactAsync } from '../upload';
 
-jest.mock('@expo/build-tools/dist/utils/warmSimulatorCleanup');
+jest.mock('../warmSimulator');
 jest.mock('../env', () => ({
   getBuildEnv: jest.fn(() => ({
     __API_SERVER_URL: 'http://api.expo.test',
@@ -26,6 +30,7 @@ jest.mock('../upload', () => ({
 }));
 
 describe(createBuildContext.name, () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const childLogger = {
     error: jest.fn(),
     info: jest.fn(),
@@ -46,12 +51,14 @@ describe(createBuildContext.name, () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(waitForWarmSimulatorCleanupAsync).mockReset().mockResolvedValue(undefined);
+    jest.mocked(maybeStopWarmSimulatorAsync).mockReset().mockResolvedValue(undefined);
     jest.mocked(prepareRuntimeEnvironmentConfigFiles).mockReset().mockResolvedValue();
     jest.spyOn(RuntimeSettings, 'loadAsync').mockResolvedValue();
   });
 
   afterEach(() => {
+    setWarmSimulatorStop(undefined);
+    Object.defineProperty(process, 'platform', platform);
     jest.restoreAllMocks();
   });
 
@@ -62,7 +69,7 @@ describe(createBuildContext.name, () => {
       finishStop = resolve;
       failStop = reject;
     });
-    jest.mocked(waitForWarmSimulatorCleanupAsync).mockReturnValue(stopping);
+    jest.mocked(maybeStopWarmSimulatorAsync).mockReturnValue(stopping);
     const job = { platform: Platform.IOS } as any;
     let created = false;
     const creating = createBuildContext({ ...baseOptions, job }).then(ctx => {
@@ -74,17 +81,17 @@ describe(createBuildContext.name, () => {
         await Promise.resolve();
       }
       expect(created).toBe(true);
-      expect(waitForWarmSimulatorCleanupAsync).toHaveBeenCalledWith({});
+      expect(maybeStopWarmSimulatorAsync).toHaveBeenCalledWith(job);
       expect(jest.mocked(RuntimeSettings.loadAsync).mock.invocationCallOrder[0]).toBeLessThan(
-        jest.mocked(waitForWarmSimulatorCleanupAsync).mock.invocationCallOrder[0]
+        jest.mocked(maybeStopWarmSimulatorAsync).mock.invocationCallOrder[0]
       );
       expect(prepareRuntimeEnvironmentConfigFiles).toHaveBeenCalledTimes(1);
       const error = new Error('Late Simulator shutdown failure');
       failStop(error);
       await new Promise(resolve => setImmediate(resolve));
       expect(childLogger.warn).toHaveBeenCalledWith(
-        { err: error },
-        'Could not stop warm Simulator services.'
+        { status: undefined },
+        'Could not stop warm Simulator services. Attempting cold Simulator startup.'
       );
     } finally {
       finishStop();
@@ -93,33 +100,52 @@ describe(createBuildContext.name, () => {
   });
 
   it('warns and continues setup when shutdown rejects immediately', async () => {
-    const error = new Error('Simulator stop failed');
-    jest.mocked(waitForWarmSimulatorCleanupAsync).mockRejectedValue(error);
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const warning = '[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] Sent SIGKILL to two recorded processes.';
+    const error = Object.assign(new Error('Simulator stop failed'), {
+      status: 1,
+      stderr: `${warning}\n`,
+    });
+    jest.mocked(maybeStopWarmSimulatorAsync).mockRejectedValue(error);
     await createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any });
+    await expect(waitForWarmSimulatorCleanupAsync({})).resolves.toBeUndefined();
     expect(childLogger.warn).toHaveBeenCalledWith(
-      { err: error },
-      'Could not stop warm Simulator services.'
+      { status: 1 },
+      `${warning} Attempting cold Simulator startup.`
     );
     expect(prepareRuntimeEnvironmentConfigFiles).toHaveBeenCalledTimes(1);
     expect(getBuildEnv).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a claimed warm session protected from cold startup', async () => {
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const message = 'The warm Simulator session has already been claimed.';
+    jest
+      .mocked(maybeStopWarmSimulatorAsync)
+      .mockRejectedValue(
+        Object.assign(new Error('Simulator stop failed'), { status: 2, stderr: `${message}\n` })
+      );
+    await createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any });
+    await expect(waitForWarmSimulatorCleanupAsync({})).rejects.toThrow(message);
+    expect(childLogger.warn).not.toHaveBeenCalled();
+  });
+
   it('preserves an unrelated setup failure even if background shutdown also fails', async () => {
     const stopError = new Error('Simulator stop failed');
     const setupError = new Error('Could not prepare runtime config');
-    jest.mocked(waitForWarmSimulatorCleanupAsync).mockRejectedValue(stopError);
+    jest.mocked(maybeStopWarmSimulatorAsync).mockRejectedValue(stopError);
     jest.mocked(prepareRuntimeEnvironmentConfigFiles).mockRejectedValueOnce(setupError);
     await expect(
       createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any })
     ).rejects.toBe(setupError);
     expect(childLogger.warn).toHaveBeenCalledWith(
-      { err: stopError },
-      'Could not stop warm Simulator services.'
+      { status: undefined },
+      'Could not stop warm Simulator services. Attempting cold Simulator startup.'
     );
     expect(getBuildEnv).not.toHaveBeenCalled();
   });
 
-  it('passes the job environment to runtime settings and warm Simulator cleanup', async () => {
+  it('loads runtime settings with the job environment before creating build env', async () => {
     const env = { EAS_USE_NPM_CACHE: '1' };
 
     await createBuildContext({
@@ -137,7 +163,6 @@ describe(createBuildContext.name, () => {
       environment: config.env,
       env,
     });
-    expect(waitForWarmSimulatorCleanupAsync).toHaveBeenCalledWith(env);
     expect(prepareRuntimeEnvironmentConfigFiles).toHaveBeenCalled();
     expect(jest.mocked(RuntimeSettings.loadAsync).mock.invocationCallOrder[0]).toBeLessThan(
       jest.mocked(getBuildEnv).mock.invocationCallOrder[0]
