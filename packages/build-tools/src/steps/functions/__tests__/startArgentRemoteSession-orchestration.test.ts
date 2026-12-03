@@ -1024,6 +1024,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     const warmServer = { port: 3200 } as never;
     const warm = {
       device: { udid: 'WARM-UDID', name: 'iPhone 17' },
+      claimedAtMs: 1234,
       argentEventLogPath: '/warm/argent-events',
       tools: { pid: 30, port: 3201, token: 'warm-token' },
     } as WarmIosSession;
@@ -1080,7 +1081,10 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       })
     );
     expect(startArgentEventCollectionAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ eventLogPath: '/warm/argent-events' })
+      expect.objectContaining({
+        eventLogPath: '/warm/argent-events',
+        sessionStartedAtMs: warm.claimedAtMs,
+      })
     );
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
   });
