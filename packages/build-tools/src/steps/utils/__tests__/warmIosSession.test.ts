@@ -149,12 +149,21 @@ it.each([
     {},
     () => jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({ port: 1 } as never),
   ],
+  ['a device locale', { locale: 'de-DE' }, () => {}],
 ])('stops warmup and returns nothing for %s', async (_name, options, setup) => {
   setup();
   await expect(
     tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger, ...options })
   ).resolves.toBeUndefined();
   expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+});
+
+it('does not claim the warm Simulator for a device locale', async () => {
+  await tryClaimWarmIosSessionAsync({ engine: 'agent-device', env, logger, locale: 'de-DE' });
+  expect(runSimulatorLauncherAsync).not.toHaveBeenCalledWith(
+    expect.arrayContaining(['claim']),
+    expect.anything()
+  );
 });
 
 it('rejects when warmup cleanup cannot be confirmed', async () => {

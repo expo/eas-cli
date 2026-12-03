@@ -175,9 +175,75 @@ export namespace IosSimulatorUtils {
     deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
     env: NodeJS.ProcessEnv;
   }): Promise<void> {
-    await waitForWarmSimulatorCleanupAsync(env);
+    await updateShutdownDevicePreferencesAsync({
+      deviceIdentifier,
+      env,
+      settingsName: 'accessibility settings',
+      plistName: 'com.apple.Accessibility.plist',
+      values: [
+        'AutomationEnabled',
+        'IgnoreAXServerEntitlements',
+        'AccessibilityEnabled',
+        'ApplicationAccessibilityEnabled',
+      ].map(key => [key, '-bool', 'true']),
+    });
+  }
+
+  /**
+   * Sets the system language and region of a shut down Simulator to a canonical BCP 47 tag, such
+   * as `de-DE`. The Simulator reads them when it boots, so the whole system starts in that locale.
+   */
+  export async function setLocaleAsync({
+    deviceIdentifier,
+    locale,
+    env,
+    signal,
+  }: {
+    deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
+    locale: string;
+    env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    await updateShutdownDevicePreferencesAsync({
+      deviceIdentifier,
+      env,
+      signal,
+      settingsName: 'locale',
+      plistName: '.GlobalPreferences.plist',
+      values: [
+        ['AppleLanguages', '-json', JSON.stringify([locale])],
+        // Locale identifiers use underscores: `de-DE` is `de_DE`.
+        ['AppleLocale', '-string', locale.replaceAll('-', '_')],
+      ],
+    });
+  }
+
+  /**
+   * Writes values to a preferences plist of a shut down Simulator. A booted Simulator keeps its
+   * preferences in memory and overwrites the file, so the device must be shut down.
+   */
+  async function updateShutdownDevicePreferencesAsync({
+    deviceIdentifier,
+    env,
+    signal,
+    settingsName,
+    plistName,
+    values,
+  }: {
+    deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
+    env: NodeJS.ProcessEnv;
+    /** Stops waiting for warm Simulator cleanup and skips the writes after cancellation. */
+    signal?: AbortSignal;
+    /** What the values are, for error messages, such as `accessibility settings`. */
+    settingsName: string;
+    plistName: string;
+    /** Each value as `[key, plutil type flag, value]`, such as `['Key', '-bool', 'true']`. */
+    values: [key: string, typeFlag: string, value: string][];
+  }): Promise<void> {
+    await waitForWarmSimulatorCleanupAsync(env, { signal });
     try {
       const devices = await getAvailableDevicesAsync({ env, filter: 'available' });
+      signal?.throwIfAborted();
       const device = devices.find(
         device =>
           device.isAvailable &&
@@ -186,22 +252,17 @@ export namespace IosSimulatorUtils {
       if (!device) {
         throw new UserError(
           'EAS_IOS_SIMULATOR_NOT_FOUND',
-          `Failed to find available iOS Simulator "${deviceIdentifier}" to update accessibility settings.`
+          `Failed to find available iOS Simulator "${deviceIdentifier}" to update ${settingsName}.`
         );
       }
       if (device.state !== 'Shutdown') {
         throw new UserError(
           'EAS_IOS_SIMULATOR_NOT_SHUTDOWN',
-          `Expected iOS Simulator "${deviceIdentifier}" to be shutdown before updating accessibility settings, but it is ${device.state}.`
+          `Expected iOS Simulator "${deviceIdentifier}" to be shutdown before updating ${settingsName}, but it is ${device.state}.`
         );
       }
 
-      const plistPath = path.join(
-        device.dataPath,
-        'Library',
-        'Preferences',
-        'com.apple.Accessibility.plist'
-      );
+      const plistPath = path.join(device.dataPath, 'Library', 'Preferences', plistName);
       await fs.promises.mkdir(path.dirname(plistPath), { recursive: true });
 
       const plistExists = await fs.promises
@@ -212,19 +273,16 @@ export namespace IosSimulatorUtils {
         await spawn('plutil', ['-create', 'binary1', plistPath], { env });
       }
 
-      for (const key of [
-        'AutomationEnabled',
-        'IgnoreAXServerEntitlements',
-        'AccessibilityEnabled',
-        'ApplicationAccessibilityEnabled',
-      ]) {
-        await spawn('plutil', ['-replace', key, '-bool', 'true', plistPath], { env });
+      // Checked once, so a cancellation never leaves only some of the values written.
+      signal?.throwIfAborted();
+      for (const [key, typeFlag, value] of values) {
+        await spawn('plutil', ['-replace', key, typeFlag, value, plistPath], { env });
       }
     } catch (err) {
-      if (err instanceof ExpoError) {
+      if (err instanceof ExpoError || signal?.aborted) {
         throw err;
       }
-      throw new SystemError('Failed to update iOS Simulator accessibility settings.', {
+      throw new SystemError(`Failed to update iOS Simulator ${settingsName}.`, {
         cause: err,
       });
     }

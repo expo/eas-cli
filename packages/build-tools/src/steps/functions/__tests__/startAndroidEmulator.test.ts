@@ -252,6 +252,29 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     );
   });
 
+  it('starts the emulator in the canonical locale and waits until it runs in it', async () => {
+    await createStep({ locale: 'pt-br' }).executeAsync();
+
+    expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ locale: 'pt-BR' })
+    );
+    expect(mockedAndroidUtils.waitForReadyAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ locale: 'pt-BR' })
+    );
+  });
+
+  it('rejects an invalid locale before it installs the system image', async () => {
+    await expect(createStep({ locale: 'pt_BR' }).executeAsync()).rejects.toThrow(
+      'Invalid device locale "pt_BR"'
+    );
+    expect(mockedSpawn).not.toHaveBeenCalledWith(
+      'sdkmanager',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
+  });
+
   it('retries base emulator startup with increasing readiness timeouts', async () => {
     mockedAndroidUtils.startAsync
       .mockResolvedValueOnce(createStartResult('emulator-1111'))

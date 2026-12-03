@@ -488,6 +488,26 @@ describe('AndroidEmulatorUtils', () => {
       });
     });
 
+    it('asks the emulator to change the locale before $ANDROID_EMULATOR_EXTRA_ARGS', async () => {
+      const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'logcat-staging-'));
+      temporaryDirectories.push(outputDir);
+      const deviceName = 'eas-simulator' as AndroidVirtualDeviceName;
+      mockSuccessfulStart(deviceName);
+
+      await AndroidEmulatorUtils.startAsync({
+        logCapture: buildCapture,
+        deviceName,
+        env: { ANDROID_EMULATOR_EXTRA_ARGS: '-gpu swiftshader_indirect' },
+        logcatDirectory: outputDir,
+        locale: 'de-DE',
+      });
+
+      const [, args] = mockedSpawn.mock.calls.find(([command]) =>
+        command.endsWith('/emulator/emulator')
+      )!;
+      expect(args.slice(-4)).toEqual(['-change-locale', 'de-DE', '-gpu', 'swiftshader_indirect']);
+    });
+
     it('starts the emulator behind the launch gate and releases it once admitted', async () => {
       const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'logcat-staging-'));
       temporaryDirectories.push(outputDir);
@@ -831,6 +851,185 @@ describe('AndroidEmulatorUtils', () => {
         ['-s', 'emulator-5554', 'shell', 'nc', '-w', '1', '1.1.1.1', '443'],
         { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
       );
+    });
+
+    describe('with a locale', () => {
+      function mockLocaleProbe(...probeOutputs: string[]) {
+        let probeCount = 0;
+        mockedSpawn.mockImplementation((async (_command: string, args: string[]) => {
+          if (args[3] === 'getprop') {
+            return { stdout: '1\n', stderr: '' } as any;
+          }
+          if (args[3] === 'nc') {
+            return { stdout: '', stderr: '' } as any;
+          }
+          if (args[3]?.startsWith('echo "$(getprop persist.sys.locale)')) {
+            const output = probeOutputs[Math.min(probeCount++, probeOutputs.length - 1)];
+            return { stdout: `${output}\n`, stderr: '' } as any;
+          }
+          throw new Error(`Unexpected adb command args: ${args.join(' ')}`);
+        }) as any);
+      }
+
+      beforeEach(() => {
+        mockedRetryAsync.mockImplementation(async (fn, options) => {
+          let lastError: unknown;
+          for (let attempt = 0; attempt <= options.retryOptions.retries; attempt++) {
+            try {
+              return await fn(attempt);
+            } catch (error) {
+              lastError = error;
+              if (options.shouldRetry && !options.shouldRetry(error)) {
+                break;
+              }
+            }
+          }
+          throw lastError;
+        });
+      });
+
+      async function waitForLocaleAsync(): Promise<void> {
+        await AndroidEmulatorUtils.waitForReadyAsync({
+          serialId: 'emulator-5554' as any,
+          env: process.env,
+          timeoutMs: 5_000,
+          locale: 'de-DE',
+        });
+      }
+
+      const germanConfig = 'config: mcc310-mnc260-de-rDE-ldltr-sw411dp-w411dp-h923dp-normal';
+      const englishConfig = 'config: mcc310-mnc260-en-rUS-ldltr-sw411dp-w411dp-h923dp-normal';
+
+      it.each([
+        ['the framework restarted in the locale', `de-DE|2|100|${germanConfig}`],
+        ['the locale differs only in case', `de-de|3|100|${germanConfig}`],
+        ['an image without a start count shows the locale', `de-DE||100|${germanConfig}`],
+        ['the configuration has no mobile network codes', 'de-DE|2|100|config: de-rDE-ldltr'],
+      ])('is ready when two checks see that %s', async (_name, probeOutput) => {
+        mockLocaleProbe(probeOutput);
+        await expect(waitForLocaleAsync()).resolves.toBeUndefined();
+      });
+
+      it.each([
+        ['he-IL', 'config: iw-rIL-ldrtl-sw411dp'],
+        ['zh-Hans-CN', 'config: mcc310-mnc260-b+zh+Hans+CN-ldltr'],
+        ['zh-CN', 'config: zh-rCN-ldltr'],
+        ['es-419', 'config: b+es+419-ldltr'],
+        ['ja', 'config: ja-ldltr'],
+      ])('matches %p in Android configuration %p', async (locale, config) => {
+        mockLocaleProbe(`${locale}|2|100|${config}`);
+        await expect(
+          AndroidEmulatorUtils.waitForReadyAsync({
+            serialId: 'emulator-5554' as any,
+            env: process.env,
+            timeoutMs: 5_000,
+            locale,
+          })
+        ).resolves.toBeUndefined();
+      });
+
+      it('waits for a framework that restarts again', async () => {
+        mockLocaleProbe(
+          `de-DE|2|100|${germanConfig}`,
+          `de-DE|3|200|${germanConfig}`,
+          `de-DE|3|200|${germanConfig}`
+        );
+        await waitForLocaleAsync();
+        expect(
+          mockedSpawn.mock.calls.filter(([, args]) => args[3]?.includes('persist.sys.locale'))
+        ).toHaveLength(3);
+      });
+
+      it('bounds each check by the time left', async () => {
+        mockLocaleProbe(`de-DE|2|100|${germanConfig}`);
+        await waitForLocaleAsync();
+        const probeCalls = mockedSpawn.mock.calls.filter(([, args]) =>
+          args[3]?.includes('persist.sys.locale')
+        );
+        for (const [, , options] of probeCalls) {
+          expect(options?.timeout).toBeGreaterThan(0);
+          expect(options?.timeout).toBeLessThanOrEqual(5_000);
+        }
+      });
+
+      it('stops at the deadline even when checks are slow', async () => {
+        let now = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        mockedSpawn.mockImplementation((async (_command: string, args: string[]) => {
+          if (args[3] === 'getprop' || args[3] === 'nc') {
+            return { stdout: '1\n', stderr: '' } as any;
+          }
+          // Each locale check uses up 3 seconds.
+          now += 3_000;
+          return { stdout: `|1|100|${englishConfig}\n`, stderr: '' } as any;
+        }) as any);
+        await expect(waitForLocaleAsync()).rejects.toThrow('has not switched to locale de-DE yet');
+        expect(
+          mockedSpawn.mock.calls.filter(([, args]) => args[3]?.includes('persist.sys.locale'))
+        ).toHaveLength(2);
+      });
+
+      it('bounds the boot and network checks by the deadline too', async () => {
+        let now = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        mockedSpawn.mockImplementation((async (_command: string, args: string[]) => {
+          // Each boot check uses up 3 seconds and finds the boot incomplete.
+          now += 3_000;
+          return { stdout: args[3] === 'getprop' ? '0\n' : '', stderr: '' } as any;
+        }) as any);
+        await expect(waitForLocaleAsync()).rejects.toThrow('boot has not completed');
+        const bootChecks = mockedSpawn.mock.calls.filter(([, args]) => args[3] === 'getprop');
+        expect(bootChecks).toHaveLength(2);
+        for (const [, , options] of bootChecks) {
+          expect(options?.timeout).toBeGreaterThan(0);
+          expect(options?.timeout).toBeLessThanOrEqual(5_000);
+        }
+      });
+
+      it.each([
+        ['the locale is not set yet', `|1|100|${englishConfig}`],
+        ['the framework has not restarted yet', `de-DE|1|100|${englishConfig}`],
+        ['the framework is restarting', 'de-DE|2||'],
+        ['the restarted framework does not answer yet', 'de-DE|2|100|'],
+        ['another locale is set', `en-US|2|100|${englishConfig}`],
+        ['the restarted framework still uses the old locale', `de-DE|2|100|${englishConfig}`],
+        [
+          'the requested locale is not the first one',
+          'de-DE|2|100|config: mcc310-mnc260-en-rUS,de-rDE-ldltr',
+        ],
+        [
+          'an image without a start count still shows the old configuration',
+          `de-DE||100|${englishConfig}`,
+        ],
+      ])('is not ready when %s', async (_name, probeOutput) => {
+        mockLocaleProbe(probeOutput);
+        await expect(waitForLocaleAsync()).rejects.toThrow('has not switched to locale de-DE yet');
+      });
+
+      it('does not take a language and region for a requested language alone', async () => {
+        mockLocaleProbe(`en|2|100|${englishConfig}`);
+        await expect(
+          AndroidEmulatorUtils.waitForReadyAsync({
+            serialId: 'emulator-5554' as any,
+            env: process.env,
+            timeoutMs: 5_000,
+            locale: 'en',
+          })
+        ).rejects.toThrow('has not switched to locale en yet');
+      });
+
+      it('does not check the locale when none is requested', async () => {
+        mockLocaleProbe('|1|100|');
+        await AndroidEmulatorUtils.waitForReadyAsync({
+          serialId: 'emulator-5554' as any,
+          env: process.env,
+        });
+        expect(mockedSpawn).not.toHaveBeenCalledWith(
+          'adb',
+          expect.arrayContaining([expect.stringContaining('persist.sys.locale')]),
+          expect.anything()
+        );
+      });
     });
 
     it('throws when network is unavailable despite completed boot', async () => {

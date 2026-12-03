@@ -524,6 +524,56 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     );
   });
 
+  it('boots the Android Emulator in the canonical requested locale', async () => {
+    await runStep(BuildRuntimePlatform.LINUX, { locale: 'de-de' });
+    expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ locale: 'de-DE' })
+    );
+  });
+
+  it('sets the iOS Simulator locale before the host boots it', async () => {
+    await runStep(BuildRuntimePlatform.DARWIN, { locale: 'ja-JP' });
+    expect(IosSimulatorUtils.setLocaleAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ deviceIdentifier: 'SELECTED-UDID', locale: 'ja-JP' })
+    );
+    expect(jest.mocked(IosSimulatorUtils.setLocaleAsync).mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(runAgentDeviceRemoteSessionAsync).mock.invocationCallOrder[0]
+    );
+  });
+
+  it('passes the locale to the warm Simulator claim', async () => {
+    jest.mocked(runOnWarmIosSimulatorAsync).mockImplementation(async (_claim, run) => await run());
+    await runStep(BuildRuntimePlatform.DARWIN, { locale: 'de-DE' }, undefined, ctx, true);
+    expect(runOnWarmIosSimulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ engine: 'agent-device', locale: 'de-DE' }),
+      expect.any(Function)
+    );
+  });
+
+  it('stops warmup through the claim for a warm job with a locale that downloads its app', async () => {
+    jest.mocked(runOnWarmIosSimulatorAsync).mockImplementation(async (_claim, run) => await run());
+    jest.mocked(downloadBuildAsync).mockResolvedValue({ artifactPath: '/tmp/App.app' } as never);
+    await runStep(
+      BuildRuntimePlatform.DARWIN,
+      { locale: 'de-DE', build_id: 'build-id' },
+      undefined,
+      ctx,
+      true
+    );
+    expect(runOnWarmIosSimulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ locale: 'de-DE' }),
+      expect.any(Function)
+    );
+  });
+
+  it('rejects an invalid locale before boot or downloading', async () => {
+    await expect(
+      runStep(BuildRuntimePlatform.LINUX, { locale: 'de_DE', build_id: 'build-id' })
+    ).rejects.toThrow('Invalid device locale "de_DE"');
+    expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
+    expect(downloadBuildAsync).not.toHaveBeenCalled();
+  });
+
   it('stops the download and waits for it when Android boot fails', async () => {
     const download = mockStalledDownload();
     jest.mocked(startAndroidEmulatorAsync).mockRejectedValue(new Error('boot failed'));
@@ -690,6 +740,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       'log_sources',
       'device_identifier',
       'system_image_package',
+      'locale',
       'lcd_width',
       'lcd_height',
       'lcd_density',

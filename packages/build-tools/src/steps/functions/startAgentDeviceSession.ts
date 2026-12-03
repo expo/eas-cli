@@ -15,6 +15,7 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
+import { createDeviceLocaleInputProvider, parseDeviceLocaleInput } from '../utils/deviceLocale';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
@@ -94,6 +95,7 @@ export function createStartAgentDeviceSessionBuildFunction(
         defaultValue: AndroidEmulatorUtils.defaultSystemImagePackage,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      createDeviceLocaleInputProvider(),
       BuildStepInput.createProvider({
         id: 'lcd_width',
         required: false,
@@ -206,6 +208,7 @@ export function createStartAgentDeviceSessionBuildFunction(
       const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier.value, {
         runtimePlatform,
       });
+      const locale = parseDeviceLocaleInput(inputs.locale.value);
       const capture = parseNetworkCaptureInputs(
         {
           networkCapture: inputs.network_capture.value,
@@ -249,6 +252,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                 // A downloaded app gets its launch options after the download.
                 launchArgs: download ? [] : launchArgs,
                 openUrl: download ? undefined : openUrl,
+                locale,
                 env,
                 logger,
                 signal: tasks.signal,
@@ -273,6 +277,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                   lcdWidth: inputs.lcd_width.value as number | undefined,
                   lcdHeight: inputs.lcd_height.value as number | undefined,
                   lcdDensity: inputs.lcd_density.value as number | undefined,
+                  locale,
                   logcatDirectory,
                   logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
                   env,
@@ -405,12 +410,15 @@ export function createStartAgentDeviceSessionBuildFunction(
       };
       try {
         startupSignal.throwIfAborted();
-        if (warm && isIos && !download) {
+        // A locale needs a cold Simulator, so a warm job with a locale goes through the claim, which
+        // stops warmup before the cold start, even when it downloads the app.
+        if (warm && isIos && (!download || locale)) {
           await runOnWarmIosSimulatorAsync(
             {
               engine: 'agent-device',
               requestedDevice: deviceIdentifier,
               packageVersion: inputs.package_version.value as string | undefined,
+              locale,
               env,
               logger,
               signal: startupSignal,

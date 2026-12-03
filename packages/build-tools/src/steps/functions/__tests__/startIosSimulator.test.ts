@@ -22,6 +22,7 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
     getDeviceAsync: jest.fn(),
     cloneAsync: jest.fn(),
     enableAccessibilitySettingsAsync: jest.fn(),
+    setLocaleAsync: jest.fn(),
     resolveUdidAsync: jest.fn(),
     bootAsync: jest.fn(),
     startAsync: jest.fn(),
@@ -30,6 +31,9 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
   },
 }));
 
+jest.mock('../../../utils/warmSimulatorCleanup', () => ({
+  waitForWarmSimulatorCleanupAsync: jest.fn(),
+}));
 jest.mock('../../utils/localEgress', () => ({
   configureSimulatorProxyEnvironmentAsync: jest.fn(),
 }));
@@ -69,6 +73,7 @@ describe(createStartIosSimulatorBuildFunction, () => {
     mockedUtils.getDeviceAsync.mockResolvedValue(null);
     mockedUtils.cloneAsync.mockResolvedValue(undefined);
     mockedUtils.enableAccessibilitySettingsAsync.mockResolvedValue(undefined);
+    mockedUtils.setLocaleAsync.mockResolvedValue(undefined);
     mockedUtils.resolveUdidAsync.mockImplementation(
       async ({ deviceIdentifier }) => (UDIDS[deviceIdentifier] ?? deviceIdentifier) as any
     );
@@ -101,6 +106,67 @@ describe(createStartIosSimulatorBuildFunction, () => {
       deviceIdentifier: 'base',
       env: expect.any(Object),
     });
+  });
+
+  it('sets the canonical locale on the resolved device before it boots it when requested', async () => {
+    await createStep({ device_identifier: 'iPhone 15', locale: 'de-de' }).executeAsync();
+
+    expect(mockedUtils.setLocaleAsync).toHaveBeenCalledWith({
+      deviceIdentifier: 'base',
+      locale: 'de-DE',
+      env: expect.any(Object),
+    });
+    expect(mockedSpawn).not.toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'base'],
+      expect.anything()
+    );
+    expect(mockedUtils.setLocaleAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedUtils.bootAsync.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('shuts down a booted device before it sets the locale', async () => {
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as any);
+    await createStep({ device_identifier: 'iPhone 15', locale: 'de-DE' }).executeAsync();
+
+    expect(mockedSpawn).toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'base'],
+      expect.anything()
+    );
+    expect(mockedSpawn.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedUtils.setLocaleAsync.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('applies accessibility settings and the locale to the resolved, shut down device', async () => {
+    mockedUtils.getDeviceAsync.mockResolvedValueOnce({ state: 'Booted' } as any);
+    await createStep({
+      device_identifier: 'iPhone 15',
+      locale: 'de-DE',
+      enable_accessibility_settings: true,
+    }).executeAsync();
+
+    const shutdownOrder = mockedSpawn.mock.invocationCallOrder[0];
+    expect(mockedSpawn).toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'base'],
+      expect.anything()
+    );
+    expect(mockedUtils.enableAccessibilitySettingsAsync).toHaveBeenCalledWith({
+      deviceIdentifier: 'base',
+      env: expect.any(Object),
+    });
+    expect(shutdownOrder).toBeLessThan(
+      mockedUtils.enableAccessibilitySettingsAsync.mock.invocationCallOrder[0]
+    );
+    expect(shutdownOrder).toBeLessThan(mockedUtils.setLocaleAsync.mock.invocationCallOrder[0]);
+  });
+
+  it('does not set a locale by default', async () => {
+    await createStep({ device_identifier: 'iPhone 15' }).executeAsync();
+    expect(mockedUtils.setLocaleAsync).not.toHaveBeenCalled();
   });
 
   it('enables accessibility settings before starting the main device and every clone when requested', async () => {

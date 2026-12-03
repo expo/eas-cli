@@ -44,6 +44,7 @@ export async function tryClaimWarmIosSessionAsync({
   engine,
   requestedDevice,
   packageVersion,
+  locale,
   env,
   logger,
   signal,
@@ -51,6 +52,8 @@ export async function tryClaimWarmIosSessionAsync({
   engine: 'serve-sim' | 'agent-device' | 'argent' | 'appium';
   requestedDevice?: string;
   packageVersion?: string;
+  /** The requested device locale. The warm Simulator is already booted, so it cannot take one. */
+  locale?: string;
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
@@ -67,6 +70,9 @@ export async function tryClaimWarmIosSessionAsync({
     }
     if (await readLocalEgressHandoffAsync()) {
       throw new Error('A local egress session needs a cold start.');
+    }
+    if (locale) {
+      throw new Error('A device locale needs a cold start.');
     }
     logger.info('Waiting for the warm Simulator launcher.');
     const claimArgs = ['claim', engine, ...(requestedDevice ? [requestedDevice] : [])];

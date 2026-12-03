@@ -565,6 +565,7 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       'boot_simulator',
       'device_identifier',
       'install_app_path',
+      'locale',
       'network_capture',
       'network_capture_fields',
       'public_preview',

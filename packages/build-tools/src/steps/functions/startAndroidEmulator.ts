@@ -31,6 +31,7 @@ import {
   installEmulatorCaptureAsync,
   parseExperimentalEmulatorCaptureVersionInput,
 } from '../utils/emulatorCapture';
+import { createDeviceLocaleInputProvider, parseDeviceLocaleInput } from '../utils/deviceLocale';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 
 const ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS = [60_000, 120_000, 180_000];
@@ -272,6 +273,7 @@ export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
         defaultValue: 1,
         allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
       }),
+      createDeviceLocaleInputProvider(),
       // Experimental: the expo-emulator-capture version that the emulator preloads.
       BuildStepInput.createProvider({
         id: 'experimental_emulator_capture_version',
@@ -302,6 +304,7 @@ export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
       });
       const systemImagePackage = `${inputs.system_image_package.value}`;
       validateAndroidSystemImagePackage(systemImagePackage);
+      const locale = parseDeviceLocaleInput(inputs.locale.value);
       if (emulatorCaptureVersion) {
         // Marks the request for the session step, which rejects session types that cannot use
         // the capture. The mark does not depend on the install, so the rejection does not either.
@@ -330,6 +333,7 @@ export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
           lcdWidth: inputs.lcd_width.value as number | undefined,
           lcdHeight: inputs.lcd_height.value as number | undefined,
           lcdDensity: inputs.lcd_density.value as number | undefined,
+          locale,
           logcatDirectory,
           logCapture,
           env,
@@ -459,6 +463,7 @@ export async function startAndroidEmulatorAsync({
   lcdWidth,
   lcdHeight,
   lcdDensity,
+  locale,
   logcatDirectory,
   logCapture,
   env,
@@ -471,6 +476,8 @@ export async function startAndroidEmulatorAsync({
   lcdWidth?: number;
   lcdHeight?: number;
   lcdDensity?: number;
+  /** Canonical BCP 47 tag from `parseDeviceLocaleInput`, applied on the first boot. */
+  locale?: string;
   logcatDirectory: string;
   logCapture: AndroidEmulatorLogCapture;
   env: BuildStepEnv;
@@ -548,7 +555,9 @@ export async function startAndroidEmulatorAsync({
           logger,
         });
 
-        logger.info(`Starting emulator device${attemptSuffix}.`);
+        logger.info(
+          `Starting emulator device${locale ? ` with locale ${locale}` : ''}${attemptSuffix}.`
+        );
         // expo-device-hub finds the capture agent's socket by the serial, so the console port,
         // which sets the serial, is chosen before the start, again for each attempt.
         const consolePort = emulatorCaptureLibrary
@@ -566,6 +575,7 @@ export async function startAndroidEmulatorAsync({
           env,
           logcatDirectory,
           logCapture,
+          locale,
           ...(localEgress ? { launchGate: localEgress.launchGate } : {}),
           ...(emulatorCaptureLibrary && launch
             ? {
@@ -586,6 +596,7 @@ export async function startAndroidEmulatorAsync({
           timeoutMs,
           logger,
           emulatorPromise: startResult.emulatorPromise,
+          locale,
           ...(localEgress ? { networkReadyTarget: localEgress.networkReadyTarget } : {}),
         });
         if (shouldAdjustAnimationScale) {

@@ -12,10 +12,14 @@ import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
 } from '../localEgressGuard';
+import { waitForWarmSimulatorCleanupAsync } from '../../../utils/warmSimulatorCleanup';
 
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../iosAppArtifact', () => ({ readIosApplicationIdentifierAsync: jest.fn() }));
+jest.mock('../../../utils/warmSimulatorCleanup', () => ({
+  waitForWarmSimulatorCleanupAsync: jest.fn(),
+}));
 jest.mock('../localEgressGuard', () => ({
   resolveLocalEgressServeSimBootEnvironmentAsync: jest.fn(),
   startLocalEgressGuardRelayAsync: jest.fn(),
@@ -157,6 +161,85 @@ describe('serve-sim Simulator preparation', () => {
       expect(mockedUtils.bootAsync).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['Booted', 'Shutdown'])(
+    'sets the locale of a %s device before serve-sim boots it',
+    async state => {
+      mockedUtils.getDeviceAsync.mockResolvedValue({ state } as never);
+      const startup = await resolveIosSessionStartupAsync({
+        ...hostOptions,
+        bootSimulator: true,
+        locale: 'de-DE',
+      });
+      expect(startup.iosStartup?.iosSimulatorUdid).toBe('SELECTED-UDID');
+      if (state === 'Shutdown') {
+        expect(spawn).not.toHaveBeenCalled();
+      } else {
+        expect(spawn).toHaveBeenCalledWith(
+          'xcrun',
+          ['simctl', 'shutdown', 'SELECTED-UDID'],
+          expect.anything()
+        );
+        expect(mockedSpawn.mock.invocationCallOrder[0]).toBeLessThan(
+          mockedUtils.setLocaleAsync.mock.invocationCallOrder[0]
+        );
+      }
+      expect(mockedUtils.setLocaleAsync).toHaveBeenCalledWith({
+        deviceIdentifier: 'SELECTED-UDID',
+        locale: 'de-DE',
+        env: {},
+        signal: undefined,
+      });
+      expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
+    }
+  );
+
+  it('waits for warm Simulator cleanup before it inspects or changes the device', async () => {
+    const signal = new AbortController().signal;
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as never);
+    await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      bootSimulator: true,
+      locale: 'de-DE',
+      signal,
+    });
+    expect(waitForWarmSimulatorCleanupAsync).toHaveBeenCalledWith({}, { signal });
+    const cleanupOrder = jest.mocked(waitForWarmSimulatorCleanupAsync).mock.invocationCallOrder[0];
+    expect(cleanupOrder).toBeLessThan(mockedUtils.getDeviceAsync.mock.invocationCallOrder[0]);
+    expect(cleanupOrder).toBeLessThan(mockedSpawn.mock.invocationCallOrder[0]);
+    expect(mockedUtils.setLocaleAsync).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+  });
+
+  it('rejects a locale when the step attaches to a Simulator that an earlier step booted', async () => {
+    await expect(
+      resolveIosSessionStartupAsync({ ...hostOptions, locale: 'ja-JP' })
+    ).rejects.toThrow('Input "locale" needs a Simulator that this step boots.');
+    expect(mockedUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
+    expect(mockedUtils.setLocaleAsync).not.toHaveBeenCalled();
+  });
+
+  it('rejects a locale on Android, where the emulator step sets it', async () => {
+    await expect(
+      resolveIosSessionStartupAsync({
+        ...hostOptions,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        locale: 'ja-JP',
+      })
+    ).rejects.toThrow('set "locale" on the eas/start_android_emulator step');
+    expect(mockedUtils.setLocaleAsync).not.toHaveBeenCalled();
+  });
+
+  it('sets the locale before it starts the local egress guard relay', async () => {
+    jest
+      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
+      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as never);
+    await resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true, locale: 'de-DE' });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(mockedUtils.setLocaleAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(startLocalEgressGuardRelayAsync).mock.invocationCallOrder[0]
+    );
+  });
 
   it('preserves the Stop reason when Simulator shutdown rejects after cancellation', async () => {
     const controller = new AbortController();
