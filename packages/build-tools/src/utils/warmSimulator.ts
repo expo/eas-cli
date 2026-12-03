@@ -72,6 +72,9 @@ export async function runSimulatorLauncherAsync(
   const version: unknown = state?.launcherVersion;
   const validVersion =
     typeof version === 'string' && semver.valid(version) === version ? version : undefined;
+  if (state?.residentEgress !== undefined && state.residentEgress !== true) {
+    throw new Error('The Simulator state has an invalid resident egress marker.');
+  }
   if (state?.residentEgress === true && !validVersion) {
     throw new Error('The resident Simulator state is missing an exact launcher version.');
   }

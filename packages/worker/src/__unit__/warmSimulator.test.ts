@@ -152,3 +152,11 @@ it('refuses to stop a resident warmup with an unknown launcher version', async (
   await expect(maybeStopWarmSimulatorAsync(baseJob)).rejects.toThrow('exact launcher version');
   expect(spawn).not.toHaveBeenCalled();
 });
+
+it('refuses to stop warmup when its resident egress marker is malformed', async () => {
+  jest.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ residentEgress: 'true' }));
+  await expect(maybeStopWarmSimulatorAsync(baseJob)).rejects.toThrow(
+    'invalid resident egress marker'
+  );
+  expect(spawn).not.toHaveBeenCalled();
+});
