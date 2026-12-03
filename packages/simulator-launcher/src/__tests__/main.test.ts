@@ -356,6 +356,7 @@ test('plain stop reports unconfirmed cleanup with a nonzero exit after a claimed
     bootUuid: boot,
     status: 'stopping',
     engine: 'serve-sim',
+    controllerPid: 90_000,
     error:
       'Warm Simulator cleanup could not be confirmed; services or devices may still be running.',
   }));
@@ -367,6 +368,9 @@ test('plain stop reports unconfirmed cleanup with a nonzero exit after a claimed
     expect(process.exitCode).toBe(1);
     expect(stderr).toHaveBeenCalledWith(
       expect.stringContaining('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED]')
+    );
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Skipped recorded processes without a start time.')
     );
     expect(await readLauncherStateAsync(boot)).toMatchObject({
       status: 'stopping',

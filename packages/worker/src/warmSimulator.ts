@@ -35,7 +35,11 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
   if (!warmupFiles.some(Boolean)) {
     return;
   }
-  const env = { ...process.env, ...job.builderEnvironment?.env };
+  // Legacy launchers record `ps lstart` using the host locale and time zone.
+  const jobEnv = Object.entries(job.builderEnvironment?.env ?? {}).filter(
+    ([key]) => !/^(?:TZ|LANG|LANGUAGE|LC_.*)$/.test(key)
+  );
+  const env = { ...process.env, ...Object.fromEntries(jobEnv) };
   const { command, args } = resolvePackageExec(
     resolveConfiguredPackageManager(env, PackageManager.BUN),
     ['@expo/simulator-launcher@latest', 'stop']

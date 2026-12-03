@@ -108,7 +108,7 @@ describe(createBuildContext.name, () => {
     });
     jest.mocked(maybeStopWarmSimulatorAsync).mockRejectedValue(error);
     await createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any });
-    await expect(waitForWarmSimulatorCleanupAsync({})).resolves.toBeUndefined();
+    await expect(waitForWarmSimulatorCleanupAsync({})).resolves.toBe('unconfirmed');
     expect(childLogger.warn).toHaveBeenCalledWith(
       { status: 1 },
       `${warning} Attempting cold Simulator startup.`

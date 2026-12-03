@@ -59,6 +59,7 @@ export async function createBuildContext<TJob extends Job>({
         { status: err?.status },
         `${warning ?? 'Could not stop warm Simulator services.'} Attempting cold Simulator startup.`
       );
+      return 'unconfirmed' as const;
     })
   );
   await prepareRuntimeEnvironmentConfigFiles();

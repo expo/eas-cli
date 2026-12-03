@@ -46,9 +46,14 @@ export async function stopAsync(bootUuid: string): Promise<number> {
   let warning = timedOut
     ? 'Graceful warm Simulator cleanup timed out after 30 seconds.'
     : CLEANUP_ERROR;
+  const lockWait = new AbortController();
+  const lockTimer = setTimeout(() => lockWait.abort(), 3_000);
   const result = await updateLauncherStateAsync(
     bootUuid,
     latest => {
+      lockWait.signal.throwIfAborted();
+      // Once signaling starts, publish the result even if the lock-wait deadline passes.
+      clearTimeout(lockTimer);
       if (latest?.status === 'disabled' || latest?.forcedStopAttempted) {
         return latest;
       }
@@ -73,14 +78,17 @@ export async function stopAsync(bootUuid: string): Promise<number> {
       if (outcomes.includes('identity-mismatch')) {
         warning += ' Skipped recorded processes whose identity did not match.';
       }
+      if (outcomes.includes('missing-start-time')) {
+        warning += ' Skipped recorded processes without a start time.';
+      }
       if (outcomes.includes('failed')) {
         warning += ' Could not inspect or kill all recorded warm processes.';
       }
       // A force-stop attempt is distinct from the controller's confirmation of complete cleanup.
       return { ...latest, forcedStopAttempted: true, error: warning };
     },
-    AbortSignal.timeout(3_000)
-  );
+    lockWait.signal
+  ).finally(() => clearTimeout(lockTimer));
   if (result.status !== 'disabled') {
     throw cleanupUnconfirmed(warning);
   }
@@ -98,10 +106,13 @@ function isCleanupFailure(state: LauncherState | undefined): boolean {
 function killRecordedProcess(
   pid?: number,
   startTime?: string
-): 'signaled' | 'identity-mismatch' | 'failed' | undefined {
+): 'signaled' | 'identity-mismatch' | 'missing-start-time' | 'failed' | undefined {
   const uid = process.getuid?.();
-  if (pid === undefined || !startTime || pid === process.pid || uid === undefined) {
+  if (pid === undefined || pid === process.pid || uid === undefined) {
     return;
+  }
+  if (startTime === undefined) {
+    return 'missing-start-time';
   }
   try {
     const identity = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'uid=', '-o', 'lstart='], {

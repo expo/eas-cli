@@ -60,16 +60,16 @@ it('does not start serve-sim when the job is cancelled while cleanup runs', asyn
 });
 
 it('starts a cold session once the worker stop settles even when cleanup is still unconfirmed', async () => {
-  let finishStop!: () => void;
+  let finishStop!: (result: 'unconfirmed') => void;
   setWarmSimulatorStop(
-    new Promise<void>(resolve => {
+    new Promise<'unconfirmed'>(resolve => {
       finishStop = resolve;
     })
   );
   const starting = startServerAsync();
   await new Promise(resolve => setImmediate(resolve));
   expect(spawnDetached).not.toHaveBeenCalled();
-  finishStop();
+  finishStop('unconfirmed');
   await starting;
   expect(spawnDetached).toHaveBeenCalledTimes(1);
   expect(spawn).not.toHaveBeenCalled();

@@ -8,10 +8,12 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 const LAUNCHER_STATE_FILE = '/tmp/expo-simulator-startup.json';
 const STARTUP_SCRIPT = '/usr/local/share/vm-tools/startup.sh';
 
-let workerStop: Promise<void> | undefined;
+type WarmSimulatorCleanupResult = 'unconfirmed' | void;
+
+let workerStop: Promise<WarmSimulatorCleanupResult> | undefined;
 
 /** A worker handles one job and runs the launcher stop command in the background. */
-export function setWarmSimulatorStop(stop: Promise<void> | undefined): void {
+export function setWarmSimulatorStop(stop: Promise<WarmSimulatorCleanupResult> | undefined): void {
   workerStop = stop;
   // The job might never use a Simulator. Observe errors even when nobody joins the stop.
   void stop?.catch(() => {});
@@ -28,7 +30,7 @@ export async function waitForWarmSimulatorCleanupAsync(
     pollMs = 250,
     signal,
   }: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {}
-): Promise<void> {
+): Promise<WarmSimulatorCleanupResult> {
   if (process.platform !== 'darwin' || env.EAS_USE_WARM_SIMULATOR === '1') {
     return;
   }
@@ -39,12 +41,12 @@ export async function waitForWarmSimulatorCleanupAsync(
     }
     const listener = new AbortController();
     try {
-      await Promise.race([
+      const result = await Promise.race([
         workerStop,
         once(signal, 'abort', { signal: listener.signal }).then(() => signal.throwIfAborted()),
       ]);
       signal.throwIfAborted();
-      return;
+      return result;
     } finally {
       listener.abort();
     }

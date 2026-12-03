@@ -272,6 +272,31 @@ test('stop accepts confirmed cleanup that wins the state lock before force-stop'
   expect(kill).not.toHaveBeenCalled();
 });
 
+test('stop records already-signaled processes even after the force-stop lock deadline', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    ...info,
+    ...legacyFailure,
+    bootUuid: boot,
+    status: 'stopping',
+  }));
+  jest.spyOn(childProcess, 'execFileSync').mockImplementation((_, args) => {
+    const startTime = args?.[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
+    return `${process.getuid!()} ${startTime}\n`;
+  });
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  const writeRemappedFile = jest.mocked(fs.writeFile).getMockImplementation()!;
+  jest.mocked(fs.writeFile).mockImplementation(async (file, data, options) => {
+    if (typeof data === 'string' && JSON.parse(data).forcedStopAttempted) {
+      await new Promise(resolve => setTimeout(resolve, 3_100));
+    }
+    return await writeRemappedFile(file, data, options);
+  });
+
+  await expect(stopAsync(boot)).rejects.toThrow('Sent SIGKILL to 2 of the recorded processes');
+  expect(await readLauncherStateAsync(boot)).toMatchObject({ forcedStopAttempted: true });
+  expect(kill).toHaveBeenCalledTimes(2);
+}, 10_000);
+
 test('stop can kill a recorded process whose identity still matches', async () => {
   const ready = path.join(root, 'child-ready');
   const child = spawn(process.execPath, [

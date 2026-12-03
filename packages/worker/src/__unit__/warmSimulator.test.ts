@@ -160,3 +160,24 @@ it('preserves the job package-manager override and environment', async () => {
     detached: true,
   });
 });
+
+it('uses the worker locale and time zone for the legacy launcher PID checks', async () => {
+  Object.assign(process.env, { TZ: 'UTC', LANG: 'en_US.UTF-8', LC_TIME: 'C' });
+  delete process.env.LC_ALL;
+  await maybeStopWarmSimulatorAsync({
+    ...baseJob,
+    builderEnvironment: {
+      image: 'test-image',
+      env: {
+        TZ: 'America/Los_Angeles',
+        LANG: 'de_DE.UTF-8',
+        LC_ALL: 'de_DE.UTF-8',
+        LC_TIME: 'de_DE.UTF-8',
+      },
+    },
+  });
+
+  const [, , options] = jest.mocked(spawn).mock.calls[0];
+  expect(options?.env).toMatchObject({ TZ: 'UTC', LANG: 'en_US.UTF-8', LC_TIME: 'C' });
+  expect(options?.env).not.toHaveProperty('LC_ALL');
+});
