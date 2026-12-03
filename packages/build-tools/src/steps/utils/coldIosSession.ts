@@ -30,6 +30,7 @@ export async function createColdIosSessionAsync(
     env,
     logger,
     iosSimulatorUdid,
+    attachedEgressUdid,
     packageVersion,
     localEgress,
     recoverResidentEgress,
@@ -37,13 +38,17 @@ export async function createColdIosSessionAsync(
   }: {
     env: BuildStepEnv;
     logger: bunyan;
+    /** The Simulator this session is allowed to boot. */
     iosSimulatorUdid?: string;
+    /** A separately prepared device that local egress needs to address exactly. */
+    attachedEgressUdid?: string;
     packageVersion?: string;
     localEgress?: LocalEgressHandoff;
     recoverResidentEgress?: boolean;
     signal?: AbortSignal;
   }
 ): Promise<DeviceSessionServer> {
+  const egressUdid = iosSimulatorUdid ?? attachedEgressUdid;
   const requestedResident = recoverResidentEgress;
   const pinnedVersion = requestedResident ? residentEgressVersion(env) : undefined;
   if (requestedResident && !pinnedVersion) {
@@ -51,7 +56,7 @@ export async function createColdIosSessionAsync(
       'Set SERVE_SIM_RESIDENT_EGRESS_VERSION to a compatible exact serve-sim version for local iOS egress.'
     );
   }
-  if (requestedResident && !iosSimulatorUdid) {
+  if (requestedResident && !egressUdid) {
     throw new Error('Local iOS egress requires an explicit Simulator startup target.');
   }
   const retired = await waitForWarmSimulatorCleanupAsync(env, {
@@ -60,7 +65,7 @@ export async function createColdIosSessionAsync(
   });
   signal?.throwIfAborted();
   const matchesRetiredDevice =
-    retired !== undefined && retired.udid.toUpperCase() === iosSimulatorUdid?.toUpperCase();
+    retired !== undefined && retired.udid.toUpperCase() === egressUdid?.toUpperCase();
   const serveSimVersion =
     pinnedVersion ?? (matchesRetiredDevice ? residentEgressVersion(env) : undefined);
   if (matchesRetiredDevice && retired.serveSimVersion !== serveSimVersion) {
@@ -71,7 +76,7 @@ export async function createColdIosSessionAsync(
   }
   const turnArgs = await fetchWebPreviewTurnArgsAsync(ctx, { logger });
   const port = await findAvailablePortAsync();
-  const usesLegacyEgressGuard = localEgress !== undefined && !!iosSimulatorUdid && !serveSimVersion;
+  const usesLegacyEgressGuard = localEgress !== undefined && !!egressUdid && !serveSimVersion;
   return {
     port,
     serveSimVersion,
@@ -114,6 +119,16 @@ export async function createColdIosSessionAsync(
         signal?.throwIfAborted();
         await startLocalEgressGuardRelayAsync({ logger });
         env = { ...env, ...bootEnv };
+      } else if (usesLegacyEgressGuard && attachedEgressUdid) {
+        const device = await IosSimulatorUtils.getDeviceAsync({
+          udid: attachedEgressUdid as IosSimulatorUuid,
+          env,
+          signal,
+        });
+        signal?.throwIfAborted();
+        if (device?.state !== 'Booted') {
+          throw new Error('The local egress Simulator stopped before the preview could attach.');
+        }
       }
       signal?.throwIfAborted();
       return spawnDetached({ command, args, env, logger, secrets, stopGracePeriodMs });

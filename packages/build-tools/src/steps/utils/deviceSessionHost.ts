@@ -677,7 +677,8 @@ async function startDeviceSessionHostInternalAsync(
       : await createColdIosSessionAsync(ctx, {
           env,
           logger,
-          iosSimulatorUdid: controlDevice,
+          iosSimulatorUdid,
+          attachedEgressUdid: !iosSimulatorUdid && localEgress ? previewDevice : undefined,
           packageVersion,
           localEgress,
           recoverResidentEgress,

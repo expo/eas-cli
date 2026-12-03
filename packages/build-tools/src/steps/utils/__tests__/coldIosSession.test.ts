@@ -226,6 +226,22 @@ it('retries the same warmed device with explicit pass-through after stopping it'
   );
 });
 
+it('does not start an attached legacy preview if its Simulator stopped', async () => {
+  await expect(
+    startServerAsync(
+      undefined,
+      { EAS_USE_WARM_SIMULATOR: '1' },
+      {
+        iosSimulatorUdid: undefined,
+        attachedEgressUdid: UDID,
+        localEgress: handoff,
+      }
+    )
+  ).rejects.toThrow('stopped before the preview could attach');
+  expect(spawnDetached).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 it('preserves legacy cold guard injection without opting into resident cold egress', async () => {
   const legacyBootEnv = { SERVE_SIM_ADDITIONAL_DYLIBS: '/test/legacy-guard.dylib' };
   jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue(legacyBootEnv);

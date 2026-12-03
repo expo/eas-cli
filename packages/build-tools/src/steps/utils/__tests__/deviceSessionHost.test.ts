@@ -10,6 +10,7 @@ import path from 'node:path';
 
 import type { CustomBuildContext } from '../../../customBuildContext';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
+import { resolveAppiumDeviceAsync } from '../../functions/startAppiumRemoteSession';
 import { IosSimulatorRecordingUtils } from '../IosSimulatorRecordingUtils';
 import { type ServeSimApplicationOptions } from '../remoteDeviceRunSession';
 
@@ -33,6 +34,11 @@ import {
   waitForWebPreviewReadyAsync,
 } from '../deviceSessionHost';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
+import {
+  resolveLocalEgressServeSimBootEnvironmentAsync,
+  startLocalEgressGuardRelayAsync,
+  verifyLocalEgressGuardAsync,
+} from '../localEgressGuard';
 import {
   configureRequiredSimulatorProxyEnvironmentAsync,
   readLocalEgressHandoffAsync,
@@ -60,6 +66,7 @@ jest.mock('../serveSimCrashesRecorder');
 jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/IosSimulatorUtils', () => ({
   IosSimulatorUtils: {
+    getAvailableDevicesAsync: jest.fn(),
     getDeviceAsync: jest.fn().mockResolvedValue({ state: 'Shutdown' }),
     disableApsdAsync: jest.fn(),
     waitForReadyAsync: jest.fn(),
@@ -70,6 +77,7 @@ jest.mock('../iosAppArtifact', () => ({
   readIosApplicationIdentifierAsync: jest.fn(),
 }));
 jest.mock('../previewActivity');
+jest.mock('../localEgressGuard');
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
@@ -207,6 +215,8 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async ({ artifactPath }) => installedBundleIds[artifactPath]);
   jest.mocked(readLocalEgressHandoffAsync).mockReset().mockResolvedValue(null);
+  jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockReset();
+  jest.mocked(verifyLocalEgressGuardAsync).mockReset().mockResolvedValue(undefined);
   jest
     .mocked(configureRequiredSimulatorProxyEnvironmentAsync)
     .mockReset()
@@ -1867,6 +1877,45 @@ it('sets proxy for an exact attached iOS device before app launch without prepar
       expect.objectContaining({ action: 'app.launch', params: expect.objectContaining({ udid }) })
     );
     expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
+  } finally {
+    await host.finishAsync();
+  }
+});
+
+it('attaches Appium to the existing legacy local-egress boot without restarting it', async () => {
+  const udid = '00000000-0000-4000-8000-000000000001';
+  const runtimePlatform = BuildRuntimePlatform.DARWIN;
+  const device = { udid, state: 'Booted' } as Awaited<
+    ReturnType<typeof IosSimulatorUtils.getAvailableDevicesAsync>
+  >[number];
+  jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockResolvedValueOnce([device]);
+  jest.mocked(IosSimulatorUtils.getDeviceAsync).mockResolvedValueOnce(device);
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(egressHandoff);
+  jest
+    .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
+    .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
+  jest.mocked(turtleFetch).mockResolvedValue({
+    ok: true,
+    json: async () => ({ status: 'ready', device: udid }),
+  } as Awaited<ReturnType<typeof turtleFetch>>);
+  const selected = await resolveAppiumDeviceAsync({ runtimePlatform, env });
+  const host = await startDeviceSessionHostAsync(ctx, {
+    preview: { baseDomain, authtoken },
+    runtimePlatform,
+    env,
+    logger,
+    timeoutMs: 2_000,
+    previewDeviceId: selected.udid,
+  });
+  try {
+    expect(spawn).not.toHaveBeenCalled();
+    expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
+    expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
+    expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({ udid, env, logger });
+    expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
+    const launch = jest.mocked(spawnDetached).mock.calls[0][0];
+    expect(launch.args).toEqual(expect.arrayContaining(['--single-device', udid]));
+    expect(launch.env).not.toHaveProperty('SERVE_SIM_ADDITIONAL_DYLIBS');
   } finally {
     await host.finishAsync();
   }
