@@ -117,19 +117,6 @@ describe(createBuildContext.name, () => {
     expect(getBuildEnv).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a claimed warm session protected from cold startup', async () => {
-    Object.defineProperty(process, 'platform', { value: 'darwin' });
-    const message = 'The warm Simulator session has already been claimed.';
-    jest
-      .mocked(maybeStopWarmSimulatorAsync)
-      .mockRejectedValue(
-        Object.assign(new Error('Simulator stop failed'), { status: 2, stderr: `${message}\n` })
-      );
-    await createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any });
-    await expect(waitForWarmSimulatorCleanupAsync({})).rejects.toThrow(message);
-    expect(childLogger.warn).not.toHaveBeenCalled();
-  });
-
   it('preserves an unrelated setup failure even if background shutdown also fails', async () => {
     const stopError = new Error('Simulator stop failed');
     const setupError = new Error('Could not prepare runtime config');

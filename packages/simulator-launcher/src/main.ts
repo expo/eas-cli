@@ -3,7 +3,7 @@ import path from 'node:path';
 import { claimAsync, prepareToolsAsync } from './commands/claim';
 import { prefetchAsync } from './commands/prefetch';
 import { startAsync } from './commands/start';
-import { WarmSimulatorAlreadyClaimedError, stopAsync } from './commands/stop';
+import { stopAsync } from './commands/stop';
 import { commands } from './utils/processes';
 
 export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
@@ -31,12 +31,11 @@ export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
     command !== 'start' &&
     command !== 'warmup' &&
     command !== 'stop' &&
-    command !== 'stop-for-cold-start' &&
     command !== 'claim' &&
     command !== 'prepare-tools'
   ) {
     throw new Error(
-      'Usage: simulator-launcher <warmup|start|stop|stop-for-cold-start|claim ENGINE [DEVICE]|prepare-tools|prefetch>'
+      'Usage: simulator-launcher <warmup|start|stop|claim ENGINE [DEVICE]|prepare-tools|prefetch>'
     );
   }
   if (command === 'warmup' && args.length !== 1) {
@@ -57,8 +56,6 @@ export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
       return await startAsync(bootUuid);
     case 'stop':
       return await stopAsync(bootUuid);
-    case 'stop-for-cold-start':
-      return await stopAsync(bootUuid, { forColdStart: true });
     case 'claim':
       return await claimAsync(bootUuid, engine, requestedDevice);
     case 'prepare-tools':
@@ -71,7 +68,7 @@ export async function runCliAsync(): Promise<void> {
     process.exitCode = await mainAsync();
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : error}\n`);
-    process.exitCode = error instanceof WarmSimulatorAlreadyClaimedError ? 2 : 1;
+    process.exitCode = 1;
   }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {

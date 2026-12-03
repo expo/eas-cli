@@ -38,7 +38,7 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
   const env = { ...process.env, ...job.builderEnvironment?.env };
   const { command, args } = resolvePackageExec(
     resolveConfiguredPackageManager(env, PackageManager.BUN),
-    ['@expo/simulator-launcher@latest', 'stop-for-cold-start']
+    ['@expo/simulator-launcher@latest', 'stop']
   );
   const stop = spawn(command, args, { env, stdio: 'pipe', detached: true });
   const timeout = setTimeout(

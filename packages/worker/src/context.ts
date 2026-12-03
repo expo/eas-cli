@@ -6,7 +6,7 @@ import {
   getDeviceRunSessionTokenFromEnvironmentSecrets,
 } from '@expo/build-tools';
 import { setWarmSimulatorStop } from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
-import { Job, ManagedArtifactType, Metadata, Platform, SystemError } from '@expo/eas-build-job';
+import { Job, ManagedArtifactType, Metadata, Platform } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import assert from 'assert';
 
@@ -52,12 +52,9 @@ export async function createBuildContext<TJob extends Job>({
   });
   setWarmSimulatorStop(
     maybeStopWarmSimulatorAsync(job).catch((err: { status?: number; stderr?: string }) => {
-      const claimed = 'The warm Simulator session has already been claimed.';
-      const lines = err?.stderr?.split('\n');
-      if (err?.status === 2 && lines?.includes(claimed)) {
-        throw new SystemError(claimed);
-      }
-      const warning = lines?.find(line => line.startsWith('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] '));
+      const warning = err?.stderr
+        ?.split('\n')
+        .find(line => line.startsWith('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] '));
       childLogger.warn(
         { status: err?.status },
         `${warning ?? 'Could not stop warm Simulator services.'} Attempting cold Simulator startup.`

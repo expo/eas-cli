@@ -9,86 +9,56 @@ import {
 // The controller writes this error to state when its cleanup fails.
 const CLEANUP_ERROR =
   'Warm Simulator cleanup could not be confirmed; services or devices may still be running.';
-const COLD_START_WAIT_MS = 30_000;
+const GRACEFUL_STOP_WAIT_MS = 30_000;
 
-export class WarmSimulatorAlreadyClaimedError extends Error {
-  constructor() {
-    super('The warm Simulator session has already been claimed.');
-  }
-}
-
-export async function stopAsync(
-  bootUuid: string,
-  { forColdStart = false }: { forColdStart?: boolean } = {}
-): Promise<number> {
-  const warning = await stopSessionAsync(bootUuid, forColdStart);
-  if (warning) {
-    throw new Error(forColdStart ? `[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] ${warning}` : warning);
-  }
-  return 0;
-}
-
-async function stopSessionAsync(
-  bootUuid: string,
-  forColdStart: boolean
-): Promise<string | undefined> {
-  const deadline = forColdStart ? Date.now() + COLD_START_WAIT_MS : undefined;
-  const state = await updateLauncherStateAsync(bootUuid, current => {
-    if (!current || current.status === 'disabled') {
-      return { ...current, bootUuid, status: 'disabled' };
-    }
-    if (forColdStart && isClaimed(current)) {
-      throw new WarmSimulatorAlreadyClaimedError();
-    }
-    return { ...current, status: 'stopping' };
-  });
-  if (state.status === 'disabled' || (forColdStart && state.forcedStopAttempted)) {
-    return;
+export async function stopAsync(bootUuid: string): Promise<number> {
+  const deadline = Date.now() + GRACEFUL_STOP_WAIT_MS;
+  const state = await updateLauncherStateAsync(bootUuid, current =>
+    !current || current.status === 'disabled'
+      ? { ...current, bootUuid, status: 'disabled' }
+      : { ...current, status: 'stopping' }
+  );
+  if (state.status === 'disabled') {
+    return 0;
   }
 
-  const unclaimed = !isClaimed(state);
   const terminal = await waitForLauncherStateAsync(
     bootUuid,
     current =>
       current?.status === 'disabled' ||
-      (forColdStart && current?.forcedStopAttempted === true) ||
-      (unclaimed && isUnclaimedCleanupFailure(current)),
-    deadline === undefined ? 140_000 : Math.max(0, deadline - Date.now())
+      current?.forcedStopAttempted === true ||
+      isCleanupFailure(current),
+    Math.max(0, deadline - Date.now())
   ).catch(error => {
-    if (forColdStart && error instanceof LauncherStateTimeoutError) {
+    if (error instanceof LauncherStateTimeoutError) {
       return undefined;
     }
     throw error;
   });
-  if (terminal?.status === 'disabled' || (forColdStart && terminal?.forcedStopAttempted)) {
-    return;
+  if (terminal?.status === 'disabled') {
+    return 0;
+  }
+  if (terminal?.forcedStopAttempted) {
+    throw cleanupUnconfirmed(CLEANUP_ERROR);
   }
 
   const timedOut = terminal === undefined;
   let warning = timedOut
     ? 'Graceful warm Simulator cleanup timed out after 30 seconds.'
     : CLEANUP_ERROR;
-  let forceAttempted = false;
-  await updateLauncherStateAsync(
+  const result = await updateLauncherStateAsync(
     bootUuid,
     latest => {
-      if (latest?.status === 'disabled') {
-        return latest;
-      }
-      if (forColdStart && latest && isClaimed(latest)) {
-        throw new WarmSimulatorAlreadyClaimedError();
-      }
-      if (forColdStart && latest?.forcedStopAttempted) {
+      if (latest?.status === 'disabled' || latest?.forcedStopAttempted) {
         return latest;
       }
       if (
         latest?.status !== 'stopping' ||
-        isClaimed(latest) ||
-        (!timedOut && !isUnclaimedCleanupFailure(latest)) ||
+        (!timedOut && !isCleanupFailure(latest)) ||
         latest.controllerPid !== state.controllerPid ||
         latest.controllerStartTime !== state.controllerStartTime
       ) {
-        throw new Error(warning);
+        throw cleanupUnconfirmed(warning);
       }
 
       // Keep the controller from taking the state lock while verifying and signaling the PIDs.
@@ -106,23 +76,23 @@ async function stopSessionAsync(
       if (outcomes.includes('failed')) {
         warning += ' Could not inspect or kill all recorded warm processes.';
       }
-      forceAttempted = true;
       // A force-stop attempt is distinct from the controller's confirmation of complete cleanup.
-      return forColdStart ? { ...latest, forcedStopAttempted: true, error: warning } : latest;
+      return { ...latest, forcedStopAttempted: true, error: warning };
     },
-    forColdStart ? AbortSignal.timeout(3_000) : undefined
+    AbortSignal.timeout(3_000)
   );
-  return forceAttempted ? warning : undefined;
+  if (result.status !== 'disabled') {
+    throw cleanupUnconfirmed(warning);
+  }
+  return 0;
 }
 
-function isClaimed(state: LauncherState): boolean {
-  return state.engine !== undefined || state.status === 'claiming' || state.status === 'claimed';
+function cleanupUnconfirmed(message: string): Error {
+  return new Error(`[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] ${message}`);
 }
 
-function isUnclaimedCleanupFailure(state: LauncherState | undefined): boolean {
-  return (
-    state?.status === 'stopping' && state.engine === undefined && state.error === CLEANUP_ERROR
-  );
+function isCleanupFailure(state: LauncherState | undefined): boolean {
+  return state?.status === 'stopping' && state.error === CLEANUP_ERROR;
 }
 
 function killRecordedProcess(
