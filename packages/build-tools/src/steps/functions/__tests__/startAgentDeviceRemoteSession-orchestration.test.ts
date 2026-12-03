@@ -213,7 +213,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     });
     jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async ({ activitySink }) => {
       // Tunnel observation starts when the tunnel opens.
-      activitySink?.writeHealthEvent({ type: 'tunnel.opened_test', summary: 'Opened.' });
+      activitySink?.writeHealthEvent({ type: 'tunnel.reopened', summary: 'Opened.' });
       activitySink?.onStopObserving(() =>
         activitySink.writeHealthEvent({
           type: 'tunnel.connection_errors',
@@ -235,7 +235,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       jest.mocked(startAgentDeviceEventCollectionAsync).mock.invocationCallOrder[0]
     );
     expect(order).toEqual([
-      'write tunnel.opened_test',
+      'write tunnel.reopened',
       'write tunnel.connection_errors',
       'collector stop',
     ]);

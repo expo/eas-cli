@@ -1,4 +1,5 @@
 import { type bunyan } from '@expo/logger';
+import * as ngrok from '@ngrok/ngrok';
 import { BuildRuntimePlatform } from '@expo/steps';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,14 +11,24 @@ import { Datadog } from '../../../datadog';
 import { uploadWithSignedUrl } from '../../../storage/uploadWithSignedUrl';
 import { turtleFetch } from '../../../utils/turtleFetch';
 import {
+  DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES,
+  type DeviceRunSessionHealthEventType,
+} from '../commandMetrics';
+import {
   type DeviceRunSessionEvent,
   type DeviceRunSessionEventCollection,
   type DeviceRunSessionEventSource,
+  type DeviceRunSessionHealthEventInput,
   HEALTH_EVENT_PRODUCER,
   createDeviceRunSessionHealthEventChannel,
   startDeviceRunSessionEventCollectionAsync,
 } from '../deviceRunSessionEvents';
-import { createTunnelActivityRecorder } from '../ngrokTunnel';
+import {
+  type TunnelActivityRecorder,
+  createTunnelActivityRecorder,
+  ngrokTunnelTestHooks,
+  startNgrokTunnelAsync,
+} from '../ngrokTunnel';
 import { waitForDeviceRunSessionStoppedAsync } from '../remoteDeviceRunSession';
 
 const mockRealtimeWrites: Record<string, unknown>[] = [];
@@ -29,6 +40,7 @@ jest.mock('../../../logging/HttpLogStream', () => ({
   })),
 }));
 jest.mock('../../../storage/uploadWithSignedUrl');
+jest.mock('@ngrok/ngrok');
 // graceful-fs cannot create read streams under Jest. The artifact upload reads its file with one,
 // so it uses the in-memory file system's read stream, like every other file access in these tests.
 jest.mock('fs-extra', () => {
@@ -55,6 +67,30 @@ jest.mock('node:timers/promises', () => {
 
 const WORKER_URL = 'https://api.expo.test/v2/device-run-session-worker/';
 const SESSION_ID = 'session-id';
+const START_TIME = new Date('2026-12-01T12:00:00.000Z');
+
+/** Fakes only `Date`. Timers stay real, so the collection's polls and uploads run as usual. */
+function useFakeDate(): void {
+  jest.useFakeTimers({
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'requestIdleCallback',
+      'cancelIdleCallback',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+    now: START_TIME,
+  });
+}
 
 /** Every artifact upload, read back as the list of events it holds. */
 let artifactUploads: DeviceRunSessionEvent[][] = [];
@@ -167,7 +203,13 @@ describe(startDeviceRunSessionEventCollectionAsync, () => {
     collection.writeHealthEvent({ type: 'tool.exited', summary: 'The tool exited.' });
     await collection.stopAsync();
 
-    expect(collection.getLastEventObservedAt()).toBeInstanceOf(Date);
+    // Each read returns the current time, so idle time never accumulates.
+    useFakeDate();
+    expect(collection.getLastEventObservedAt()).toEqual(START_TIME);
+    jest.setSystemTime(START_TIME.getTime() + 10 * 60_000);
+    expect(collection.getLastEventObservedAt()).toEqual(
+      new Date(START_TIME.getTime() + 10 * 60_000)
+    );
     expect(mockRealtimeWrites).toEqual([]);
     expect(distribution).toHaveBeenCalledWith(
       'eas.device_run_session.event_collection.started',
@@ -237,6 +279,118 @@ describe(startDeviceRunSessionEventCollectionAsync, () => {
     ]);
   });
 
+  it('writes a health event with an unregistered type but never sends that type as a tag', async () => {
+    const distribution = jest.spyOn(Datadog, 'distribution');
+    const collection = await startCollectionAsync();
+
+    // Only an unchecked cast can pass an unregistered type.
+    const unregisteredType = 'unregistered.type' as DeviceRunSessionHealthEventType;
+    collection.writeHealthEvent({ type: unregisteredType, summary: 'Unregistered.' });
+    collection.writeHealthEvent({ type: 'tool.absent', summary: 'The tool is absent.' });
+    await collection.stopAsync();
+
+    expect((artifactUploads.at(-1) ?? []).map(event => event.type)).toEqual([
+      'unregistered.type',
+      'tool.absent',
+    ]);
+    expect(mockRealtimeWrites.map(record => record.type)).toEqual([
+      'unregistered.type',
+      'tool.absent',
+    ]);
+    const healthEventCalls = distribution.mock.calls.filter(
+      ([name]) => name === 'eas.device_run_session.health_event.count'
+    );
+    expect(healthEventCalls).toEqual([
+      ['eas.device_run_session.health_event.count', 1, { type: 'tool.absent', platform: 'ios' }],
+    ]);
+    expect(
+      distribution.mock.calls.some(([, , tags]) =>
+        Object.values(tags ?? {}).includes('unregistered.type')
+      )
+    ).toBe(false);
+  });
+
+  it('accepts only registered health event types at compile time', () => {
+    const registered: DeviceRunSessionHealthEventInput[] =
+      DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES.map(type => ({ type, summary: 'A registered type.' }));
+    const unregistered: DeviceRunSessionHealthEventInput = {
+      // @ts-expect-error A type that is not in DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES does not compile.
+      type: 'unregistered.type',
+      summary: 'An unregistered type.',
+    };
+
+    expect(registered.map(({ type }) => type)).toEqual([
+      'tool.exited',
+      'tool.absent',
+      'tunnel.local_unhealthy',
+      'tunnel.local_recovered',
+      'tunnel.reopened',
+      'tunnel.connection_errors',
+      'health_events.dropped',
+    ]);
+    expect(unregistered.type).toBe('unregistered.type');
+  });
+
+  it('writes the final aggregate of the recorder that the real tunnel startup creates, before its periodic flush', async () => {
+    const close = jest.fn().mockResolvedValue(undefined);
+    jest
+      .mocked(ngrok.forward)
+      .mockResolvedValue({ url: () => 'https://tool-fixed.example.test', close } as never);
+    const healthEvents = createDeviceRunSessionHealthEventChannel();
+    const recorders: TunnelActivityRecorder[] = [];
+    ngrokTunnelTestHooks.onActivityRecorderCreated = recorder => recorders.push(recorder);
+    let tunnel: Awaited<ReturnType<typeof startNgrokTunnelAsync>>;
+    try {
+      // The production wiring of a tool session: the tunnel gets the channel; the collector
+      // attaches later.
+      tunnel = await startNgrokTunnelAsync({
+        port: 4321,
+        subdomainPrefix: 'tool',
+        subdomainId: 'fixed',
+        baseDomain: 'example.test',
+        authtoken: 'token',
+        logger: createLogger(),
+        activitySink: healthEvents,
+      });
+    } finally {
+      delete ngrokTunnelTestHooks.onActivityRecorderCreated;
+    }
+    expect(ngrok.forward).toHaveBeenCalledTimes(1);
+    expect(recorders).toHaveLength(1);
+    const collection = await startCollectionAsync();
+    healthEvents.attach(collection);
+
+    recorders[0].increment('upstream:refused', {
+      type: 'tunnel.connection_errors',
+      summary: 'Connections to the tool failed.',
+      data: { side: 'upstream', family: 'refused' },
+    });
+    // The increment stays in memory until a flush.
+    expect(mockRealtimeWrites).toEqual([]);
+    // The session stops observing before the collector closes, long before the 30 s flush.
+    healthEvents.stopObserving();
+    await collection.stopAsync();
+    await tunnel.stopAsync();
+
+    const finalArtifact = artifactUploads.at(-1) ?? [];
+    expect(finalArtifact).toEqual([
+      expect.objectContaining({
+        producer: HEALTH_EVENT_PRODUCER,
+        type: 'tunnel.connection_errors',
+        summary: 'Connections to the tool failed.',
+        data: { side: 'upstream', family: 'refused', count: 1 },
+      }),
+    ]);
+    expect(mockRealtimeWrites).toEqual([
+      expect.objectContaining({
+        type: 'tunnel.connection_errors',
+        logId: finalArtifact[0].eventId,
+        data: { side: 'upstream', family: 'refused', count: 1 },
+      }),
+    ]);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('writes a tunnel aggregate through the health event channel, and a stop before the periodic flush keeps it', async () => {
     const healthEvents = createDeviceRunSessionHealthEventChannel();
     // The production wiring: the tunnel gets the channel; the collector attaches later.
@@ -273,25 +427,7 @@ describe(startDeviceRunSessionEventCollectionAsync, () => {
 
   describe('idle clock', () => {
     beforeEach(() => {
-      jest.useFakeTimers({
-        doNotFake: [
-          'hrtime',
-          'nextTick',
-          'performance',
-          'queueMicrotask',
-          'requestAnimationFrame',
-          'cancelAnimationFrame',
-          'requestIdleCallback',
-          'cancelIdleCallback',
-          'setImmediate',
-          'clearImmediate',
-          'setInterval',
-          'clearInterval',
-          'setTimeout',
-          'clearTimeout',
-        ],
-        now: new Date('2026-12-01T12:00:00.000Z'),
-      });
+      useFakeDate();
     });
 
     async function waitForIdleStopAsync(
@@ -364,11 +500,14 @@ describe(createDeviceRunSessionHealthEventChannel, () => {
     const channel = createDeviceRunSessionHealthEventChannel();
     const target = { writeHealthEvent: jest.fn() };
 
-    channel.writeHealthEvent({ type: 'a', summary: 'A' });
+    channel.writeHealthEvent({ type: 'tunnel.local_unhealthy', summary: 'A' });
     channel.attach(target);
-    channel.writeHealthEvent({ type: 'b', summary: 'B' });
+    channel.writeHealthEvent({ type: 'tunnel.local_recovered', summary: 'B' });
 
-    expect(target.writeHealthEvent.mock.calls.map(([event]) => event.type)).toEqual(['a', 'b']);
+    expect(target.writeHealthEvent.mock.calls.map(([event]) => event.type)).toEqual([
+      'tunnel.local_unhealthy',
+      'tunnel.local_recovered',
+    ]);
     // A kept record keeps the time it happened.
     expect(target.writeHealthEvent.mock.calls[0][0].observedAt).toBeInstanceOf(Date);
   });
@@ -378,7 +517,7 @@ describe(createDeviceRunSessionHealthEventChannel, () => {
     const target = { writeHealthEvent: jest.fn() };
 
     for (let i = 0; i < 105; i += 1) {
-      channel.writeHealthEvent({ type: 'a', summary: 'A' });
+      channel.writeHealthEvent({ type: 'tunnel.reopened', summary: 'A' });
     }
     channel.attach(target);
 
@@ -392,13 +531,17 @@ describe(createDeviceRunSessionHealthEventChannel, () => {
     const channel = createDeviceRunSessionHealthEventChannel();
     const target = { writeHealthEvent: jest.fn() };
     channel.attach(target);
-    channel.onStopObserving(() => channel.writeHealthEvent({ type: 'final', summary: 'F' }));
+    channel.onStopObserving(() =>
+      channel.writeHealthEvent({ type: 'tunnel.connection_errors', summary: 'F' })
+    );
 
     channel.stopObserving();
     channel.stopObserving();
-    channel.writeHealthEvent({ type: 'late', summary: 'L' });
+    channel.writeHealthEvent({ type: 'tool.exited', summary: 'L' });
 
-    expect(target.writeHealthEvent.mock.calls.map(([event]) => event.type)).toEqual(['final']);
+    expect(target.writeHealthEvent.mock.calls.map(([event]) => event.type)).toEqual([
+      'tunnel.connection_errors',
+    ]);
   });
 });
 

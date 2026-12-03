@@ -12,6 +12,7 @@ import RemoteLoggerStream from '../../logging/RemoteLoggerStream';
 import { Sentry } from '../../sentry';
 import { type SignedUrl } from '../../storage/uploadWithSignedUrl';
 import {
+  type DeviceRunSessionHealthEventType,
   getDeviceRunSessionMetricPlatform,
   reportCommandMetrics,
   reportEventCollectionAvailability,
@@ -102,13 +103,14 @@ type EventFileState = {
  * health change.
  *
  * Privacy: the session activity artifact is readable by account members with VIEW permission and
- * by staff, and `type` goes to Datadog as a tag. So `type` and `summary` are fixed strings chosen
- * in code, and `data` holds only structured fields (enums, numbers, booleans). Never put process
- * output, arguments, URLs, paths or PIDs in a health event.
+ * by staff, and `type` goes to Datadog as a tag. So `type` is one of the registered health event
+ * types, `summary` is a fixed string chosen in code, and `data` holds only structured fields
+ * (enums, numbers, booleans). Never put process output, arguments, URLs, paths or PIDs in a health
+ * event.
  */
 export type DeviceRunSessionHealthEventInput = {
-  /** Fixed event type, such as `tool.exited` or `tunnel.local_unhealthy`. */
-  type: string;
+  /** A type from `DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES` in `commandMetrics.ts`. */
+  type: DeviceRunSessionHealthEventType;
   /** Fixed, human-readable description. */
   summary: string;
   outcome?: 'success' | 'failure';
