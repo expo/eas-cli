@@ -6,8 +6,9 @@ on:
 
 jobs:
   # Starts an Expo Simulators session on each platform with a pinned Expo Go build, then checks
-  # that the worker installed it and the device responds. Every input is pinned (EAS CLI from this
-  # commit, Expo Go build, device, agent-device version), so a failure points at the worker.
+  # that the worker installed and launched it and the device responds. The EAS CLI (this commit),
+  # the Expo Go build, the device, and the agent-device version are pinned. Other packages on the
+  # simulator host (for example the web preview host) still use their default versions.
   simulator-tests:
     name: simulator-tests (${{ matrix.platform }})
     runs-on: ubuntu-latest
@@ -33,6 +34,9 @@ jobs:
       DEVICE: ${{ matrix.device }}
       EXPO_GO_URL: ${{ matrix.expo_go_url }}
       EXPO_GO_ID: ${{ matrix.expo_go_id }}
+      # Unique to this job, so cleanup can find the session even when startup was interrupted
+      # before the CLI printed the session ID.
+      RUN_TAG: worker-system-test-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
 
@@ -51,10 +55,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/simulator-test-app"
           cd "$RUNNER_TEMP/simulator-test-app"
           echo '{ "name": "simulator-test-app", "private": true }' > package.json
-          echo '{ "expo": { "name": "simulator-test-app", "slug": "simulator-test-app" } }' > app.json
+          # Without the expo package, eas init can update the owner and slug only when the config
+          # sets sdkVersion.
+          echo '{ "expo": { "name": "simulator-test-app", "slug": "simulator-test-app", "sdkVersion": "57.0.0" } }' > app.json
           "$EAS" init --id 6ae8028d-4e6d-4912-8eb2-87d4e6122880 --force --non-interactive
 
       - name: Start simulator session with Expo Go
+        id: start
         working-directory: ${{ runner.temp }}/simulator-test-app
         run: |
           set -euo pipefail
@@ -67,14 +74,15 @@ jobs:
             --package-version "$AGENT_DEVICE_VERSION" \
             --name "Worker system test: Expo Go 57.0.9" \
             --tag worker-system-test \
+            --tag "$RUN_TAG" \
             --max-duration-minutes 15 \
             --max-idle-time-minutes 5 \
             --non-interactive \
             --json)
           SESSION_ID=$(echo "$START_JSON" | jq -r '.id // empty')
           if [ -z "$SESSION_ID" ]; then
+            # Do not print the output: it can contain the session's connection token.
             echo "Error: could not determine simulator session ID"
-            echo "$START_JSON" | jq .
             exit 1
           fi
           echo "SESSION_ID=$SESSION_ID" >> "$GITHUB_ENV"
@@ -88,12 +96,28 @@ jobs:
             "$EAS" simulator:exec npx --yes "agent-device@$AGENT_DEVICE_VERSION" "$@" --platform "$PLATFORM"
           }
 
+          # The worker installs and launches Expo Go before the session is ready. Check the
+          # foreground app before `open`, because `open` would launch a missing app itself. On iOS,
+          # appstate reports the agent-device session's app, not the system foreground app, so
+          # this check runs on Android only.
+          if [ "$PLATFORM" = "android" ]; then
+            APP_STATE=$(agent_device appstate --json)
+            echo "$APP_STATE"
+            if ! grep -Fq "$EXPO_GO_ID" <<< "$APP_STATE"; then
+              echo "Error: $EXPO_GO_ID is not in the foreground after the session started"
+              exit 1
+            fi
+          fi
+
           # Fails when Expo Go is not installed.
           agent_device open "$EXPO_GO_ID"
 
           APPS=$(agent_device apps --json)
           echo "$APPS"
-          if ! grep -Fq "$EXPO_GO_ID" <<< "$APPS"; then
+          # Each app is listed as "<id>" or "<name> (<id>)". Match the ID exactly.
+          if ! jq -e --arg id "$EXPO_GO_ID" \
+            '[.. | strings | select(. == $id or endswith("(" + $id + ")"))] | length > 0' \
+            <<< "$APPS" > /dev/null; then
             echo "Error: $EXPO_GO_ID is not in the installed apps"
             exit 1
           fi
@@ -106,6 +130,39 @@ jobs:
             exit 1
           fi
 
+      - name: Stop simulator session
+        if: always() && (steps.start.outcome == 'success' || steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled')
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          set -uo pipefail
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              echo "Attempt $attempt failed: $*" >&2
+              sleep 5
+            done
+            return 1
+          }
+
+          FAILED=0
+          # Find sessions by this job's tag, so a session interrupted before readiness is stopped too.
+          if ! LIST_JSON=$(retry "$EAS" simulator:list --tag "$RUN_TAG" \
+            --status new --status queued --status starting --status in-progress --json); then
+            echo "Error: could not list simulator sessions with tag $RUN_TAG"
+            FAILED=1
+            LIST_JSON='{"sessions":[]}'
+          fi
+          IDS=$({ echo "${SESSION_ID:-}"; echo "$LIST_JSON" | jq -r '.sessions[].id'; } | grep -v '^$' | sort -u || true)
+
+          for ID in $IDS; do
+            echo "Stopping simulator session $ID"
+            if ! retry "$EAS" simulator:stop --id "$ID" --non-interactive --json; then
+              echo "Error: could not stop simulator session $ID"
+              FAILED=1
+            fi
+          done
+          exit "$FAILED"
+
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -113,13 +170,6 @@ jobs:
           name: simulator-${{ matrix.platform }}-screenshot
           path: ${{ runner.temp }}/simulator-${{ matrix.platform }}.png
           if-no-files-found: ignore
-
-      - name: Stop simulator session
-        if: always() && env.SESSION_ID != ''
-        working-directory: ${{ runner.temp }}/simulator-test-app
-        run: |
-          STOP_OUTPUT=$("$EAS" simulator:stop --id "$SESSION_ID" --non-interactive --json 2>&1 || true)
-          echo "$STOP_OUTPUT"
 
   system-tests:
     runs-on: ubuntu-latest
