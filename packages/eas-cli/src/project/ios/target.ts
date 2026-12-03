@@ -13,6 +13,7 @@ import {
 import { XcodeBuildContext } from './scheme';
 import { ApplePlatform } from '../../credentials/ios/appstore/constants';
 import { Target } from '../../credentials/ios/types';
+import Log from '../../log';
 import { Client } from '../../vcs/vcs';
 import { resolveWorkflowAsync } from '../workflow';
 
@@ -40,21 +41,41 @@ const AppExtensionsConfigSchema = Joi.array().items(
   })
 );
 
+const TV_CONFIG_PLUGIN_NAME = '@react-native-tvos/config-tv';
+
+function isTvConfigPluginName(name: unknown): boolean {
+  return (
+    typeof name === 'string' &&
+    (name === TV_CONFIG_PLUGIN_NAME || name.startsWith(`${TV_CONFIG_PLUGIN_NAME}/`))
+  );
+}
+
 /**
  * Checks whether `@react-native-tvos/config-tv` is configured with `isTV: true`
- * in the app config's `plugins` array.
+ * in the app config's `plugins` array. Matches the first entry because the
+ * plugin uses `createRunOncePlugin`.
  */
 export function isTvConfigPluginEnabled(exp?: ExpoConfig): boolean {
   if (!Array.isArray(exp?.plugins)) {
     return false;
   }
-  return exp.plugins.some(plugin => {
-    if (!Array.isArray(plugin) || plugin[0] !== '@react-native-tvos/config-tv') {
-      return false;
-    }
-    const pluginConfig = plugin[1];
-    return typeof pluginConfig === 'object' && pluginConfig !== null && Boolean(pluginConfig.isTV);
-  });
+  const tvPlugin = exp.plugins.find(plugin =>
+    Array.isArray(plugin) ? isTvConfigPluginName(plugin[0]) : isTvConfigPluginName(plugin)
+  );
+  if (!Array.isArray(tvPlugin)) {
+    return false;
+  }
+  const pluginConfig = tvPlugin[1];
+  return typeof pluginConfig === 'object' && pluginConfig !== null && Boolean(pluginConfig.isTV);
+}
+
+/**
+ * Returns true when tvOS is enabled via `EXPO_TV` (in `env` or `process.env`)
+ * or via `@react-native-tvos/config-tv`'s `{ isTV: true }` plugin option.
+ */
+export function isTvEnabled(env: Env | undefined, exp?: ExpoConfig): boolean {
+  const expoTv = (env?.EXPO_TV ?? process.env.EXPO_TV ?? '').toString().toLowerCase();
+  return expoTv === '1' || expoTv === 'true' || expoTv === 'yes' || isTvConfigPluginEnabled(exp);
 }
 
 /**
@@ -74,8 +95,7 @@ export function getManagedTvBuildSettings(
   env: Env | undefined,
   exp?: ExpoConfig
 ): Target['buildSettings'] | undefined {
-  const expoTv = (env?.EXPO_TV ?? process.env.EXPO_TV ?? '').toString().toLowerCase();
-  if (expoTv === '1' || expoTv === 'true' || expoTv === 'yes' || isTvConfigPluginEnabled(exp)) {
+  if (isTvEnabled(env, exp)) {
     return { TARGETED_DEVICE_FAMILY: '3' };
   }
   return undefined;
@@ -294,57 +314,71 @@ function resolveBareProjectBuildSettings(
   return xcBuildConfiguration?.buildSettings ?? {};
 }
 
+/**
+ * Resolves the target Apple platform for a project without prompting interactively.
+ * - Managed projects: checks `EXPO_TV` and `@react-native-tvos/config-tv` (`isTV: true`).
+ * - Bare projects: inspects the Xcode target for `scheme` (when provided) or the sole shared
+ *   scheme first, falling back to `EXPO_TV` / `isTV: true` only when Xcode cannot disambiguate.
+ * - Defaults to `ApplePlatform.IOS`.
+ */
 export async function resolveApplePlatformForProjectAsync({
   projectDir,
   exp,
   env,
+  scheme,
+  buildConfiguration,
   vcsClient,
 }: {
   projectDir: string;
   exp: ExpoConfig;
   env?: Env;
+  scheme?: string;
+  buildConfiguration?: string;
   vcsClient: Client;
 }): Promise<ApplePlatform> {
   const workflow = await resolveWorkflowAsync(projectDir, Platform.IOS, vcsClient);
   if (workflow === Workflow.MANAGED) {
-    return getManagedTvBuildSettings(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
-  }
-
-  if (getManagedTvBuildSettings(env, exp)) {
-    return ApplePlatform.TV_OS;
+    return isTvEnabled(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
   }
 
   try {
-    const schemes = IOSConfig.BuildScheme.getSchemesFromXcodeproj(projectDir);
-    if (schemes.length === 1) {
+    const resolvedScheme =
+      scheme ??
+      (() => {
+        const schemes = IOSConfig.BuildScheme.getSchemesFromXcodeproj(projectDir);
+        return schemes.length === 1 ? schemes[0] : undefined;
+      })();
+
+    if (resolvedScheme) {
       const pbxProject = IOSConfig.XcodeUtils.getPbxproj(projectDir);
       const applicationTarget = await IOSConfig.Target.findApplicationTargetWithDependenciesAsync(
         projectDir,
-        schemes[0]
+        resolvedScheme
       );
-      const buildConfiguration =
-        await IOSConfig.BuildScheme.getArchiveBuildConfigurationForSchemeAsync(
+      const resolvedBuildConfiguration =
+        buildConfiguration ??
+        (await IOSConfig.BuildScheme.getArchiveBuildConfigurationForSchemeAsync(
           projectDir,
-          schemes[0]
-        );
+          resolvedScheme
+        ));
       const buildSettings = resolveBareProjectBuildSettings(
         pbxProject,
         applicationTarget.name,
-        buildConfiguration
+        resolvedBuildConfiguration
       );
       return getApplePlatformFromTarget({
         targetName: applicationTarget.name,
         bundleIdentifier: '',
-        buildConfiguration,
+        buildConfiguration: resolvedBuildConfiguration,
         entitlements: {},
         buildSettings,
       });
     }
-  } catch {
-    // Fall back to iOS if the Xcode project cannot be inspected.
+  } catch (err) {
+    Log.debug(`Failed to inspect Xcode project for Apple platform: ${err}`);
   }
 
-  return ApplePlatform.IOS;
+  return isTvEnabled(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
 }
 
 /**

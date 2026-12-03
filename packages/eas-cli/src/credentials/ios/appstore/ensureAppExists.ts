@@ -267,7 +267,7 @@ export async function ensureAppExistsAsync(
         primaryLocale: language,
         companyName,
         sku,
-        ...(platforms ? { platforms } : {}),
+        platforms,
       });
     } catch (error: any) {
       if (error.message.match(/An App ID with Identifier '(.*)' is not available/)) {

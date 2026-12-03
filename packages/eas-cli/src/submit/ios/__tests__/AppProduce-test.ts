@@ -1,6 +1,9 @@
 import { Session, User } from '@expo/apple-utils';
 import { ExpoConfig } from '@expo/config';
 import { Platform, Workflow } from '@expo/eas-build-job';
+import { EasJsonUtils } from '@expo/eas-json';
+import { MissingProfileError } from '@expo/eas-json/build/errors';
+import StreamZip from 'node-stream-zip';
 
 import { ApplePlatform } from '../../../credentials/ios/appstore/constants';
 import {
@@ -10,10 +13,18 @@ import {
 import { ensureTestFlightGroupExistsAsync } from '../../../credentials/ios/appstore/ensureTestFlightGroup';
 import { getBundleIdentifierAsync } from '../../../project/ios/bundleIdentifier';
 import { resolveWorkflowAsync } from '../../../project/workflow';
+import { parseBinaryPlistBuffer } from '../../../utils/plist';
 import { resolveVcsClient } from '../../../vcs';
+import { ArchiveSourceType } from '../../ArchiveSource';
 import { SubmissionContext } from '../../context';
 import { ensureAppStoreConnectAppExistsAsync } from '../AppProduce';
 
+jest.mock('node-stream-zip', () => ({
+  __esModule: true,
+  default: {
+    async: jest.fn(),
+  },
+}));
 jest.mock('../../../credentials/ios/appstore/authenticate', () => ({
   getRequestContext: jest.fn(() => ({ teamId: 'test-team-id' })),
 }));
@@ -29,6 +40,9 @@ jest.mock('../../../project/ios/bundleIdentifier', () => ({
 }));
 jest.mock('../../../project/workflow', () => ({
   resolveWorkflowAsync: jest.fn(),
+}));
+jest.mock('../../../utils/plist', () => ({
+  parseBinaryPlistBuffer: jest.fn(),
 }));
 
 describe(ensureAppStoreConnectAppExistsAsync, () => {
@@ -98,6 +112,79 @@ describe(ensureAppStoreConnectAppExistsAsync, () => {
     }
   });
 
+  test('uses pre-resolved applePlatform from submission context when present', async () => {
+    const ctx = createContext({
+      applePlatform: ApplePlatform.TV_OS,
+    });
+
+    const result = await ensureAppStoreConnectAppExistsAsync(ctx);
+
+    expect(result).toEqual({ ascAppIdentifier: '1234567890' });
+    expect(ensureAppExistsAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        platforms: [ApplePlatform.TV_OS],
+      })
+    );
+  });
+
+  test('detects TV_OS from local IPA Info.plist when submitting via --path', async () => {
+    const closeMock = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(StreamZip.async).mockImplementation(
+      () =>
+        ({
+          entries: jest.fn().mockResolvedValue({
+            'Payload/MyTvApp.app/Info.plist': { name: 'Payload/MyTvApp.app/Info.plist' },
+          }),
+          entryData: jest.fn().mockResolvedValue(Buffer.from('bplist')),
+          close: closeMock,
+        }) as any
+    );
+    jest.mocked(parseBinaryPlistBuffer).mockReturnValue({
+      DTPlatformName: 'appletvos',
+    });
+
+    const ctx = createContext();
+    await ensureAppStoreConnectAppExistsAsync(ctx, {
+      sourceType: ArchiveSourceType.gcs,
+      bucketKey: 'bucket-key',
+      localSource: {
+        sourceType: ArchiveSourceType.path,
+        path: '/tmp/MyTvApp.ipa',
+      },
+    });
+
+    expect(ensureAppExistsAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        platforms: [ApplePlatform.TV_OS],
+      })
+    );
+    expect(closeMock).toHaveBeenCalled();
+  });
+
+  test('loads build profile env from eas.json for standalone EAS build submissions', async () => {
+    jest.spyOn(EasJsonUtils, 'getBuildProfileAsync').mockResolvedValue({
+      env: { EXPO_TV: '1' },
+    } as any);
+
+    const ctx = createContext();
+    await ensureAppStoreConnectAppExistsAsync(ctx, {
+      sourceType: ArchiveSourceType.build,
+      build: {
+        id: 'build-id',
+        buildProfile: 'production_tv',
+      } as any,
+    });
+
+    expect(ensureAppExistsAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        platforms: [ApplePlatform.TV_OS],
+      })
+    );
+  });
+
   test('passes TV_OS platform when @react-native-tvos/config-tv enables isTV in app config', async () => {
     const ctx = createContext({
       exp: {
@@ -120,25 +207,19 @@ describe(ensureAppStoreConnectAppExistsAsync, () => {
     );
   });
 
-  test('passes TV_OS platform when EXPO_TV is set in submission context env', async () => {
-    const ctx = createContext({
-      env: { EXPO_TV: '1' },
-    });
+  test('falls back to IOS when build profile is missing and project is standard iOS', async () => {
+    jest
+      .spyOn(EasJsonUtils, 'getBuildProfileAsync')
+      .mockRejectedValue(new MissingProfileError('Missing profile'));
 
-    await ensureAppStoreConnectAppExistsAsync(ctx);
-
-    expect(ensureAppExistsAsync).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        platforms: [ApplePlatform.TV_OS],
-      })
-    );
-  });
-
-  test('passes IOS platform for standard iOS projects', async () => {
     const ctx = createContext();
-
-    await ensureAppStoreConnectAppExistsAsync(ctx);
+    await ensureAppStoreConnectAppExistsAsync(ctx, {
+      sourceType: ArchiveSourceType.build,
+      build: {
+        id: 'build-id',
+        buildProfile: 'unknown_profile',
+      } as any,
+    });
 
     expect(ensureAppExistsAsync).toHaveBeenCalledWith(
       expect.anything(),

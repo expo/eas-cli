@@ -1,8 +1,19 @@
-import { Session } from '@expo/apple-utils';
+import { App, Session } from '@expo/apple-utils';
 import nock from 'nock';
 
+import { getRequestContext } from '../authenticate';
 import { ApplePlatform } from '../constants';
-import { createAppAsync } from '../ensureAppExists';
+import { assertContractMessagesAsync } from '../contractMessages';
+import { createAppAsync, ensureAppExistsAsync } from '../ensureAppExists';
+
+jest.mock('../authenticate', () => ({
+  getRequestContext: jest.fn(),
+  isUserAuthCtx: jest.fn(() => true),
+}));
+jest.mock('../contractMessages', () => ({
+  assertContractMessagesAsync: jest.fn(),
+}));
+jest.mock('../../../../ora');
 
 const FIXTURE_SUCCESS = {
   data: {
@@ -151,41 +162,6 @@ it('works on first try', async () => {
   });
 });
 
-it('forwards platforms to App Store Connect app creation', async () => {
-  const scope = nock('https://appstoreconnect.apple.com')
-    .post(`/iris/v1/apps`, body => {
-      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.TV_OS]);
-      return true;
-    })
-    .reply(200, FIXTURE_SUCCESS);
-
-  await createAppAsync(MOCK_CONTEXT, {
-    bundleId: 'com.example.tvapp',
-    name: 'MyTvApp',
-    companyName: 'example',
-    platforms: [ApplePlatform.TV_OS],
-  });
-
-  expect(scope.isDone()).toBeTruthy();
-});
-
-it('defaults to IOS platform when platforms is omitted', async () => {
-  const scope = nock('https://appstoreconnect.apple.com')
-    .post(`/iris/v1/apps`, body => {
-      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.IOS]);
-      return true;
-    })
-    .reply(200, FIXTURE_SUCCESS);
-
-  await createAppAsync(MOCK_CONTEXT, {
-    bundleId: 'com.example.iosapp',
-    name: 'MyIosApp',
-    companyName: 'example',
-  });
-
-  expect(scope.isDone()).toBeTruthy();
-});
-
 it('doubles up entropy', async () => {
   nock('https://appstoreconnect.apple.com')
     .post(`/iris/v1/apps`)
@@ -209,10 +185,18 @@ it('doubles up entropy', async () => {
   });
 });
 
-it('forwards platforms to App Store Connect app creation', async () => {
-  const scope = nock('https://appstoreconnect.apple.com')
+it('forwards platforms to App Store Connect app creation and preserves them across retries', async () => {
+  const retryScope = nock('https://appstoreconnect.apple.com')
     .post(`/iris/v1/apps`, body => {
       expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.TV_OS]);
+      return true;
+    })
+    .reply(409, FIXTURE_ALREADY_USED_ON_ANOTHER_ACCOUNT);
+
+  const successScope = nock('https://appstoreconnect.apple.com')
+    .post(`/iris/v1/apps`, body => {
+      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.TV_OS]);
+      expect(getNameFromBody(body)).toMatch(/MyTvApp \([\w\d]+\)/);
       return true;
     })
     .reply(200, FIXTURE_SUCCESS);
@@ -224,7 +208,8 @@ it('forwards platforms to App Store Connect app creation', async () => {
     platforms: [ApplePlatform.TV_OS],
   });
 
-  expect(scope.isDone()).toBeTruthy();
+  expect(retryScope.isDone()).toBeTruthy();
+  expect(successScope.isDone()).toBeTruthy();
 });
 
 it('defaults to IOS platform when platforms is omitted', async () => {
@@ -242,4 +227,50 @@ it('defaults to IOS platform when platforms is omitted', async () => {
   });
 
   expect(scope.isDone()).toBeTruthy();
+});
+
+describe(ensureAppExistsAsync, () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(getRequestContext).mockReturnValue(MOCK_CONTEXT);
+    jest.mocked(assertContractMessagesAsync).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('forwards platforms when creating a new App Store Connect app', async () => {
+    jest.spyOn(App, 'findAsync').mockResolvedValue(null);
+    const scope = nock('https://appstoreconnect.apple.com')
+      .post(`/iris/v1/apps`, body => {
+        expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.TV_OS]);
+        return true;
+      })
+      .reply(200, FIXTURE_SUCCESS);
+
+    await ensureAppExistsAsync({} as any, {
+      name: 'MyTvApp',
+      bundleIdentifier: 'com.example.tvapp',
+      companyName: 'example',
+      platforms: [ApplePlatform.TV_OS],
+    });
+
+    expect(scope.isDone()).toBeTruthy();
+  });
+
+  it('returns an existing App Store Connect app without creating a new one', async () => {
+    const existingApp = { id: 'existing-app-id' } as any;
+    jest.spyOn(App, 'findAsync').mockResolvedValue(existingApp);
+    const createSpy = jest.spyOn(App, 'createAsync');
+
+    const result = await ensureAppExistsAsync({} as any, {
+      name: 'MyTvApp',
+      bundleIdentifier: 'com.example.tvapp',
+      platforms: [ApplePlatform.TV_OS],
+    });
+
+    expect(result).toBe(existingApp);
+    expect(createSpy).not.toHaveBeenCalled();
+  });
 });
