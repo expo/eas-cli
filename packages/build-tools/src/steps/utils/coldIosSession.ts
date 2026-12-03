@@ -11,7 +11,7 @@ import {
 } from '../../utils/packageManager';
 import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import type { DeviceSessionServer } from './deviceSessionHost';
-import { buildLocalEgressSimulatorBootEnvironment, type LocalEgressHandoff } from './localEgress';
+import { type LocalEgressHandoff, buildLocalEgressSimulatorBootEnvironment } from './localEgress';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
