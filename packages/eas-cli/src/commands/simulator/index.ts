@@ -673,8 +673,15 @@ With local egress, actions wait for the connection and require interactive mode.
       });
     };
     try {
-      if (!jsonFlag && !imported.config?.actions?.length) {
-        await writeReadySimulatorEnvAsync();
+      let instructionsConfigType = flags['out-config-type'];
+      if (
+        !jsonFlag &&
+        !imported.config?.actions?.length &&
+        !(await writeReadySimulatorEnvAsync())
+      ) {
+        // `eas simulator:exec` cannot use a session that is not in the file. Print the
+        // connection variables instead of instructions that need the file.
+        instructionsConfigType = OUT_CONFIG_TYPE_VALUES.Env;
       }
 
       if (sessionInterrupt.signal.aborted && !egressError) {
@@ -691,7 +698,7 @@ With local egress, actions wait for the connection and require interactive mode.
       if (!jsonFlag) {
         Log.newLine();
         Log.log(
-          formatRemoteSessionInstructions(remoteConfig, flags['out-config-type'], {
+          formatRemoteSessionInstructions(remoteConfig, instructionsConfigType, {
             egressAllow,
             egressClientRunsInline: !nonInteractive,
             sessionUrl: deviceRunSessionUrl,
