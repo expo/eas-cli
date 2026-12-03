@@ -6,11 +6,12 @@ on:
 
 jobs:
   # Starts an Expo Simulators session on each platform with a pinned Expo Go build, then checks
-  # that the worker installed and launched it and the device responds. The EAS CLI (this commit),
-  # the Expo Go build, and the agent-device version are pinned. The Android device is pinned. On
-  # iOS, the worker picks its default iPhone, because the iOS image does not always have the
-  # devices that `eas simulator:devices` suggests. Other packages on the simulator host (for
-  # example the web preview host) still use their default versions.
+  # that the worker installed it and the device responds. On Android, it also checks that the
+  # worker launched Expo Go. The EAS CLI (this commit), the Expo Go build, and the agent-device
+  # version are pinned. The Android device is pinned. On iOS, the worker picks its default iPhone,
+  # because the iOS image does not always have the devices that `eas simulator:devices` suggests.
+  # Other packages on the simulator host (for example the web preview host) still use their
+  # default versions.
   simulator-tests:
     name: simulator-tests (${{ matrix.platform }})
     runs-on: ubuntu-latest
@@ -104,13 +105,22 @@ jobs:
           }
 
           # The worker installs and launches Expo Go before the session is ready. Check the
-          # foreground app before `open`, because `open` would launch a missing app itself. On iOS,
-          # appstate reports the agent-device session's app, not the system foreground app, so
-          # this check runs on Android only.
+          # foreground app before `open`, because `open` launches Expo Go itself and would hide a
+          # launch that the worker skipped. On iOS, appstate reports the agent-device session's
+          # app, not the system foreground app, so this check runs on Android only.
           if [ "$PLATFORM" = "android" ]; then
-            APP_STATE=$(agent_device appstate --json)
+            # The worker does not wait for the activity to start, so check more than once.
+            IN_FOREGROUND=0
+            for attempt in 1 2 3 4 5 6; do
+              APP_STATE=$(agent_device appstate --json)
+              if grep -Fq "$EXPO_GO_ID" <<< "$APP_STATE"; then
+                IN_FOREGROUND=1
+                break
+              fi
+              sleep 5
+            done
             echo "$APP_STATE"
-            if ! grep -Fq "$EXPO_GO_ID" <<< "$APP_STATE"; then
+            if [ "$IN_FOREGROUND" != 1 ]; then
               echo "Error: $EXPO_GO_ID is not in the foreground after the session started"
               exit 1
             fi
@@ -151,15 +161,44 @@ jobs:
             return 1
           }
 
+          # Prints the IDs of the active sessions with this job's tag. Fails when the list cannot
+          # be read, so an unreadable list never looks like "no sessions".
+          list_session_ids() {
+            local attempt output ids
+            for attempt in 1 2 3; do
+              if output=$("$EAS" simulator:list --tag "$RUN_TAG" \
+                --status new --status queued --status starting --status in-progress --json) &&
+                ids=$(jq -r '.sessions | if type == "array" then .[] | .id | strings else error("no sessions array") end' <<< "$output"); then
+                echo "$ids"
+                return 0
+              fi
+              echo "Attempt $attempt to list simulator sessions failed" >&2
+              sleep 5
+            done
+            return 1
+          }
+
           FAILED=0
-          # Find sessions by this job's tag, so a session interrupted before readiness is stopped too.
-          if ! LIST_JSON=$(retry "$EAS" simulator:list --tag "$RUN_TAG" \
-            --status new --status queued --status starting --status in-progress --json); then
-            echo "Error: could not list simulator sessions with tag $RUN_TAG"
-            FAILED=1
-            LIST_JSON='{"sessions":[]}'
-          fi
-          IDS=$({ echo "${SESSION_ID:-}"; echo "$LIST_JSON" | jq -r '.sessions[].id'; } | grep -v '^$' | sort -u || true)
+          IDS="${SESSION_ID:-}"
+          # Find sessions by this job's tag, so a session interrupted before readiness is stopped
+          # too. Without a session ID, startup stopped before the CLI printed one. The server can
+          # still create the session a few seconds after the CLI stops waiting, so look again until
+          # a session is found.
+          if [ -n "$IDS" ]; then LOOKUPS=1; else LOOKUPS=4; fi
+          for lookup in $(seq 1 "$LOOKUPS"); do
+            if ! FOUND=$(list_session_ids); then
+              echo "Error: could not list simulator sessions with tag $RUN_TAG"
+              FAILED=1
+              break
+            fi
+            if [ -n "$FOUND" ]; then
+              IDS=$(printf '%s\n%s\n' "$IDS" "$FOUND" | grep -v '^$' | sort -u)
+              break
+            fi
+            if [ "$lookup" -lt "$LOOKUPS" ]; then
+              sleep 5
+            fi
+          done
 
           for ID in $IDS; do
             echo "Stopping simulator session $ID"
