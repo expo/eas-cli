@@ -127,8 +127,14 @@ export async function createColdIosSessionAsync(
         const device = await IosSimulatorUtils.getDeviceAsync({
           udid: iosSimulatorUdid as IosSimulatorUuid,
           env,
+          signal,
         });
         signal?.throwIfAborted();
+        if (pinnedVersion && device?.state !== 'Shutdown') {
+          throw new Error(
+            `Local iOS egress with a different serve-sim version requires a shut-down Simulator. Use package_version ${pinnedVersion} or select a Simulator that is shut down.`
+          );
+        }
         if (device && device.state !== 'Shutdown') {
           logger.info(`Shutting down ${iosSimulatorUdid} to apply the local egress guard at boot.`);
           try {
