@@ -13,15 +13,19 @@
   "bin": "bin/simulator-launcher",
   "files": [
     "bin",
-    "dist/index.js"
+    "dist/index.js",
+    "dist/main.d.ts",
+    "dist/commands/stop.d.ts"
   ],
+  "main": "dist/index.js",
+  "types": "dist/main.d.ts",
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
     "test": "jest --config jest.config.ts",
-    "build": "ncc build src/main.ts -o dist --no-cache --no-source-map-register",
-    "typecheck": "tsc --noEmit",
+    "build": "ncc build src/main.ts -o dist --no-cache --no-source-map-register && tsc --declaration --emitDeclarationOnly",
+    "typecheck": "yarn build",
     "prepack": "yarn build",
     "rebuild": "yarn build"
   },

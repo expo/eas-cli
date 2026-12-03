@@ -5,6 +5,7 @@ import {
   RuntimeSettings,
   getDeviceRunSessionTokenFromEnvironmentSecrets,
 } from '@expo/build-tools';
+import { waitForWarmSimulatorCleanupAsync } from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
 import { Job, ManagedArtifactType, Metadata, Platform } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import assert from 'assert';
@@ -14,7 +15,6 @@ import config from './config';
 import { getBuildEnv } from './env';
 import { Analytics } from './external/analytics';
 import { uploadXcodeBuildLogs } from './ios/xcodeLogs';
-import { maybeStopWarmSimulatorAsync } from './warmSimulator';
 import { prepareRuntimeEnvironmentConfigFiles } from './runtimeEnvironment';
 import sentry from './sentry';
 import {
@@ -49,8 +49,8 @@ export async function createBuildContext<TJob extends Job>({
     environment: config.env,
     env: job.builderEnvironment?.env,
   });
-  // Build-tools waits for the launcher's own cleanup record before it changes a Simulator.
-  void maybeStopWarmSimulatorAsync(job).catch(err => {
+  // Cold Simulator startup joins this cleanup attempt if it is still running.
+  void waitForWarmSimulatorCleanupAsync(job.builderEnvironment?.env ?? {}).catch(err => {
     childLogger.warn({ err }, 'Could not stop warm Simulator services.');
   });
   await prepareRuntimeEnvironmentConfigFiles();

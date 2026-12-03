@@ -1,3 +1,4 @@
+import { stopForColdStartAsync } from '@expo/simulator-launcher';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 
@@ -5,6 +6,7 @@ import { createColdIosSessionAsync } from '../coldIosSession';
 import { spawnDetached } from '../remoteDeviceRunSession';
 
 jest.mock('@expo/turtle-spawn');
+jest.mock('@expo/simulator-launcher', () => ({ stopForColdStartAsync: jest.fn() }));
 jest.mock('../remoteDeviceRunSession', () => ({
   fetchWebPreviewTurnArgsAsync: jest.fn(async () => []),
   findAvailablePortAsync: jest.fn(async () => 3200),
@@ -38,20 +40,35 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', platform);
 });
 
-it('starts serve-sim only after warm Simulator cleanup finished', async () => {
-  const starting = startServerAsync();
-  await new Promise(resolve => setTimeout(resolve, 600));
-  expect(spawnDetached).not.toHaveBeenCalled();
-  await fs.writeFile(STATE_FILE, JSON.stringify({ status: 'disabled', bootUuid: 'current-boot' }));
-  await starting;
-  expect(spawnDetached).toHaveBeenCalledTimes(1);
-});
-
-it('does not start serve-sim when the job is cancelled while cleanup runs', async () => {
+it('starts cold serve-sim after the force attempt and never starts a cancelled caller', async () => {
+  let finish!: (warning: string) => void;
+  jest.mocked(stopForColdStartAsync).mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = resolve;
+    })
+  );
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
   const controller = new AbortController();
-  const starting = startServerAsync(controller.signal);
-  // Cleanup is still running; the cancellation alone must end the wait.
-  controller.abort(new Error('cancelled'));
-  await expect(starting).rejects.toThrow('cancelled');
-  expect(spawnDetached).not.toHaveBeenCalled();
+  const starting = startServerAsync();
+  const cancelled = startServerAsync(controller.signal);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    expect(stopForColdStartAsync).toHaveBeenCalledTimes(1);
+    expect(spawnDetached).not.toHaveBeenCalled();
+    controller.abort(new Error('cancelled'));
+    await expect(cancelled).rejects.toThrow('cancelled');
+    expect(spawnDetached).not.toHaveBeenCalled();
+
+    finish('Sent SIGKILL to 1 of the recorded processes.');
+    await starting;
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Attempting cold Simulator startup.')
+    );
+  } finally {
+    controller.abort(new Error('cancelled'));
+    finish('Cleanup finished');
+    await Promise.allSettled([starting, cancelled]);
+    stderr.mockRestore();
+  }
 });

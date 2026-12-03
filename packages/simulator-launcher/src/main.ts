@@ -6,6 +6,8 @@ import { startAsync } from './commands/start';
 import { stopAsync } from './commands/stop';
 import { commands } from './utils/processes';
 
+export { stopForColdStartAsync, WarmSimulatorAlreadyClaimedError } from './commands/stop';
+
 export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
   if (process.platform !== 'darwin') {
     throw new Error('simulator-launcher requires macOS (darwin).');

@@ -3,4 +3,4 @@
 '@expo/build-tools': patch
 ---
 
-Clean up verified launcher and serve-sim processes after an unclaimed warm Simulator session reports a cleanup failure, and track unconfirmed cleanup separately in worker error reports.
+Give warm Simulator cleanup 30 seconds, force-stop verified leftover processes, and try cold startup on the same worker.
