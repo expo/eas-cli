@@ -295,6 +295,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     eventCollection = await startAgentDeviceEventCollectionAsync({
       ctx,
       deviceRunSessionId,
+      sessionStartedAtMs: warm?.claimedAtMs,
       stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
       logger,
     });
@@ -354,6 +355,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     })();
     await finishRemoteSessionAsync({
       logger,
+      device: { runtimePlatform, env },
       sessionFailed,
       teardown: [
         ...startupResults.flatMap((result): [string, Promise<unknown>][] =>

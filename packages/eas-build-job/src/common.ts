@@ -12,6 +12,11 @@ export enum BuildMode {
   REPACK = 'repack',
 }
 
+export enum Builder {
+  XCODE = 'xcode',
+  GRADLE = 'gradle',
+}
+
 export enum Workflow {
   GENERIC = 'generic',
   MANAGED = 'managed',
@@ -111,6 +116,10 @@ export const ArchiveSourceSchemaZ = z.discriminatedUnion('type', [
 
 export type Env = Record<string, string | undefined>;
 export const EnvSchema = Joi.object().pattern(Joi.string(), Joi.string().optional());
+export const EnvWithEmptyValuesSchema = Joi.object().pattern(
+  Joi.string(),
+  Joi.string().allow('').optional()
+);
 
 export type EnvironmentSecret = {
   name: string;
@@ -452,6 +461,22 @@ export const CustomBuildConfigSchema = Joi.object().when('.mode', {
     steps: Joi.any().strip(),
   }),
 });
+
+export const BuilderJobForbiddenKeys = {
+  buildProfile: Joi.forbidden(),
+  updates: Joi.forbidden(),
+  cache: Joi.forbidden(),
+  developmentClient: Joi.forbidden(),
+  version: Joi.forbidden(),
+  buildArtifactPaths: Joi.forbidden(),
+  applicationArchivePath: Joi.forbidden(),
+  username: Joi.forbidden(),
+  customBuildConfig: Joi.forbidden(),
+  steps: Joi.forbidden(),
+  outputs: Joi.forbidden(),
+  experimental: Joi.forbidden(),
+  githubTriggerOptions: Joi.forbidden(),
+};
 
 export enum EasCliNpmTags {
   STAGING = 'latest-eas-build-staging',
