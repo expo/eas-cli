@@ -5,6 +5,122 @@ on:
   workflow_call: {}
 
 jobs:
+  # Starts an Expo Simulators session on each platform with a pinned Expo Go build, then checks
+  # that the worker installed it and the device responds. Every input is pinned (EAS CLI from this
+  # commit, Expo Go build, device, agent-device version), so a failure points at the worker.
+  simulator-tests:
+    name: simulator-tests (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            device: iPhone 17 Pro
+            expo_go_url: https://github.com/expo/expo-go-releases/releases/download/Expo-Go-57.0.9/Expo-Go-57.0.9.tar.gz
+            expo_go_id: host.exp.Exponent
+          - platform: android
+            device: pixel_9
+            expo_go_url: https://github.com/expo/expo-go-releases/releases/download/Expo-Go-57.0.9/Expo-Go-57.0.9.apk
+            expo_go_id: host.exp.exponent
+    env:
+      EXPO_TOKEN: ${{ secrets.STAGING_EXPO_DEV_EXPO_SERVICES_GITHUB_ROBOT_ACCESS_TOKEN }}
+      EXPO_STAGING: "1"
+      # Used by the worker (--package-version) and by the local client, so the two always match.
+      AGENT_DEVICE_VERSION: 0.21.46
+      PLATFORM: ${{ matrix.platform }}
+      DEVICE: ${{ matrix.device }}
+      EXPO_GO_URL: ${{ matrix.expo_go_url }}
+      EXPO_GO_ID: ${{ matrix.expo_go_id }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+
+      - uses: ./.github/actions/setup-mise
+
+      - run: yarn install --immutable
+
+      - name: Build EAS CLI
+        run: |
+          yarn lerna run build --scope eas-cli --include-dependencies
+          echo "EAS=$GITHUB_WORKSPACE/packages/eas-cli/bin/run" >> "$GITHUB_ENV"
+
+      - name: Create test project
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/simulator-test-app"
+          cd "$RUNNER_TEMP/simulator-test-app"
+          echo '{ "name": "simulator-test-app", "private": true }' > package.json
+          echo '{ "expo": { "name": "simulator-test-app", "slug": "simulator-test-app" } }' > app.json
+          "$EAS" init --id 6ae8028d-4e6d-4912-8eb2-87d4e6122880 --force --non-interactive
+
+      - name: Start simulator session with Expo Go
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          set -euo pipefail
+          # Waits until the session is ready. Expo Go is installed and launched before that.
+          START_JSON=$("$EAS" simulator:start \
+            --platform "$PLATFORM" \
+            --device "$DEVICE" \
+            --application-archive-url "$EXPO_GO_URL" \
+            --type agent-device \
+            --package-version "$AGENT_DEVICE_VERSION" \
+            --name "Worker system test: Expo Go 57.0.9" \
+            --tag worker-system-test \
+            --max-duration-minutes 15 \
+            --max-idle-time-minutes 5 \
+            --non-interactive \
+            --json)
+          SESSION_ID=$(echo "$START_JSON" | jq -r '.id // empty')
+          if [ -z "$SESSION_ID" ]; then
+            echo "Error: could not determine simulator session ID"
+            echo "$START_JSON" | jq .
+            exit 1
+          fi
+          echo "SESSION_ID=$SESSION_ID" >> "$GITHUB_ENV"
+          echo "Simulator session ready: $SESSION_ID"
+
+      - name: Check Expo Go on the device
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          set -euo pipefail
+          agent_device() {
+            "$EAS" simulator:exec npx --yes "agent-device@$AGENT_DEVICE_VERSION" "$@" --platform "$PLATFORM"
+          }
+
+          # Fails when Expo Go is not installed.
+          agent_device open "$EXPO_GO_ID"
+
+          APPS=$(agent_device apps --json)
+          echo "$APPS"
+          if ! grep -Fq "$EXPO_GO_ID" <<< "$APPS"; then
+            echo "Error: $EXPO_GO_ID is not in the installed apps"
+            exit 1
+          fi
+
+          SCREENSHOT="$RUNNER_TEMP/simulator-$PLATFORM.png"
+          agent_device screenshot "$SCREENSHOT"
+          if ! file "$SCREENSHOT" | grep -q 'PNG image data'; then
+            echo "Error: the screenshot is not a PNG image"
+            file "$SCREENSHOT" || true
+            exit 1
+          fi
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulator-${{ matrix.platform }}-screenshot
+          path: ${{ runner.temp }}/simulator-${{ matrix.platform }}.png
+          if-no-files-found: ignore
+
+      - name: Stop simulator session
+        if: always() && env.SESSION_ID != ''
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          STOP_OUTPUT=$("$EAS" simulator:stop --id "$SESSION_ID" --non-interactive --json 2>&1 || true)
+          echo "$STOP_OUTPUT"
+
   system-tests:
     runs-on: ubuntu-latest
     env:
