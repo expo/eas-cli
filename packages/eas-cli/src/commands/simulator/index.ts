@@ -48,6 +48,7 @@ import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/fra
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
   EAS_SIMULATOR_SESSION_ID,
+  EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_SESSION_STATUS,
   EAS_SIMULATOR_SESSION_STATUS_STARTING,
   SIMULATOR_DOTENV_FILE_NAME,
@@ -676,7 +677,11 @@ With local egress, actions wait for the connection and require interactive mode.
         // the user did not ask for them in the output.
         Log.warn(
           `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${getSimulatorEnvFilePath(projectDir)}. ` +
-            `To see how to connect to this session, run \`eas simulator:get --id ${deviceRunSessionId}\`.`
+            `To see how to connect to this session, run \`eas simulator:get --id ${deviceRunSessionId}\`.` +
+            // The destinations come from this command's flags. The server does not have them.
+            (nonInteractive && localEgress?.allow.length
+              ? ` That command does not know the \`--egress-allow\` destinations. Before you run the egress client, also set ${EAS_SIMULATOR_EGRESS_ALLOW}='${localEgress.allow.join(',')}'.`
+              : '')
         );
       }
       return written;

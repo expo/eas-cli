@@ -3534,6 +3534,47 @@ describe(Simulator, () => {
     expect(output).toContain('eas simulator:stop --id session-123');
   });
 
+  it('gives the --egress-allow destinations when the dotenv file cannot be written', async () => {
+    jest.mocked(fs.writeFile).mockRejectedValue(new Error('disk full') as never);
+    mockByIdAsync.mockResolvedValue(
+      makeDeviceRunSession({
+        remoteConfig: {
+          __typename: 'AgentDeviceRunSessionRemoteConfig',
+          agentDeviceRemoteSessionUrl: 'https://agent.example.com',
+          agentDeviceRemoteSessionToken: 'token-123',
+          ...localEgressFields,
+        },
+      })
+    );
+
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--egress',
+      'local',
+      '--egress-allow',
+      'localhost:3000',
+      '--egress-allow',
+      '192.168.1.20:8080',
+    ]);
+    await command.runAsync();
+
+    // `eas simulator:get` cannot print the destinations: the server does not have them.
+    expect(Log.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "run `eas simulator:get --id session-123`. That command does not know the `--egress-allow` destinations. Before you run the egress client, also set EAS_SIMULATOR_EGRESS_ALLOW='localhost:3000,192.168.1.20:8080'."
+      )
+    );
+    const output = JSON.stringify([
+      ...jest.mocked(Log.log).mock.calls,
+      ...jest.mocked(Log.warn).mock.calls,
+    ]);
+    expect(output).not.toContain('eas simulator:egress');
+    expect(output).not.toContain('token-123');
+    expect(output).not.toContain("'pw'");
+  });
+
   it('retries after a transient poll failure while the session is running', async () => {
     mockByIdAsync
       .mockResolvedValueOnce(makeDeviceRunSession())
