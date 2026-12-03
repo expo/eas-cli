@@ -26,6 +26,7 @@ import {
 import { Sentry } from '../../sentry';
 import { isProcessGroupRunning, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
+import type { DeviceRunSessionHealthEventChannel } from './deviceRunSessionEvents';
 import { createProcessOutput } from './processOutput';
 import {
   DeviceRunSessionTimeoutError,
@@ -614,11 +615,19 @@ export async function uploadRemoteSessionConfigAsync({
   }
 }
 
+type DetachedProcessExit = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  observedAt: Date;
+};
+
 export type DetachedProcessHandle = {
   /** PID of the directly spawned process, if the OS assigned one. */
   pid: number | undefined;
   getOutput: () => string;
   getExitError: () => Error | undefined;
+  /** A directly spawned child replays its exit to late subscribers. Adopted handles have no exit status. */
+  onExit?: (observe: (exit: DetachedProcessExit) => void) => () => void;
   /** Waits briefly for captured stdout/stderr pipes to close after process exit. */
   waitForOutputDrainAsync?: (options?: {
     timeoutMs?: number;
@@ -626,6 +635,62 @@ export type DetachedProcessHandle = {
   }) => Promise<void>;
   stopAsync: () => Promise<void>;
 };
+
+export function observeToolChildExit(
+  healthEvents: DeviceRunSessionHealthEventChannel,
+  child: DetachedProcessHandle,
+  tool: 'agent-device' | 'argent' | 'appium',
+  processRole: 'daemon' | 'launcher'
+): void {
+  const unsubscribe = child.onExit?.(({ code, signal, observedAt }) =>
+    healthEvents.writeHealthEvent({
+      type: 'tool.exited',
+      summary: `The ${tool} ${processRole} exited.`,
+      data: { tool, processRole, state: 'exited', code, signal },
+      observedAt,
+    })
+  );
+  if (unsubscribe) {
+    healthEvents.onStopObserving(unsubscribe);
+  }
+}
+
+export function observeAdoptedToolPid(
+  healthEvents: DeviceRunSessionHealthEventChannel,
+  pid: number,
+  tool: 'agent-device' | 'argent'
+): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return;
+  }
+  let foundAbsent = false;
+  function checkPid(): void {
+    if (foundAbsent) {
+      return;
+    }
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      // Only ESRCH establishes absence. In particular EPERM can mean the process is alive.
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+        foundAbsent = true;
+        clearInterval(timer);
+        healthEvents.writeHealthEvent({
+          type: 'tool.absent',
+          summary: `The adopted ${tool} daemon was found absent.`,
+          data: { tool, processRole: 'daemon', state: 'found_absent' },
+        });
+      }
+    }
+  }
+  const timer = setInterval(checkPid, DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS);
+  timer.unref();
+  checkPid();
+  healthEvents.onStopObserving(() => {
+    clearInterval(timer);
+    checkPid();
+  });
+}
 
 export function isProcessRunning(pid: number): boolean {
   try {
@@ -786,10 +851,20 @@ export function spawnDetached({
   // Observe completion without rejecting in the background. Startup callers can
   // distinguish a dead process from one that is still preparing its state file.
   let exitError: Error | undefined;
+  let exit: DetachedProcessExit | undefined;
+  let stopping = false;
+  const exitObservers = new Set<(exit: DetachedProcessExit) => void>();
   promise.child.once('exit', (code, signal) => {
     exitError = new Error(
       signal ? `Process exited with signal ${signal}.` : `Process exited with code ${code}.`
     );
+    if (!stopping) {
+      exit = { code, signal, observedAt: new Date() };
+      for (const observe of exitObservers) {
+        observe(exit);
+      }
+    }
+    exitObservers.clear();
   });
   void promise.then(
     () => {
@@ -809,6 +884,14 @@ export function spawnDetached({
     pid,
     getOutput: output.getOutput,
     getExitError: () => exitError,
+    onExit: observe => {
+      if (exit) {
+        observe(exit);
+      } else if (!stopping) {
+        exitObservers.add(observe);
+      }
+      return () => exitObservers.delete(observe);
+    },
     waitForOutputDrainAsync: async ({ timeoutMs = 1_000, signal } = {}) => {
       signal?.throwIfAborted();
       if (timeoutMs <= 0) {
@@ -827,6 +910,8 @@ export function spawnDetached({
       }
     },
     stopAsync: async () => {
+      stopping = true;
+      exitObservers.clear();
       await stopDetachedProcessAsync(pid, stopGracePeriodMs);
       try {
         await withDeviceRunSessionTimeoutAsync(

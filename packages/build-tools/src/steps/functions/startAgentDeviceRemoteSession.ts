@@ -32,6 +32,8 @@ import {
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
   getNgrokTunnelDomainOrThrow,
+  observeAdoptedToolPid,
+  observeToolChildExit,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -207,6 +209,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       if (!warm.tools) {
         throw new Error('The warm agent-device daemon was not prepared.');
       }
+      observeAdoptedToolPid(healthEvents, warm.tools.pid, 'agent-device');
       daemonInfo = warm.tools;
     } else {
       daemonInfo = await startDaemonAsync(taskLogger);
@@ -240,6 +243,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     // The daemon is stored above, so the teardown stops it. The wait itself is bounded
     // (STARTUP_TIMEOUT_MS) and only reads a file, so it may finish in the background.
     const daemonInfo = await tasks.untilAborted(waitForDaemonInfoAsync({ daemonProcess }));
+    observeToolChildExit(healthEvents, daemonProcess, 'agent-device', 'daemon');
     daemonSecrets.push(daemonInfo.token);
     taskLogger.info(`Daemon is listening on port ${daemonInfo.port}; loaded auth token.`);
     return daemonInfo;
