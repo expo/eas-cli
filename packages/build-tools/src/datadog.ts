@@ -47,7 +47,10 @@ export const METRICS_SENDER_LIMITS = {
   maxConcurrentUploads: 4,
   /** A partial batch waits at most this long before it is sent. */
   batchIntervalMs: 10_000,
-  /** `flushAsync` waits at most this long for queued samples and uploads in flight. */
+  /**
+   * `flushAsync` waits at most this long for queued samples, metric uploads and log uploads. The
+   * deadline counts from the first `flushAsync` call.
+   */
   drainDeadlineMs: 15_000,
 } as const;
 
@@ -55,6 +58,10 @@ export const METRICS_SENDER_LIMITS = {
  * Reports samples that the sender dropped, with a `reason` tag. The value is the number of samples,
  * so the sum of this metric is the number of dropped samples. Drops after the last batch of the
  * final drain cannot be reported.
+ *
+ * Build targets do not get this metric. The build metrics route accepts only a fixed list of metric
+ * names and rejects the whole request when it has another name. `Datadog.getDroppedSampleCounts()`
+ * still counts the drops of build targets.
  */
 export const DROPPED_SAMPLES_METRIC = 'eas.metrics.dropped_samples';
 
@@ -110,6 +117,17 @@ function startUpload(
       clearTimeout(timer);
     });
   return { controller, done };
+}
+
+/** The build metrics route rejects a request with `DROPPED_SAMPLES_METRIC`. */
+function canReportDrops(target: MetricsTarget): boolean {
+  return target.kind !== 'build';
+}
+
+function drainDeadlineError(): Error {
+  return new Error(
+    `Datadog drain did not finish within ${METRICS_SENDER_LIMITS.drainDeadlineMs} ms.`
+  );
 }
 
 function withTargetTag(
@@ -185,11 +203,11 @@ interface MetricsUpload {
  * While the job runs, a full batch goes out at once and a partial batch goes out on an interval. At
  * most `maxConcurrentUploads` uploads run at one time; the other samples wait in a queue of at most
  * `maxQueuedSamples`. A sample that does not fit is dropped and counted. The drop counters are a fixed
- * set of numbers outside the queue, and the next batch reports them.
+ * set of numbers outside the queue, and the next batch reports them (except to build targets).
  *
- * `drainAsync` freezes the queue, sends what is in it, and waits until the uploads finish or the
- * drain deadline passes. At the deadline, it aborts the uploads in flight and drops what is left. A
- * sample that arrives after the freeze is dropped and starts no upload.
+ * `freezeAsync` freezes the queue, sends what is in it, and settles when the queue and the uploads
+ * are empty. A sample that arrives after the freeze is dropped and starts no upload.
+ * `stopAtDeadline` aborts the uploads in flight and drops what is left.
  */
 class DistributionSender {
   private queue: QueuedSample[] = [];
@@ -213,12 +231,13 @@ class DistributionSender {
   private onIdle: (() => void) | null = null;
 
   add(options: DatadogSetupOptions, metric: DistributionMetric): void {
+    const canReport = canReportDrops(options.target);
     if (this.frozen) {
-      this.countDrop('after_flush', 1);
+      this.countDrop('after_flush', 1, canReport);
       return;
     }
     if (this.queue.length >= METRICS_SENDER_LIMITS.maxQueuedSamples) {
-      this.countDrop('queue_full', 1);
+      this.countDrop('queue_full', 1, canReport);
       return;
     }
     this.queue.push({ options, metric });
@@ -228,41 +247,47 @@ class DistributionSender {
     }
   }
 
-  async drainAsync(): Promise<void> {
+  /**
+   * Freezes the queue and sends what is in it. The promise settles when the queue and the uploads
+   * are empty, or never if `stopAtDeadline` comes first, so the caller must race it with a deadline.
+   */
+  freezeAsync(): Promise<void> {
     this.frozen = true;
     this.stopInterval();
     this.partialBatchDue = true;
     this.sendBatches();
     if (this.isIdle()) {
-      return;
+      return Promise.resolve();
     }
-    let deadline: NodeJS.Timeout | undefined;
-    const reachedDeadline = await Promise.race([
-      new Promise<false>(resolve => {
-        this.onIdle = () => {
-          resolve(false);
-        };
-      }),
-      new Promise<true>(resolve => {
-        deadline = setTimeout(() => {
-          resolve(true);
-        }, METRICS_SENDER_LIMITS.drainDeadlineMs);
-      }),
-    ]);
-    clearTimeout(deadline);
+    return new Promise<void>(resolve => {
+      this.onIdle = resolve;
+    });
+  }
+
+  /** Aborts the uploads in flight, drops the queue, and sends nothing after it. */
+  stopAtDeadline(): void {
+    this.stopped = true;
     this.onIdle = null;
-    if (reachedDeadline) {
-      this.stopAtDeadline();
+    let dropped = this.queue.length;
+    this.queue = [];
+    for (const upload of this.uploads) {
+      dropped += upload.sampleCount;
+      upload.controller.abort(drainDeadlineError());
     }
+    this.uploads.clear();
+    // Nothing is sent after the deadline, so these drops cannot be reported.
+    this.countDrop('drain_deadline', dropped, false);
   }
 
   get droppedSamples(): Readonly<Record<DropReason, number>> {
     return this.droppedTotal;
   }
 
-  private countDrop(reason: DropReason, count: number): void {
+  private countDrop(reason: DropReason, count: number, canReport: boolean): void {
     this.droppedTotal[reason] += count;
-    this.droppedUnreported[reason] += count;
+    if (canReport) {
+      this.droppedUnreported[reason] += count;
+    }
   }
 
   private startInterval(): void {
@@ -308,7 +333,10 @@ class DistributionSender {
     if (!options) {
       return null;
     }
-    const dropReports = DROP_REASONS.filter(reason => this.droppedUnreported[reason] > 0);
+    // The unreported counts wait for a batch of a target that accepts the drop report.
+    const dropReports = canReportDrops(options.target)
+      ? DROP_REASONS.filter(reason => this.droppedUnreported[reason] > 0)
+      : [];
     const metrics: DistributionMetric[] = dropReports.map(reason => {
       const metric: DistributionMetric = {
         name: DROPPED_SAMPLES_METRIC,
@@ -352,28 +380,37 @@ class DistributionSender {
   private isIdle(): boolean {
     return this.queue.length === 0 && this.uploads.size === 0;
   }
-
-  private stopAtDeadline(): void {
-    this.stopped = true;
-    let dropped = this.queue.length;
-    this.queue = [];
-    for (const upload of this.uploads) {
-      dropped += upload.sampleCount;
-      upload.controller.abort(
-        new Error(
-          `Metrics drain did not finish within ${METRICS_SENDER_LIMITS.drainDeadlineMs} ms.`
-        )
-      );
-    }
-    this.uploads.clear();
-    this.countDrop('drain_deadline', dropped);
-  }
 }
 
 let setupOptions: DatadogSetupOptions | null = null;
 const distributionSender = new DistributionSender();
 let drainPromise: Promise<void> | null = null;
 const pendingLogUploads = new Set<InFlightUpload>();
+
+/**
+ * The one drain of the process. It freezes the metric queue and the set of log uploads to wait for,
+ * and races both against one deadline. At the deadline, it aborts every request still in flight and
+ * settles, even if a transport ignores the abort signal.
+ */
+async function drainAsync(): Promise<void> {
+  const work = [distributionSender.freezeAsync(), ...[...pendingLogUploads].map(u => u.done)];
+  let deadline: NodeJS.Timeout | undefined;
+  const reachedDeadline = await Promise.race([
+    Promise.all(work).then(() => false),
+    new Promise<true>(resolve => {
+      deadline = setTimeout(() => {
+        resolve(true);
+      }, METRICS_SENDER_LIMITS.drainDeadlineMs);
+    }),
+  ]);
+  clearTimeout(deadline);
+  if (reachedDeadline) {
+    distributionSender.stopAtDeadline();
+    for (const upload of pendingLogUploads) {
+      upload.controller.abort(drainDeadlineError());
+    }
+  }
+}
 
 export const Datadog = {
   setup(opts: DatadogSetupOptions | null): void {
@@ -434,13 +471,15 @@ export const Datadog = {
 
   /**
    * Sends the final batches and waits for them. The worker calls it after the job finishes, and
-   * independently when the job is aborted. The first call freezes the metric queue and starts the
-   * drain; later calls wait for the same drain, so all calls share one drain deadline. Each call also
-   * waits for the log uploads in flight, which have their own upload deadline.
+   * independently when the job is aborted. The first call freezes the metric queue and the log
+   * uploads in flight, and starts the drain. Later calls wait for the same drain, so every call
+   * settles by one deadline that counts from the first call. A log that starts after the first call
+   * still goes out with its own upload deadline, but no call waits for it. If the drain reaches its
+   * deadline, it aborts every log upload still in flight.
    */
   async flushAsync(): Promise<void> {
-    drainPromise ??= distributionSender.drainAsync();
-    await Promise.all([drainPromise, ...[...pendingLogUploads].map(upload => upload.done)]);
+    drainPromise ??= drainAsync();
+    await drainPromise;
   },
 
   /** Counts of dropped samples by reason, since the process started. */

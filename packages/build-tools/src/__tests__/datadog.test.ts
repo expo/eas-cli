@@ -831,6 +831,240 @@ describe('Datadog distribution batches', () => {
     expect(Datadog.getDroppedSampleCounts().after_flush).toBe(2);
   });
 
+  describe('one drain deadline for metric and log uploads', () => {
+    const jobRunSetup = {
+      expoApiV2BaseUrl: 'https://api.expo.test/v2/',
+      robotAccessToken: 'token-abc',
+      target: { kind: 'jobRun', turtleJobRunId: 'job-run-id' },
+    } as const;
+
+    /**
+     * A transport that never answers. A metric request ignores its abort signal. A log request
+     * rejects like node-fetch when it is aborted.
+     */
+    function stallTransportWithAbortableLogs(): void {
+      turtleFetchMock.mockImplementation(
+        (url, _method, { signal }) =>
+          new Promise<Response>((_resolve, reject) => {
+            if (!url.endsWith('/logs')) {
+              return;
+            }
+            signal!.addEventListener(
+              'abort',
+              () => {
+                reject(
+                  Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' })
+                );
+              },
+              { once: true }
+            );
+          })
+      );
+    }
+
+    function logSignals(): AbortSignal[] {
+      return turtleFetchMock.mock.calls
+        .filter(([url]) => url.endsWith('/logs'))
+        .map(([, , options]) => options.signal!);
+    }
+
+    it('settles a later flush at the first deadline while a log that started later is in flight', async () => {
+      jest.useFakeTimers();
+      stallTransportWithAbortableLogs();
+      Datadog.setup(jobRunSetup);
+      const { drainDeadlineMs } = METRICS_SENDER_LIMITS;
+      Datadog.distribution('eas.example.sample', 1);
+
+      // An abort flushes first. The job then logs and flushes for its result.
+      let abortFlushed = false;
+      const abortFlush = Datadog.flushAsync().then(() => {
+        abortFlushed = true;
+      });
+      await jest.advanceTimersByTimeAsync(9_000);
+      Datadog.log('job result');
+      let resultFlushed = false;
+      const resultFlush = Datadog.flushAsync().then(() => {
+        resultFlushed = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(drainDeadlineMs - 9_000 - 1);
+      expect(abortFlushed).toBe(false);
+      expect(resultFlushed).toBe(false);
+      // The upload deadline of the log is at 19 s, so the log is still in flight.
+      expect(logSignals()).toHaveLength(1);
+      expect(logSignals()[0].aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await Promise.all([abortFlush, resultFlush]);
+
+      expect(abortFlushed).toBe(true);
+      expect(resultFlushed).toBe(true);
+      // The drain deadline aborted the metric upload and the log upload.
+      expect(turtleFetchMock).toHaveBeenCalledTimes(2);
+      for (const [, , options] of turtleFetchMock.mock.calls) {
+        expect(options.signal?.aborted).toBe(true);
+      }
+      await jest.advanceTimersByTimeAsync(0);
+      expect(sentryCaptureMock).toHaveBeenCalledWith(
+        'Failed to report turtle jobRun log',
+        expect.objectContaining({ message: 'Datadog drain did not finish within 15000 ms.' }),
+        expect.anything()
+      );
+    });
+
+    it('does not let a log upload that ignores the abort signal hold the flush', async () => {
+      jest.useFakeTimers();
+      stallTransport();
+      Datadog.setup(jobRunSetup);
+      const { drainDeadlineMs } = METRICS_SENDER_LIMITS;
+      Datadog.log('step finished');
+
+      let firstFlushed = false;
+      const firstFlush = Datadog.flushAsync().then(() => {
+        firstFlushed = true;
+      });
+      await jest.advanceTimersByTimeAsync(9_000);
+      let secondFlushed = false;
+      const secondFlush = Datadog.flushAsync().then(() => {
+        secondFlushed = true;
+      });
+
+      // The upload deadline aborts the log at 10 s, but the transport does not stop.
+      await jest.advanceTimersByTimeAsync(drainDeadlineMs - 9_000 - 1);
+      expect(logSignals()).toHaveLength(1);
+      expect(logSignals()[0].aborted).toBe(true);
+      expect(firstFlushed).toBe(false);
+      expect(secondFlushed).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await Promise.all([firstFlush, secondFlush]);
+
+      expect(firstFlushed).toBe(true);
+      expect(secondFlushed).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('does not wait for the deadline when the metric and log uploads finish', async () => {
+      jest.useFakeTimers();
+      turtleFetchMock.mockResolvedValue({} as Response);
+      Datadog.setup(jobRunSetup);
+      Datadog.distribution('eas.example.sample', 1);
+      Datadog.log('step finished');
+
+      await Datadog.flushAsync();
+
+      expect(turtleFetchMock).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('drop reports', () => {
+    /** Holds every upload until the test releases it. */
+    function holdTransport(): (() => void)[] {
+      const releases: (() => void)[] = [];
+      turtleFetchMock.mockImplementation(
+        () =>
+          new Promise<Response>(resolve => {
+            releases.push(() => {
+              resolve({} as Response);
+            });
+          })
+      );
+      return releases;
+    }
+
+    function overflowSampleCount(): number {
+      const { maxBatchSize, maxConcurrentUploads, maxQueuedSamples } = METRICS_SENDER_LIMITS;
+      return maxConcurrentUploads * maxBatchSize + maxQueuedSamples + 1;
+    }
+
+    it('does not send the drop report to build targets, and delivers the build samples', async () => {
+      // The build metrics route accepts only these names, and rejects the whole request otherwise.
+      const buildMetricNames = [
+        'eas.build.phase_duration',
+        'eas.maestro.install',
+        'eas.workflow.hook',
+      ];
+      jest.useFakeTimers();
+      const releases = holdTransport();
+      Datadog.setup({
+        expoApiV2BaseUrl: 'https://api.expo.test/v2/',
+        robotAccessToken: 'token-abc',
+        target: { kind: 'build', turtleBuildId: 'build-id' },
+      });
+      const { maxBatchSize, maxConcurrentUploads } = METRICS_SENDER_LIMITS;
+      const samples = overflowSampleCount();
+      for (let i = 0; i < samples; i++) {
+        Datadog.distribution('eas.build.phase_duration', i, {
+          build_phase: 'install_dependencies',
+        });
+      }
+      expect(Datadog.getDroppedSampleCounts().queue_full).toBe(1);
+
+      // One upload finishes. The recovery batch has build samples only.
+      releases[0]();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(turtleFetchMock).toHaveBeenCalledTimes(maxConcurrentUploads + 1);
+      const recoveryBatch = sentMetrics(maxConcurrentUploads);
+      expect(recoveryBatch).toHaveLength(maxBatchSize);
+      expect(recoveryBatch.every(metric => metric.name === 'eas.build.phase_duration')).toBe(true);
+
+      // The transport recovers. Every sample that was not dropped is delivered.
+      turtleFetchMock.mockResolvedValue({} as Response);
+      for (const release of releases) {
+        release();
+      }
+      await Datadog.flushAsync();
+
+      const sent = turtleFetchMock.mock.calls.flatMap((_call, index) => sentMetrics(index));
+      expect(sent.every(metric => buildMetricNames.includes(metric.name))).toBe(true);
+      expect(sent).toHaveLength(samples - 1);
+      expect(new Set(sent.map(metric => metric.value)).size).toBe(samples - 1);
+      expect(Datadog.getDroppedSampleCounts()).toEqual({
+        queue_full: 1,
+        after_flush: 0,
+        drain_deadline: 0,
+      });
+    });
+
+    it.each([
+      [
+        'job run',
+        {
+          expoApiV2BaseUrl: 'https://api.expo.test/v2/',
+          robotAccessToken: 'token-abc',
+          target: { kind: 'jobRun', turtleJobRunId: 'job-run-id' },
+        },
+      ],
+      [
+        'sandbox',
+        {
+          expoApiV2BaseUrl: 'https://api.expo.test/v2/',
+          sandboxWorkerToken: 'sandbox-token',
+          target: { kind: 'sandbox' },
+        },
+      ],
+    ] as const)('sends the drop report to %s targets', async (_kind, setup) => {
+      jest.useFakeTimers();
+      const releases = holdTransport();
+      Datadog.setup(setup);
+      const { maxConcurrentUploads } = METRICS_SENDER_LIMITS;
+      for (let i = 0; i < overflowSampleCount(); i++) {
+        Datadog.distribution('eas.example.sample', 1);
+      }
+
+      releases[0]();
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(sentMetrics(maxConcurrentUploads)[0]).toEqual({
+        name: DROPPED_SAMPLES_METRIC,
+        type: 'distribution',
+        value: 1,
+        tags: { reason: 'queue_full', target: 'job_run' },
+      });
+    });
+  });
+
   it('does not batch samples from different setups together', async () => {
     turtleFetchMock.mockResolvedValue({} as Response);
     Datadog.setup(sessionSetup);
