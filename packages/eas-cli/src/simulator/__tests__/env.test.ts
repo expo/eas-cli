@@ -353,6 +353,7 @@ describe(loadSimulatorExecEnvAsync, () => {
     expect(error.message).toContain(
       `Simulator session session-123 in ${simulatorDotenvPath} is still starting.`
     );
+    expect(error.message).toContain('run `eas simulator:stop` to stop this session');
     expect(process.env[EAS_SIMULATOR_SESSION_ID]).toBeUndefined();
   });
 

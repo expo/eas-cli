@@ -66,7 +66,7 @@ export async function loadSimulatorExecEnvAsync(projectDir: string): Promise<voi
     throw new Error(
       `Simulator session ${sessionId} in ${getSimulatorEnvFilePath(projectDir)} is still starting. ` +
         'Wait until `eas simulator:start` reports that the session is ready, then run this command again. ' +
-        'If `eas simulator:start` is no longer running, start a new session with `eas simulator:start`.'
+        'If `eas simulator:start` is no longer running, run `eas simulator:stop` to stop this session, then start a new session with `eas simulator:start`.'
     );
   }
 
