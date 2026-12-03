@@ -52,7 +52,8 @@ export async function waitForWarmSimulatorCleanupAsync(
     }
     if (Date.now() >= deadline) {
       throw new SystemError(
-        `Warm Simulator cleanup did not finish${typeof state.error === 'string' ? ` (${state.error})` : ''}; the Simulator cannot be used.`
+        `Warm Simulator cleanup did not finish${typeof state.error === 'string' ? ` (${state.error})` : ''}; the Simulator cannot be used.`,
+        { trackingCode: 'WARM_SIMULATOR_CLEANUP_UNCONFIRMED' }
       );
     }
     // The signal is checked at each poll, so a cancelled job stops within one interval.

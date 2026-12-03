@@ -11,7 +11,6 @@ import { commands } from '../utils/processes';
 import * as launcherState from '../utils/state';
 import {
   LAUNCHER_STATE_FILE,
-  LauncherStateTimeoutError,
   readLauncherStateAsync,
   updateLauncherStateAsync,
   waitForLauncherStateAsync,
@@ -228,71 +227,62 @@ test('stop lets the controller release the state lock after reporting failure be
   expect(await stopping).toMatchObject({ message: expect.stringContaining('Sent SIGKILL') });
 });
 
-test('stop force-kills verified unclaimed processes after 30 seconds without a terminal report', async () => {
+test('stop lets unclaimed cleanup finish after 30 seconds without signaling the controller', async () => {
   await updateLauncherStateAsync(boot, () => ({ ...info, bootUuid: boot, status: 'ready' }));
-  const probes = jest.spyOn(childProcess, 'execFileSync').mockImplementation((_, args) => {
-    const startTime = args?.[1] === '9000' ? info.controllerStartTime : info.server.nativeStartTime;
-    return `${process.getuid!()} ${startTime}\n`;
-  });
-  const kill = jest.spyOn(process, 'kill').mockImplementation(() => {
-    expect(existsSync(remap(`${LAUNCHER_STATE_FILE}.${boot}.lock`) as string)).toBe(true);
-    return true;
-  });
+  const probe = jest.spyOn(childProcess, 'execFileSync').mockReturnValue('');
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
   const wait = jest.spyOn(launcherState, 'waitForLauncherStateAsync');
-  const checkedBeforeDeadline = deferred();
+  const checkedAt31Seconds = deferred();
   let now = 0;
   jest.spyOn(Date, 'now').mockImplementation(() => {
-    if (now === 29_000) {
-      checkedBeforeDeadline.resolve();
+    if (now === 31_000) {
+      checkedAt31Seconds.resolve();
     }
     return now;
   });
   const stopping = stopAsync(boot).catch((error: unknown) => error);
   try {
     await until(() => wait.mock.calls.length === 1);
-    expect(wait).toHaveBeenCalledWith(boot, expect.any(Function), 30_000);
-    now = 29_000;
-    await checkedBeforeDeadline.promise;
-    expect(probes).not.toHaveBeenCalled();
+    expect(wait).toHaveBeenCalledWith(boot, expect.any(Function), 140_000);
+    now = 31_000;
+    await checkedAt31Seconds.promise;
+    await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'disabled' }));
+    expect(await stopping).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
     expect(kill).not.toHaveBeenCalled();
-
-    now = 30_000;
-    const error =
-      'Graceful warm Simulator cleanup timed out after 30 seconds. Sent SIGKILL to 2 of the recorded processes.';
-    expect(await stopping).toMatchObject({ message: error });
-    expect(kill.mock.calls).toEqual([
-      [info.controllerPid, 'SIGKILL'],
-      [info.server.pid, 'SIGKILL'],
-    ]);
-    expect(await readLauncherStateAsync(boot)).toMatchObject({ status: 'stopping', error });
   } finally {
     now = 140_000;
     await stopping;
   }
 });
 
-test('stop keeps waiting without force-killing a claimed session', async () => {
-  await updateLauncherStateAsync(boot, () => ({
-    ...info,
-    ...legacyFailure,
-    engine: 'serve-sim',
-    bootUuid: boot,
-    status: 'stopping',
-  }));
-  const probe = jest.spyOn(childProcess, 'execFileSync').mockReturnValue('');
-  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
-  jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
+test.each([{ launcherVersion: '27.6.0' }, { ...legacyFailure, engine: 'serve-sim' as const }])(
+  'stop times out without signaling a process unless unclaimed cleanup has failed (%j)',
+  async fields => {
+    await updateLauncherStateAsync(boot, () => ({
+      ...info,
+      ...fields,
+      bootUuid: boot,
+      status: 'stopping',
+    }));
+    const probe = jest.spyOn(childProcess, 'execFileSync').mockReturnValue('');
+    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+    jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(140_000);
 
-  await expect(stopAsync(boot)).rejects.toThrow('Timed out waiting for the Simulator launcher');
-  expect(probe).not.toHaveBeenCalled();
-  expect(kill).not.toHaveBeenCalled();
-});
+    await expect(stopAsync(boot)).rejects.toThrow('Timed out waiting for the Simulator launcher');
+    expect(probe).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+  }
+);
 
-test('stop accepts confirmed cleanup that wins the state lock after the grace period', async () => {
+test('stop accepts confirmed cleanup that wins the state lock before force-stop', async () => {
   await updateLauncherStateAsync(boot, () => ({ ...info, bootUuid: boot, status: 'ready' }));
   jest.spyOn(launcherState, 'waitForLauncherStateAsync').mockImplementationOnce(async () => {
-    await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'disabled' }));
-    throw new LauncherStateTimeoutError('Timed out waiting for the Simulator launcher');
+    const disabled = await updateLauncherStateAsync(boot, state => ({
+      ...state!,
+      status: 'disabled',
+    }));
+    return { ...disabled, ...legacyFailure, status: 'stopping' };
   });
   const probe = jest.spyOn(childProcess, 'execFileSync').mockReturnValue('');
   const kill = jest.spyOn(process, 'kill').mockReturnValue(true);

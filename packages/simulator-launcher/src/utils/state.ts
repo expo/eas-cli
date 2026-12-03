@@ -128,8 +128,6 @@ export async function updateLauncherStateAsync(
   }
 }
 
-export class LauncherStateTimeoutError extends Error {}
-
 export async function waitForLauncherStateAsync(
   bootUuid: string,
   isComplete: (state: LauncherState | undefined) => boolean,
@@ -142,7 +140,7 @@ export async function waitForLauncherStateAsync(
       return state;
     }
     if (Date.now() >= deadline) {
-      throw new LauncherStateTimeoutError(
+      throw new Error(
         'Timed out waiting for the Simulator launcher; cleanup may still be running.'
       );
     }

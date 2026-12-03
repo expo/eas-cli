@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
   type LauncherState,
-  LauncherStateTimeoutError,
   updateLauncherStateAsync,
   waitForLauncherStateAsync,
 } from '../utils/state';
@@ -9,7 +8,6 @@ import {
 // The controller writes this error to state when its cleanup fails.
 const CLEANUP_ERROR =
   'Warm Simulator cleanup could not be confirmed; services or devices may still be running.';
-const GRACE_PERIOD_MS = 30_000;
 
 export async function stopAsync(bootUuid: string): Promise<number> {
   const state = await updateLauncherStateAsync(bootUuid, current =>
@@ -25,31 +23,22 @@ export async function stopAsync(bootUuid: string): Promise<number> {
   const terminal = await waitForLauncherStateAsync(
     bootUuid,
     current => current?.status === 'disabled' || (unclaimed && isUnclaimedCleanupFailure(current)),
-    unclaimed ? GRACE_PERIOD_MS : 140_000
-  ).catch(error => {
-    if (unclaimed && error instanceof LauncherStateTimeoutError) {
-      return undefined;
-    }
-    throw error;
-  });
+    140_000
+  );
   if (terminal?.status === 'disabled') {
     return 0;
   }
 
-  const timedOut = terminal === undefined;
-  let failure = timedOut
-    ? `Graceful warm Simulator cleanup timed out after ${GRACE_PERIOD_MS / 1_000} seconds.`
-    : CLEANUP_ERROR;
+  let failure = CLEANUP_ERROR;
   const current = await updateLauncherStateAsync(bootUuid, latest => {
     if (latest?.status === 'disabled') {
       return latest;
     }
     if (
-      latest?.status !== 'stopping' ||
-      latest.engine !== undefined ||
+      !latest ||
+      !isUnclaimedCleanupFailure(latest) ||
       latest.controllerPid !== state.controllerPid ||
-      latest.controllerStartTime !== state.controllerStartTime ||
-      (!timedOut && !isUnclaimedCleanupFailure(latest))
+      latest.controllerStartTime !== state.controllerStartTime
     ) {
       throw new Error(failure);
     }
@@ -70,7 +59,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
       failure += ' Could not inspect or kill all recorded warm processes.';
     }
     // The PIDs cover only part of the warm session, so forced cleanup leaves cold startup blocked.
-    return timedOut ? { ...latest, error: failure } : latest;
+    return latest;
   });
   if (current.status !== 'disabled') {
     throw new Error(failure);

@@ -98,9 +98,14 @@ it('waits until the launcher records that cleanup finished', async () => {
 
 it('fails with the recorded error when cleanup does not finish in time', async () => {
   await writeStateAsync({ status: 'stopping', error: 'serve-sim did not exit' });
-  await expect(waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 20, pollMs: 5 })).rejects.toThrow(
-    'Warm Simulator cleanup did not finish (serve-sim did not exit); the Simulator cannot be used.'
-  );
+  await expect(
+    waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 20, pollMs: 5 })
+  ).rejects.toMatchObject({
+    errorCode: 'SERVER_ERROR',
+    trackingCode: 'WARM_SIMULATOR_CLEANUP_UNCONFIRMED',
+    message:
+      'Warm Simulator cleanup did not finish (serve-sim did not exit); the Simulator cannot be used.',
+  });
 });
 
 it('stops waiting when the job is cancelled', async () => {

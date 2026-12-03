@@ -1,5 +1,6 @@
 ---
 '@expo/simulator-launcher': patch
+'@expo/build-tools': patch
 ---
 
-Force-stop verified launcher and serve-sim processes if unclaimed warm Simulator cleanup fails or takes longer than 30 seconds.
+Clean up verified launcher and serve-sim processes after an unclaimed warm Simulator session reports a cleanup failure, and track unconfirmed cleanup separately in worker error reports.
