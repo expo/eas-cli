@@ -124,23 +124,36 @@ it.each([undefined, UDID])('preserves ordinary attach with device selection %s',
   expect(IosSimulatorUtils.getDeviceAsync).not.toHaveBeenCalled();
 });
 
-it('uses the configured compatible CLI and passes the proxy to a cold egress boot', async () => {
+it.each([undefined, true])(
+  'uses the configured CLI and boot proxy for cold egress (recover: %s)',
+  async recoverResidentEgress => {
+    await startServerAsync(undefined, residentEnv, {
+      recoverResidentEgress,
+      localEgress: handoff,
+    });
+    expect(spawn).toHaveBeenCalledWith(
+      'npx',
+      ['--yes', '@expo/serve-sim@0.20.0', '--egress-guard-support'],
+      expect.anything()
+    );
+    expect(spawnDetached).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [UDID, '--require-token', '--enable', 'egressGuard'],
+        env: expect.objectContaining({ SIMCTL_CHILD_HTTP_PROXY: expect.stringContaining(':8899') }),
+      })
+    );
+    expect(IosSimulatorUtils.getDeviceAsync).not.toHaveBeenCalled();
+  }
+);
+
+it('preserves attaching to a Simulator prepared by the legacy boot step', async () => {
   await startServerAsync(undefined, residentEnv, {
-    recoverResidentEgress: true,
+    iosSimulatorUdid: undefined,
     localEgress: handoff,
   });
-  expect(spawn).toHaveBeenCalledWith(
-    'npx',
-    ['--yes', '@expo/serve-sim@0.20.0', '--egress-guard-support'],
-    expect.anything()
-  );
-  expect(spawnDetached).toHaveBeenCalledWith(
-    expect.objectContaining({
-      args: [UDID, '--require-token', '--enable', 'egressGuard'],
-      env: expect.objectContaining({ SIMCTL_CHILD_HTTP_PROXY: expect.stringContaining(':8899') }),
-    })
-  );
-  expect(IosSimulatorUtils.getDeviceAsync).not.toHaveBeenCalled();
+  expect(spawnDetached).toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
 });
 
 it.each([

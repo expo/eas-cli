@@ -1829,7 +1829,6 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
     preview: { baseDomain, authtoken },
     runtimePlatform: BuildRuntimePlatform.DARWIN,
     env: { ...env, ...egressEnv },
-    recoverResidentEgress: true,
     iosSimulatorUdid: 'emulator-5554',
     logger,
     timeoutMs: 10_000,
@@ -1898,11 +1897,12 @@ it('attaches Appium to the existing legacy local-egress boot without restarting 
     ok: true,
     json: async () => ({ status: 'ready', device: udid }),
   } as Awaited<ReturnType<typeof turtleFetch>>);
-  const selected = await resolveAppiumDeviceAsync({ runtimePlatform, env });
+  const pinnedEnv = { ...env, ...egressEnv };
+  const selected = await resolveAppiumDeviceAsync({ runtimePlatform, env: pinnedEnv });
   const host = await startDeviceSessionHostAsync(ctx, {
     preview: { baseDomain, authtoken },
     runtimePlatform,
-    env,
+    env: pinnedEnv,
     logger,
     timeoutMs: 2_000,
     previewDeviceId: selected.udid,
@@ -1911,7 +1911,7 @@ it('attaches Appium to the existing legacy local-egress boot without restarting 
     expect(spawn).not.toHaveBeenCalled();
     expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
     expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
-    expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({ udid, env, logger });
+    expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({ udid, env: pinnedEnv, logger });
     expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
     const launch = jest.mocked(spawnDetached).mock.calls[0][0];
     expect(launch.args).toEqual(expect.arrayContaining(['--single-device', udid]));
@@ -2103,7 +2103,6 @@ it.each([false, true])(
       preview: { baseDomain, authtoken },
       runtimePlatform: BuildRuntimePlatform.DARWIN,
       env: { ...env, ...egressEnv },
-      recoverResidentEgress: true,
       logger,
       timeoutMs: 2_000,
       iosSimulatorUdid: 'emulator-5554',
@@ -2146,7 +2145,6 @@ it('cancels pending proxy setup before app actions', async () => {
     preview: { baseDomain, authtoken },
     runtimePlatform: BuildRuntimePlatform.DARWIN,
     env: { ...env, ...egressEnv },
-    recoverResidentEgress: true,
     logger,
     timeoutMs: 2_000,
     iosSimulatorUdid: 'emulator-5554',

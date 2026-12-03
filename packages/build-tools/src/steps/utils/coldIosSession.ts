@@ -51,8 +51,11 @@ export async function createColdIosSessionAsync(
   }
 ): Promise<DeviceSessionServer> {
   const egressUdid = iosSimulatorUdid ?? attachedEgressUdid;
-  const requestedResident = recoverResidentEgress;
-  const pinnedVersion = requestedResident ? residentEgressVersion(env) : undefined;
+  const pinnedVersion =
+    recoverResidentEgress || (localEgress && iosSimulatorUdid)
+      ? residentEgressVersion(env)
+      : undefined;
+  const requestedResident = recoverResidentEgress || pinnedVersion !== undefined;
   if (requestedResident && !pinnedVersion) {
     throw new Error(
       'Set SERVE_SIM_RESIDENT_EGRESS_VERSION to a compatible exact serve-sim version for local iOS egress.'
