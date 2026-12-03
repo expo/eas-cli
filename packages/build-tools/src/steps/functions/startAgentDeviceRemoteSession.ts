@@ -295,6 +295,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     eventCollection = await startAgentDeviceEventCollectionAsync({
       ctx,
       deviceRunSessionId,
+      sessionStartedAtMs: warm?.claimedAtMs,
       stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
       logger,
     });

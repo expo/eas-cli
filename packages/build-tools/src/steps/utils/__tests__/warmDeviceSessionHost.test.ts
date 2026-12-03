@@ -48,6 +48,7 @@ beforeEach(() => {
     .mockResolvedValue({ output: '/recordings/id', recordingId: 'id' });
   warm = {
     device: { udid: 'UDID', name: 'iPhone 17' },
+    claimedAtMs: 1234,
     server: { pid: 10, port: 3200, token: 'serve-token' },
     agentDeviceStateDir: '/agent',
     argentEventLogPath: '/argent/events',

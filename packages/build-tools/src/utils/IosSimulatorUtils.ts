@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import semver from 'semver';
 import { z } from 'zod';
 
+import { IOS_SIMULATOR_UDID_PATTERN } from './iosSimulatorUdid';
 import { retryAsync } from './retry';
 import { waitForWarmSimulatorCleanupAsync } from './warmSimulatorCleanup';
 
@@ -229,8 +230,6 @@ export namespace IosSimulatorUtils {
     }
   }
 
-  const UDID_PATTERN = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
-
   /**
    * The UDID for a device name or UDID. A name picks the first available
    * device with that name, as `simctl` itself does.
@@ -242,7 +241,7 @@ export namespace IosSimulatorUtils {
     deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
     env: NodeJS.ProcessEnv;
   }): Promise<IosSimulatorUuid> {
-    if (UDID_PATTERN.test(deviceIdentifier)) {
+    if (IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier)) {
       return deviceIdentifier.toUpperCase() as IosSimulatorUuid;
     }
     const devices = await getAvailableDevicesAsync({ env, filter: 'available' });
