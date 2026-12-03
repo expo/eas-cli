@@ -2,7 +2,8 @@ import readline from 'node:readline';
 
 import { getPreviewApiAccess } from './utils';
 import { type SimulatorSession } from './artifacts';
-import fetch, { RequestError, type Response } from '../fetch';
+import { fetchSimulatorResponseAsync } from './http';
+import { RequestError, type Response } from '../fetch';
 import { DeviceRunSessionStatus } from '../graphql/generated';
 
 const PREVIEW_API_TIMEOUT_MS = 30_000;
@@ -74,7 +75,7 @@ export async function fetchSimulatorPreviewAsync(
   // Aborting closes the connection of an error response, whose body is never read.
   const controller = new AbortController();
   try {
-    return await fetch(url.toString(), {
+    return await fetchSimulatorResponseAsync(url.toString(), {
       timeout: PREVIEW_API_TIMEOUT_MS,
       redirect: 'error',
       signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
@@ -118,16 +119,24 @@ export async function fetchSimulatorPreviewJsonAsync<T>(
   route: string,
   options: Omit<SimulatorPreviewRequestOptions, 'signal'> = {}
 ): Promise<T> {
+  const controller = new AbortController();
   const response = await fetchSimulatorPreviewAsync(preview, route, {
     ...options,
+    signal: controller.signal,
     accept: 'application/json',
   });
+  const deadline = setTimeout(() => {
+    controller.abort();
+  }, PREVIEW_API_TIMEOUT_MS);
   try {
     return (await response.json()) as T;
   } catch {
     throw new Error(
       'Could not read the simulator preview API response. The response was incomplete or not valid JSON. Try again.'
     );
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
   }
 }
 
@@ -145,6 +154,7 @@ export async function streamSimulatorPreviewAsync(
   const controller = new AbortController();
   let reading = false;
   let onDataError: unknown;
+  let lines: readline.Interface | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
   const resetIdleTimer = (): void => {
     clearTimeout(idleTimer);
@@ -166,10 +176,11 @@ export async function streamSimulatorPreviewAsync(
     reading = true;
     resetIdleTimer();
     let data: string[] = [];
-    for await (const line of readline.createInterface({
+    lines = readline.createInterface({
       input: response.body,
       crlfDelay: Infinity,
-    })) {
+    });
+    for await (const line of lines) {
       resetIdleTimer();
       if (line === '' && data.length > 0) {
         const frame = data.join('\n');
@@ -196,6 +207,7 @@ export async function streamSimulatorPreviewAsync(
     throw new Error(PREVIEW_STREAM_ENDED_MESSAGE);
   } finally {
     clearTimeout(idleTimer);
+    lines?.close();
     controller.abort();
   }
 }
