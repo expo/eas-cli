@@ -675,15 +675,17 @@ With local egress, actions wait for the connection and require interactive mode.
         // Do not print the connection variables here: they hold the session's credentials, and
         // the user did not ask for them in the output.
         Log.warn(
-          `\`eas simulator:exec\` cannot use this session, because the session is not in ${getSimulatorEnvFilePath(projectDir)}. ` +
-            'To get the connection variables in the output instead, start a session with `--out-config-type env`.'
+          `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${getSimulatorEnvFilePath(projectDir)}. ` +
+            `To see how to connect to this session, run \`eas simulator:get --id ${deviceRunSessionId}\`.`
         );
       }
       return written;
     };
     try {
+      // With imported actions, the session is saved after the import.
+      let sessionFileWritten = true;
       if (!jsonFlag && !imported.config?.actions?.length) {
-        await writeReadySimulatorEnvAsync();
+        sessionFileWritten = await writeReadySimulatorEnvAsync();
       }
 
       if (sessionInterrupt.signal.aborted && !egressError) {
@@ -709,6 +711,7 @@ With local egress, actions wait for the connection and require interactive mode.
             frameAncestors,
             corsOrigins,
             platform,
+            sessionFileWritten,
           })
         );
         Log.newLine();

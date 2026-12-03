@@ -3509,7 +3509,7 @@ describe(Simulator, () => {
     }
   );
 
-  it('warns that exec cannot use the session when the dotenv file cannot be written', async () => {
+  it('does not tell the user to run exec when the dotenv file cannot be written', async () => {
     jest.mocked(fs.writeFile).mockRejectedValue(new Error('disk full') as never);
 
     const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
@@ -3521,12 +3521,17 @@ describe(Simulator, () => {
       )
     );
     expect(Log.warn).toHaveBeenCalledWith(
-      expect.stringContaining(
-        `\`eas simulator:exec\` cannot use this session, because the session is not in ${simulatorDotenvPath}.`
-      )
+      `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${simulatorDotenvPath}. ` +
+        'To see how to connect to this session, run `eas simulator:get --id session-123`.'
     );
+    const output = JSON.stringify([
+      ...jest.mocked(Log.log).mock.calls,
+      ...jest.mocked(Log.warn).mock.calls,
+    ]);
+    expect(output).not.toContain('eas simulator:exec npx agent-device');
     // The connection variables hold the session's credentials. Do not print them unasked.
-    expect(JSON.stringify(jest.mocked(Log.log).mock.calls)).not.toContain('token-123');
+    expect(output).not.toContain('token-123');
+    expect(output).toContain('eas simulator:stop --id session-123');
   });
 
   it('retries after a transient poll failure while the session is running', async () => {
