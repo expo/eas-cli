@@ -578,12 +578,14 @@ export async function uploadRemoteSessionConfigAsync({
   ctx,
   deviceRunSessionId,
   remoteConfig,
+  usedWarmSimulator,
   logger,
   signal,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
   remoteConfig: Record<string, unknown>;
+  usedWarmSimulator?: boolean;
   logger: bunyan;
   signal?: AbortSignal;
 }): Promise<'started' | 'stopped'> {
@@ -594,7 +596,7 @@ export async function uploadRemoteSessionConfigAsync({
   const workerApi = requireDeviceRunSessionWorkerApi(ctx);
   try {
     await workerApi.startAsync(
-      { remoteConfig },
+      { remoteConfig, usedWarmSimulator },
       { retries: 3, timeoutMs: DEVICE_RUN_SESSION_WORKER_REQUEST_TIMEOUT_MS, logger, signal }
     );
     return 'started';

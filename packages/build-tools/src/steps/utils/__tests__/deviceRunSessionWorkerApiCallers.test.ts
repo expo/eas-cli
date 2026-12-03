@@ -163,10 +163,13 @@ describe('with a device run session token', () => {
       ctx,
       deviceRunSessionId: 'drs-id',
       remoteConfig: { type: 'agent-device' },
+      usedWarmSimulator: false,
       logger,
     });
 
-    expectWorkerApiCall('start', 'POST', { json: { remoteConfig: { type: 'agent-device' } } });
+    expectWorkerApiCall('start', 'POST', {
+      json: { remoteConfig: { type: 'agent-device' }, usedWarmSimulator: false },
+    });
     expect(turtleFetch).toHaveBeenCalledTimes(2);
     expect(ctx.graphqlClient.mutation).not.toHaveBeenCalled();
   });

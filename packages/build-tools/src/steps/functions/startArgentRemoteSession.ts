@@ -416,6 +416,8 @@ export function createStartArgentRemoteSessionBuildFunction(
             signal: startupSignal,
             ctx,
             deviceRunSessionId,
+            usedWarmSimulator:
+              runtimePlatform === BuildRuntimePlatform.DARWIN ? Boolean(warmSession) : undefined,
             remoteConfig: {
               toolsUrl: publicToolsUrl,
               ...(toolServerToken ? { toolsAuthToken: toolServerToken } : {}),

@@ -266,6 +266,8 @@ export async function runAgentDeviceRemoteSessionAsync(
       signal: tasks.signal,
       ctx,
       deviceRunSessionId,
+      usedWarmSimulator:
+        runtimePlatform === BuildRuntimePlatform.DARWIN ? Boolean(warm) : undefined,
       remoteConfig: {
         agentDeviceRemoteSessionUrl,
         agentDeviceRemoteSessionToken: daemonToken,

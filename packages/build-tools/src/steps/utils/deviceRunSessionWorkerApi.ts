@@ -91,12 +91,12 @@ export class DeviceRunSessionWorkerApi {
   }
 
   public async startAsync(
-    { remoteConfig }: { remoteConfig: Record<string, unknown> },
+    input: { remoteConfig: Record<string, unknown>; usedWarmSimulator?: boolean },
     options: WorkerApiRequestOptions = {}
   ): Promise<DeviceRunSessionStatus> {
     return await this.client.requestAsync('POST', 'start', DeviceRunSessionStatusSchema, {
       ...options,
-      json: { remoteConfig },
+      json: { remoteConfig: input.remoteConfig, usedWarmSimulator: input.usedWarmSimulator },
     });
   }
 

@@ -361,6 +361,8 @@ export function createStartAppiumRemoteSessionBuildFunction(
             signal: startupSignal,
             ctx,
             deviceRunSessionId,
+            usedWarmSimulator:
+              runtimePlatform === BuildRuntimePlatform.DARWIN ? Boolean(warmSession) : undefined,
             remoteConfig: {
               appiumUrl: appiumTunnel.url,
               capabilities: {

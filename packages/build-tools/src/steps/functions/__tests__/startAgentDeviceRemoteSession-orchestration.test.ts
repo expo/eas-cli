@@ -241,6 +241,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
 
       expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
         expect.objectContaining({
+          usedWarmSimulator: runtimePlatform === BuildRuntimePlatform.DARWIN ? false : undefined,
           remoteConfig: expect.objectContaining({ applicationIdentifier: 'com.example.archive' }),
         })
       );
@@ -278,6 +279,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     expect(startNgrokTunnelAsync).toHaveBeenCalledWith(expect.objectContaining({ port: 4310 }));
     expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
       expect.objectContaining({
+        usedWarmSimulator: true,
         remoteConfig: expect.objectContaining({ agentDeviceRemoteSessionToken: 'warm-token' }),
       })
     );

@@ -20,6 +20,7 @@ import { startAppiumEventCollectionAsync } from '../../utils/appiumEvents';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import { preparePreinstalledWdaAsync } from '../../utils/preinstalledWda';
 import { resolveLocalEgressServeSimBootEnvironmentAsync } from '../../utils/localEgressGuard';
+import { uploadRemoteSessionConfigWithLocalEgressAsync } from '../../utils/localEgressSession';
 import {
   WarmSessionAdoptionError,
   runOnWarmIosSimulatorAsync,
@@ -990,6 +991,10 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     ).resolves.toBeUndefined();
     expect(watchDeviceRunSessionStartup).toHaveBeenCalledTimes(1);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledTimes(2);
+    expect(uploadRemoteSessionConfigWithLocalEgressAsync).toHaveBeenCalledTimes(1);
+    expect(uploadRemoteSessionConfigWithLocalEgressAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ usedWarmSimulator: false })
+    );
   });
 
   it.each([false, true])(
@@ -1204,6 +1209,9 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       expect(finishHost).toHaveBeenCalledTimes(1);
       expect(stopWarm).toHaveBeenCalledTimes(1);
       expect(startDeviceSessionHostAsync).toHaveBeenCalledTimes(1);
+      expect(uploadRemoteSessionConfigWithLocalEgressAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ usedWarmSimulator: true })
+      );
     }
   );
 

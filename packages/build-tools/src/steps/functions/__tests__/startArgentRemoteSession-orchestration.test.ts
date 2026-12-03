@@ -406,6 +406,10 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     ).resolves.toBeUndefined();
     expect(watchDeviceRunSessionStartup).toHaveBeenCalledTimes(1);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledTimes(2);
+    expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledTimes(1);
+    expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ usedWarmSimulator: false })
+    );
   });
 
   it.each([false, true])(
@@ -1077,6 +1081,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     expect(startNgrokTunnelAsync).toHaveBeenCalledWith(expect.objectContaining({ port: 3201 }));
     expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
       expect.objectContaining({
+        usedWarmSimulator: true,
         remoteConfig: expect.objectContaining({ toolsAuthToken: 'warm-token' }),
       })
     );

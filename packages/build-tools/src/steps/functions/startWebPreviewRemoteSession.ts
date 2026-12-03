@@ -178,6 +178,8 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             signal: startupSignal,
             ctx,
             deviceRunSessionId,
+            usedWarmSimulator:
+              runtimePlatform === BuildRuntimePlatform.DARWIN ? Boolean(warmSession) : undefined,
             // WEB_PREVIEW_ONLY sessions read webPreviewUrl and webPreviewToken. Legacy SERVE_SIM
             // sessions read previewUrl and previewToken. The server drops the keys that the
             // session type does not use.

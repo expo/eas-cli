@@ -232,6 +232,9 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       expect.objectContaining({ iosSimulatorUdid: 'SELECTED-IOS-UDID' }),
       warmServer
     );
+    expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ usedWarmSimulator: true })
+    );
   });
 
   it('passes the resolved version to cold setup after a warm version mismatch', async () => {
@@ -245,6 +248,9 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
       ctx,
       expect.objectContaining({ packageVersion: '0.14.0' })
+    );
+    expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ usedWarmSimulator: false })
     );
   });
 
@@ -534,6 +540,7 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith({
       ctx,
       deviceRunSessionId: 'device-run-session-id',
+      usedWarmSimulator: selectsXcode ? false : undefined,
       remoteConfig: {
         webPreviewUrl: 'https://expo.dev/simulator-preview/preview-id',
         previewUrl: 'https://expo.dev/simulator-preview/preview-id',
