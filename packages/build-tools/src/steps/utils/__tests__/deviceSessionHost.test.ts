@@ -35,11 +35,6 @@ import {
 } from '../deviceSessionHost';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
 import {
-  resolveLocalEgressServeSimBootEnvironmentAsync,
-  startLocalEgressGuardRelayAsync,
-  verifyLocalEgressGuardAsync,
-} from '../localEgressGuard';
-import {
   configureRequiredSimulatorProxyEnvironmentAsync,
   readLocalEgressHandoffAsync,
 } from '../localEgress';
@@ -66,8 +61,8 @@ jest.mock('../serveSimCrashesRecorder');
 jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/IosSimulatorUtils', () => ({
   IosSimulatorUtils: {
-    getAvailableDevicesAsync: jest.fn(),
     getDeviceAsync: jest.fn().mockResolvedValue({ state: 'Shutdown' }),
+    getAvailableDevicesAsync: jest.fn(),
     disableApsdAsync: jest.fn(),
     waitForReadyAsync: jest.fn(),
   },
@@ -77,7 +72,6 @@ jest.mock('../iosAppArtifact', () => ({
   readIosApplicationIdentifierAsync: jest.fn(),
 }));
 jest.mock('../previewActivity');
-jest.mock('../localEgressGuard');
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
@@ -215,8 +209,6 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async ({ artifactPath }) => installedBundleIds[artifactPath]);
   jest.mocked(readLocalEgressHandoffAsync).mockReset().mockResolvedValue(null);
-  jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockReset();
-  jest.mocked(verifyLocalEgressGuardAsync).mockReset().mockResolvedValue(undefined);
   jest
     .mocked(configureRequiredSimulatorProxyEnvironmentAsync)
     .mockReset()
@@ -1844,118 +1836,106 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
 });
 
 it.each(['latest', '0.19.0'])(
-  'keeps the requested serve-sim package version %s for a fresh legacy local-egress boot',
+  'requires the exact resident pin for a cold local-egress preview requesting %s',
   async packageVersion => {
-    const udid = '00000000-0000-4000-8000-000000000001';
-    const pinnedEnv = { ...env, ...egressEnv };
     jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(egressHandoff);
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
-    jest.mocked(turtleFetch).mockResolvedValue({
-      ok: true,
-      json: async () => ({ status: 'ready', device: udid }),
-    } as Awaited<ReturnType<typeof turtleFetch>>);
+    await expect(
+      startDeviceSessionHostAsync(ctx, {
+        preview: { baseDomain, authtoken },
+        runtimePlatform: BuildRuntimePlatform.DARWIN,
+        env: { ...env, ...egressEnv },
+        iosSimulatorUdid: '00000000-0000-4000-8000-000000000001',
+        packageVersion,
+        logger,
+        timeoutMs: 2_000,
+      })
+    ).rejects.toThrow('version differs from the resident egress version');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(spawnDetached).not.toHaveBeenCalled();
+  }
+);
+
+const bootedIosDevice = (udid: string) =>
+  ({
+    udid,
+    isAvailable: true,
+    state: 'Booted',
+    runtime: 'com.apple.CoreSimulator.SimRuntime.iOS-26-4',
+  }) as Awaited<ReturnType<typeof IosSimulatorUtils.getAvailableDevicesAsync>>[number];
+
+it.each([true, false])(
+  'sets proxy before app launch when attaching to a resident iOS device (Appium: %s)',
+  async appium => {
+    mockEgressHandoff();
+    const udid = '00000000-0000-4000-8000-000000000001';
+    const device = bootedIosDevice(udid);
+    const pinnedEnv = { ...env, ...egressEnv };
+    const runtimePlatform = BuildRuntimePlatform.DARWIN;
+    jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockResolvedValueOnce([device]);
+    jest.mocked(IosSimulatorUtils.getDeviceAsync).mockResolvedValueOnce(device);
+    const selected = appium
+      ? await resolveAppiumDeviceAsync({ runtimePlatform, env: pinnedEnv })
+      : undefined;
+    jest.mocked(turtleFetch).mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          json: async () => ({ status: 'ready', device: udid }),
+        }) as Awaited<ReturnType<typeof turtleFetch>>
+    );
     const host = await startDeviceSessionHostAsync(ctx, {
       preview: { baseDomain, authtoken },
-      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      runtimePlatform,
       env: pinnedEnv,
-      iosSimulatorUdid: udid,
-      packageVersion,
       logger,
       timeoutMs: 2_000,
+      previewDeviceId: selected?.udid,
+      launchAppIdentifier: 'dev.example.app',
     });
     try {
-      expect(spawnDetached).toHaveBeenCalledTimes(1);
-      const launch = jest.mocked(spawnDetached).mock.calls[0][0];
-      expect(launch.args).toEqual(expect.arrayContaining([`@expo/serve-sim@${packageVersion}`]));
-      expect(launch.args).not.toContain('egressGuard');
-      expect(launch.env.SERVE_SIM_ADDITIONAL_DYLIBS).toBe('/guard.dylib');
-      expect(startLocalEgressGuardRelayAsync).toHaveBeenCalledTimes(1);
-      expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({ udid, env: pinnedEnv, logger });
-      expect(configureRequiredSimulatorProxyEnvironmentAsync).not.toHaveBeenCalled();
+      const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
+      expect(spawned.args).toEqual(
+        expect.arrayContaining(['--single-device', udid, '--enable', 'egressGuard'])
+      );
+      expect(spawned.args).not.toContain('--launch-app-identifier');
+      expect(configureRequiredSimulatorProxyEnvironmentAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ udid, handoff: egressHandoff })
+      );
+      expect(runServeSimActionAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'app.launch', params: expect.objectContaining({ udid }) })
+      );
+      expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
+      expect(IosSimulatorUtils.getAvailableDevicesAsync).toHaveBeenCalledTimes(1);
+      expect(IosSimulatorUtils.getAvailableDevicesAsync).toHaveBeenCalledWith({
+        env: pinnedEnv,
+        filter: 'booted',
+        ...(appium ? {} : { signal: expect.any(AbortSignal) }),
+      });
     } finally {
       await host.finishAsync();
     }
   }
 );
 
-it('sets proxy for an exact attached iOS device before app launch without preparing that device', async () => {
-  mockEgressHandoff();
-  const udid = '00000000-0000-4000-8000-000000000001';
-  jest.mocked(turtleFetch).mockImplementation(
-    async () =>
-      ({
-        ok: true,
-        json: async () => ({ status: 'ready', device: udid }),
-      }) as Awaited<ReturnType<typeof turtleFetch>>
-  );
-  const host = await startDeviceSessionHostAsync(ctx, {
-    preview: { baseDomain, authtoken },
-    runtimePlatform: BuildRuntimePlatform.DARWIN,
-    env: { ...env, ...egressEnv },
-    logger,
-    timeoutMs: 2_000,
-    previewDeviceId: udid,
-    recoverResidentEgress: true,
-    launchAppIdentifier: 'dev.example.app',
-  });
-  try {
-    const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
-    expect(spawned.args).toEqual(
-      expect.arrayContaining(['--single-device', udid, '--enable', 'egressGuard'])
-    );
-    expect(spawned.args).not.toContain('--launch-app-identifier');
-    expect(configureRequiredSimulatorProxyEnvironmentAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ udid, handoff: egressHandoff })
-    );
-    expect(runServeSimActionAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'app.launch', params: expect.objectContaining({ udid }) })
-    );
-    expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
-  } finally {
-    await host.finishAsync();
-  }
-});
-
-it('attaches Appium to the existing legacy local-egress boot without restarting it', async () => {
-  const udid = '00000000-0000-4000-8000-000000000001';
-  const runtimePlatform = BuildRuntimePlatform.DARWIN;
-  const device = { udid, state: 'Booted' } as Awaited<
-    ReturnType<typeof IosSimulatorUtils.getAvailableDevicesAsync>
-  >[number];
-  jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockResolvedValueOnce([device]);
-  jest.mocked(IosSimulatorUtils.getDeviceAsync).mockResolvedValueOnce(device);
+it.each([
+  { udids: [] },
+  { udids: ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'] },
+])('refuses implicit local egress attachment with booted iOS devices $udids', async ({ udids }) => {
   jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(egressHandoff);
   jest
-    .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-    .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
-  jest.mocked(turtleFetch).mockResolvedValue({
-    ok: true,
-    json: async () => ({ status: 'ready', device: udid }),
-  } as Awaited<ReturnType<typeof turtleFetch>>);
-  const pinnedEnv = { ...env, ...egressEnv };
-  const selected = await resolveAppiumDeviceAsync({ runtimePlatform, env: pinnedEnv });
-  const host = await startDeviceSessionHostAsync(ctx, {
-    preview: { baseDomain, authtoken },
-    runtimePlatform,
-    env: pinnedEnv,
-    logger,
-    timeoutMs: 2_000,
-    previewDeviceId: selected.udid,
-  });
-  try {
-    expect(spawn).not.toHaveBeenCalled();
-    expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
-    expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
-    expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({ udid, env: pinnedEnv, logger });
-    expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
-    const launch = jest.mocked(spawnDetached).mock.calls[0][0];
-    expect(launch.args).toEqual(expect.arrayContaining(['--single-device', udid]));
-    expect(launch.env).not.toHaveProperty('SERVE_SIM_ADDITIONAL_DYLIBS');
-  } finally {
-    await host.finishAsync();
-  }
+    .mocked(IosSimulatorUtils.getAvailableDevicesAsync)
+    .mockResolvedValueOnce(udids.map(bootedIosDevice));
+  await expect(
+    startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env: { ...env, ...egressEnv },
+      logger,
+      timeoutMs: 2_000,
+    })
+  ).rejects.toThrow('exactly one booted iOS Simulator');
+  expect(spawnDetached).not.toHaveBeenCalled();
+  expect(runServeSimActionAsync).not.toHaveBeenCalled();
 });
 
 it('does not read the iOS egress handoff for an Android host', async () => {
