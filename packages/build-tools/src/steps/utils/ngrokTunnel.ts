@@ -55,6 +55,11 @@ export type NgrokTunnelActivitySink = DeviceRunSessionHealthEventSink & {
   onStopObserving: (finalFlush: () => void) => void;
 };
 
+/** Test only: receives the activity recorder that each `startNgrokTunnelAsync` call creates. */
+export const ngrokTunnelTestHooks: {
+  onActivityRecorderCreated?: (recorder: TunnelActivityRecorder) => void;
+} = {};
+
 export type NgrokTunnelHandle = {
   url: string;
   subdomainId: string;
@@ -103,6 +108,7 @@ export async function startNgrokTunnelAsync({
   startupSignal?.throwIfAborted();
   const domain = `${subdomainPrefix}-${subdomainId}.${baseDomain}`;
   const activity = createTunnelActivityRecorder({ sink: activitySink, logger });
+  ngrokTunnelTestHooks.onActivityRecorderCreated?.(activity);
   activitySink?.onStopObserving(activity.stopObserving);
   function reportMetric(name: string, value: number, tags: Record<string, string>): void {
     // A metric must not change the tunnel's control flow.

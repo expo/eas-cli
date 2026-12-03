@@ -1375,7 +1375,7 @@ describe('activity sink', () => {
     };
   }
   const connectionErrors = {
-    type: 'tunnel.connection_errors',
+    type: 'tunnel.connection_errors' as const,
     summary: 'Connections to the tool failed.',
     data: { side: 'upstream', family: 'refused' },
   };

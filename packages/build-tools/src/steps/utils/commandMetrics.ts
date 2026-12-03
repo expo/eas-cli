@@ -17,6 +17,32 @@ const METRIC_PREFIX = 'eas.device_run_session';
 /** Producers whose `operation.completed` records count as commands. */
 const COMMAND_PRODUCERS = new Set(['agent-device', 'argent', 'appium']);
 
+/**
+ * Every supported health event type (`producer: 'eas'`). The type of a health event is a Datadog
+ * tag, so only these values are allowed. Add a new type here before a producer writes it.
+ */
+export const DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES = [
+  'tool.exited',
+  'tool.absent',
+  'tunnel.local_unhealthy',
+  'tunnel.local_recovered',
+  'tunnel.reopened',
+  'tunnel.connection_errors',
+  /** Records that the health event channel or the tunnel dropped, as one aggregate. */
+  'health_events.dropped',
+] as const;
+
+export type DeviceRunSessionHealthEventType =
+  (typeof DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES)[number];
+
+const HEALTH_EVENT_TYPES: ReadonlySet<string> = new Set(DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES);
+
+export function isDeviceRunSessionHealthEventType(
+  value: unknown
+): value is DeviceRunSessionHealthEventType {
+  return typeof value === 'string' && HEALTH_EVENT_TYPES.has(value);
+}
+
 export type DeviceRunSessionMetricPlatform = 'ios' | 'android' | 'unknown';
 export type DeviceRunSessionCommandOutcome = 'success' | 'failure' | 'unknown';
 
@@ -73,7 +99,9 @@ export function reportCommandMetrics({
 
 /**
  * Reports one health event (`producer: 'eas'`). The value is the number of occurrences the
- * event stands for, so an aggregate of 10 connection errors adds 10.
+ * event stands for, so an aggregate of 10 connection errors adds 10. A type that is not in
+ * {@link DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES} (possible only through an unchecked cast) is not
+ * reported, so it never becomes a tag.
  */
 export function reportHealthEventMetric({
   type,
@@ -81,11 +109,14 @@ export function reportHealthEventMetric({
   platform,
   logger,
 }: {
-  type: string;
+  type: DeviceRunSessionHealthEventType;
   count: number;
   platform: DeviceRunSessionMetricPlatform;
   logger: bunyan;
 }): void {
+  if (!isDeviceRunSessionHealthEventType(type)) {
+    return;
+  }
   reportMetric(logger, 'health_event.count', count, { type, platform });
 }
 

@@ -891,7 +891,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     });
     jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async ({ activitySink }) => {
       // Tunnel observation starts when the tunnel opens.
-      activitySink?.writeHealthEvent({ type: 'tunnel.opened_test', summary: 'Opened.' });
+      activitySink?.writeHealthEvent({ type: 'tunnel.reopened', summary: 'Opened.' });
       activitySink?.onStopObserving(() =>
         activitySink.writeHealthEvent({
           type: 'tunnel.connection_errors',
@@ -909,7 +909,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     await runSessionAsync(logger);
 
     expect(order).toEqual([
-      'write tunnel.opened_test',
+      'write tunnel.reopened',
       'write tunnel.connection_errors',
       'collector stop',
     ]);
