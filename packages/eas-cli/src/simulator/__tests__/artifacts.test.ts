@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import fetch, { Response } from '../../fetch';
+import { Response } from '../../fetch';
+import { fetchSimulatorResponseAsync } from '../http';
 import { DeviceRunSessionStatus } from '../../graphql/generated';
 import Log from '../../log';
 import { promptAsync, selectAsync } from '../../prompts';
@@ -17,7 +18,7 @@ import {
 } from '../artifacts';
 import { downloadSimulatorFileAsync } from '../download';
 
-jest.mock('../../fetch');
+jest.mock('../http');
 jest.mock('../../log');
 jest.mock('../../ora', () => ({
   ora: () => ({ start: () => ({ succeed: jest.fn(), fail: jest.fn() }) }),
@@ -162,20 +163,21 @@ it('requires output without prompting in noninteractive mode', async () => {
 
 it('downloads from storage without a preview bearer or redirect restrictions', async () => {
   const response = new Response(Readable.from(['logs']));
-  jest.mocked(fetch).mockResolvedValue(response);
+  jest.mocked(fetchSimulatorResponseAsync).mockResolvedValue(response);
   jest.mocked(downloadSimulatorFileAsync).mockImplementation(async (_output, getResponse) => {
     await expect(getResponse(new AbortController().signal)).resolves.toBe(response);
     return '/logs.ndjson';
   });
   await downloadSimulatorArtifactAsync(session(), 'simulator-log', options);
-  expect(fetch).toHaveBeenCalledWith(first.downloadUrl, {
+  expect(fetchSimulatorResponseAsync).toHaveBeenCalledWith(first.downloadUrl, {
     signal: expect.any(AbortSignal),
     timeout: 30_000,
+    redirect: 'follow',
   });
 });
 
 it('redacts signed URLs from storage failures', async () => {
-  jest.mocked(fetch).mockRejectedValue(new Error(first.downloadUrl));
+  jest.mocked(fetchSimulatorResponseAsync).mockRejectedValue(new Error(first.downloadUrl));
   jest.mocked(downloadSimulatorFileAsync).mockImplementation(async (_output, getResponse) => {
     await getResponse(new AbortController().signal);
     return '/logs.ndjson';
@@ -186,9 +188,10 @@ it('redacts signed URLs from storage failures', async () => {
 });
 
 it('closes an unfinished HTTP error response without exposing storage credentials', async () => {
-  const actualFetch = jest.requireActual<typeof import('../../fetch')>('../../fetch').default;
+  const actualFetch =
+    jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync;
   const actualDownload = jest.requireActual<typeof import('../download')>('../download');
-  jest.mocked(fetch).mockImplementation(actualFetch);
+  jest.mocked(fetchSimulatorResponseAsync).mockImplementation(actualFetch);
   jest
     .mocked(downloadSimulatorFileAsync)
     .mockImplementation(actualDownload.downloadSimulatorFileAsync);
