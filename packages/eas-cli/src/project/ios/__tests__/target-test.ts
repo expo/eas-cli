@@ -395,7 +395,40 @@ describe(resolveApplePlatformForProjectAsync, () => {
     ).resolves.toBe(ApplePlatform.TV_OS);
   });
 
-  test('falls back to IOS when bare Xcode project cannot be inspected', async () => {
+  test('falls back to TV hint or IOS when bare target omits SDKROOT and TARGETED_DEVICE_FAMILY', async () => {
+    delete process.env.EXPO_TV;
+    jest.mocked(resolveWorkflowAsync).mockResolvedValue(Workflow.GENERIC);
+    jest.spyOn(IOSConfig.BuildScheme, 'getSchemesFromXcodeproj').mockReturnValue(['MyApp']);
+    jest.spyOn(IOSConfig.XcodeUtils, 'getPbxproj').mockReturnValue({} as any);
+    jest
+      .spyOn(IOSConfig.Target, 'findApplicationTargetWithDependenciesAsync')
+      .mockResolvedValue({ name: 'MyApp', type: 'application', signable: true } as any);
+    jest
+      .spyOn(IOSConfig.BuildScheme, 'getArchiveBuildConfigurationForSchemeAsync')
+      .mockResolvedValue('Release');
+    jest.spyOn(IOSConfig.Target, 'getXCBuildConfigurationFromPbxproj').mockReturnValue({
+      buildSettings: {},
+    } as any);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        env: { EXPO_TV: '1' },
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.TV_OS);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.IOS);
+  });
+
+  test('falls back to TV hint or IOS when workflow or bare Xcode inspection throws', async () => {
     delete process.env.EXPO_TV;
     jest.mocked(resolveWorkflowAsync).mockResolvedValue(Workflow.GENERIC);
     jest.spyOn(IOSConfig.BuildScheme, 'getSchemesFromXcodeproj').mockImplementation(() => {
@@ -409,5 +442,33 @@ describe(resolveApplePlatformForProjectAsync, () => {
         vcsClient,
       })
     ).resolves.toBe(ApplePlatform.IOS);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        env: { EXPO_TV: '1' },
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.TV_OS);
+
+    jest.mocked(resolveWorkflowAsync).mockRejectedValue(new Error('Git root lookup failed'));
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.IOS);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        env: { EXPO_TV: '1' },
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.TV_OS);
   });
 });

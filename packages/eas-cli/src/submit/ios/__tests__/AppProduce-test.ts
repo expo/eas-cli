@@ -1,5 +1,6 @@
 import { Session, User } from '@expo/apple-utils';
 import { ExpoConfig } from '@expo/config';
+import { IOSConfig } from '@expo/config-plugins';
 import { Platform, Workflow } from '@expo/eas-build-job';
 import { EasJsonUtils } from '@expo/eas-json';
 import { MissingProfileError } from '@expo/eas-json/build/errors';
@@ -131,6 +132,47 @@ describe(ensureAppStoreConnectAppExistsAsync, () => {
       } as any,
     });
 
+    expect(ensureAppExistsAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        platforms: [ApplePlatform.TV_OS],
+      })
+    );
+  });
+
+  test('loads build profile scheme and buildConfiguration for standalone bare EAS build submissions', async () => {
+    jest.mocked(resolveWorkflowAsync).mockResolvedValue(Workflow.GENERIC);
+    jest.spyOn(EasJsonUtils, 'getBuildProfileAsync').mockResolvedValue({
+      scheme: 'MyApp-tvOS',
+      buildConfiguration: 'Release',
+    } as any);
+    jest.spyOn(IOSConfig.XcodeUtils, 'getPbxproj').mockReturnValue({} as any);
+    const findTargetSpy = jest
+      .spyOn(IOSConfig.Target, 'findApplicationTargetWithDependenciesAsync')
+      .mockResolvedValue({ name: 'MyApp-tvOS', type: 'application', signable: true } as any);
+    const getConfigSpy = jest
+      .spyOn(IOSConfig.Target, 'getXCBuildConfigurationFromPbxproj')
+      .mockReturnValue({
+        buildSettings: {
+          SDKROOT: 'appletvos',
+          TARGETED_DEVICE_FAMILY: '3',
+        },
+      } as any);
+
+    const ctx = createContext();
+    await ensureAppStoreConnectAppExistsAsync(ctx, {
+      sourceType: ArchiveSourceType.build,
+      build: {
+        id: 'build-id',
+        buildProfile: 'production_tv',
+      } as any,
+    });
+
+    expect(findTargetSpy).toHaveBeenCalledWith('/project', 'MyApp-tvOS');
+    expect(getConfigSpy).toHaveBeenCalledWith(expect.anything(), {
+      targetName: 'MyApp-tvOS',
+      buildConfiguration: 'Release',
+    });
     expect(ensureAppExistsAsync).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({

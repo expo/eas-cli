@@ -336,12 +336,12 @@ export async function resolveApplePlatformForProjectAsync({
   buildConfiguration?: string;
   vcsClient: Client;
 }): Promise<ApplePlatform> {
-  const workflow = await resolveWorkflowAsync(projectDir, Platform.IOS, vcsClient);
-  if (workflow === Workflow.MANAGED) {
-    return isTvEnabled(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
-  }
-
   try {
+    const workflow = await resolveWorkflowAsync(projectDir, Platform.IOS, vcsClient);
+    if (workflow === Workflow.MANAGED) {
+      return isTvEnabled(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
+    }
+
     const resolvedScheme =
       scheme ??
       (() => {
@@ -366,16 +366,21 @@ export async function resolveApplePlatformForProjectAsync({
         applicationTarget.name,
         resolvedBuildConfiguration
       );
-      return getApplePlatformFromTarget({
+      const target: Target = {
         targetName: applicationTarget.name,
         bundleIdentifier: '',
         buildConfiguration: resolvedBuildConfiguration,
         entitlements: {},
         buildSettings,
-      });
+      };
+      const xcodePlatform =
+        getApplePlatformFromSdkRoot(target) ?? getApplePlatformFromDeviceFamily(target);
+      if (xcodePlatform) {
+        return xcodePlatform;
+      }
     }
   } catch (err) {
-    Log.debug(`Failed to inspect Xcode project for Apple platform: ${err}`);
+    Log.debug(`Failed to inspect project for Apple platform: ${err}`);
   }
 
   return isTvEnabled(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
