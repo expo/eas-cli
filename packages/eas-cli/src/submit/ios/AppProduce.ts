@@ -1,7 +1,6 @@
 import { RequestContext, Session, User } from '@expo/apple-utils';
 import { Platform } from '@expo/eas-build-job';
 import { EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
-import StreamZip from 'node-stream-zip';
 
 import { sanitizeLanguage } from './utils/language';
 import { getRequestContext } from '../../credentials/ios/appstore/authenticate';
@@ -15,11 +14,8 @@ import Log from '../../log';
 import { getBundleIdentifierAsync } from '../../project/ios/bundleIdentifier';
 import { resolveApplePlatformForProjectAsync } from '../../project/ios/target';
 import { promptAsync } from '../../prompts';
-import { parseBinaryPlistBuffer } from '../../utils/plist';
 import { ArchiveSourceType, ResolvedArchiveSource } from '../ArchiveSource';
 import { SubmissionContext } from '../context';
-
-const INFO_PLIST_PATH_REGEXP = /^Payload\/[^/]+\.app\/Info\.plist$/;
 
 interface CreateAppOptions {
   appleId?: string;
@@ -129,13 +125,6 @@ async function resolveApplePlatformForSubmissionAsync(
     return ctx.applePlatform;
   }
 
-  if (archive?.sourceType === ArchiveSourceType.gcs) {
-    const ipaPlatform = await readApplePlatformFromIpaAsync(archive.localSource.path);
-    if (ipaPlatform) {
-      return ipaPlatform;
-    }
-  }
-
   let buildProfileEnv: Record<string, string> | undefined;
   let buildProfileScheme: string | undefined;
   let buildProfileConfiguration: string | undefined;
@@ -165,54 +154,6 @@ async function resolveApplePlatformForSubmissionAsync(
     buildConfiguration: buildProfileConfiguration,
     vcsClient: ctx.vcsClient,
   });
-}
-
-function applePlatformFromInfoPlist(infoPlist: any): ApplePlatform | null {
-  switch (infoPlist?.DTPlatformName) {
-    case 'appletvos':
-      return ApplePlatform.TV_OS;
-    case 'macosx':
-      return ApplePlatform.MAC_OS;
-    case 'xros':
-      return ApplePlatform.VISION_OS;
-    case 'iphoneos':
-      return ApplePlatform.IOS;
-    default:
-      break;
-  }
-
-  const deviceFamily = infoPlist?.UIDeviceFamily;
-  if (Array.isArray(deviceFamily) && deviceFamily.length > 0) {
-    if (deviceFamily.every(value => Number(value) === 3)) {
-      return ApplePlatform.TV_OS;
-    }
-    if (deviceFamily.some(value => Number(value) === 1 || Number(value) === 2)) {
-      return ApplePlatform.IOS;
-    }
-  }
-
-  return null;
-}
-
-async function readApplePlatformFromIpaAsync(ipaPath: string): Promise<ApplePlatform | null> {
-  const zip = new StreamZip.async({ file: ipaPath });
-  try {
-    const entries = await zip.entries();
-    const infoPlistEntry = Object.keys(entries).find(entryPath =>
-      INFO_PLIST_PATH_REGEXP.test(entryPath)
-    );
-    if (!infoPlistEntry) {
-      return null;
-    }
-    const infoPlistBuffer = await zip.entryData(entries[infoPlistEntry]);
-    const infoPlist = parseBinaryPlistBuffer(infoPlistBuffer);
-    return applePlatformFromInfoPlist(infoPlist);
-  } catch (err) {
-    Log.debug(`Failed to read Apple platform from IPA at ${ipaPath}: ${err}`);
-    return null;
-  } finally {
-    await zip.close().catch(() => {});
-  }
 }
 
 async function promptForAppNameAsync(): Promise<string> {
