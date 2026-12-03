@@ -247,6 +247,27 @@ describe(SimulatorCrashes, () => {
     }
   });
 
+  it.each([undefined, null])(
+    'explains an unavailable watcher without a diagnostic (%s)',
+    async statusError => {
+      mockFetchJsonAsync.mockResolvedValue({
+        meta: { status: 'unavailable', statusError },
+        crashes: [],
+      });
+      const previousExitCode = process.exitCode;
+      try {
+        await createCommand([]).runAsync();
+        expect(process.exitCode).toBe(1);
+        expect(mockWarn).toHaveBeenCalledWith(
+          'The crash watcher is unavailable. The session may not record new crash reports.'
+        );
+        expect(mockLog).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+    }
+  );
+
   it('explains an empty crash list when the watcher is healthy', async () => {
     await createCommand([]).runAsync();
 
@@ -335,8 +356,10 @@ describe(SimulatorCrashes, () => {
     expect(mockLog.mock.calls.map(([line]) => line)).toEqual([
       `${timestamp ? `${crash.capturedAt}  ` : ''}CoinFlip  EXC_CRASH  (2 occurrences)  crash-id`,
       'raw crash report',
+      'App logs recorded with the crash:',
       `${timestamp ? '2026-10-05T11:59:59.000Z  ' : ''}[CoinFlip:42] last app log`,
     ]);
+    expect(Log.newLine).toHaveBeenCalledTimes(1);
     expect(mockWarn).not.toHaveBeenCalled();
   });
 
@@ -359,6 +382,7 @@ describe(SimulatorCrashes, () => {
     expect(mockLog.mock.calls.map(([line]) => line)).toEqual([
       `${crash.capturedAt}  CoinFlip  EXC_CRASH  (2 occurrences)  crash-id`,
       'raw crash report',
+      'App logs recorded with the crash:',
       'plain log',
       '[unknown] untimed app log',
       '[unknown] invalid time',
@@ -437,6 +461,36 @@ describe(SimulatorCrashes, () => {
     );
 
     expect(mockLog).not.toHaveBeenCalled();
+    expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
+  });
+
+  it('rejects an explicit empty report ID before looking up a session', async () => {
+    await expect(createCommand(['--report-id', '', '--json']).runAsync()).rejects.toThrow(
+      'Pass a report ID'
+    );
+    expect(DeviceRunSessionQuery.byIdAsync).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed crash list before producing JSON', async () => {
+    mockFetchJsonAsync.mockResolvedValue({ crashes: [] });
+
+    await expect(createCommand(['--json']).runAsync()).rejects.toThrow(
+      'not in the expected format'
+    );
+    expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed report without echoing captured data', async () => {
+    mockFetchJsonAsync.mockResolvedValueOnce(createSnapshot([crash])).mockResolvedValueOnce({
+      record: crash,
+      occurrence: { logTail: 'private fixture' },
+      report: null,
+      reportError: null,
+    });
+
+    const result = createCommand(['--report-id', 'crash-id', '--json']).runAsync();
+    await expect(result).rejects.toThrow('not in the expected format');
+    await expect(result).rejects.not.toThrow('private fixture');
     expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
   });
 });

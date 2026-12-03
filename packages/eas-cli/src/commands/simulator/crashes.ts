@@ -1,5 +1,6 @@
 import { Flags } from '@oclif/core';
 import chalk from 'chalk';
+import { z } from 'zod';
 
 import EasCommand from '../../commandUtils/EasCommand';
 import {
@@ -26,27 +27,32 @@ import {
 import { formatLogLine, stripTerminalControlCharacters } from '../../simulator/utils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 
-interface SimulatorCrashSummary {
-  id: string;
-  appName: string | null;
-  procName: string | null;
-  capturedAt: string | null;
-  exceptionType: string | null;
-  signal: string | null;
-  count: number;
-}
+const crashSummarySchema = z.looseObject({
+  id: z.string(),
+  appName: z.string().nullable(),
+  procName: z.string().nullable(),
+  capturedAt: z.string().nullable(),
+  exceptionType: z.string().nullable(),
+  signal: z.string().nullable(),
+  count: z.number(),
+});
 
-interface SimulatorCrashesSnapshot {
-  meta: { status: string; statusError: string | null };
-  crashes: SimulatorCrashSummary[];
-}
+const crashesSnapshotSchema = z.looseObject({
+  meta: z.looseObject({
+    status: z.enum(['idle', 'watching', 'unavailable']),
+    statusError: z.string().nullish(),
+  }),
+  crashes: z.array(crashSummarySchema),
+});
 
-interface SimulatorCrashDetail {
-  record: SimulatorCrashSummary;
-  occurrence: { logTail: string[] };
-  report: string | null;
-  reportError: string | null;
-}
+const crashDetailSchema = z.looseObject({
+  record: crashSummarySchema,
+  occurrence: z.looseObject({ logTail: z.array(z.string()) }),
+  report: z.string().nullable(),
+  reportError: z.string().nullable(),
+});
+
+type SimulatorCrashSummary = z.infer<typeof crashSummarySchema>;
 
 export default class SimulatorCrashes extends EasCommand {
   static override aliases = getSimulatorCommandAliases('crashes');
@@ -95,6 +101,9 @@ export default class SimulatorCrashes extends EasCommand {
     const { flags } = await this.parse(SimulatorCrashes);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
     const reportId = flags['report-id'];
+    if (reportId?.trim() === '') {
+      throw new Error('Pass a report ID from `eas simulator:crashes`.');
+    }
 
     const {
       projectDir,
@@ -137,22 +146,26 @@ export default class SimulatorCrashes extends EasCommand {
       );
     }
     // Read the list even with --report-id, because only the list route starts the crash watcher.
-    const snapshot = await fetchSimulatorPreviewJsonAsync<SimulatorCrashesSnapshot>(
-      preview,
-      '/crashes'
+    const snapshot = parseCrashResponse(
+      crashesSnapshotSchema,
+      await fetchSimulatorPreviewJsonAsync(preview, '/crashes')
     );
-    if (!jsonFlag && snapshot.meta.statusError) {
-      Log.warn(stripTerminalControlCharacters(snapshot.meta.statusError));
+    const watcherUnavailable = snapshot.meta.status === 'unavailable';
+    if (!jsonFlag) {
+      if (snapshot.meta.statusError) {
+        Log.warn(stripTerminalControlCharacters(snapshot.meta.statusError));
+      } else if (watcherUnavailable) {
+        Log.warn('The crash watcher is unavailable. The session may not record new crash reports.');
+      }
     }
 
     if (reportId) {
-      const detail = await fetchSimulatorPreviewJsonAsync<SimulatorCrashDetail>(
-        preview,
-        `/crashes/${encodeURIComponent(reportId)}`,
-        {
+      const detail = parseCrashResponse(
+        crashDetailSchema,
+        await fetchSimulatorPreviewJsonAsync(preview, `/crashes/${encodeURIComponent(reportId)}`, {
           notFoundMessage:
             'The crash report was not found. The ID does not match a report in this session. Run `eas simulator:crashes` to see current report IDs.',
-        }
+        })
       );
       if (jsonFlag) {
         printJsonOnlyOutput(
@@ -165,6 +178,10 @@ export default class SimulatorCrashes extends EasCommand {
       const { logTail } = detail.occurrence;
       if (detail.report !== null) {
         Log.log(stripTerminalControlCharacters(detail.report, { keepNewlinesAndTabs: true }));
+        if (logTail.length > 0) {
+          Log.newLine();
+          Log.log(chalk.bold('App logs recorded with the crash:'));
+        }
       } else {
         Log.warn(
           detail.reportError
@@ -181,7 +198,7 @@ export default class SimulatorCrashes extends EasCommand {
       return;
     }
 
-    if (snapshot.meta.status === 'unavailable' && snapshot.crashes.length === 0) {
+    if (watcherUnavailable && snapshot.crashes.length === 0) {
       process.exitCode = 1;
     }
     if (jsonFlag) {
@@ -192,8 +209,7 @@ export default class SimulatorCrashes extends EasCommand {
       return;
     }
     if (snapshot.crashes.length === 0) {
-      // The warning above already explains why the list can be empty.
-      if (!snapshot.meta.statusError) {
+      if (!watcherUnavailable && !snapshot.meta.statusError) {
         Log.log('No crash reports have been recorded. Reports can take a few seconds to appear.');
       }
       return;
@@ -202,6 +218,14 @@ export default class SimulatorCrashes extends EasCommand {
       Log.log(formatCrashSummary(crash, flags.timestamp));
     }
   }
+}
+
+function parseCrashResponse<T>(schema: z.ZodType<T>, response: unknown): T {
+  const result = schema.safeParse(response);
+  if (!result.success) {
+    throw new Error('Could not read crash data. The response was not in the expected format.');
+  }
+  return result.data;
 }
 
 function formatCrashSummary(crash: SimulatorCrashSummary, timestamp = false): string {

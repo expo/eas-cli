@@ -238,9 +238,10 @@ it('closes an unfinished HTTP error response without exposing storage credential
 });
 
 it('selects individual IPS artifacts and saves their original native contents', async () => {
-  const actualFetch = jest.requireActual<typeof import('../../fetch')>('../../fetch').default;
+  const actualFetch =
+    jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync;
   const actualDownload = jest.requireActual<typeof import('../download')>('../download');
-  jest.mocked(fetch).mockImplementation(actualFetch);
+  jest.mocked(fetchSimulatorResponseAsync).mockImplementation(actualFetch);
   jest
     .mocked(downloadSimulatorFileAsync)
     .mockImplementation(actualDownload.downloadSimulatorFileAsync);
