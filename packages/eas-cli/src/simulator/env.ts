@@ -91,7 +91,7 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
   }
   lines.push(
     'To start a session for this project, run `eas simulator:start` from this directory.',
-    `A session started with \`--out-config-type env\` does not write ${SIMULATOR_DOTENV_FILE_NAME}. For that session, run the command without eas simulator:exec.`
+    `A session started with \`--out-config-type env\` does not write ${SIMULATOR_DOTENV_FILE_NAME}. For that session, export the variables that \`eas simulator:start\` printed, then run the command without eas simulator:exec.`
   );
   return lines.join('\n');
 }

@@ -321,6 +321,7 @@ describe(loadSimulatorExecEnvAsync, () => {
 
     expect(error.message).toContain(`No simulator session found in ${simulatorDotenvPath}.`);
     expect(error.message).toContain('`--out-config-type env`');
+    expect(error.message).toContain('export the variables that `eas simulator:start` printed');
     expect(error.message).not.toContain('has a simulator session');
   });
 
