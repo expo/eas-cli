@@ -284,10 +284,14 @@ describe(loadSimulatorExecEnvAsync, () => {
   });
 
   it('loads the session it checked when the file changes after the check', async () => {
-    // A concurrent `eas simulator:stop` resets the file immediately after this command reads it.
+    // A concurrent `eas simulator:start --force` replaces the session immediately after this
+    // command reads the file.
     jest.mocked(fs.readFile).mockImplementation((async (filePath: string, encoding: string) => {
       const content = await realFs.readFile(filePath, encoding as BufferEncoding);
-      await realFs.writeFile(filePath, SIMULATOR_DOTENV_FILE_HEADER);
+      await writeSessionFileAsync(
+        filePath,
+        `ARGENT_TOOLS_URL='https://argent.example.com'\n${EAS_SIMULATOR_SESSION_ID}='session-456'\n`
+      );
       return content;
     }) as any);
 
@@ -296,6 +300,15 @@ describe(loadSimulatorExecEnvAsync, () => {
     expect(process.env[EAS_SIMULATOR_SESSION_ID]).toBe('session-123');
     expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('https://agent.example.com');
     expect(process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN).toBe('token-123');
+    expect(process.env.ARGENT_TOOLS_URL).toBeUndefined();
+  });
+
+  it('removes a starting status that is already set when the session is ready', async () => {
+    process.env[EAS_SIMULATOR_SESSION_STATUS] = 'starting';
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env[EAS_SIMULATOR_SESSION_STATUS]).toBeUndefined();
   });
 
   it('loads a ready session of another type without the variables of an older session', async () => {
