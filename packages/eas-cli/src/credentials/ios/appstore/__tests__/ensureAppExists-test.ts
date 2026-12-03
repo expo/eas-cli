@@ -1,6 +1,7 @@
 import { Session } from '@expo/apple-utils';
 import nock from 'nock';
 
+import { ApplePlatform } from '../constants';
 import { createAppAsync } from '../ensureAppExists';
 
 const FIXTURE_SUCCESS = {
@@ -92,6 +93,12 @@ function getNameFromBody(body: any): any {
     ?.name;
 }
 
+function getPlatformsFromBody(body: any): string[] {
+  return body.included
+    .filter((item: any) => item.type === 'appStoreVersions')
+    .map((item: any) => item.attributes?.platform);
+}
+
 it('asserts invalid name cases', async () => {
   const scope = nock('https://appstoreconnect.apple.com')
     .post(`/iris/v1/apps`, body => {
@@ -144,6 +151,41 @@ it('works on first try', async () => {
   });
 });
 
+it('forwards platforms to App Store Connect app creation', async () => {
+  const scope = nock('https://appstoreconnect.apple.com')
+    .post(`/iris/v1/apps`, body => {
+      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.TV_OS]);
+      return true;
+    })
+    .reply(200, FIXTURE_SUCCESS);
+
+  await createAppAsync(MOCK_CONTEXT, {
+    bundleId: 'com.example.tvapp',
+    name: 'MyTvApp',
+    companyName: 'example',
+    platforms: [ApplePlatform.TV_OS],
+  });
+
+  expect(scope.isDone()).toBeTruthy();
+});
+
+it('defaults to IOS platform when platforms is omitted', async () => {
+  const scope = nock('https://appstoreconnect.apple.com')
+    .post(`/iris/v1/apps`, body => {
+      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.IOS]);
+      return true;
+    })
+    .reply(200, FIXTURE_SUCCESS);
+
+  await createAppAsync(MOCK_CONTEXT, {
+    bundleId: 'com.example.iosapp',
+    name: 'MyIosApp',
+    companyName: 'example',
+  });
+
+  expect(scope.isDone()).toBeTruthy();
+});
+
 it('doubles up entropy', async () => {
   nock('https://appstoreconnect.apple.com')
     .post(`/iris/v1/apps`)
@@ -165,4 +207,39 @@ it('doubles up entropy', async () => {
     name: 'Expo',
     companyName: 'expo',
   });
+});
+
+it('forwards platforms to App Store Connect app creation', async () => {
+  const scope = nock('https://appstoreconnect.apple.com')
+    .post(`/iris/v1/apps`, body => {
+      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.TV_OS]);
+      return true;
+    })
+    .reply(200, FIXTURE_SUCCESS);
+
+  await createAppAsync(MOCK_CONTEXT, {
+    bundleId: 'com.example.tvapp',
+    name: 'MyTvApp',
+    companyName: 'example',
+    platforms: [ApplePlatform.TV_OS],
+  });
+
+  expect(scope.isDone()).toBeTruthy();
+});
+
+it('defaults to IOS platform when platforms is omitted', async () => {
+  const scope = nock('https://appstoreconnect.apple.com')
+    .post(`/iris/v1/apps`, body => {
+      expect(getPlatformsFromBody(body)).toEqual([ApplePlatform.IOS]);
+      return true;
+    })
+    .reply(200, FIXTURE_SUCCESS);
+
+  await createAppAsync(MOCK_CONTEXT, {
+    bundleId: 'com.example.iosapp',
+    name: 'MyIosApp',
+    companyName: 'example',
+  });
+
+  expect(scope.isDone()).toBeTruthy();
 });

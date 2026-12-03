@@ -41,22 +41,41 @@ const AppExtensionsConfigSchema = Joi.array().items(
 );
 
 /**
+ * Checks whether `@react-native-tvos/config-tv` is configured with `isTV: true`
+ * in the app config's `plugins` array.
+ */
+export function isTvConfigPluginEnabled(exp?: ExpoConfig): boolean {
+  if (!Array.isArray(exp?.plugins)) {
+    return false;
+  }
+  return exp.plugins.some(plugin => {
+    if (!Array.isArray(plugin) || plugin[0] !== '@react-native-tvos/config-tv') {
+      return false;
+    }
+    const pluginConfig = plugin[1];
+    return typeof pluginConfig === 'object' && pluginConfig !== null && Boolean(pluginConfig.isTV);
+  });
+}
+
+/**
  * For managed projects we don't have an Xcode project to read build settings
- * from, but the @react-native-tvos/config-tv plugin signals a tvOS build via
- * the EXPO_TV environment variable. That variable can come from the build
- * profile's `env` in eas.json (the typical case, which flows in via `env`),
- * or from the shell process when the user runs `EXPO_TV=1 eas build ...`
- * (which is NOT included in the merged `env` upstream, so we read
- * `process.env` directly as a fallback). When set, synthesize
- * TARGETED_DEVICE_FAMILY=3 so getApplePlatformFromTarget (and every
- * Apple-portal flow downstream) picks TV_OS for these targets instead of
- * defaulting to IOS.
+ * from, but the `@react-native-tvos/config-tv` plugin signals a tvOS build via
+ * either the `EXPO_TV` environment variable or `{ isTV: true }` in the plugin
+ * config (matching its `isTVEnabled` logic: `env.EXPO_TV || (params?.isTV ?? false)`).
+ * `EXPO_TV` can come from the build profile's `env` in `eas.json` (which flows
+ * in via `env`), or from the shell process when the user runs
+ * `EXPO_TV=1 eas build ...` (which is NOT included in the merged `env`
+ * upstream, so we read `process.env` directly as a fallback). When enabled,
+ * synthesize `TARGETED_DEVICE_FAMILY=3` so `getApplePlatformFromTarget` (and
+ * every Apple-portal flow downstream) picks `TV_OS` for these targets instead
+ * of defaulting to `IOS`.
  */
 export function getManagedTvBuildSettings(
-  env: Env | undefined
+  env: Env | undefined,
+  exp?: ExpoConfig
 ): Target['buildSettings'] | undefined {
   const expoTv = (env?.EXPO_TV ?? process.env.EXPO_TV ?? '').toString().toLowerCase();
-  if (expoTv === '1' || expoTv === 'true' || expoTv === 'yes') {
+  if (expoTv === '1' || expoTv === 'true' || expoTv === 'yes' || isTvConfigPluginEnabled(exp)) {
     return { TARGETED_DEVICE_FAMILY: '3' };
   }
   return undefined;
@@ -98,7 +117,7 @@ export async function resolveManagedProjectTargetsAsync({
     );
   }
 
-  const managedBuildSettings = getManagedTvBuildSettings(env);
+  const managedBuildSettings = getManagedTvBuildSettings(env, exp);
   const extensionsTargets: Target[] = appExtensions.map(extension => ({
     targetName: extension.targetName,
     buildConfiguration,
@@ -273,6 +292,59 @@ function resolveBareProjectBuildSettings(
     buildConfiguration,
   });
   return xcBuildConfiguration?.buildSettings ?? {};
+}
+
+export async function resolveApplePlatformForProjectAsync({
+  projectDir,
+  exp,
+  env,
+  vcsClient,
+}: {
+  projectDir: string;
+  exp: ExpoConfig;
+  env?: Env;
+  vcsClient: Client;
+}): Promise<ApplePlatform> {
+  const workflow = await resolveWorkflowAsync(projectDir, Platform.IOS, vcsClient);
+  if (workflow === Workflow.MANAGED) {
+    return getManagedTvBuildSettings(env, exp) ? ApplePlatform.TV_OS : ApplePlatform.IOS;
+  }
+
+  if (getManagedTvBuildSettings(env, exp)) {
+    return ApplePlatform.TV_OS;
+  }
+
+  try {
+    const schemes = IOSConfig.BuildScheme.getSchemesFromXcodeproj(projectDir);
+    if (schemes.length === 1) {
+      const pbxProject = IOSConfig.XcodeUtils.getPbxproj(projectDir);
+      const applicationTarget = await IOSConfig.Target.findApplicationTargetWithDependenciesAsync(
+        projectDir,
+        schemes[0]
+      );
+      const buildConfiguration =
+        await IOSConfig.BuildScheme.getArchiveBuildConfigurationForSchemeAsync(
+          projectDir,
+          schemes[0]
+        );
+      const buildSettings = resolveBareProjectBuildSettings(
+        pbxProject,
+        applicationTarget.name,
+        buildConfiguration
+      );
+      return getApplePlatformFromTarget({
+        targetName: applicationTarget.name,
+        bundleIdentifier: '',
+        buildConfiguration,
+        entitlements: {},
+        buildSettings,
+      });
+    }
+  } catch {
+    // Fall back to iOS if the Xcode project cannot be inspected.
+  }
+
+  return ApplePlatform.IOS;
 }
 
 /**

@@ -18,6 +18,7 @@ export interface SubmissionContext<T extends Platform> {
   accountName: string;
   archiveFlags: SubmitArchiveFlags;
   credentialsCtx: CredentialsContext;
+  env?: Env;
   analyticsEventProperties: AnalyticsEventProperties;
   exp: ExpoConfig;
   nonInteractive: boolean;
@@ -80,7 +81,6 @@ export async function createSubmissionContextAsync<T extends Platform>(params: {
     groups: groupsFromParams,
     platform,
   } = params;
-  const { env, ...rest } = params;
   const projectName = exp.slug;
   const account = await getOwnerAccountForProjectIdAsync(graphqlClient, projectId);
   const accountId = account.id;
@@ -114,10 +114,10 @@ export async function createSubmissionContextAsync<T extends Platform>(params: {
     project_id: projectId,
   };
 
-  rest.analytics.logEvent(SubmissionEvent.SUBMIT_COMMAND, analyticsEventProperties);
+  analytics.logEvent(SubmissionEvent.SUBMIT_COMMAND, analyticsEventProperties);
 
   return {
-    ...rest,
+    ...params,
     autoTestFlightSetup: params.autoTestFlightSetup ?? true,
     accountName: account.name,
     credentialsCtx,

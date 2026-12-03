@@ -10,6 +10,7 @@ import {
 import { ensureTestFlightGroupExistsAsync } from '../../credentials/ios/appstore/ensureTestFlightGroup';
 import Log from '../../log';
 import { getBundleIdentifierAsync } from '../../project/ios/bundleIdentifier';
+import { resolveApplePlatformForProjectAsync } from '../../project/ios/target';
 import { promptAsync } from '../../prompts';
 import { SubmissionContext } from '../context';
 
@@ -85,12 +86,20 @@ async function createAppStoreConnectAppAsync(
     );
   }
 
+  const applePlatform = await resolveApplePlatformForProjectAsync({
+    projectDir: ctx.projectDir,
+    exp: ctx.exp,
+    env: ctx.env,
+    vcsClient: ctx.vcsClient,
+  });
+
   const app = await ensureAppExistsAsync(userAuthCtx, {
     name: appName,
     language,
     companyName,
     bundleIdentifier: bundleId,
     sku,
+    platforms: [applePlatform],
   });
 
   try {

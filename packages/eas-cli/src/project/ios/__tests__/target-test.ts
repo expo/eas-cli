@@ -1,12 +1,22 @@
+import { ExpoConfig } from '@expo/config';
+import { IOSConfig } from '@expo/config-plugins';
+import { Workflow } from '@expo/eas-build-job';
+
 import { testTarget } from '../../../credentials/__tests__/fixtures-ios';
 import { ApplePlatform } from '../../../credentials/ios/appstore/constants';
 import { Target } from '../../../credentials/ios/types';
+import { resolveVcsClient } from '../../../vcs';
+import { resolveWorkflowAsync } from '../../workflow';
 import {
   getApplePlatformFromDeviceFamily,
   getApplePlatformFromSdkRoot,
   getApplePlatformFromTarget,
   getManagedTvBuildSettings,
+  isTvConfigPluginEnabled,
+  resolveApplePlatformForProjectAsync,
 } from '../target';
+
+jest.mock('../../workflow');
 
 function getApplePlatformWithSdkRoot(sdkRoot: string): ApplePlatform | null {
   const target = {
@@ -120,5 +130,164 @@ describe(getManagedTvBuildSettings, () => {
       buildSettings: getManagedTvBuildSettings({}),
     };
     expect(getApplePlatformFromTarget(iosTarget)).toBe(ApplePlatform.IOS);
+  });
+
+  test('returns TARGETED_DEVICE_FAMILY=3 when @react-native-tvos/config-tv sets isTV: true in app config', () => {
+    delete process.env.EXPO_TV;
+    const tvExp = {
+      name: 'MyTvApp',
+      slug: 'my-tv-app',
+      plugins: [['@react-native-tvos/config-tv', { isTV: true }]],
+    } as ExpoConfig;
+
+    expect(getManagedTvBuildSettings(undefined, tvExp)).toEqual({ TARGETED_DEVICE_FAMILY: '3' });
+    expect(getManagedTvBuildSettings({}, tvExp)).toEqual({ TARGETED_DEVICE_FAMILY: '3' });
+    expect(getManagedTvBuildSettings({ EXPO_TV: '0' }, tvExp)).toEqual({
+      TARGETED_DEVICE_FAMILY: '3',
+    });
+  });
+
+  test('returns undefined when @react-native-tvos/config-tv does not enable isTV and EXPO_TV is unset', () => {
+    delete process.env.EXPO_TV;
+    expect(
+      getManagedTvBuildSettings(undefined, {
+        name: 'MyApp',
+        slug: 'my-app',
+        plugins: ['@react-native-tvos/config-tv'],
+      } as ExpoConfig)
+    ).toBeUndefined();
+    expect(
+      getManagedTvBuildSettings(undefined, {
+        name: 'MyApp',
+        slug: 'my-app',
+        plugins: [['@react-native-tvos/config-tv', { isTV: false }]],
+      } as ExpoConfig)
+    ).toBeUndefined();
+  });
+});
+
+describe(isTvConfigPluginEnabled, () => {
+  test('returns true only when @react-native-tvos/config-tv has truthy isTV', () => {
+    expect(isTvConfigPluginEnabled(undefined)).toBe(false);
+    expect(isTvConfigPluginEnabled({ name: 'MyApp', slug: 'my-app' } as ExpoConfig)).toBe(false);
+    expect(
+      isTvConfigPluginEnabled({
+        name: 'MyApp',
+        slug: 'my-app',
+        plugins: ['@react-native-tvos/config-tv'],
+      } as ExpoConfig)
+    ).toBe(false);
+    expect(
+      isTvConfigPluginEnabled({
+        name: 'MyApp',
+        slug: 'my-app',
+        plugins: [['@react-native-tvos/config-tv', { isTV: false }]],
+      } as ExpoConfig)
+    ).toBe(false);
+    expect(
+      isTvConfigPluginEnabled({
+        name: 'MyApp',
+        slug: 'my-app',
+        plugins: [['other-plugin', { isTV: true }]],
+      } as ExpoConfig)
+    ).toBe(false);
+    expect(
+      isTvConfigPluginEnabled({
+        name: 'MyApp',
+        slug: 'my-app',
+        plugins: [['@react-native-tvos/config-tv', { isTV: true }]],
+      } as ExpoConfig)
+    ).toBe(true);
+  });
+});
+
+describe(resolveApplePlatformForProjectAsync, () => {
+  const vcsClient = resolveVcsClient();
+  const originalExpoTv = process.env.EXPO_TV;
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (originalExpoTv === undefined) {
+      delete process.env.EXPO_TV;
+    } else {
+      process.env.EXPO_TV = originalExpoTv;
+    }
+  });
+
+  test('resolves TV_OS for managed projects with isTV: true or EXPO_TV=1', async () => {
+    delete process.env.EXPO_TV;
+    jest.mocked(resolveWorkflowAsync).mockResolvedValue(Workflow.MANAGED);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: {
+          name: 'MyTvApp',
+          slug: 'my-tv-app',
+          plugins: [['@react-native-tvos/config-tv', { isTV: true }]],
+        } as ExpoConfig,
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.TV_OS);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        env: { EXPO_TV: '1' },
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.TV_OS);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.IOS);
+  });
+
+  test('resolves TV_OS for bare projects from Xcode target build settings', async () => {
+    delete process.env.EXPO_TV;
+    jest.mocked(resolveWorkflowAsync).mockResolvedValue(Workflow.GENERIC);
+    jest.spyOn(IOSConfig.BuildScheme, 'getSchemesFromXcodeproj').mockReturnValue(['MyTvApp']);
+    jest.spyOn(IOSConfig.XcodeUtils, 'getPbxproj').mockReturnValue({} as any);
+    jest
+      .spyOn(IOSConfig.Target, 'findApplicationTargetWithDependenciesAsync')
+      .mockResolvedValue({ name: 'MyTvApp', type: 'application', signable: true } as any);
+    jest
+      .spyOn(IOSConfig.BuildScheme, 'getArchiveBuildConfigurationForSchemeAsync')
+      .mockResolvedValue('Release');
+    jest.spyOn(IOSConfig.Target, 'getXCBuildConfigurationFromPbxproj').mockReturnValue({
+      buildSettings: {
+        SDKROOT: 'appletvos',
+        TARGETED_DEVICE_FAMILY: '3',
+      },
+    } as any);
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyTvApp', slug: 'my-tv-app' } as ExpoConfig,
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.TV_OS);
+  });
+
+  test('falls back to IOS when bare Xcode project cannot be inspected', async () => {
+    delete process.env.EXPO_TV;
+    jest.mocked(resolveWorkflowAsync).mockResolvedValue(Workflow.GENERIC);
+    jest.spyOn(IOSConfig.BuildScheme, 'getSchemesFromXcodeproj').mockImplementation(() => {
+      throw new Error('No Xcode project found');
+    });
+
+    await expect(
+      resolveApplePlatformForProjectAsync({
+        projectDir: '/project',
+        exp: { name: 'MyApp', slug: 'my-app' } as ExpoConfig,
+        vcsClient,
+      })
+    ).resolves.toBe(ApplePlatform.IOS);
   });
 });
