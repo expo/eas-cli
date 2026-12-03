@@ -42,6 +42,34 @@ const ACTIVITY_FLUSH_INTERVAL_MS = 30_000;
 /** Distinct aggregate keys kept between flushes. Increments of further keys are dropped and counted. */
 const ACTIVITY_AGGREGATE_KEY_LIMIT = 64;
 
+export type TunnelConnectionErrorSide = 'client' | 'upstream';
+export type TunnelConnectionErrorFamily =
+  | 'refused'
+  | 'reset'
+  | 'broken_pipe'
+  | 'timed_out'
+  | 'other';
+
+const CONNECTION_ERROR_SUMMARIES: Record<
+  TunnelConnectionErrorSide,
+  Record<TunnelConnectionErrorFamily, string>
+> = {
+  client: {
+    refused: 'Client tunnel connection errors (refused; may include health probes).',
+    reset: 'Client tunnel connection errors (reset; may include health probes).',
+    broken_pipe: 'Client tunnel connection errors (broken pipe; may include health probes).',
+    timed_out: 'Client tunnel connection errors (timed out; may include health probes).',
+    other: 'Client tunnel connection errors (other; may include health probes).',
+  },
+  upstream: {
+    refused: 'Upstream tunnel connection errors (refused; may include health probes).',
+    reset: 'Upstream tunnel connection errors (reset; may include health probes).',
+    broken_pipe: 'Upstream tunnel connection errors (broken pipe; may include health probes).',
+    timed_out: 'Upstream tunnel connection errors (timed out; may include health probes).',
+    other: 'Upstream tunnel connection errors (other; may include health probes).',
+  },
+};
+
 /**
  * Where a tool tunnel writes its health activity: the health event channel of a tool session
  * (agent-device, argent, Appium). Other tunnels, such as preview and local egress, have none.
@@ -136,15 +164,7 @@ export async function startNgrokTunnelAsync({
       return;
     }
     const upstream = createConnection({ host: '127.0.0.1', port, allowHalfOpen: true });
-    for (const socket of [client, upstream]) {
-      sockets.add(socket);
-      socket.on('error', () => {
-        client.destroy();
-        upstream.destroy();
-      });
-      socket.on('close', () => sockets.delete(socket));
-    }
-    client.pipe(upstream).pipe(client);
+    wireProxySocketPair({ client, upstream, sockets, signal, activity });
   });
   target.listen(0, '127.0.0.1');
   await once(target, 'listening');
@@ -474,6 +494,17 @@ export async function startNgrokTunnelAsync({
         return;
       }
       if (currentListener && (await probeAsync(url, check))) {
+        if (signal.aborted) {
+          return;
+        }
+        if (localUnhealthy) {
+          activity.record({
+            type: 'tunnel.local_recovered',
+            summary: 'Local service recovered during public health probe.',
+            outcome: 'success',
+            data: { origin: 'probe', probe: 'public' },
+          });
+        }
         if (failures > 0 || attempts > 0 || localUnhealthy) {
           logger.info(`Ngrok tunnel ${domain} is healthy again.`);
         }
@@ -486,12 +517,32 @@ export async function startNgrokTunnelAsync({
         return;
       }
       if (!(await probeAsync(`http://127.0.0.1:${port}`, check))) {
-        if (!localUnhealthy && !signal.aborted) {
+        if (signal.aborted) {
+          return;
+        }
+        if (!localUnhealthy) {
           logger.warn(`Local service on port ${port} is unhealthy; waiting for it to recover.`);
+          activity.record({
+            type: 'tunnel.local_unhealthy',
+            summary: 'Local service health probe failed.',
+            outcome: 'failure',
+            data: { origin: 'probe', probe: 'local' },
+          });
         }
         localUnhealthy = true;
         failures = 0;
         continue;
+      }
+      if (signal.aborted) {
+        return;
+      }
+      if (localUnhealthy) {
+        activity.record({
+          type: 'tunnel.local_recovered',
+          summary: 'Local service recovered during local health probe.',
+          outcome: 'success',
+          data: { origin: 'probe', probe: 'local' },
+        });
       }
       localUnhealthy = false;
       if (currentListener) {
@@ -517,6 +568,12 @@ export async function startNgrokTunnelAsync({
         }
         currentListener = reopened;
         failures = 0;
+        activity.record({
+          type: 'tunnel.reopened',
+          summary: 'Ngrok tunnel reopened after failed public health probes.',
+          outcome: 'success',
+          data: { origin: 'probe', attempt: attempts },
+        });
       } catch (err) {
         if (!signal.aborted && (attempts === 1 || attempts % 5 === 0)) {
           logger.warn(
@@ -654,6 +711,90 @@ export function createTunnelActivityRecorder({
       target = undefined;
     },
   };
+}
+
+/**
+ * Wires one proxy socket pair (`client` <-> `upstream`). Records at most the first socket error
+ * per pair into `activity` (in memory only, no I/O), classified by side and fixed error family,
+ * and suppresses errors once planned teardown (`signal.aborted`) begins.
+ */
+export function wireProxySocketPair({
+  client,
+  upstream,
+  sockets,
+  signal,
+  activity,
+}: {
+  client: Socket;
+  upstream: Socket;
+  sockets: Set<Socket>;
+  signal: AbortSignal;
+  activity: Pick<TunnelActivityRecorder, 'increment'>;
+}): void {
+  let recordedPairError = false;
+  const onSocketError = (side: TunnelConnectionErrorSide, err: unknown): void => {
+    if (!recordedPairError && !signal.aborted) {
+      recordedPairError = true;
+      const family = classifySocketErrorFamily(err);
+      activity.increment(`${side}:${family}`, {
+        type: 'tunnel.connection_errors',
+        summary: CONNECTION_ERROR_SUMMARIES[side][family],
+        outcome: 'failure',
+        data: { side, family, origin: 'unknown' },
+      });
+    }
+    client.destroy();
+    upstream.destroy();
+  };
+  for (const [side, socket] of [
+    ['client', client],
+    ['upstream', upstream],
+  ] as const) {
+    sockets.add(socket);
+    socket.on('error', err => onSocketError(side, err));
+    socket.on('close', () => sockets.delete(socket));
+  }
+  client.pipe(upstream).pipe(client);
+}
+
+/** Maps a socket error to a fixed, bounded family name for structured health events. */
+export function classifySocketErrorFamily(err: unknown): TunnelConnectionErrorFamily {
+  switch (getSocketErrorCode(err)) {
+    case 'ECONNREFUSED':
+      return 'refused';
+    case 'ECONNRESET':
+    case 'ECONNABORTED':
+      return 'reset';
+    case 'EPIPE':
+    case 'ESHUTDOWN':
+      return 'broken_pipe';
+    case 'ETIMEDOUT':
+      return 'timed_out';
+    default:
+      return 'other';
+  }
+}
+
+function getSocketErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') {
+    return undefined;
+  }
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === 'string' && code.length > 0) {
+    return code;
+  }
+  const errors = (err as { errors?: unknown }).errors;
+  if (Array.isArray(errors)) {
+    for (const inner of errors) {
+      if (inner && typeof inner === 'object') {
+        const innerCode = (inner as { code?: unknown }).code;
+        if (typeof innerCode === 'string' && innerCode.length > 0) {
+          return innerCode;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 function isRetryableNgrokError(err: unknown): boolean {
