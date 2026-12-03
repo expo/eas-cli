@@ -1,13 +1,23 @@
 import { type bunyan } from '@expo/logger';
 import * as ngrok from '@ngrok/ngrok';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
-import { type AddressInfo, createConnection, createServer as createTcpServer } from 'node:net';
+import {
+  type AddressInfo,
+  type Socket,
+  createConnection,
+  createServer as createTcpServer,
+} from 'node:net';
 
 import { Datadog } from '../../../datadog';
 import { turtleFetch } from '../../../utils/turtleFetch';
-import { createTunnelActivityRecorder, startNgrokTunnelAsync } from '../ngrokTunnel';
+import {
+  classifySocketErrorFamily,
+  createTunnelActivityRecorder,
+  startNgrokTunnelAsync,
+  wireProxySocketPair,
+} from '../ngrokTunnel';
 
 jest.mock('@ngrok/ngrok');
 jest.mock('node:timers', () => ({
@@ -1481,5 +1491,553 @@ describe('activity sink', () => {
     recorder.stopObserving();
 
     expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
+describe('tunnel instrumentation', () => {
+  function createSink() {
+    const finalFlushes: (() => void)[] = [];
+    return {
+      writeHealthEvent: jest.fn(),
+      onStopObserving: jest.fn((finalFlush: () => void) => finalFlushes.push(finalFlush)),
+      stopObserving: () => finalFlushes.forEach(finalFlush => finalFlush()),
+    };
+  }
+
+  function createFakeSocket() {
+    const emitter = new EventEmitter();
+    return Object.assign(emitter, {
+      destroyed: false,
+      pipe: jest.fn().mockImplementation((dest: unknown) => dest),
+      destroy: jest.fn(function (this: { destroyed: boolean }) {
+        this.destroyed = true;
+        return this;
+      }),
+    }) as unknown as Socket & { destroy: jest.Mock; pipe: jest.Mock };
+  }
+
+  async function waitForRealIoAsync(predicate: () => boolean): Promise<void> {
+    const realSetTimeout =
+      jest.requireActual<typeof import('node:timers')>('node:timers').setTimeout;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (predicate()) {
+        return;
+      }
+      await new Promise(resolve => realSetTimeout(resolve, 10));
+    }
+    throw new Error('Timed out waiting for socket I/O.');
+  }
+
+  it('records local unhealthy once per outage and local recovered on the public probe path', async () => {
+    const sink = createSink();
+    jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 503 }));
+    const tunnel = await startNgrokTunnelAsync({ ...options, activitySink: sink });
+    try {
+      await jest.advanceTimersByTimeAsync(15_000);
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.local_unhealthy',
+            summary: 'Local service health probe failed.',
+            outcome: 'failure',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+      ]);
+
+      jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 200 }));
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.local_unhealthy',
+            summary: 'Local service health probe failed.',
+            outcome: 'failure',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+        [
+          {
+            type: 'tunnel.local_recovered',
+            summary: 'Local service recovered during public health probe.',
+            outcome: 'success',
+            data: { origin: 'probe', probe: 'public' },
+          },
+        ],
+      ]);
+
+      // A second outage and recovery records both transitions again.
+      jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 503 }));
+      await jest.advanceTimersByTimeAsync(15_000);
+      jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 200 }));
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(sink.writeHealthEvent.mock.calls.map(([event]) => event.type)).toEqual([
+        'tunnel.local_unhealthy',
+        'tunnel.local_recovered',
+        'tunnel.local_unhealthy',
+        'tunnel.local_recovered',
+      ]);
+    } finally {
+      await tunnel.stopAsync();
+    }
+  });
+
+  it('records local recovered on the local probe path without duplicating on the next public probe', async () => {
+    const sink = createSink();
+    jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 503 }));
+    const tunnel = await startNgrokTunnelAsync({ ...options, activitySink: sink });
+    try {
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(sink.writeHealthEvent).toHaveBeenCalledTimes(1);
+
+      // Public still fails, but local recovers.
+      failPublicProbes();
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.local_unhealthy',
+            summary: 'Local service health probe failed.',
+            outcome: 'failure',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+        [
+          {
+            type: 'tunnel.local_recovered',
+            summary: 'Local service recovered during local health probe.',
+            outcome: 'success',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+      ]);
+
+      // Public recovers on the next probe; local_recovered must not fire a second time.
+      jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 200 }));
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(sink.writeHealthEvent).toHaveBeenCalledTimes(2);
+    } finally {
+      await tunnel.stopAsync();
+    }
+  });
+
+  it('records local unhealthy and recovered during reopen retries when no listener is active', async () => {
+    const sink = createSink();
+    failPublicProbes();
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockResolvedValueOnce(initial as never)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(replacement as never);
+    const tunnel = await startNgrokTunnelAsync({ ...options, activitySink: sink });
+    try {
+      // Three failed public probes close the listener and attempt 1 of reopen fails.
+      await jest.advanceTimersByTimeAsync(45_000);
+      expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+
+      // Local becomes unhealthy before the backoff retry.
+      jest.mocked(turtleFetch).mockResolvedValue(new Response(undefined, { status: 503 }));
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.local_unhealthy',
+            summary: 'Local service health probe failed.',
+            outcome: 'failure',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+      ]);
+
+      // Local recovers while currentListener is still undefined, then reopen succeeds and is adopted.
+      failPublicProbes();
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.local_unhealthy',
+            summary: 'Local service health probe failed.',
+            outcome: 'failure',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+        [
+          {
+            type: 'tunnel.local_recovered',
+            summary: 'Local service recovered during local health probe.',
+            outcome: 'success',
+            data: { origin: 'probe', probe: 'local' },
+          },
+        ],
+        [
+          {
+            type: 'tunnel.reopened',
+            summary: 'Ngrok tunnel reopened after failed public health probes.',
+            outcome: 'success',
+            data: { origin: 'probe', attempt: 2 },
+          },
+        ],
+      ]);
+    } finally {
+      await tunnel.stopAsync();
+    }
+  });
+
+  it('records reopen once only when a reopened listener is adopted', async () => {
+    const sink = createSink();
+    const changed = listener('https://different.example.test');
+    let resolveTimedOut!: (value: ngrok.Listener) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      // Initial retry should not emit tunnel.reopened.
+      .mockRejectedValueOnce(new Error(ERR_802))
+      .mockResolvedValueOnce(initial as never)
+      // Reopen attempt 1: fails.
+      .mockRejectedValueOnce(new Error('offline'))
+      // Reopen attempt 2: returns a different URL (rejected, not adopted).
+      .mockResolvedValueOnce(changed as never)
+      // Reopen attempt 3: times out and resolves late (retired, not adopted).
+      .mockReturnValueOnce(new Promise(resolve => (resolveTimedOut = resolve)))
+      // Reopen attempt 4: succeeds with matching URL (adopted).
+      .mockResolvedValue(replacement as never);
+
+    const opening = startNgrokTunnelAsync({ ...options, activitySink: sink });
+    await jest.advanceTimersByTimeAsync(1_000);
+    const tunnel = await opening;
+    try {
+      expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+
+      failPublicProbes();
+      // Attempt 1 (45s): failed.
+      await jest.advanceTimersByTimeAsync(45_000);
+      // Attempt 2 (+2s): changed URL, rejected.
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(changed.close).toHaveBeenCalledTimes(1);
+      // Attempt 3 (+4s backoff + 15s open timeout): timed out.
+      await jest.advanceTimersByTimeAsync(4_000 + 15_000);
+      const late = listener();
+      resolveTimedOut(late as never);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(late.close).toHaveBeenCalledTimes(1);
+      expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+
+      // Attempt 4 (+8s backoff): matching URL, adopted.
+      await jest.advanceTimersByTimeAsync(8_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.reopened',
+            summary: 'Ngrok tunnel reopened after failed public health probes.',
+            outcome: 'success',
+            data: { origin: 'probe', attempt: 4 },
+          },
+        ],
+      ]);
+    } finally {
+      await tunnel.stopAsync();
+    }
+  });
+
+  it('does not record reopen when a late reopen resolves during planned stop', async () => {
+    const sink = createSink();
+    failPublicProbes();
+    let resolveOpening!: (value: ngrok.Listener) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockResolvedValueOnce(initial as never)
+      .mockReturnValueOnce(new Promise(resolve => (resolveOpening = resolve)));
+    const tunnel = await startNgrokTunnelAsync({ ...options, activitySink: sink });
+    await jest.advanceTimersByTimeAsync(45_000);
+    const stopping = tunnel.stopAsync();
+    await jest.advanceTimersByTimeAsync(0);
+    resolveOpening(replacement as never);
+    await stopping;
+
+    expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+  });
+
+  it('suppresses probe health events when planned teardown aborts an in-flight probe', async () => {
+    const sink = createSink();
+    jest.mocked(turtleFetch).mockImplementation(async (target, _method, reqOptions) => {
+      if (target.startsWith('https:')) {
+        return new Response(undefined, { status: 503 });
+      }
+      // Hang the local probe until aborted by stopAsync.
+      return await new Promise((_resolve, reject) => {
+        reqOptions?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        });
+      });
+    });
+    const tunnel = await startNgrokTunnelAsync({ ...options, activitySink: sink });
+    await jest.advanceTimersByTimeAsync(15_000);
+    await tunnel.stopAsync();
+
+    expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+  });
+
+  it('classifies socket errors into fixed families', () => {
+    const withCode = (code: string) => Object.assign(new Error('boom'), { code });
+    expect(classifySocketErrorFamily(withCode('ECONNREFUSED'))).toBe('refused');
+    expect(classifySocketErrorFamily(withCode('ECONNRESET'))).toBe('reset');
+    expect(classifySocketErrorFamily(withCode('ECONNABORTED'))).toBe('reset');
+    expect(classifySocketErrorFamily(withCode('EPIPE'))).toBe('broken_pipe');
+    expect(classifySocketErrorFamily(withCode('ESHUTDOWN'))).toBe('broken_pipe');
+    expect(classifySocketErrorFamily(withCode('ETIMEDOUT'))).toBe('timed_out');
+    expect(
+      classifySocketErrorFamily(new AggregateError([withCode('ECONNREFUSED')], 'aggregate'))
+    ).toBe('refused');
+    expect(classifySocketErrorFamily(withCode('EADDRNOTAVAIL'))).toBe('other');
+    expect(classifySocketErrorFamily(new Error('no code'))).toBe('other');
+    expect(classifySocketErrorFamily('not-an-error')).toBe('other');
+  });
+
+  it('records only the first error per socket pair with no I/O in socket handlers and suppresses planned teardown', () => {
+    const sink = createSink();
+    const recorder = createTunnelActivityRecorder({ sink, logger, flushIntervalMs: 30_000 });
+    const sockets = new Set<Socket>();
+
+    // Pair 1: upstream errors first, then client errors, then upstream errors again.
+    const pair1Controller = new AbortController();
+    const client1 = createFakeSocket();
+    const upstream1 = createFakeSocket();
+    wireProxySocketPair({
+      client: client1,
+      upstream: upstream1,
+      sockets,
+      signal: pair1Controller.signal,
+      activity: recorder,
+    });
+    upstream1.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+    client1.emit('error', Object.assign(new Error('pipe'), { code: 'EPIPE' }));
+    upstream1.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    expect(client1.destroy).toHaveBeenCalled();
+    expect(upstream1.destroy).toHaveBeenCalled();
+
+    // Pair 2: client errors first, then upstream errors.
+    const client2 = createFakeSocket();
+    const upstream2 = createFakeSocket();
+    wireProxySocketPair({
+      client: client2,
+      upstream: upstream2,
+      sockets,
+      signal: pair1Controller.signal,
+      activity: recorder,
+    });
+    client2.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    upstream2.emit('error', Object.assign(new Error('pipe'), { code: 'EPIPE' }));
+
+    // Pair 3: planned teardown already aborted the signal before errors fire.
+    const abortedController = new AbortController();
+    const client3 = createFakeSocket();
+    const upstream3 = createFakeSocket();
+    wireProxySocketPair({
+      client: client3,
+      upstream: upstream3,
+      sockets,
+      signal: abortedController.signal,
+      activity: recorder,
+    });
+    abortedController.abort();
+    upstream3.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    client3.emit('error', Object.assign(new Error('pipe'), { code: 'EPIPE' }));
+
+    // No I/O happened inside socket handlers.
+    expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+
+    recorder.stopObserving();
+    expect(sink.writeHealthEvent.mock.calls).toEqual([
+      [
+        {
+          type: 'tunnel.connection_errors',
+          summary: 'Upstream tunnel connection errors (refused; may include health probes).',
+          outcome: 'failure',
+          data: { side: 'upstream', family: 'refused', origin: 'unknown' },
+          count: 1,
+        },
+      ],
+      [
+        {
+          type: 'tunnel.connection_errors',
+          summary: 'Client tunnel connection errors (reset; may include health probes).',
+          outcome: 'failure',
+          data: { side: 'client', family: 'reset', origin: 'unknown' },
+          count: 1,
+        },
+      ],
+    ]);
+  });
+
+  it('aggregates real upstream refused proxy errors in memory and flushes periodically', async () => {
+    const sink = createSink();
+    // Reserve an ephemeral port, then close it so upstream connects fail with ECONNREFUSED.
+    const unusedServer = createTcpServer();
+    unusedServer.listen(0, '127.0.0.1');
+    await once(unusedServer, 'listening');
+    const closedPort = (unusedServer.address() as AddressInfo).port;
+    await new Promise<void>(resolve => unusedServer.close(() => resolve()));
+
+    const tunnel = await startNgrokTunnelAsync({
+      ...options,
+      port: closedPort,
+      healthCheck: undefined,
+      activitySink: sink,
+    });
+    try {
+      const targetPort = (jest.mocked(ngrok.forward).mock.calls[0][0] as ngrok.Config)
+        .addr as number;
+      let closedCount = 0;
+      for (let i = 0; i < 2; i++) {
+        const socket = createConnection({ host: '127.0.0.1', port: targetPort });
+        socket.on('error', () => {});
+        socket.on('close', () => {
+          closedCount += 1;
+        });
+      }
+      await waitForRealIoAsync(() => closedCount === 2);
+
+      // Errors stay in memory until the periodic flush (no I/O in socket handlers).
+      expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.connection_errors',
+            summary: 'Upstream tunnel connection errors (refused; may include health probes).',
+            outcome: 'failure',
+            data: { side: 'upstream', family: 'refused', origin: 'unknown' },
+            count: 2,
+          },
+        ],
+      ]);
+    } finally {
+      await tunnel.stopAsync();
+    }
+  });
+
+  it('flushes final aggregate of real upstream and client reset errors at stop before periodic flush', async () => {
+    const sink = createSink();
+    let mode: 'reset-upstream' | 'hold' = 'reset-upstream';
+    let acceptedHeldSocket: Socket | undefined;
+    const backend = createTcpServer(socket => {
+      socket.on('error', () => {});
+      if (mode === 'reset-upstream') {
+        socket.resetAndDestroy();
+      } else {
+        acceptedHeldSocket = socket;
+      }
+    });
+    backend.listen(0, '127.0.0.1');
+    await once(backend, 'listening');
+    const tunnel = await startNgrokTunnelAsync({
+      ...options,
+      port: (backend.address() as AddressInfo).port,
+      healthCheck: undefined,
+      activitySink: sink,
+    });
+    try {
+      const targetPort = (jest.mocked(ngrok.forward).mock.calls[0][0] as ngrok.Config)
+        .addr as number;
+
+      // 1. Trigger upstream ECONNRESET.
+      let firstClosed = false;
+      const client1 = createConnection({ host: '127.0.0.1', port: targetPort });
+      client1.on('error', () => {});
+      client1.on('close', () => {
+        firstClosed = true;
+      });
+      await waitForRealIoAsync(() => firstClosed);
+
+      // 2. Trigger client ECONNRESET.
+      mode = 'hold';
+      const client2 = createConnection({ host: '127.0.0.1', port: targetPort });
+      client2.on('error', () => {});
+      await waitForRealIoAsync(() => acceptedHeldSocket !== undefined);
+      let backendClosed = false;
+      acceptedHeldSocket!.on('close', () => {
+        backendClosed = true;
+      });
+      client2.resetAndDestroy();
+      await waitForRealIoAsync(() => backendClosed);
+
+      // Still buffered in memory before the 30s periodic flush.
+      expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+
+      // Stopping observation flushes the final aggregate immediately.
+      sink.stopObserving();
+      expect(sink.writeHealthEvent.mock.calls).toEqual([
+        [
+          {
+            type: 'tunnel.connection_errors',
+            summary: 'Upstream tunnel connection errors (reset; may include health probes).',
+            outcome: 'failure',
+            data: { side: 'upstream', family: 'reset', origin: 'unknown' },
+            count: 1,
+          },
+        ],
+        [
+          {
+            type: 'tunnel.connection_errors',
+            summary: 'Client tunnel connection errors (reset; may include health probes).',
+            outcome: 'failure',
+            data: { side: 'client', family: 'reset', origin: 'unknown' },
+            count: 1,
+          },
+        ],
+      ]);
+    } finally {
+      acceptedHeldSocket?.destroy();
+      await tunnel.stopAsync();
+      await new Promise<void>(resolve => backend.close(() => resolve()));
+    }
+  });
+
+  it('suppresses connection errors when planned teardown destroys active proxy sockets', async () => {
+    const sink = createSink();
+    let backendSocket: Socket | undefined;
+    const backend = createTcpServer(socket => {
+      socket.on('error', () => {});
+      backendSocket = socket;
+    });
+    backend.listen(0, '127.0.0.1');
+    await once(backend, 'listening');
+    const tunnel = await startNgrokTunnelAsync({
+      ...options,
+      port: (backend.address() as AddressInfo).port,
+      healthCheck: undefined,
+      activitySink: sink,
+    });
+    let clientSocket: Socket | undefined;
+    try {
+      const targetPort = (jest.mocked(ngrok.forward).mock.calls[0][0] as ngrok.Config)
+        .addr as number;
+      clientSocket = createConnection({ host: '127.0.0.1', port: targetPort });
+      clientSocket.on('error', () => {});
+      await waitForRealIoAsync(() => backendSocket !== undefined);
+
+      let clientClosed = false;
+      let backendClosed = false;
+      clientSocket.on('close', () => {
+        clientClosed = true;
+      });
+      backendSocket!.on('close', () => {
+        backendClosed = true;
+      });
+
+      await tunnel.stopAsync();
+      await waitForRealIoAsync(() => clientClosed && backendClosed);
+
+      expect(sink.writeHealthEvent).not.toHaveBeenCalled();
+    } finally {
+      clientSocket?.destroy();
+      backendSocket?.destroy();
+      await tunnel.stopAsync().catch(() => {});
+      await new Promise<void>(resolve => backend.close(() => resolve()));
+    }
   });
 });
