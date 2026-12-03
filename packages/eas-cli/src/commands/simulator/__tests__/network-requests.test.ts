@@ -457,6 +457,15 @@ describe(SimulatorNetworkRequests, () => {
     expect(mockResolvePreviewAsync).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['--request-id', 'Pass a request ID'],
+    ['--output', 'Pass a file path'],
+  ])('rejects an empty %s before looking up a session', async (flag, message) => {
+    await expect(createCommand([flag, '', '--json']).runAsync()).rejects.toThrow(message);
+    expect(DeviceRunSessionQuery.byIdAsync).not.toHaveBeenCalled();
+    expect(mockPrintJsonOnlyOutput).not.toHaveBeenCalled();
+  });
+
   it('propagates a missing capture error without printing an empty list', async () => {
     mockListRequestsAsync.mockRejectedValue(
       new Error('No network capture was found. Start the session with --network-capture.')

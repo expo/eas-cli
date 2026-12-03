@@ -92,6 +92,12 @@ export default class SimulatorNetworkRequests extends EasCommand {
     const { flags } = await this.parse(SimulatorNetworkRequests);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
     const requestId = flags['request-id'];
+    if (requestId?.trim() === '') {
+      throw new Error('Pass a request ID from `eas simulator:network-requests`.');
+    }
+    if (flags.output?.trim() === '') {
+      throw new Error('Pass a file path to --output.');
+    }
 
     const {
       projectDir,
