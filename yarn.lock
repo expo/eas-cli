@@ -2506,12 +2506,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@expo/apple-utils@npm:2.3.0":
-  version: 2.3.0
-  resolution: "@expo/apple-utils@npm:2.3.0"
+"@expo/apple-utils@npm:2.4.0":
+  version: 2.4.0
+  resolution: "@expo/apple-utils@npm:2.4.0"
   bin:
     apple-utils: bin.js
-  checksum: 10c0/150edaa141c220c22e14791bd16f97dd7906f9f6441e3e0475eb6327a89df7e57e67beb911b0edfed72e0daedc6000c1f1e40141d485e284ce7b9a62f5060638
+  checksum: 10c0/989805f985366ef7c15a8149bcd3749dbdced38bb24047004899dc1091248bb6dcba4c1984ec6e97a2c749ef2c0fed1c241b2bdc1b6186dddedcd2dd378cb680
   languageName: node
   linkType: hard
 
@@ -10762,7 +10762,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "eas-cli@workspace:packages/eas-cli"
   dependencies:
-    "@expo/apple-utils": "npm:2.3.0"
+    "@expo/apple-utils": "npm:2.4.0"
     "@expo/code-signing-certificates": "npm:0.0.5"
     "@expo/config": "npm:55.0.10"
     "@expo/config-plugins": "npm:55.0.7"
