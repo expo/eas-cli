@@ -123,7 +123,7 @@ describe('adopted tool observation', () => {
     expect(writeHealthEvent.mock.calls).toEqual([
       [
         {
-          type: 'tool.found_absent',
+          type: 'tool.absent',
           summary: 'The adopted agent-device daemon was found absent.',
           data: { tool: 'agent-device', processRole: 'daemon', state: 'found_absent' },
         },

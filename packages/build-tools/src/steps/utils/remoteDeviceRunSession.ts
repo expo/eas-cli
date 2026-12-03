@@ -676,7 +676,7 @@ export function observeAdoptedToolPid(
         foundAbsent = true;
         clearInterval(timer);
         healthEvents.writeHealthEvent({
-          type: 'tool.found_absent',
+          type: 'tool.absent',
           summary: `The adopted ${tool} daemon was found absent.`,
           data: { tool, processRole: 'daemon', state: 'found_absent' },
         });
