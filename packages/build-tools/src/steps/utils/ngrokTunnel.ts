@@ -4,10 +4,14 @@ import * as ngrok from '@ngrok/ngrok';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { type AddressInfo, type Socket, createConnection, createServer } from 'node:net';
-import { clearTimeout, setTimeout } from 'node:timers';
+import { clearInterval, clearTimeout, setInterval, setTimeout } from 'node:timers';
 
 import { Datadog } from '../../datadog';
 import { turtleFetch } from '../../utils/turtleFetch';
+import {
+  type DeviceRunSessionHealthEventInput,
+  type DeviceRunSessionHealthEventSink,
+} from './deviceRunSessionEvents';
 import {
   DeviceRunSessionTimeoutError,
   withDeviceRunSessionTimeoutAsync,
@@ -33,6 +37,28 @@ const METRIC_PREFIX = 'eas.device_run_session.ngrok_tunnel';
 /** The `kind` tag of open metrics: an attempt of the first open, or a supervised reopen. */
 type OpenKind = `initial_${number}` | 'reopen';
 type OpenOutcome = 'opened' | 'failed' | 'timed_out' | 'cancelled';
+/** How often the tunnel writes its in-memory activity aggregates to the activity sink. */
+const ACTIVITY_FLUSH_INTERVAL_MS = 30_000;
+/** Distinct aggregate keys kept between flushes. Increments of further keys are dropped and counted. */
+const ACTIVITY_AGGREGATE_KEY_LIMIT = 64;
+
+/**
+ * Where a tool tunnel writes its health activity: the health event channel of a tool session
+ * (agent-device, argent, Appium). Other tunnels, such as preview and local egress, have none.
+ */
+export type NgrokTunnelActivitySink = DeviceRunSessionHealthEventSink & {
+  /**
+   * Registers the tunnel's synchronous final flush. The session runs it when it stops observing,
+   * before it closes its activity writer, so the tunnel's asynchronous stop never holds the writer
+   * open.
+   */
+  onStopObserving: (finalFlush: () => void) => void;
+};
+
+/** Test only: receives the activity recorder that each `startNgrokTunnelAsync` call creates. */
+export const ngrokTunnelTestHooks: {
+  onActivityRecorderCreated?: (recorder: TunnelActivityRecorder) => void;
+} = {};
 
 export type NgrokTunnelHandle = {
   url: string;
@@ -55,6 +81,7 @@ export async function startNgrokTunnelAsync({
   logger,
   signal: startupSignal,
   retrySignal,
+  activitySink,
 }: {
   port: number;
   subdomainPrefix: string;
@@ -71,9 +98,18 @@ export async function startNgrokTunnelAsync({
    * caller can still wait for that attempt and close its listener. The first attempt always starts.
    */
   retrySignal?: AbortSignal;
+  /**
+   * Receives the tunnel's health activity from the start of this call until the sink stops
+   * observing or the tunnel stops, whichever comes first. Each writes the final aggregate. Only the
+   * tool sessions pass one.
+   */
+  activitySink?: NgrokTunnelActivitySink;
 }): Promise<NgrokTunnelHandle> {
   startupSignal?.throwIfAborted();
   const domain = `${subdomainPrefix}-${subdomainId}.${baseDomain}`;
+  const activity = createTunnelActivityRecorder({ sink: activitySink, logger });
+  ngrokTunnelTestHooks.onActivityRecorderCreated?.(activity);
+  activitySink?.onStopObserving(activity.stopObserving);
   function reportMetric(name: string, value: number, tags: Record<string, string>): void {
     // A metric must not change the tunnel's control flow.
     try {
@@ -385,6 +421,7 @@ export async function startNgrokTunnelAsync({
     });
     controller.abort();
     releaseTarget();
+    activity.stopObserving();
     throw error;
   } finally {
     startupSignal?.removeEventListener('abort', abortStartup);
@@ -504,6 +541,7 @@ export async function startNgrokTunnelAsync({
     subdomainId,
     stopAsync: () =>
       (stopTask ??= (async () => {
+        activity.stopObserving();
         controller.abort();
         const stopStartedAt = Date.now();
         try {
@@ -528,6 +566,93 @@ export async function startNgrokTunnelAsync({
         reportMetric('stop', Date.now() - stopStartedAt, { result: 'stopped' });
         releaseTarget();
       })()),
+  };
+}
+
+/** Health activity of one tunnel, written to its activity sink. */
+export type TunnelActivityRecorder = {
+  /** Writes one health event now. Does nothing after `stopObserving` or without a sink. */
+  record: (event: DeviceRunSessionHealthEventInput) => void;
+  /**
+   * Counts one occurrence under `key` in memory, with no I/O, so socket handlers can call it.
+   * Each key is written as one event with `count` at the periodic flush and at `stopObserving`.
+   * `event` describes the aggregate; the first increment of a key in a flush window sets it.
+   */
+  increment: (key: string, event: Omit<DeviceRunSessionHealthEventInput, 'count'>) => void;
+  /** Writes the final aggregate, stops the periodic flush, and detaches the sink. Idempotent. */
+  stopObserving: () => void;
+};
+
+export function createTunnelActivityRecorder({
+  sink,
+  logger,
+  flushIntervalMs = ACTIVITY_FLUSH_INTERVAL_MS,
+}: {
+  sink: DeviceRunSessionHealthEventSink | undefined;
+  logger: bunyan;
+  flushIntervalMs?: number;
+}): TunnelActivityRecorder {
+  let target = sink;
+  const aggregates = new Map<
+    string,
+    { event: Omit<DeviceRunSessionHealthEventInput, 'count'>; count: number }
+  >();
+  let droppedIncrementCount = 0;
+  let didLogWriteFailure = false;
+  const write = (event: DeviceRunSessionHealthEventInput): void => {
+    try {
+      target?.writeHealthEvent(event);
+    } catch (err) {
+      if (!didLogWriteFailure) {
+        didLogWriteFailure = true;
+        logger.warn({ err }, 'Could not write tunnel activity.');
+      }
+    }
+  };
+  const flush = (): void => {
+    const flushed = [...aggregates.values()];
+    aggregates.clear();
+    for (const { event, count } of flushed) {
+      write({ ...event, count });
+    }
+    if (droppedIncrementCount > 0) {
+      write({
+        type: 'health_events.dropped',
+        summary: 'Some tunnel activity was dropped because too many kinds were recorded.',
+        count: droppedIncrementCount,
+      });
+      droppedIncrementCount = 0;
+    }
+  };
+  const flushTimer = target ? setInterval(flush, flushIntervalMs) : undefined;
+  flushTimer?.unref();
+  return {
+    record: event => {
+      if (target) {
+        write(event);
+      }
+    },
+    increment: (key, event) => {
+      if (!target) {
+        return;
+      }
+      const aggregate = aggregates.get(key);
+      if (aggregate) {
+        aggregate.count += 1;
+      } else if (aggregates.size < ACTIVITY_AGGREGATE_KEY_LIMIT) {
+        aggregates.set(key, { event, count: 1 });
+      } else {
+        droppedIncrementCount += 1;
+      }
+    },
+    stopObserving: () => {
+      if (!target) {
+        return;
+      }
+      clearInterval(flushTimer);
+      flush();
+      target = undefined;
+    },
   };
 }
 

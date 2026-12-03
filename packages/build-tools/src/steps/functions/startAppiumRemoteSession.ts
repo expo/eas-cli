@@ -51,6 +51,7 @@ import { turtleFetch } from '../../utils/turtleFetch';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
 import { readPreparedSimulatorToolAsync } from '../../utils/warmSimulator';
 import { startAppiumEventCollectionAsync } from '../utils/appiumEvents';
+import { createDeviceRunSessionHealthEventChannel } from '../utils/deviceRunSessionEvents';
 import { preparePreinstalledWdaAsync } from '../utils/preinstalledWda';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
@@ -200,6 +201,8 @@ export function createStartAppiumRemoteSessionBuildFunction(
         let eventCollection:
           | Awaited<ReturnType<typeof startAppiumEventCollectionAsync>>
           | undefined;
+        // Session health events, such as the tunnel's, go through this channel to the collection.
+        const healthEvents = createDeviceRunSessionHealthEventChannel();
         let appiumTunnel: Awaited<ReturnType<typeof startNgrokTunnelAsync>> | undefined;
         let sessionFailed = false;
         let sessionError: unknown;
@@ -337,6 +340,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             appiumUrl: `http://${APPIUM_HOST}:${APPIUM_PORT}/`,
             logger,
           });
+          healthEvents.attach(eventCollection);
           appiumTunnel = await startNgrokTunnelAsync({
             port: APPIUM_PORT,
             subdomainPrefix: 'appium',
@@ -345,6 +349,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             healthCheck: { path: '/status' },
             logger,
             signal: startupSignal,
+            activitySink: healthEvents,
           });
 
           // The preview host uses the same device selected for Appium.
@@ -411,6 +416,8 @@ export function createStartAppiumRemoteSessionBuildFunction(
           throw sessionError;
         } finally {
           startupAbortController.abort(new Error('Appium session ended.'));
+          // Final aggregates go to the writer before it closes; the tunnel stop runs on without it.
+          healthEvents.stopObserving();
           const appiumStopErrors: unknown[] = [];
           const appiumTeardown = (async () => {
             try {
