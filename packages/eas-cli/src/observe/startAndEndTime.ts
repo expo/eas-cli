@@ -63,25 +63,25 @@ export function resolveTimeRange(flags: { days?: number; start?: string; end?: s
   return { daysBack, startTime, endTime };
 }
 
-export async function resolveObserveTimeRangeAsync(
+export async function resolveObserveErrorTimeRangeAsync(
   graphqlClient: ExpoGraphqlClient,
   appId: string,
   flags: { days?: number; start?: string; end?: string }
 ): Promise<ReturnType<typeof resolveTimeRange>> {
   const range = resolveTimeRange(flags);
-  const access = await ObserveQuery.queryAccessAsync(graphqlClient, appId);
+  const access = await ObserveQuery.errorQueryAccessAsync(graphqlClient, appId);
   if (!access.earliestAccessibleTime) {
     return range;
   }
   const cutoff = new Date(access.earliestAccessibleTime);
   if (new Date(range.endTime) <= cutoff) {
     throw new EasCommandError(
-      `The Free plan includes the last ${access.maxLookbackDays} days of Observe data. Choose a more recent time range or upgrade to access older retained data.`
+      `The Free plan includes the last ${access.maxLookbackDays} days of Observe errors and crashes. Choose a more recent time range or upgrade to access older retained data.`
     );
   }
   if (new Date(range.startTime) < cutoff) {
     Log.warnToStderr(
-      `Showing Observe data from ${cutoff.toISOString()}. The Free plan includes the last ${access.maxLookbackDays} days; upgrade to access older retained data.`
+      `Showing Observe errors and crashes from ${cutoff.toISOString()}. The Free plan includes the last ${access.maxLookbackDays} days; upgrade to access older retained data.`
     );
     return { ...range, startTime: cutoff.toISOString(), daysBack: undefined };
   }

@@ -16312,6 +16312,22 @@
             "deprecationReason": "Use errors.groups instead."
           },
           {
+            "name": "errorQueryAccess",
+            "description": "Query window for errors and crashes. Other Observe data retains its existing access rules.",
+            "args": [],
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "AppObserveQueryAccess",
+                "ofType": null
+              }
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "errorStats",
             "description": "Headline error stats for the overview: crash-free rates and error/affected counts.",
             "args": [
@@ -16696,22 +16712,6 @@
             },
             "isDeprecated": true,
             "deprecationReason": "Use overview.stability instead."
-          },
-          {
-            "name": "queryAccess",
-            "description": null,
-            "args": [],
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "OBJECT",
-                "name": "AppObserveQueryAccess",
-                "ofType": null
-              }
-            },
-            "isDeprecated": false,
-            "deprecationReason": null
           },
           {
             "name": "session",
@@ -105808,6 +105808,15 @@
             "deprecationReason": null
           }
         ]
+      },
+      {
+        "name": "oneOf",
+        "description": "Indicates exactly one field must be supplied and this field must not be `null`.",
+        "isRepeatable": false,
+        "locations": [
+          "INPUT_OBJECT"
+        ],
+        "args": []
       },
       {
         "name": "skip",

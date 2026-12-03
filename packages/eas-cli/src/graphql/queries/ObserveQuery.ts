@@ -344,23 +344,23 @@ export type ObserveQueryAccess = {
 };
 
 export const ObserveQuery = {
-  async queryAccessAsync(
+  async errorQueryAccessAsync(
     graphqlClient: ExpoGraphqlClient,
     appId: string
   ): Promise<ObserveQueryAccess> {
     const data = await withErrorHandlingAsync(
       graphqlClient
         .query<
-          { app: { byId: { observe: { queryAccess: ObserveQueryAccess } } } },
+          { app: { byId: { observe: { errorQueryAccess: ObserveQueryAccess } } } },
           { appId: string }
         >(
           gql`
-            query ObserveQueryAccess($appId: String!) {
+            query ObserveErrorQueryAccess($appId: String!) {
               app {
                 byId(appId: $appId) {
                   id
                   observe {
-                    queryAccess {
+                    errorQueryAccess {
                       maxLookbackDays
                       earliestAccessibleTime
                     }
@@ -374,7 +374,7 @@ export const ObserveQuery = {
         )
         .toPromise()
     );
-    return data.app.byId.observe.queryAccess;
+    return data.app.byId.observe.errorQueryAccess;
   },
   async appVersionsAsync(
     graphqlClient: ExpoGraphqlClient,

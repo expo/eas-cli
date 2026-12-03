@@ -47,7 +47,7 @@ describe(ObserveErrors, () => {
 
   beforeEach(() => {
     jest
-      .spyOn(ObserveQuery, 'queryAccessAsync')
+      .spyOn(ObserveQuery, 'errorQueryAccessAsync')
       .mockResolvedValue({ maxLookbackDays: null, earliestAccessibleTime: null });
     jest.clearAllMocks();
     mockFetchErrorGroupsAsync.mockResolvedValue({ groups: [], isTruncated: false });
