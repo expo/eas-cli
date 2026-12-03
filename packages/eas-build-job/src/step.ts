@@ -95,7 +95,7 @@ export const FunctionStepZ = CommonStepZ.extend({
   // Internal field set by EAS servers. Only the listed `with` inputs are interpolated,
   // the rest are passed as written. When absent, all inputs are interpolated.
   // Not supported on steps that call a function group or a composite function.
-  __interpolated_inputs: z.array(z.string()).optional(),
+  __interpolable_inputs: z.array(z.string()).optional(),
 
   run: z.never().optional(),
   shell: z.never().optional(),

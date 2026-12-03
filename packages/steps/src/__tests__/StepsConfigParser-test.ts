@@ -397,7 +397,7 @@ describe(StepsConfigParser, () => {
     });
   });
 
-  describe('__interpolated_inputs', () => {
+  describe('__interpolable_inputs', () => {
     function createGlobalContextWithSecretEnv(): BuildStepGlobalContext {
       const ctx = createGlobalContextMock();
       ctx.updateEnv({ ...ctx.env, EXPO_TOKEN: 'secret-token' });
@@ -477,7 +477,7 @@ describe(StepsConfigParser, () => {
               prompt: 'Review this: ${{ env.EXPO_TOKEN }}',
               model: '${ eas.runtimePlatform }',
             },
-            __interpolated_inputs: [],
+            __interpolable_inputs: [],
           },
         ],
         externalFunctions: [
@@ -511,7 +511,7 @@ describe(StepsConfigParser, () => {
               source_app_path: '${{ steps.download_build.outputs.artifact_path }}',
               repack_version: '${{ env.EXPO_TOKEN }}',
             },
-            __interpolated_inputs: ['source_app_path'],
+            __interpolable_inputs: ['source_app_path'],
           },
         ],
         externalFunctions: [
@@ -545,7 +545,7 @@ describe(StepsConfigParser, () => {
           {
             uses: 'eas/report',
             with: { flow_path: '${{ env.EXPO_TOKEN }}' },
-            __interpolated_inputs: [],
+            __interpolable_inputs: [],
           },
         ],
         externalFunctions: [
@@ -580,7 +580,7 @@ describe(StepsConfigParser, () => {
           {
             uses: 'eas/run_agent',
             with: { prompt: '${{ env.EXPO_TOKEN }}' },
-            __interpolated_inputs: ['unknown_input'],
+            __interpolable_inputs: ['unknown_input'],
           },
         ],
         externalFunctions: [
@@ -606,7 +606,7 @@ describe(StepsConfigParser, () => {
           {
             uses: 'eas/run_agent',
             with: { max_duration_seconds: '${{ 60 }}' },
-            __interpolated_inputs: [],
+            __interpolable_inputs: [],
           },
         ],
         externalFunctions: [
@@ -634,7 +634,7 @@ describe(StepsConfigParser, () => {
       const ctx = createGlobalContextWithSecretEnv();
       const parser = new StepsConfigParser(ctx, {
         hooks: undefined,
-        steps: [{ uses: 'eas/build', with: { app_path: 'MyApp.app' }, __interpolated_inputs: [] }],
+        steps: [{ uses: 'eas/build', with: { app_path: 'MyApp.app' }, __interpolable_inputs: [] }],
         externalFunctionGroups: [
           new BuildFunctionGroup({
             namespace: 'eas',
@@ -647,7 +647,7 @@ describe(StepsConfigParser, () => {
       const error = await getErrorAsync<BuildConfigError>(() => parser.parseAsync());
       expect(error).toBeInstanceOf(BuildConfigError);
       expect((error as BuildConfigError).message).toBe(
-        '"__interpolated_inputs" is not supported on a step that calls function group "eas/build".'
+        '"__interpolable_inputs" is not supported on a step that calls function group "eas/build".'
       );
     });
   });

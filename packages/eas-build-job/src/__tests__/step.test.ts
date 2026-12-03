@@ -95,30 +95,30 @@ describe('hook anchor stamps', () => {
   });
 });
 
-describe('interpolated inputs', () => {
-  it('accepts and retains the internal __interpolated_inputs field on uses: steps', () => {
+describe('interpolable inputs', () => {
+  it('accepts and retains the internal __interpolable_inputs field on uses: steps', () => {
     const steps = [
       {
         uses: 'eas/repack',
         with: { source_app_path: '${{ steps.download_build.outputs.artifact_path }}' },
-        __interpolated_inputs: ['source_app_path'],
+        __interpolable_inputs: ['source_app_path'],
       },
-      { uses: 'eas/run_agent', with: { prompt: 'Hello' }, __interpolated_inputs: [] },
+      { uses: 'eas/run_agent', with: { prompt: 'Hello' }, __interpolable_inputs: [] },
     ];
     expect(validateSteps(steps)).toEqual(steps);
   });
 
-  it('rejects an __interpolated_inputs value that is not a list of strings', () => {
-    expect(() => validateSteps([{ uses: 'eas/run_agent', __interpolated_inputs: false }])).toThrow(
+  it('rejects an __interpolable_inputs value that is not a list of strings', () => {
+    expect(() => validateSteps([{ uses: 'eas/run_agent', __interpolable_inputs: false }])).toThrow(
       'Invalid input'
     );
-    expect(() => validateSteps([{ uses: 'eas/run_agent', __interpolated_inputs: [1] }])).toThrow(
+    expect(() => validateSteps([{ uses: 'eas/run_agent', __interpolable_inputs: [1] }])).toThrow(
       'Invalid input'
     );
   });
 
-  it('strips __interpolated_inputs from shell steps', () => {
-    expect(validateSteps([{ run: 'echo x', __interpolated_inputs: [] }])).toEqual([
+  it('strips __interpolable_inputs from shell steps', () => {
+    expect(validateSteps([{ run: 'echo x', __interpolable_inputs: [] }])).toEqual([
       { run: 'echo x' },
     ]);
   });

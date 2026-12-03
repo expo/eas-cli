@@ -297,7 +297,7 @@ describe('StepsConfigParser hook construction', () => {
     expect(error.message).toMatch(/"\.\/\.eas\/functions\/setup" does not exist/);
   });
 
-  it('applies __interpolated_inputs of a hook function step', async () => {
+  it('applies __interpolable_inputs of a hook function step', async () => {
     const echoFunction = new BuildFunction({
       namespace: 'test',
       id: 'echo',
@@ -326,7 +326,7 @@ describe('StepsConfigParser hook construction', () => {
               interpolated: '${ eas.runtimePlatform }',
               literal: '${ eas.runtimePlatform }',
             },
-            __interpolated_inputs: ['interpolated'],
+            __interpolable_inputs: ['interpolated'],
           },
         ],
       },
@@ -341,13 +341,13 @@ describe('StepsConfigParser hook construction', () => {
     ).toEqual({ interpolated: 'linux', literal: '${ eas.runtimePlatform }' });
   });
 
-  it('rejects __interpolated_inputs on a hook step that calls a function group', async () => {
+  it('rejects __interpolable_inputs on a hook step that calls a function group', async () => {
     const error = await getErrorAsync<BuildConfigError>(async () => {
       await parseWorkflowAsync({
         ctx,
         steps: [{ uses: 'eas/install_node_modules' }],
         hooks: {
-          before_install_node_modules: [{ uses: 'test/group', __interpolated_inputs: [] }],
+          before_install_node_modules: [{ uses: 'test/group', __interpolable_inputs: [] }],
         },
         externalFunctionGroups: [
           new BuildFunctionGroup({
@@ -360,7 +360,7 @@ describe('StepsConfigParser hook construction', () => {
     });
     expect(error).toBeInstanceOf(BuildConfigError);
     expect(error.message).toBe(
-      'Invalid steps in "hooks.before_install_node_modules": "__interpolated_inputs" is not supported on a step that calls function group "test/group".'
+      'Invalid steps in "hooks.before_install_node_modules": "__interpolable_inputs" is not supported on a step that calls function group "test/group".'
     );
   });
 });
