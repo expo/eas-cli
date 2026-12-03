@@ -124,11 +124,11 @@ it.each([undefined, UDID])('preserves ordinary attach with device selection %s',
   expect(IosSimulatorUtils.getDeviceAsync).not.toHaveBeenCalled();
 });
 
-it.each([undefined, true])(
-  'uses the configured CLI and boot proxy for cold egress (recover: %s)',
-  async recoverResidentEgress => {
+it.each([{}, { recoverResidentEgress: true }, { packageVersion: '0.20.0' }])(
+  'uses the configured CLI and boot proxy for cold egress with options %j',
+  async options => {
     await startServerAsync(undefined, residentEnv, {
-      recoverResidentEgress,
+      ...options,
       localEgress: handoff,
     });
     expect(spawn).toHaveBeenCalledWith(
@@ -201,6 +201,24 @@ it.each([undefined, '1'])(
     );
   }
 );
+
+it('refuses another serve-sim selector for a verified retired resident device', async () => {
+  await fs.writeFile(
+    STATE_FILE,
+    JSON.stringify({
+      status: 'disabled',
+      bootUuid: 'current-boot',
+      residentEgress: true,
+      serveSimVersion: '0.20.0',
+      device: { udid: UDID },
+    })
+  );
+  await expect(
+    startServerAsync(undefined, residentEnv, { localEgress: handoff, packageVersion: 'latest' })
+  ).rejects.toThrow('version differs');
+  expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
+  expect(spawnDetached).not.toHaveBeenCalled();
+});
 
 it('preserves cancellation during CLI probing', async () => {
   const controller = new AbortController();

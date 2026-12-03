@@ -1843,6 +1843,43 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
   await host.finishAsync();
 });
 
+it.each(['latest', '0.19.0'])(
+  'keeps the requested serve-sim package version %s for a fresh legacy local-egress boot',
+  async packageVersion => {
+    const udid = '00000000-0000-4000-8000-000000000001';
+    const pinnedEnv = { ...env, ...egressEnv };
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(egressHandoff);
+    jest
+      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
+      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
+    jest.mocked(turtleFetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'ready', device: udid }),
+    } as Awaited<ReturnType<typeof turtleFetch>>);
+    const host = await startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env: pinnedEnv,
+      iosSimulatorUdid: udid,
+      packageVersion,
+      logger,
+      timeoutMs: 2_000,
+    });
+    try {
+      expect(spawnDetached).toHaveBeenCalledTimes(1);
+      const launch = jest.mocked(spawnDetached).mock.calls[0][0];
+      expect(launch.args).toEqual(expect.arrayContaining([`@expo/serve-sim@${packageVersion}`]));
+      expect(launch.args).not.toContain('egressGuard');
+      expect(launch.env.SERVE_SIM_ADDITIONAL_DYLIBS).toBe('/guard.dylib');
+      expect(startLocalEgressGuardRelayAsync).toHaveBeenCalledTimes(1);
+      expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({ udid, env: pinnedEnv, logger });
+      expect(configureRequiredSimulatorProxyEnvironmentAsync).not.toHaveBeenCalled();
+    } finally {
+      await host.finishAsync();
+    }
+  }
+);
+
 it('sets proxy for an exact attached iOS device before app launch without preparing that device', async () => {
   mockEgressHandoff();
   const udid = '00000000-0000-4000-8000-000000000001';

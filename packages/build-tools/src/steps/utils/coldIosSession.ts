@@ -71,14 +71,17 @@ export async function createColdIosSessionAsync(
   signal?.throwIfAborted();
   const matchesRetiredDevice =
     retired !== undefined && retired.udid.toUpperCase() === egressUdid?.toUpperCase();
-  const serveSimVersion =
+  const residentVersion =
     pinnedVersion ?? (matchesRetiredDevice ? residentEgressVersion(env) : undefined);
-  if (matchesRetiredDevice && retired.serveSimVersion !== serveSimVersion) {
+  if (matchesRetiredDevice && retired.serveSimVersion !== residentVersion) {
     throw new Error('The launcher and worker do not share a resident serve-sim version.');
   }
-  if (serveSimVersion && packageVersion && packageVersion !== serveSimVersion) {
+  const acceptsResidentVersion = packageVersion === undefined || packageVersion === residentVersion;
+  if (!acceptsResidentVersion && (recoverResidentEgress || matchesRetiredDevice)) {
     throw new Error('The requested serve-sim version differs from the resident egress version.');
   }
+  // Automatic enrollment keeps the legacy guard when a fresh session requests another selector.
+  const serveSimVersion = acceptsResidentVersion ? residentVersion : undefined;
   const turnArgs = await fetchWebPreviewTurnArgsAsync(ctx, { logger });
   const port = await findAvailablePortAsync();
   const usesLegacyEgressGuard = localEgress !== undefined && !!egressUdid && !serveSimVersion;
