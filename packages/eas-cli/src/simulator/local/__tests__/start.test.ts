@@ -3,8 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { installAndLaunchLocalAppAsync, resolveLocalAppPathAsync } from '../app';
-import { prepareLocalDeviceAsync, shutDownLocalDeviceAsync } from '../device';
-import { readLocalSimulatorSessionAsync } from '../session';
+import {
+  isLocalDeviceRunningAsync,
+  prepareLocalDeviceAsync,
+  shutDownLocalDeviceAsync,
+} from '../device';
+import { getAgentDeviceConfigPath, readLocalSimulatorSessionAsync } from '../session';
 import {
   assertLocalStartFlags,
   getLocalAppSource,
@@ -132,10 +136,43 @@ describe('local session lifecycle', () => {
     expect(shutDownLocalDeviceAsync).not.toHaveBeenCalled();
   });
 
+  it('shuts down a device that it booted when the user interrupts the install', async () => {
+    jest
+      .mocked(prepareLocalDeviceAsync)
+      .mockResolvedValue({ id: 'emulator-5554', name: 'pixel_9', bootedByStart: true });
+    let failDownload: (err: Error) => void = () => {};
+    jest.mocked(resolveLocalAppPathAsync).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        failDownload = reject;
+      })
+    );
+    jest.mocked(shutDownLocalDeviceAsync).mockResolvedValue();
+    const exit = jest.spyOn(process, 'exit').mockImplementation((() => {}) as never);
+    const listeners = process.listenerCount('SIGINT');
+
+    try {
+      const started = start({ applicationArchiveUrl: 'https://example.com/app.apk' });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(process.listenerCount('SIGINT')).toBe(listeners + 1);
+      process.emit('SIGINT');
+      failDownload(new Error('download interrupted'));
+
+      await expect(started).rejects.toThrow('download interrupted');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(shutDownLocalDeviceAsync).toHaveBeenCalledTimes(1);
+      expect(shutDownLocalDeviceAsync).toHaveBeenCalledWith('android', 'emulator-5554');
+      expect(exit).toHaveBeenCalledWith(130);
+      expect(process.listenerCount('SIGINT')).toBe(listeners);
+    } finally {
+      exit.mockRestore();
+    }
+  });
+
   it('stops the session: shuts down the booted device and removes the pin', async () => {
     jest
       .mocked(prepareLocalDeviceAsync)
       .mockResolvedValue({ id: 'emulator-5554', name: 'pixel_9', bootedByStart: true });
+    jest.mocked(isLocalDeviceRunningAsync).mockResolvedValue(true);
     jest.mocked(shutDownLocalDeviceAsync).mockResolvedValue();
     const session = await start();
 
@@ -156,5 +193,73 @@ describe('local session lifecycle', () => {
 
     expect(shutDownLocalDeviceAsync).not.toHaveBeenCalled();
     await expect(readLocalSimulatorSessionAsync(projectDir)).resolves.toBeNull();
+  });
+
+  it('does not shut down another emulator that took the session serial', async () => {
+    jest
+      .mocked(prepareLocalDeviceAsync)
+      .mockResolvedValue({ id: 'emulator-5554', name: 'pixel_9', bootedByStart: true });
+    jest.mocked(isLocalDeviceRunningAsync).mockResolvedValue(false);
+    const session = await start();
+
+    await stopLocalSimulatorSessionAsync(projectDir, session);
+
+    expect(isLocalDeviceRunningAsync).toHaveBeenCalledWith('android', {
+      id: 'emulator-5554',
+      name: 'pixel_9',
+    });
+    expect(shutDownLocalDeviceAsync).not.toHaveBeenCalled();
+    await expect(readLocalSimulatorSessionAsync(projectDir)).resolves.toBeNull();
+  });
+
+  it('keeps the session when the device does not shut down', async () => {
+    jest
+      .mocked(prepareLocalDeviceAsync)
+      .mockResolvedValue({ id: 'emulator-5554', name: 'pixel_9', bootedByStart: true });
+    jest.mocked(isLocalDeviceRunningAsync).mockResolvedValue(true);
+    jest.mocked(shutDownLocalDeviceAsync).mockRejectedValue(new Error('adb failed'));
+    const session = await start();
+
+    await expect(stopLocalSimulatorSessionAsync(projectDir, session)).rejects.toThrow(
+      'Could not shut down pixel_9 (emulator-5554). The session is kept'
+    );
+    await expect(readLocalSimulatorSessionAsync(projectDir)).resolves.toEqual(session);
+    await expect(fs.access(session.agentDeviceConfigPath)).resolves.toBeUndefined();
+  });
+
+  it('ends the session when the shutdown fails but the device is down', async () => {
+    jest
+      .mocked(prepareLocalDeviceAsync)
+      .mockResolvedValue({ id: 'emulator-5554', name: 'pixel_9', bootedByStart: true });
+    jest.mocked(isLocalDeviceRunningAsync).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    jest.mocked(shutDownLocalDeviceAsync).mockRejectedValue(new Error('adb failed'));
+    const session = await start();
+
+    await stopLocalSimulatorSessionAsync(projectDir, session);
+
+    await expect(readLocalSimulatorSessionAsync(projectDir)).resolves.toBeNull();
+  });
+
+  it('removes only the pin of this project when its session file came from another', async () => {
+    jest
+      .mocked(prepareLocalDeviceAsync)
+      .mockResolvedValue({ id: 'emulator-5554', name: 'pixel_9', bootedByStart: false });
+    const session = await start();
+    const copyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-simulator-local-copy-'));
+    try {
+      await fs.copyFile(
+        path.join(projectDir, '.env.eas-simulator'),
+        path.join(copyDir, '.env.eas-simulator')
+      );
+      const copied = await readLocalSimulatorSessionAsync(copyDir);
+      expect(copied?.agentDeviceConfigPath).toBe(session.agentDeviceConfigPath);
+
+      await stopLocalSimulatorSessionAsync(copyDir, copied!);
+
+      await expect(fs.access(session.agentDeviceConfigPath)).resolves.toBeUndefined();
+      expect(getAgentDeviceConfigPath(copyDir, session.id)).not.toBe(session.agentDeviceConfigPath);
+    } finally {
+      await fs.rm(copyDir, { recursive: true, force: true });
+    }
   });
 });

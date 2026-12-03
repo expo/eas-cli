@@ -120,7 +120,7 @@ type StartLocalSessionOptions = {
 /**
  * Boots or reuses a local device, installs and launches the app when a source is given, and writes
  * the session to the simulator dotenv file. A device that this call booted is shut down again when
- * a later step fails.
+ * a later step fails or the user interrupts the command.
  */
 export async function startLocalSimulatorSessionAsync(
   options: StartLocalSessionOptions
@@ -130,6 +130,24 @@ export async function startLocalSimulatorSessionAsync(
     device: options.device,
     nonInteractive: options.nonInteractive,
   });
+  let shutDown: Promise<void> | undefined;
+  // The interrupt handler and a failed step can both ask for the shutdown, which runs once.
+  const shutDownBootedDeviceAsync = async (): Promise<void> => {
+    shutDown ??= shutDownLocalDeviceAsync(platform, device.id).catch(shutDownError => {
+      Log.warn(`Could not shut down ${device.name}: ${shutDownError}`);
+    });
+    await shutDown;
+  };
+  const onSigint = (): void => {
+    if (shutDown) {
+      process.exit(130);
+    }
+    Log.warn(`Interrupted. Shutting down ${device.name}.`);
+    void shutDownBootedDeviceAsync().finally(() => process.exit(130));
+  };
+  if (device.bootedByStart) {
+    process.on('SIGINT', onSigint);
+  }
   try {
     const appId = options.appSource
       ? await installAndLaunchLocalAppAsync(
@@ -158,11 +176,11 @@ export async function startLocalSimulatorSessionAsync(
     return session;
   } catch (err) {
     if (device.bootedByStart) {
-      await shutDownLocalDeviceAsync(platform, device.id).catch(shutDownError => {
-        Log.warn(`Could not shut down ${device.name}: ${shutDownError}`);
-      });
+      await shutDownBootedDeviceAsync();
     }
     throw err;
+  } finally {
+    process.removeListener('SIGINT', onSigint);
   }
 }
 

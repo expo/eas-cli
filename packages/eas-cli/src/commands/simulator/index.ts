@@ -104,6 +104,9 @@ const OUT_CONFIG_TYPE_VALUES = {
   Dotenv: 'dotenv',
 } as const;
 const EGRESS_FLAG_VALUES = ['local'] as const;
+// Once the dotenv file names another session, `simulator:stop` cannot reach the local one.
+const LOCAL_SESSION_OVERWRITE_NOTE =
+  'Its device keeps running. To shut down a device that a local session booted, run eas simulator:stop before you start another session.';
 const IOS_SIMULATOR_UDID_PATTERN =
   /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
@@ -346,7 +349,7 @@ With local egress, actions wait for the connection and require interactive mode.
     if (existingSessionId) {
       Log.warn(
         isLocalSimulatorSessionId(existingSessionId)
-          ? `  Overwriting previous local simulator session (id: ${existingSessionId}). Its device keeps running.`
+          ? `  Overwriting previous local simulator session (id: ${existingSessionId}). ${LOCAL_SESSION_OVERWRITE_NOTE}`
           : `  Overwriting previous simulator session (id: ${existingSessionId}). The previous remote session will continue running until stopped. To stop it, run: eas simulator:stop --id ${existingSessionId}`
       );
       Log.newLine();
@@ -539,9 +542,11 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (existingDeviceRunSessionId) {
       Log.warn(
-        `  Overwriting previous simulator session (id: ${existingDeviceRunSessionId}). ` +
-          `The previous remote session will continue running until stopped. ` +
-          `To stop it, run: eas simulator:stop --id ${existingDeviceRunSessionId}`
+        isLocalSimulatorSessionId(existingDeviceRunSessionId)
+          ? `  Overwriting previous local simulator session (id: ${existingDeviceRunSessionId}). ${LOCAL_SESSION_OVERWRITE_NOTE}`
+          : `  Overwriting previous simulator session (id: ${existingDeviceRunSessionId}). ` +
+              `The previous remote session will continue running until stopped. ` +
+              `To stop it, run: eas simulator:stop --id ${existingDeviceRunSessionId}`
       );
       Log.newLine();
     }
