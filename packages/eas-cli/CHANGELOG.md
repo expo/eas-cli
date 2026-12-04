@@ -1,5 +1,25 @@
 # eas-cli
 
+## 28.0.0
+
+### Major Changes
+
+- Add `--json` to `eas whoami` and `eas account:view`. Both commands now reject unknown flags and extra arguments. ([#4958](https://github.com/expo/eas-cli/pull/4958) by [@vonovak](https://github.com/vonovak))
+
+### Minor Changes
+
+- Add `--network-capture-recording` to keep captured traffic as HAR session artifacts. ([#4597](https://github.com/expo/eas-cli/pull/4597) by [@gwdp](https://github.com/gwdp))
+
+### Patch Changes
+
+- Read build submissions from the `Build.submissionsPaginated` GraphQL field instead of the deprecated `Build.submissions` field. ([#4989](https://github.com/expo/eas-cli/pull/4989) by [@szdziedzic](https://github.com/szdziedzic))
+- Stop exiting with `GetEnv.NoBoolean` when `CI` is set to a value other than `true`, `false`, `1` or `0`, such as `TRUE` on Xcode Cloud. `CI` now counts as CI unless it is empty, `false`, `0`, `no` or `off`, in any case; `true`, `false`, `1` and `0` behave as before. ([#4983](https://github.com/expo/eas-cli/pull/4983) by [@harpreetkbadhan](https://github.com/harpreetkbadhan))
+- Stop selecting the deprecated `Build.logFiles`, `Build.queuePosition`, `Build.initialQueuePosition`, `Build.estimatedWaitTimeLeftSeconds` and `AndroidSubmissionConfig.applicationIdentifier` GraphQL fields. ([#4926](https://github.com/expo/eas-cli/pull/4926) by [@tchayen](https://github.com/tchayen))
+- Stop writing `core.ignorecase` to `.git/config` when checking for inconsistent filename casing on macOS. ([#4946](https://github.com/expo/eas-cli/pull/4946) by [@sswrk](https://github.com/sswrk))
+- Reject iOS Simulator UDIDs in `--device` of `eas simulator:start`. Pass a Simulator name instead, because the UDIDs change when the Simulator images are updated. ([#5003](https://github.com/expo/eas-cli/pull/5003) by [@krystofwoldrich](https://github.com/krystofwoldrich))
+- Speed up `eas simulator:exec` by disabling telemetry, update checks, and oclif startup overhead. ([#4995](https://github.com/expo/eas-cli/pull/4995) by [@szdziedzic](https://github.com/szdziedzic))
+- Have `eas whoami` resolve the current actor once, including when a session has expired. ([#4957](https://github.com/expo/eas-cli/pull/4957) by [@vonovak](https://github.com/vonovak))
+
 ## 27.11.0
 
 ### Patch Changes

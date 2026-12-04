@@ -39,8 +39,10 @@ it('does not claim when the job does not use the warm Simulator', async () => {
 });
 
 it('logs the wait before claiming, without logging the private launcher record', async () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1234);
   jest.mocked(runSimulatorLauncherAsync).mockImplementationOnce(async () => {
     expect(logger.info).toHaveBeenCalledWith('Waiting for the warm Simulator launcher.');
+    now.mockReturnValue(5678);
     return JSON.stringify(claim);
   });
   const session = await tryClaimWarmIosSessionAsync({
@@ -58,6 +60,7 @@ it('logs the wait before claiming, without logging the private launcher record',
     ['Claimed the warm Simulator iPhone 17 (UDID).'],
   ]);
   expect(session).toMatchObject({
+    claimedAtMs: 5678,
     device: claim.device,
     server: { pid: 10, port: 3200, token: 'serve-token' },
     preinstalledExpoGo: claim.preinstalledExpoGo,

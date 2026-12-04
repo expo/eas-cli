@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+import { classifySimctlInstallError, getSpawnOutputDetail } from '../utils/simctlErrors';
+
 import {
   parseLaunchableActivityFromBadging,
   parseLeanbackLaunchableActivityFromBadging,
@@ -102,7 +104,11 @@ export async function installBuildAsync({
     }
 
     logger.info(`Installing ${artifactPath} on the iOS Simulator.`);
-    await spawn('xcrun', ['simctl', 'install', 'booted', artifactPath], { env, logger });
+    try {
+      await spawn('xcrun', ['simctl', 'install', 'booted', artifactPath], { env, logger });
+    } catch (error) {
+      throw classifySimctlInstallError(getSpawnOutputDetail(error), error) ?? error;
+    }
     return { applicationIdentifier };
   }
 
