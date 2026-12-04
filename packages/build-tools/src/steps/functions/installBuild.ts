@@ -152,10 +152,14 @@ const MAX_AAPT2_STDERR_LENGTH = 500;
 const AAPT2_INVALID_ARTIFACT_STDERR_PATTERNS = [
   /failed opening zip:\s*Invalid file/i,
   /failed opening zip:\s*(?:Empty archive|Invalid offset|Invalid entry name|Unexpected end of file|Truncated file)/i,
+  /failed opening zip:\s*Duplicate entries in archive/i,
   /failed to open APK:\s*Invalid file/i,
   /could not identify format of APK/i,
   /no AndroidManifest\.xml file found/i,
+  /failed to find AndroidManifest\.xml/i,
   /failed to (?:parse|deserialize) (?:binary |proto )?AndroidManifest\.xml/i,
+  /failed to read proto AndroidManifest\.xml/i,
+  /failed to read resources\.pb/i,
   /corrupt resources\.arsc/i,
 ];
 

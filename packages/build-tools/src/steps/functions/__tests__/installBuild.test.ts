@@ -362,6 +362,53 @@ describe(installBuildAsync, () => {
     expect(buildStep.outputById.activity_name.value).toBe('com.example.app.MainActivity');
   });
 
+  // Verified with `aapt2 dump badging` from Android Build Tools 35.0.0 and 37.0.0 (exit code 1).
+  it.each([
+    ['ZIP without a root manifest', 'no-manifest.apk', 'failed to find AndroidManifest.xml'],
+    [
+      'ZIP with duplicate entries',
+      'duplicate-entries.apk',
+      'failed opening zip: Duplicate entries in archive',
+    ],
+    [
+      'proto APK with a corrupt manifest',
+      'bad-proto-manifest.apk',
+      'failed to read proto AndroidManifest.xml',
+    ],
+    [
+      'proto APK with a corrupt resource table',
+      'bad-resources-pb.apk',
+      'failed to read resources.pb',
+    ],
+  ])(
+    'classifies the malformed APK diagnostic (%s) as an invalid artifact UserError',
+    async (_label, filename, diagnostic) => {
+      const temporaryDirectory = await makeTemporaryDirectoryAsync();
+      const artifactPath = path.join(temporaryDirectory, filename);
+      await fs.promises.writeFile(artifactPath, 'not-an-apk');
+      const aapt2Error = Object.assign(
+        new Error(`aapt2 dump badging ${artifactPath} exited with non-zero code: 1`),
+        { status: 1, signal: null, stdout: '', stderr: `${artifactPath}: error: ${diagnostic}.\n` }
+      );
+      mockedSpawn.mockRejectedValueOnce(aapt2Error);
+
+      const error = await installBuildAsync({
+        artifactPath,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      }).catch(err => err);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect(error).toMatchObject({
+        errorCode: 'EAS_INSTALL_BUILD_INVALID_ARTIFACT',
+        cause: aapt2Error,
+      });
+      expect(error.message).toContain(diagnostic);
+      expect(mockedSpawn).not.toHaveBeenCalledWith('adb', expect.anything(), expect.anything());
+    }
+  );
+
   it.each([
     [
       'HTML or truncated ZIP (failed opening zip: Invalid file)',
