@@ -278,7 +278,7 @@ it('keeps the claimed Simulator when its server log reader cannot start', async 
   expect(session?.server).toEqual({ pid: 10, port: 3200, token: 'serve-token' });
   expect(previewLogger.warn).toHaveBeenCalledWith(
     { err: new Error('log unavailable') },
-    'Could not forward warm Simulator server logs.'
+    'Warm serve-sim logs are unavailable. The log file could not be opened.'
   );
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
 });
@@ -325,7 +325,7 @@ it('adopts an older launcher without forwarding its mixed console log', async ()
   expect(session).toBeDefined();
   session!.forwardServerLogs!(previewLogger);
   expect(previewLogger.warn).toHaveBeenCalledWith(
-    'The warm launcher does not provide a separate Simulator server log.'
+    'Warm serve-sim logs are unavailable. The launcher did not provide a log path.'
   );
   expect(followWarmLog).not.toHaveBeenCalled();
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();

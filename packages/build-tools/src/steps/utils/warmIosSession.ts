@@ -99,7 +99,9 @@ export async function tryClaimWarmIosSessionAsync({
         }
         serverLogLogger = previewLogger;
         if (!claim.serveSimLogPath) {
-          previewLogger.warn('The warm launcher does not provide a separate Simulator server log.');
+          previewLogger.warn(
+            'Warm serve-sim logs are unavailable. The launcher did not provide a log path.'
+          );
           return;
         }
         try {
@@ -109,7 +111,10 @@ export async function tryClaimWarmIosSessionAsync({
             secrets: logSecrets,
           });
         } catch (err) {
-          previewLogger.warn({ err }, 'Could not forward warm Simulator server logs.');
+          previewLogger.warn(
+            { err },
+            'Warm serve-sim logs are unavailable. The log file could not be opened.'
+          );
         }
       },
       async prepareToolsAsync(prepareSignal = signal) {
