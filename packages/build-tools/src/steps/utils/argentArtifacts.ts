@@ -79,7 +79,7 @@ export async function pollArgentArtifactsForUploadAsync(
     toolsAuthToken?: string;
     logger: bunyan;
     signal: AbortSignal;
-    /** The session's copy queue. The session owner closes it after a complete drain. */
+    /** The session's shared copy queue. The session owner closes it. */
     thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
@@ -166,8 +166,9 @@ export async function pollArgentArtifactsForUploadAsync(
     drained = true;
   } finally {
     if (!drained) {
-      // The copies are optional, so they get no time after a timed-out drain.
-      await thumbnails?.closeAsync(0);
+      // The copies are optional, so they get no time after a timed-out drain. The queue is shared,
+      // so its owner closes it after the other screenshot drain.
+      thumbnails?.skipCloseWait();
     }
   }
 }

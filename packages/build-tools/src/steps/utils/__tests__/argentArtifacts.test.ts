@@ -235,7 +235,7 @@ describe(uploadArgentArtifactAsync, () => {
       png.writeUInt32BE(1179, 16);
       png.writeUInt32BE(2556, 20);
       const ctx = {} as unknown as CustomBuildContext;
-      const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
+      const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
       jest.mocked(fetch).mockResolvedValueOnce(new Response(Readable.from([png])));
       jest
         .mocked(uploadDeviceRunSessionArtifactAsync)
@@ -436,7 +436,7 @@ describe(pollArgentArtifactsForUploadAsync, () => {
         await readStreamAsync(openStream());
       });
 
-    const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
     const pollingPromise = pollArgentArtifactsForUploadAsync(ctx, {
       deviceRunSessionId: 'drs-id',
       toolsUrl: 'http://127.0.0.1:1234',
@@ -452,7 +452,8 @@ describe(pollArgentArtifactsForUploadAsync, () => {
     abortController.abort();
     await pollingPromise;
 
-    // After a complete drain, the session owner closes the shared copy queue.
+    // After a complete drain, the session owner closes the shared copy queue with its wait.
+    expect(thumbnails.skipCloseWait).not.toHaveBeenCalled();
     expect(thumbnails.closeAsync).not.toHaveBeenCalled();
     expect(listCallCount).toBe(2);
     expect(jest.mocked(uploadDeviceRunSessionArtifactAsync)).toHaveBeenCalledTimes(2);
@@ -509,7 +510,7 @@ describe(pollArgentArtifactsForUploadAsync, () => {
         .mocked(uploadDeviceRunSessionArtifactAsync)
         .mockImplementation(() => new Promise<void>(() => {}));
 
-      const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
+      const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
       const pollingPromise = pollArgentArtifactsForUploadAsync(ctx, {
         deviceRunSessionId: 'drs-id',
         toolsUrl: 'http://127.0.0.1:1234',
@@ -527,8 +528,9 @@ describe(pollArgentArtifactsForUploadAsync, () => {
       await expect(pollingPromise).rejects.toThrow(
         'Timed out after 30s waiting for Argent artifact uploads.'
       );
-      // The copies get no time after a timed-out drain.
-      expect(thumbnails.closeAsync).toHaveBeenCalledWith(0);
+      // The copies get no time after a timed-out drain. Only the session owner closes the queue.
+      expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+      expect(thumbnails.closeAsync).not.toHaveBeenCalled();
     } finally {
       setTimeoutSpy.mockRestore();
     }

@@ -376,6 +376,7 @@ it('warns with the files not uploaded and their last error, and reports them to 
 function mockScreenshotThumbnails(): jest.Mocked<ScreenshotThumbnails> {
   const thumbnails = {
     addAsync: jest.fn().mockResolvedValue(undefined),
+    skipCloseWait: jest.fn(),
     closeAsync: jest.fn().mockResolvedValue(undefined),
   };
   jest.mocked(createScreenshotThumbnails).mockReturnValue(thumbnails);
@@ -390,6 +391,7 @@ it('gives the screenshot copies the default wait after the screenshots drain', a
     thumbnailEncoder,
   });
   await collector.finishAsync(true);
+  expect(thumbnails.skipCloseWait).not.toHaveBeenCalled();
   expect(thumbnails.closeAsync).toHaveBeenCalledWith();
 });
 
@@ -436,7 +438,13 @@ it.each([false, true])(
       await uploadStarted;
       jest.advanceTimersByTime(30_000);
       await finish;
-      expect(thumbnails.closeAsync).toHaveBeenCalledWith(0);
+      expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+      // Only the owner of a shared queue closes it, after the other screenshot drain.
+      if (shared) {
+        expect(thumbnails.closeAsync).not.toHaveBeenCalled();
+      } else {
+        expect(thumbnails.closeAsync).toHaveBeenCalledWith();
+      }
       expect(thumbnails.addAsync).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();

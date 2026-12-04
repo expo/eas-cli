@@ -845,6 +845,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     const events: string[] = [];
     const thumbnails = {
       addAsync: jest.fn(),
+      skipCloseWait: jest.fn(),
       closeAsync: jest.fn(async () => {
         events.push('close copies');
       }),
@@ -852,11 +853,14 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     const createThumbnails = jest
       .spyOn(screenshotThumbnails, 'createScreenshotThumbnails')
       .mockReturnValue(thumbnails);
-    jest.mocked(pollArgentArtifactsForUploadAsync).mockImplementationOnce(async () => {
+    // The Argent drain times out first. It must not close the queue that the manual drain uses.
+    jest.mocked(pollArgentArtifactsForUploadAsync).mockImplementationOnce(async (_ctx, options) => {
       await new Promise(resolve => setTimeout(resolve, 20));
-      events.push('Argent drain');
+      options.thumbnails?.skipCloseWait();
+      events.push('Argent drain timed out');
     });
     mockPreviewStopAsync.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40));
       events.push('manual drain');
     });
     const job = new AbortController();
@@ -890,9 +894,10 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       ctx,
       expect.objectContaining({ thumbnails })
     );
+    expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
     expect(thumbnails.closeAsync).toHaveBeenCalledTimes(1);
     expect(thumbnails.closeAsync).toHaveBeenCalledWith();
-    expect(events).toEqual(['manual drain', 'Argent drain', 'close copies']);
+    expect(events).toEqual(['Argent drain timed out', 'manual drain', 'close copies']);
     createThumbnails.mockRestore();
   });
 

@@ -270,6 +270,30 @@ it('encodes the WebP copy with FFmpeg on Linux', async () => {
   ]);
 });
 
+it('gives the WebP copy of a WebP screenshot its own local file', async () => {
+  const thumbnails = createQueue(BuildRuntimePlatform.LINUX);
+  const options = await screenshotOptions();
+  const file = path.join(directory, 'screen.webp');
+  await writeFile(file, 'webp-screenshot');
+  await uploadDeviceRunSessionScreenshotAsync(ctx, {
+    ...options,
+    file,
+    filename: 'screen.webp',
+    thumbnails,
+  });
+  await thumbnails.closeAsync();
+
+  const [[, args]] = jest.mocked(spawn).mock.calls as unknown as [string, string[]][];
+  const input = args[args.indexOf('-i') + 1];
+  expect(input).toMatch(/\.webp$/);
+  expect(args.at(-1)).toMatch(/\.thumbnail\.webp$/);
+  expect(args.at(-1)).not.toBe(input);
+  expect(uploaded).toEqual([
+    { filename: 'screen.webp', content: 'webp-screenshot' },
+    { filename: 'screen.thumbnail.webp', content: 'webp-of-webp-screenshot' },
+  ]);
+});
+
 it('keeps its own copy of the screenshot, so the caller can remove the file at once', async () => {
   const thumbnails = createQueue();
   const options = await screenshotOptions();
@@ -501,6 +525,20 @@ function queueJob(file: string, index: number) {
   };
 }
 
+it('does not queue a copy for a caller that has already stopped waiting', async () => {
+  const thumbnails = createQueue();
+  const file = path.join(directory, 'screenshot.png');
+  await writeFile(file, 'png');
+  const stopped = new AbortController();
+  stopped.abort();
+
+  await thumbnails.addAsync({ ...queueJob(file, 1), signal: stopped.signal });
+  await thumbnails.closeAsync();
+
+  expect(link).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 it('hard-links the screenshot into the queue instead of copying it', async () => {
   const thumbnails = createQueue();
   const options = await screenshotOptions();
@@ -545,29 +583,30 @@ it('stops waiting for a stalled link when the drain aborts, and the next screens
   expect(logger.warn).not.toHaveBeenCalled();
 });
 
-it('waits for a link in progress before it removes the queue directory', async () => {
-  const thumbnails = createQueue();
-  const { links, release } = stallLinks();
-  const file = path.join(directory, 'screenshot.png');
-  await writeFile(file, 'png');
+it.each([0, 20])(
+  'does not wait past its timeout for a stalled link, which cleans up when it finishes (timeout=%i)',
+  async timeoutMs => {
+    const thumbnails = createQueue();
+    const { links, release } = stallLinks();
+    const file = path.join(directory, 'screenshot.png');
+    await writeFile(file, 'png');
 
-  const adding = thumbnails.addAsync(queueJob(file, 1));
-  await new Promise(resolve => setImmediate(resolve));
-  const closing = thumbnails.closeAsync(0);
-  let closed = false;
-  void closing.then(() => {
-    closed = true;
-  });
-  await new Promise(resolve => setTimeout(resolve, 20));
-  expect(closed).toBe(false);
-  release();
-  await Promise.all([adding, closing]);
+    const adding = thumbnails.addAsync(queueJob(file, 1));
+    await new Promise(resolve => setImmediate(resolve));
+    await thumbnails.closeAsync(timeoutMs);
 
-  const queueDirectory = path.dirname(links[0][1]);
-  expect(existsSync(queueDirectory)).toBe(false);
-  expect(spawn).not.toHaveBeenCalled();
-  expect(logger.warn).not.toHaveBeenCalled();
-});
+    // The link is still in progress, so the queue directory is still there.
+    const [[, target]] = links;
+    expect(existsSync(path.dirname(target))).toBe(true);
+    release();
+    await adding;
+
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(path.dirname(target))).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  }
+);
 
 it('counts links in progress against the queue limit when many screenshots arrive at once', async () => {
   const thumbnails = createQueue(BuildRuntimePlatform.LINUX);
@@ -696,7 +735,8 @@ it('makes no copies after the job is canceled', async () => {
 });
 
 it('gives each copy 30 s, then skips it and makes the next one', async () => {
-  const thumbnails = createQueue();
+  // On Linux, the copy deadline is the only timeout.
+  const thumbnails = createQueue(BuildRuntimePlatform.LINUX);
   const deadline = new AbortController();
   const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
   const copyUploadStarted = stallCopyUploads();
@@ -730,3 +770,109 @@ it('gives each copy 30 s, then skips it and makes the next one', async () => {
     'screenshot-2.thumbnail.webp',
   ]);
 });
+
+it('gives the copies no time at close after a producer skipped the wait', async () => {
+  const thumbnails = createQueue();
+  const copyUploadStarted = stallCopyUploads();
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions()), thumbnails });
+  await copyUploadStarted;
+
+  thumbnails.skipCloseWait();
+  // A shared queue stays open until its owner closes it.
+  await uploadDeviceRunSessionScreenshotAsync(ctx, {
+    ...(await screenshotOptions(2)),
+    thumbnails,
+  });
+  const startedAt = Date.now();
+  await thumbnails.closeAsync();
+
+  // The default wait is 10 s.
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  expect(link).toHaveBeenCalledTimes(2);
+  expect(logger.info).toHaveBeenCalledWith(
+    'Cancelled 2 small screenshot copies at the end of the session. The website shows the full screenshots.'
+  );
+});
+
+it('stops waiting for a stalled cwebp install and makes no copies, with one warning', async () => {
+  const thumbnails = createQueue();
+  const setupDeadline = new AbortController();
+  const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(setupDeadline.signal);
+  jest.mocked(ensureMacosPreviewEncoderInstalledAsync).mockImplementation(
+    ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })
+  );
+  try {
+    await uploadDeviceRunSessionScreenshotAsync(ctx, {
+      ...(await screenshotOptions(1)),
+      thumbnails,
+    });
+    await uploadDeviceRunSessionScreenshotAsync(ctx, {
+      ...(await screenshotOptions(2)),
+      thumbnails,
+    });
+    expect(timeout).toHaveBeenCalledWith(5 * 60_000);
+    setupDeadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    await waitForAsync(() => jest.mocked(logger.warn).mock.calls.length > 0);
+  } finally {
+    timeout.mockRestore();
+  }
+
+  // The queued screenshot links are removed before the session ends.
+  const targets = link.mock.calls.map(([, target]) => String(target));
+  expect(targets).toHaveLength(2);
+  await waitForAsync(() => targets.every(target => !existsSync(target)));
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions(3)), thumbnails });
+  await thumbnails.closeAsync();
+
+  expect(ensureMacosPreviewEncoderInstalledAsync).toHaveBeenCalledTimes(1);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(link).toHaveBeenCalledTimes(2);
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ err: expect.objectContaining({ name: 'TimeoutError' }) }),
+    'Could not install cwebp. The website shows full screenshots for this session.'
+  );
+});
+
+it('logs one warning and still resolves when it cannot remove its files', async () => {
+  const thumbnails = createQueue();
+  const actualRm = fsPromises.rm;
+  const removeFile = jest.spyOn(fsPromises, 'rm').mockImplementation(async (target, options) => {
+    if (String(target).startsWith(directory)) {
+      await actualRm(target, options);
+      return;
+    }
+    throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+  });
+  try {
+    await uploadDeviceRunSessionScreenshotAsync(ctx, {
+      ...(await screenshotOptions()),
+      thumbnails,
+    });
+    await expect(thumbnails.closeAsync()).resolves.toBeUndefined();
+  } finally {
+    removeFile.mockRestore();
+  }
+
+  expect(uploaded.map(({ filename }) => filename)).toEqual([
+    'screenshot-1.png',
+    'screenshot-1.thumbnail.webp',
+  ]);
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ err: expect.objectContaining({ code: 'EROFS' }) }),
+    'Could not remove a temporary screenshot copy file.'
+  );
+});
+
+async function waitForAsync(condition: () => boolean): Promise<void> {
+  for (let attempt = 0; !condition(); attempt++) {
+    if (attempt > 100) {
+      throw new Error('The condition was not met.');
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}

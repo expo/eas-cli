@@ -464,7 +464,7 @@ export async function startDeviceRunSessionScreenshotsAsync(
     directory,
     finishAsync(hostStopped) {
       // The copies run while the screenshots drain. The copies that remain then get a short wait,
-      // but no time after a timed-out drain. A shared queue otherwise waits for its owner to close.
+      // but no time after a timed-out drain. Only the owner of a shared queue closes it.
       finishTask ??= finishCollectionAsync({
         directory,
         hostStopped,
@@ -478,9 +478,12 @@ export async function startDeviceRunSessionScreenshotsAsync(
         },
         totals,
         failedUploads,
-      }).finally(() =>
-        controller.signal.aborted ? thumbnails?.closeAsync(0) : ownThumbnails?.closeAsync()
-      );
+      }).finally(() => {
+        if (controller.signal.aborted) {
+          thumbnails?.skipCloseWait();
+        }
+        return ownThumbnails?.closeAsync();
+      });
       return finishTask;
     },
   };

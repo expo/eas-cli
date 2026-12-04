@@ -65,7 +65,7 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
     logger: bunyan;
     signal?: AbortSignal;
     stopPollingSignal?: AbortSignal;
-    /** The session's copy queue. The session owner closes it after a complete drain. */
+    /** The session's shared copy queue. The session owner closes it. */
     thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
@@ -177,8 +177,9 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
       );
     }
     if (transferSignal?.aborted) {
-      // The copies are optional, so they get no time after a canceled or timed-out drain.
-      await thumbnails?.closeAsync(0);
+      // The copies are optional, so they get no time after a canceled or timed-out drain. The
+      // queue is shared, so its owner closes it after the other screenshot drain.
+      thumbnails?.skipCloseWait();
     }
   }
 }

@@ -27,6 +27,8 @@ const THUMBNAIL_ENCODE_TIMEOUT_MS = 10_000;
 const THUMBNAIL_DEADLINE_MS = 30_000;
 // At shutdown, the queue gets this long to finish. Then it cancels the copies that remain.
 const THUMBNAIL_CLOSE_TIMEOUT_MS = 10_000;
+// A first `brew install webp` can take minutes. After this, the session makes no more copies.
+const THUMBNAIL_ENCODER_SETUP_TIMEOUT_MS = 5 * 60_000;
 // Each queued copy keeps a hard link to its screenshot on disk until it is processed.
 const MAX_QUEUED_THUMBNAILS = 50;
 
@@ -67,7 +69,15 @@ export type ScreenshotThumbnails = {
     metadata: ScreenshotMetadata;
     signal?: AbortSignal;
   }): Promise<void>;
-  /** Waits up to `timeoutMs` for the queue, then cancels the copies that remain. Never rejects. */
+  /**
+   * A producer that shares the queue calls this when its screenshot drain is canceled or times
+   * out, instead of closing the queue. The owner's `closeAsync` then gives the copies no time.
+   */
+  skipCloseWait(): void;
+  /**
+   * Waits up to `timeoutMs` for the queue, then cancels the copies that remain. Never rejects. It
+   * does not wait longer for a link in progress. That link removes its own files when it finishes.
+   */
   closeAsync(timeoutMs?: number): Promise<void>;
 };
 
@@ -95,7 +105,10 @@ export function createScreenshotThumbnails(
   let accepting = true;
   let disabled = false;
   let stagingWarned = false;
+  let cleanupWarned = false;
   let skippedAsFull = 0;
+  let skipWait = false;
+  let closed = false;
   let closeTask: Promise<void> | undefined;
 
   const onJobAbort = (): void => controller.abort();
@@ -104,8 +117,27 @@ export function createScreenshotThumbnails(
     controller.abort();
   }
 
+  // Cleanup is best effort. A file that cannot be removed only logs a warning, once per session.
+  const removeAsync = async (target: string, recursive = false): Promise<void> => {
+    try {
+      await rm(target, { force: true, recursive });
+    } catch (err) {
+      if (!cleanupWarned) {
+        cleanupWarned = true;
+        logger.warn({ err, path: target }, 'Could not remove a temporary screenshot copy file.');
+      }
+    }
+  };
+
   const removeQueuedFilesAsync = async (): Promise<void> => {
-    await Promise.all(queue.splice(0).map(job => rm(job.source, { force: true })));
+    await Promise.all(queue.splice(0).map(job => removeAsync(job.source)));
+  };
+
+  const removeDirectoryAsync = async (): Promise<void> => {
+    const created = directory && (await directory.catch(() => undefined));
+    if (created) {
+      await removeAsync(created, true);
+    }
   };
 
   const disableAsync = async (err: unknown, message: string): Promise<void> => {
@@ -133,14 +165,14 @@ export function createScreenshotThumbnails(
       await link(file, target);
       source = target;
       if (!accepting || disabled || controller.signal.aborted) {
-        await rm(source, { force: true });
+        await removeAsync(source);
         return;
       }
       queue.push({ source, thumbnailKey, artifact, metadata });
       startRunning();
     } catch (err) {
       if (source) {
-        await rm(source, { force: true }).catch(() => {});
+        await removeAsync(source);
       }
       // A caller that stopped waiting may already have removed its file.
       if (!stagingWarned && !signal?.aborted) {
@@ -154,15 +186,20 @@ export function createScreenshotThumbnails(
   };
 
   const processAsync = async (job: ThumbnailJob): Promise<void> => {
-    const thumbnail = path.join(path.dirname(job.source), `${job.thumbnailKey}.webp`);
+    // A WebP screenshot is staged as `<key>.webp`, so the copy needs another name.
+    const thumbnail = path.join(path.dirname(job.source), `${job.thumbnailKey}.thumbnail.webp`);
     try {
       if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
         // Homebrew's FFmpeg has no libwebp, so macOS uses cwebp. The session preview shares this
-        // install, but the copies do not depend on the preview.
+        // install, but the copies do not depend on the preview. A stalled install stops only this
+        // queue's wait. The install keeps running while another caller still waits for it.
         encoderReady ??= ensureMacosPreviewEncoderInstalledAsync({
           env,
           logger,
-          signal: controller.signal,
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(THUMBNAIL_ENCODER_SETUP_TIMEOUT_MS),
+          ]),
         });
         try {
           await encoderReady;
@@ -218,14 +255,14 @@ export function createScreenshotThumbnails(
         'Could not create or upload a small copy of a screenshot. The website shows the full screenshot.'
       );
     } finally {
-      await Promise.all([rm(job.source, { force: true }), rm(thumbnail, { force: true })]);
+      await Promise.all([removeAsync(job.source), removeAsync(thumbnail)]);
     }
   };
 
   const runAsync = async (): Promise<void> => {
     for (let job = queue.shift(); job; job = queue.shift()) {
       if (disabled || controller.signal.aborted) {
-        await rm(job.source, { force: true });
+        await removeAsync(job.source);
         continue;
       }
       await processAsync(job);
@@ -250,7 +287,7 @@ export function createScreenshotThumbnails(
 
   return {
     async addAsync({ signal, ...job }) {
-      if (!accepting || disabled || controller.signal.aborted) {
+      if (!accepting || disabled || controller.signal.aborted || signal?.aborted) {
         return;
       }
       // Reserve the slot before the first await, so adds at the same time cannot pass the limit.
@@ -258,7 +295,13 @@ export function createScreenshotThumbnails(
         skippedAsFull++;
         return;
       }
-      const task: Promise<void> = stageAsync(job, signal).finally(() => staging.delete(task));
+      const task: Promise<void> = stageAsync(job, signal).finally(async () => {
+        staging.delete(task);
+        // A link that finishes after the queue closed removes the directory.
+        if (closed && staging.size === 0) {
+          await removeDirectoryAsync();
+        }
+      });
       staging.add(task);
       if (!signal) {
         await task;
@@ -275,20 +318,29 @@ export function createScreenshotThumbnails(
       });
       signal.removeEventListener('abort', onAbort);
     },
+    skipCloseWait() {
+      skipWait = true;
+    },
     closeAsync(timeoutMs = THUMBNAIL_CLOSE_TIMEOUT_MS) {
       closeTask ??= (async () => {
         accepting = false;
-        if (running && timeoutMs > 0 && !controller.signal.aborted) {
-          const queueDone = running;
+        const waitMs = skipWait ? 0 : timeoutMs;
+        if ((running || staging.size > 0) && waitMs > 0 && !controller.signal.aborted) {
           let timer: NodeJS.Timeout | undefined;
           let onAbort = (): void => {};
-          // A job cancellation ends this wait at once.
-          await new Promise<void>(resolve => {
-            timer = setTimeout(resolve, timeoutMs);
+          let stopped = false;
+          // The timeout or a job cancellation ends this wait at once.
+          const stop = new Promise<void>(resolve => {
+            timer = setTimeout(resolve, waitMs);
             onAbort = resolve;
             controller.signal.addEventListener('abort', onAbort, { once: true });
-            void queueDone.then(resolve);
+          }).then(() => {
+            stopped = true;
           });
+          // A link that finishes starts the queue again, so wait until both are empty.
+          while (!stopped && (running || staging.size > 0)) {
+            await Promise.race([stop, Promise.all([running, ...staging])]);
+          }
           clearTimeout(timer);
           controller.signal.removeEventListener('abort', onAbort);
         }
@@ -296,8 +348,6 @@ export function createScreenshotThumbnails(
         controller.abort();
         jobSignal?.removeEventListener('abort', onJobAbort);
         await running;
-        // A hard link is fast. An add that finishes now removes its own file.
-        await Promise.all(staging);
         await removeQueuedFilesAsync();
         if (cancelled > 0) {
           logger.info(
@@ -309,12 +359,11 @@ export function createScreenshotThumbnails(
             `Skipped ${skippedAsFull} small screenshot ${skippedAsFull === 1 ? 'copy' : 'copies'} because ${MAX_QUEUED_THUMBNAILS} copies were waiting. The website shows the full screenshots.`
           );
         }
-        if (directory) {
-          try {
-            await rm(await directory, { recursive: true, force: true });
-          } catch {
-            // The directory was not created, or it is already removed.
-          }
+        closed = true;
+        // A link in progress cannot be canceled, so close does not wait for it. The last one to
+        // finish removes the directory.
+        if (staging.size === 0) {
+          await removeDirectoryAsync();
         }
       })();
       return closeTask;

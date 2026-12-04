@@ -2449,7 +2449,7 @@ it.each([BuildRuntimePlatform.LINUX, BuildRuntimePlatform.DARWIN])(
 it.each([false, true])(
   'hands the manual screenshots the session copy queue, or its own encoder (shared=%s)',
   async shared => {
-    const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
     const screenshots = jest.spyOn(screenshotCollector, 'startDeviceRunSessionScreenshotsAsync');
     const host = await startDeviceSessionHostAsync(ctx, {
       preview: { baseDomain, authtoken },
