@@ -1586,4 +1586,31 @@ describe('metrics', () => {
     expect(ngrok.forward).toHaveBeenCalledTimes(2);
     await toolHandle.stopAsync();
   });
+
+  it('preserves an in-flight preview retry timeout when retrySignal aborts after ngrok.forward has started', async () => {
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockRejectedValueOnce(new Error(ERR_802))
+      .mockImplementationOnce(() => new Promise(() => {}) as never);
+
+    const retryController = new AbortController();
+    const preview = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'web-preview',
+      subdomainId: 'preview',
+      retrySignal: retryController.signal,
+      healthCheck: undefined,
+    });
+    const previewRejected = expect(preview).rejects.toThrow('Ngrok tunnel open timed out');
+
+    // Let attempt 1 fail with ERR_802 and advance past the 1s retry backoff so attempt 2 enters ngrok.forward.
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+
+    // Abort retrySignal while attempt 2 is already in flight; its timeout must not be masked by ERR_802.
+    retryController.abort(new Error('retiring'));
+    await jest.advanceTimersByTimeAsync(15_000);
+    await previewRejected;
+  });
 });

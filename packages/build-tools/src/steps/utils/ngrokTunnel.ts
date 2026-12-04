@@ -432,7 +432,12 @@ export async function startNgrokTunnelAsync({
       } catch (err) {
         // A cancelled startup fails with the caller's reason, so the caller can tell it from an error.
         signal.throwIfAborted();
-        if (attempt > 1 && retrySignal?.aborted && lastRetryableError !== undefined) {
+        if (
+          attempt > 1 &&
+          retrySignal?.aborted &&
+          err === retrySignal.reason &&
+          lastRetryableError !== undefined
+        ) {
           throw lastRetryableError;
         }
         if (
