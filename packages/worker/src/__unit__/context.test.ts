@@ -1,5 +1,6 @@
-import { RuntimeSettings, Sentry } from '@expo/build-tools';
+import { RuntimeSettings, Sentry, setBundledEasCliPath } from '@expo/build-tools';
 import { ManagedArtifactType, Platform, Workflow } from '@expo/eas-build-job';
+import path from 'path';
 
 import config from '../config';
 import { createBuildContext } from '../context';
@@ -8,6 +9,10 @@ import { maybeStopWarmSimulatorAsync } from '../warmSimulator';
 import { prepareRuntimeEnvironmentConfigFiles } from '../runtimeEnvironment';
 import { uploadSourceMapAsync, uploadWorkflowArtifactAsync } from '../upload';
 
+jest.mock('@expo/build-tools', () => ({
+  ...jest.requireActual('@expo/build-tools'),
+  setBundledEasCliPath: jest.fn(),
+}));
 jest.mock('../warmSimulator');
 jest.mock('../env', () => ({
   getBuildEnv: jest.fn(() => ({
@@ -172,6 +177,21 @@ describe(createBuildContext.name, () => {
     });
 
     expect(ctx.mcpServerUrl).toBe(config.mcpServerUrl);
+  });
+
+  it('points build-tools at the eas-cli bundled with the worker', async () => {
+    await createBuildContext({
+      ...baseOptions,
+      job: {
+        platform: Platform.ANDROID,
+        type: Workflow.GENERIC,
+        secrets: { environmentSecrets: [] },
+      } as any,
+    });
+
+    expect(setBundledEasCliPath).toHaveBeenCalledWith(
+      path.join(path.dirname(require.resolve('eas-cli/package.json')), 'bin', 'run')
+    );
   });
 
   it('routes managed source maps to the source-map uploader', async () => {
