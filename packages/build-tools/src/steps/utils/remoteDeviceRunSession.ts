@@ -114,6 +114,23 @@ export async function selectXcodeDeveloperDirectoryAsync({
     return;
   }
 
+  // Omit DEVELOPER_DIR so `xcode-select -p` reports the system-wide active path rather than an
+  // env override that system services outside this step environment would not see.
+  const { DEVELOPER_DIR: _developerDir, ...xcodeSelectEnv } = env;
+  try {
+    const { stdout } = await spawnAsync('xcode-select', ['-p'], {
+      env: xcodeSelectEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const currentDeveloperDir = stdout.trim();
+    if (currentDeveloperDir && path.posix.resolve(currentDeveloperDir) === XCODE_DEVELOPER_DIR) {
+      logger.info(`Xcode developer directory is already ${XCODE_DEVELOPER_DIR}.`);
+      return;
+    }
+  } catch {
+    // Fall through to `sudo xcode-select -s` if querying the active path fails.
+  }
+
   logger.info(`Selecting Xcode developer directory: ${XCODE_DEVELOPER_DIR}.`);
   await spawnAsync('sudo', ['xcode-select', '-s', XCODE_DEVELOPER_DIR], {
     env,
