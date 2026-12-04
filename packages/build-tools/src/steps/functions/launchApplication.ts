@@ -14,12 +14,17 @@ import {
 } from '@expo/steps';
 import spawn, { SpawnResult } from '@expo/turtle-spawn';
 
-import { resolveAndroidLauncherActivityAsync } from '../utils/android/launcherActivity';
+import {
+  isAndroidLauncherActivityAsync,
+  resolveAndroidLauncherActivityAsync,
+} from '../utils/android/launcherActivity';
 import { classifySimctlOpenUrlError, getSpawnOutputDetail } from '../utils/simctlErrors';
 
 const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval';
 const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
 const ANDROID_MAIN_ACTION = 'android.intent.action.MAIN';
+// `--user` values that both `am start` and `cmd package query-activities` accept.
+const ANDROID_USER_PATTERN = /^(?:\d+|current|cur)$/;
 // Match recognizable diagnostic/exception lines only so echoed `Starting: Intent { ... }` output
 // containing exception-like action names or extra values cannot trigger misclassification.
 const ANDROID_AM_START_INTENT_ECHO_PATTERN = /^\s*Starting: Intent \{/m;
@@ -104,7 +109,10 @@ export async function launchApplicationAsync({
    * manager of the emulator.
    */
   activityName?: string;
-  /** Whether `activityName` is a launcher activity that was resolved by `installBuildAsync`. */
+  /**
+   * Whether `activityName` is known to be a launcher activity, for example because
+   * `installBuildAsync` resolved it. When false, the package manager is asked.
+   */
   isLauncherActivity?: boolean;
   launchArgs?: string[];
   openUrl?: string;
@@ -132,9 +140,37 @@ export async function launchApplicationAsync({
 
   validateAndroidLaunchOptions({ launchArgs, openUrl });
   const user = getAndroidLaunchOptionValue(launchArgs, '--user');
+  if (!activityName && user !== undefined && !ANDROID_USER_PATTERN.test(user)) {
+    // The launcher lookup must succeed, so reject a user that the package manager rejects. With
+    // an explicit `activity_name`, `am start` reports an invalid user instead.
+    throw createAndroidInvalidLaunchInputError(
+      applicationIdentifier,
+      launchArgs,
+      `"--user" must be a user ID or "current", got "${user}"`
+    );
+  }
+  const setsActionOrData =
+    hasAndroidLaunchOption(launchArgs, '-a') || hasAndroidLaunchOption(launchArgs, '-d');
 
   let launchActivityName = activityName;
   let launchesLauncherActivity = isLauncherActivity;
+  if (launchActivityName && !launchesLauncherActivity && !setsActionOrData) {
+    // `activity_name` may come from the `activity_name` output of `eas/install_build`. A launcher
+    // activity gets the MAIN action like a resolved one. Any other activity is launched without an
+    // action, because it may have no MAIN intent filter.
+    launchesLauncherActivity = await isAndroidLauncherActivityAsync({
+      applicationIdentifier,
+      activityName: launchActivityName,
+      user,
+      env,
+    }).catch(err => {
+      logger.warn(
+        { err },
+        `Could not check whether ${launchActivityName} is a launcher activity. Launching it without an action.`
+      );
+      return false;
+    });
+  }
   if (!launchActivityName) {
     launchActivityName = await resolveAndroidLauncherActivityAsync({
       applicationIdentifier,
@@ -159,11 +195,7 @@ export async function launchApplicationAsync({
   // An explicit `activity_name` keeps the intent without an action, because that activity may
   // not have a MAIN intent filter.
   const defaultActionArgs =
-    launchesLauncherActivity &&
-    !hasAndroidLaunchOption(launchArgs, '-a') &&
-    !hasAndroidLaunchOption(launchArgs, '-d')
-      ? ['-a', ANDROID_MAIN_ACTION]
-      : [];
+    launchesLauncherActivity && !setsActionOrData ? ['-a', ANDROID_MAIN_ACTION] : [];
   let launchResult: SpawnResult;
   try {
     launchResult = await spawnAndroidShellCommandAsync(
@@ -325,38 +357,39 @@ function findMatchingOutputLine(stream: string, pattern: RegExp): string | undef
 }
 
 function hasAndroidLaunchOption(launchArgs: readonly string[], option: string): boolean {
-  return findAndroidLaunchOptionIndex(launchArgs, option) !== undefined;
+  return findLastAndroidLaunchOptionIndex(launchArgs, option) !== undefined;
 }
 
 /**
  * Returns the value of a one-argument `am start` option in validated `launch_args`, for example
- * `--user`.
+ * `--user`. When the option is repeated, returns the last value, because `am start` uses it.
  */
 export function getAndroidLaunchOptionValue(
   launchArgs: readonly string[],
   option: string
 ): string | undefined {
-  const index = findAndroidLaunchOptionIndex(launchArgs, option);
+  const index = findLastAndroidLaunchOptionIndex(launchArgs, option);
   return index === undefined ? undefined : launchArgs[index + 1];
 }
 
-function findAndroidLaunchOptionIndex(
+function findLastAndroidLaunchOptionIndex(
   launchArgs: readonly string[],
   option: string
 ): number | undefined {
+  let lastIndex: number | undefined;
   let index = 0;
   while (index < launchArgs.length) {
     const token = launchArgs[index];
     if (token === option) {
-      return index;
+      lastIndex = index;
     }
     const arity = ANDROID_AM_START_OPTION_ARITIES.get(token);
     if (arity === undefined) {
-      return undefined;
+      break;
     }
     index += 1 + arity;
   }
-  return undefined;
+  return lastIndex;
 }
 
 function getUrlScheme(url: string): string | undefined {

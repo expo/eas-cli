@@ -13,6 +13,7 @@ import {
   getAdbShellCommands,
   mockAndroidEmulator,
 } from '../../utils/android/__tests__/fakeAndroidEmulator';
+import * as launcherActivity from '../../utils/android/launcherActivity';
 import { createLaunchApplicationFunction, launchApplicationAsync } from '../launchApplication';
 
 jest.mock('@expo/turtle-spawn', () => ({
@@ -24,8 +25,13 @@ const mockedSpawn = jest.mocked(spawn);
 
 describe(launchApplicationAsync, () => {
   beforeEach(() => {
+    jest.restoreAllMocks();
     jest.clearAllMocks();
     mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as any);
+    // Most tests launch an explicit activity_name and check the `am start` calls. They treat it as
+    // an activity that is not a launcher. The tests under "when activity_name is set on Android"
+    // use the real package manager lookup.
+    jest.spyOn(launcherActivity, 'isAndroidLauncherActivityAsync').mockResolvedValue(false);
   });
 
   it('launches an iOS Simulator application by bundle identifier', async () => {
@@ -365,7 +371,7 @@ describe(launchApplicationAsync, () => {
 
       expect(getAdbShellCommands(mockedSpawn)).toEqual([
         'cmd package list features',
-        `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
+        `cmd package query-activities --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
         'am start -a android.intent.action.MAIN --user 10 -n com.example.app/com.example.app.MainActivity',
         'am start --user 10 -a android.intent.action.VIEW -d example://orders',
       ]);
@@ -451,58 +457,185 @@ describe(launchApplicationAsync, () => {
     });
   });
 
-  it('adds the MAIN action to a launcher activity resolved by install_build', async () => {
-    const logger = createMockLogger();
-
-    await launchApplicationAsync({
-      applicationIdentifier: 'com.example.app',
-      activityName: 'com.example.app.MainActivity',
-      isLauncherActivity: true,
-      launchArgs: ['--ez', 'isTest', 'true'],
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
+  describe('when activity_name is set on Android', () => {
+    beforeEach(() => {
+      jest.restoreAllMocks();
     });
 
-    expect(mockedSpawn.mock.calls).toEqual([
-      [
-        'adb',
+    const launcherAndEntryActivities = [
+      { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true },
+      { name: 'com.example.app.TestEntryActivity', categories: [], enabled: true },
+    ];
+
+    it.each([
+      ['a fully qualified', 'com.example.app.MainActivity'],
+      ['a relative', '.MainActivity'],
+    ])('adds the MAIN action to %s launcher activity name', async (_, activityName) => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: launcherAndEntryActivities,
+      });
+
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName,
+        launchArgs: ['--ez', 'isTest', 'true'],
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      });
+
+      expect(getAdbShellCommands(mockedSpawn)).toEqual([
+        `cmd package query-activities -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
+        `am start -a android.intent.action.MAIN --ez isTest true -n com.example.app/${activityName}`,
+      ]);
+    });
+
+    it('launches an activity that is not a launcher without adding an action', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: launcherAndEntryActivities,
+      });
+
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.TestEntryActivity',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      });
+
+      expect(getAdbShellCommands(mockedSpawn)).toEqual([
+        `cmd package query-activities -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
+        `cmd package query-activities -a android.intent.action.MAIN -c ${LEANBACK_LAUNCHER} -p com.example.app`,
+        'am start -n com.example.app/com.example.app.TestEntryActivity',
+      ]);
+    });
+
+    it('launches activity_name without an action when the launcher check fails', async () => {
+      const logger = createMockLogger();
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: launcherAndEntryActivities,
+        packageManagerFails: true,
+      });
+
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MainActivity',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger,
+      });
+
+      expect(getAdbShellCommands(mockedSpawn).filter(command => command.startsWith('am'))).toEqual([
+        'am start -n com.example.app/com.example.app.MainActivity',
+      ]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { err: expect.any(SystemError) },
+        'Could not check whether com.example.app.MainActivity is a launcher activity. Launching it without an action.'
+      );
+    });
+
+    it('skips the launcher check when launch_args sets an action', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: launcherAndEntryActivities,
+      });
+
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MainActivity',
+        launchArgs: ['-a', 'com.example.RUN'],
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      });
+
+      expect(getAdbShellCommands(mockedSpawn)).toEqual([
+        'am start -a com.example.RUN -n com.example.app/com.example.app.MainActivity',
+      ]);
+    });
+
+    it('adds the MAIN action without a lookup when the caller knows activity_name is a launcher', async () => {
+      const logger = createMockLogger();
+
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MainActivity',
+        isLauncherActivity: true,
+        launchArgs: ['--ez', 'isTest', 'true'],
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger,
+      });
+
+      expect(mockedSpawn.mock.calls).toEqual([
         [
-          'shell',
-          'am',
-          'start',
-          '-a',
-          'android.intent.action.MAIN',
-          '--ez',
-          'isTest',
-          'true',
-          '-n',
-          'com.example.app/com.example.app.MainActivity',
+          'adb',
+          [
+            'shell',
+            'am',
+            'start',
+            '-a',
+            'android.intent.action.MAIN',
+            '--ez',
+            'isTest',
+            'true',
+            '-n',
+            'com.example.app/com.example.app.MainActivity',
+          ],
+          { env: {}, logger },
         ],
-        { env: {}, logger },
-      ],
-    ]);
+      ]);
+    });
   });
 
-  it('launches an explicit activity_name without adding an action', async () => {
-    const logger = createMockLogger();
+  it('uses the last --user from launch_args for the lookup, the launch, and open_url', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
+    });
 
     await launchApplicationAsync({
       applicationIdentifier: 'com.example.app',
-      activityName: 'com.example.app.TestEntryActivity',
+      launchArgs: ['--user', '0', '--user', '10'],
+      openUrl: 'example://orders',
       runtimePlatform: BuildRuntimePlatform.LINUX,
       env: {},
-      logger,
+      logger: createMockLogger(),
     });
 
-    expect(mockedSpawn.mock.calls).toEqual([
-      [
-        'adb',
-        ['shell', 'am', 'start', '-n', 'com.example.app/com.example.app.TestEntryActivity'],
-        { env: {}, logger },
-      ],
+    expect(getAdbShellCommands(mockedSpawn)).toEqual([
+      'cmd package list features',
+      `cmd package query-activities --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
+      'am start -a android.intent.action.MAIN --user 0 --user 10 -n com.example.app/com.example.app.MainActivity',
+      'am start --user 10 -a android.intent.action.VIEW -d example://orders',
     ]);
   });
+
+  it.each(['banana', 'all', '-1'])(
+    'rejects --user %s in launch_args before it resolves the launcher',
+    async user => {
+      const error = await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        launchArgs: ['--user', user],
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      }).catch(err => err);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
+      expect(error.message).toContain(`"--user" must be a user ID or "current", got "${user}"`);
+      expect(mockedSpawn).not.toHaveBeenCalled();
+    }
+  );
 
   it('quotes Android launch arguments and URLs for the device shell', async () => {
     const logger = createMockLogger();

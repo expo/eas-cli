@@ -1,8 +1,9 @@
-import { SystemError } from '@expo/eas-build-job';
+import { SystemError, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
 import { createMockLogger } from '../../../../__tests__/utils/logger';
 import {
+  isAndroidLauncherActivityAsync,
   parseAndroidFeatures,
   parseQueryActivitiesOutput,
   resolveAndroidLauncherActivityAsync,
@@ -93,6 +94,27 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     ).resolves.toBe(`${APP}.MainActivity`);
   });
 
+  it('skips a launcher that is not exported and uses the next exported launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: PHONE_FEATURES,
+        activities: [
+          { ...phoneActivity, exported: false },
+          { name: `${APP}.PublicAlias`, categories: [LAUNCHER], enabled: true },
+        ],
+      })
+    ).resolves.toBe(`${APP}.PublicAlias`);
+  });
+
+  it('falls back to the other launcher category when every preferred launcher is not exported', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: TV_FEATURES,
+        activities: [{ ...tvActivity, exported: false }, phoneActivity],
+      })
+    ).resolves.toBe(`${APP}.MainActivity`);
+  });
+
   it('uses the first enabled launcher when the app has multiple launchers', async () => {
     const logger = createMockLogger();
     mockAndroidEmulator(mockedSpawn, {
@@ -130,8 +152,8 @@ describe(resolveAndroidLauncherActivityAsync, () => {
 
     expect(getAdbShellCommands(mockedSpawn)).toEqual([
       'cmd package list features',
-      `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p ${APP}`,
-      `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LEANBACK_LAUNCHER} -p ${APP}`,
+      `cmd package query-activities --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p ${APP}`,
+      `cmd package query-activities --user 10 -a android.intent.action.MAIN -c ${LEANBACK_LAUNCHER} -p ${APP}`,
     ]);
   });
 
@@ -153,6 +175,61 @@ describe(resolveAndroidLauncherActivityAsync, () => {
       'Android package manager failed to list the Android Emulator features.'
     );
   });
+
+  it('throws a UserError when the Android Emulator has no cmd command', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [phoneActivity],
+      cmdNotFound: true,
+    });
+
+    const error = await resolveAndroidLauncherActivityAsync({
+      applicationIdentifier: APP,
+      env: {},
+      logger: createMockLogger(),
+    }).catch(err => err);
+    expect(error).toBeInstanceOf(UserError);
+    expect(error.errorCode).toBe('EAS_ANDROID_LAUNCHER_ACTIVITY_UNSUPPORTED_SYSTEM_IMAGE');
+  });
+});
+
+describe(isAndroidLauncherActivityAsync, () => {
+  async function isLauncherOnEmulatorAsync(
+    activityName: string,
+    activities: FakeActivity[]
+  ): Promise<boolean> {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities,
+    });
+    return await isAndroidLauncherActivityAsync({
+      applicationIdentifier: APP,
+      activityName,
+      env: {},
+    });
+  }
+
+  it.each([
+    ['a LAUNCHER activity', `${APP}.MainActivity`],
+    ['a relative LAUNCHER activity name', '.MainActivity'],
+    ['a LEANBACK_LAUNCHER activity', `${APP}.TvActivity`],
+  ])('returns true for %s', async (_, activityName) => {
+    await expect(
+      isLauncherOnEmulatorAsync(activityName, [phoneActivity, tvActivity])
+    ).resolves.toBe(true);
+  });
+
+  it.each([
+    ['an activity without a launcher intent filter', { categories: [] }],
+    ['a disabled launcher', { enabled: false }],
+    ['a launcher that is not exported', { exported: false }],
+  ])('returns false for %s', async (_, override) => {
+    await expect(
+      isLauncherOnEmulatorAsync(`${APP}.MainActivity`, [{ ...phoneActivity, ...override }])
+    ).resolves.toBe(false);
+  });
 });
 
 describe(parseAndroidFeatures, () => {
@@ -168,27 +245,44 @@ describe(parseAndroidFeatures, () => {
 });
 
 describe(parseQueryActivitiesOutput, () => {
-  it('keeps the components of the app in order and expands relative names', () => {
+  it('keeps the activities of the app in order with their exported state', () => {
+    const activityBlock = (
+      index: number,
+      name: string,
+      packageName: string,
+      exported: boolean
+    ): string[] => [
+      `  Activity #${index}:`,
+      '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
+      '    ActivityInfo:',
+      `      name=${name}`,
+      `      packageName=${packageName}`,
+      '      labelRes=0x0 nonLocalizedLabel=null icon=0x0 banner=0x0',
+      `      enabled=true exported=${exported} directBootAware=false`,
+      '      ApplicationInfo:',
+      `        name=${packageName}.MainApplication`,
+      `        packageName=${packageName}`,
+      '        enabled=true minSdkVersion=24 targetSdkVersion=36 versionCode=1',
+    ];
     expect(
       parseQueryActivitiesOutput(
         [
-          '3 activities found:',
-          '  Activity #0:',
-          '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
-          `    ${APP}/.MainActivity`,
-          '  Activity #1:',
-          '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
-          `    ${APP}/com.example.shared.Launcher$Alias`,
-          '  Activity #2:',
-          '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
-          '    android/com.android.internal.app.ResolverActivity',
+          '4 activities found:',
+          ...activityBlock(0, `${APP}.PrivateLauncher`, APP, false),
+          ...activityBlock(1, `${APP}.Écran`, APP, true),
+          ...activityBlock(2, 'com.example.shared.Launcher$Alias', APP, true),
+          ...activityBlock(3, 'com.android.internal.app.ResolverActivity', 'android', true),
         ].join('\r\n'),
         APP
       )
-    ).toEqual([`${APP}.MainActivity`, 'com.example.shared.Launcher$Alias']);
+    ).toEqual([
+      { name: `${APP}.PrivateLauncher`, exported: false },
+      { name: `${APP}.Écran`, exported: true },
+      { name: 'com.example.shared.Launcher$Alias', exported: true },
+    ]);
   });
 
-  it('returns no components when no activities are found', () => {
+  it('returns no activities when no activities are found', () => {
     expect(parseQueryActivitiesOutput('No activities found\n', APP)).toEqual([]);
   });
 });

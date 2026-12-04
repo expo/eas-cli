@@ -19,6 +19,8 @@ export interface FakeActivity {
   name: string;
   categories: string[];
   enabled: boolean;
+  /** Defaults to true. */
+  exported?: boolean;
 }
 
 export interface FakeAndroidEmulator {
@@ -31,12 +33,14 @@ export interface FakeAndroidEmulator {
   activities: FakeActivity[];
   /** Makes every `cmd package` command fail like a broken `adb` connection. */
   packageManagerFails?: boolean;
+  /** Makes `adb shell cmd` print `cmd: not found` and exit with status 0, like Android 6. */
+  cmdNotFound?: boolean;
 }
 
 /**
  * Makes the mocked `spawn` behave like `aapt2` and `adb` against a booted Android Emulator.
  * `cmd package query-activities` returns only enabled activities, as Android's package manager
- * does, in the output format of Android 7 to Android 16.
+ * does, in the full output format of Android 7 to Android 17.
  */
 export function mockAndroidEmulator(
   mockedSpawn: jest.MockedFunction<typeof spawn>,
@@ -65,6 +69,9 @@ export function mockAndroidEmulator(
     if (args[0] === 'install') {
       return { stdout: 'Performing Streamed Install\nSuccess\n', stderr: '' };
     }
+    if (args[0] === 'shell' && args[1] === 'cmd' && emulator.cmdNotFound) {
+      return { stdout: '/system/bin/sh: cmd: not found\n', stderr: '' };
+    }
     if (args[0] === 'shell' && args[1] === 'cmd' && args[2] === 'package') {
       if (emulator.packageManagerFails) {
         throw Object.assign(new Error('adb: device offline'), { stdout: '', stderr: '' });
@@ -90,7 +97,7 @@ function queryActivities(emulator: FakeAndroidEmulator, args: string[]): string 
   const action = args[args.indexOf('-a') + 1];
   const category = args[args.indexOf('-c') + 1];
   const packageName = args[args.indexOf('-p') + 1];
-  if (!args.includes('--brief') || action !== 'android.intent.action.MAIN') {
+  if (args.includes('--brief') || action !== 'android.intent.action.MAIN') {
     throw new Error(`Unexpected query-activities arguments: ${args.join(' ')}`);
   }
   const matches =
@@ -102,24 +109,26 @@ function queryActivities(emulator: FakeAndroidEmulator, args: string[]): string 
   if (matches.length === 0) {
     return 'No activities found\n';
   }
+  // Shortened copy of the output of an Android 17 emulator.
   return [
     `${matches.length} activities found:`,
     ...matches.flatMap((activity, index) => [
       `  Activity #${index}:`,
       '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
-      `    ${flattenToShortString(packageName, activity.name)}`,
+      '    ActivityInfo:',
+      `      name=${activity.name}`,
+      `      packageName=${packageName}`,
+      '      labelRes=0x0 nonLocalizedLabel=null icon=0x0 banner=0x0',
+      `      enabled=true exported=${activity.exported ?? true} directBootAware=false`,
+      `      taskAffinity=${packageName} targetActivity=null persistableMode=PERSIST_ROOT_ONLY`,
+      '      ApplicationInfo:',
+      `        name=${packageName}.MainApplication`,
+      `        packageName=${packageName}`,
+      `        className=${packageName}.MainApplication`,
+      '        enabled=true minSdkVersion=24 targetSdkVersion=36 versionCode=1 targetSandboxVersion=1',
     ]),
     '',
   ].join('\n');
-}
-
-// Matches android.content.ComponentName#flattenToShortString.
-function flattenToShortString(packageName: string, className: string): string {
-  const shortClassName =
-    className.startsWith(packageName) && className[packageName.length] === '.'
-      ? className.slice(packageName.length)
-      : className;
-  return `${packageName}/${shortClassName}`;
 }
 
 /** Returns the `adb shell` commands that the mocked `spawn` received, joined with spaces. */

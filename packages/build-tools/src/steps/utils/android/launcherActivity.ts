@@ -1,4 +1,4 @@
-import { SystemError, quoteAndroidShellCommand } from '@expo/eas-build-job';
+import { SystemError, UserError, quoteAndroidShellCommand } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import { BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
@@ -8,17 +8,26 @@ const LAUNCHER_CATEGORY = 'android.intent.category.LAUNCHER';
 const LEANBACK_LAUNCHER_CATEGORY = 'android.intent.category.LEANBACK_LAUNCHER';
 // Android TV devices declare this feature. Android uses it to show the Leanback launcher.
 const LEANBACK_FEATURE = 'android.software.leanback';
+// Android 6 and older have no `cmd` command, and their `adb shell` exits with status 0.
+const CMD_NOT_FOUND_PATTERN = /\bcmd: (?:inaccessible or )?not found\b/;
+
+export interface AndroidLauncherActivity {
+  name: string;
+  /** Whether other apps (and `adb shell am start`) can start the activity. */
+  exported: boolean;
+}
 
 /**
  * Resolves the launcher activity of an installed Android package with the package manager of the
  * booted emulator. The package manager returns only enabled activities and aliases, so a launcher
  * that the app disabled at runtime (for example, an alternate app icon) is never selected.
+ * Launchers that are not exported are skipped, because `adb shell am start` cannot start them.
  *
  * Android TV devices prefer `LEANBACK_LAUNCHER` and fall back to `LAUNCHER`. Other devices prefer
- * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one enabled
+ * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one usable
  * activity, the first one that the package manager returns is used.
  *
- * Returns `undefined` when the package has no enabled launcher activity.
+ * Returns `undefined` when the package has no enabled, exported launcher activity.
  */
 export async function resolveAndroidLauncherActivityAsync({
   applicationIdentifier,
@@ -36,12 +45,23 @@ export async function resolveAndroidLauncherActivityAsync({
     ? [LEANBACK_LAUNCHER_CATEGORY, LAUNCHER_CATEGORY]
     : [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY];
   for (const category of categories) {
-    const activityNames = await queryEnabledActivitiesAsync({
+    const activities = await queryEnabledActivitiesAsync({
       applicationIdentifier,
       category,
       user,
       env,
     });
+    const privateActivityNames = activities
+      .filter(activity => !activity.exported)
+      .map(activity => activity.name);
+    if (privateActivityNames.length > 0) {
+      logger.info(
+        `Skipping ${category} activities of ${applicationIdentifier} that are not exported: ${privateActivityNames.join(', ')}.`
+      );
+    }
+    const activityNames = activities
+      .filter(activity => activity.exported)
+      .map(activity => activity.name);
     const [activityName] = activityNames;
     if (activityName) {
       logger.info(
@@ -53,6 +73,39 @@ export async function resolveAndroidLauncherActivityAsync({
     }
   }
   return undefined;
+}
+
+/**
+ * Returns whether `activityName` is an enabled, exported `LAUNCHER` or `LEANBACK_LAUNCHER`
+ * activity of the installed package. Relative names (`.MainActivity`) are expanded against
+ * `applicationIdentifier`, as `am start -n` does.
+ */
+export async function isAndroidLauncherActivityAsync({
+  applicationIdentifier,
+  activityName,
+  user,
+  env,
+}: {
+  applicationIdentifier: string;
+  activityName: string;
+  user?: string;
+  env: BuildStepEnv;
+}): Promise<boolean> {
+  const fullActivityName = activityName.startsWith('.')
+    ? `${applicationIdentifier}${activityName}`
+    : activityName;
+  for (const category of [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY]) {
+    const activities = await queryEnabledActivitiesAsync({
+      applicationIdentifier,
+      category,
+      user,
+      env,
+    });
+    if (activities.some(activity => activity.exported && activity.name === fullActivityName)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function isAndroidTvAsync({ env }: { env: BuildStepEnv }): Promise<boolean> {
@@ -73,11 +126,11 @@ async function queryEnabledActivitiesAsync({
   category: string;
   user?: string;
   env: BuildStepEnv;
-}): Promise<string[]> {
+}): Promise<AndroidLauncherActivity[]> {
+  // The full (not `--brief`) output includes whether each activity is exported.
   const stdout = await runPackageManagerCommandAsync(
     [
       'query-activities',
-      '--brief',
       ...(user !== undefined ? ['--user', user] : []),
       '-a',
       MAIN_ACTION,
@@ -98,16 +151,37 @@ async function runPackageManagerCommandAsync(
   args: string[],
   { env, description }: { env: BuildStepEnv; description: string }
 ): Promise<string> {
+  let stdout: string;
+  let stderr: string;
   try {
-    const { stdout } = await spawn(
+    ({ stdout, stderr } = await spawn(
       'adb',
       ['shell', ...quoteAndroidShellCommand(['cmd', 'package', ...args])],
       { stdio: 'pipe', env }
-    );
-    return stdout;
+    ));
   } catch (err) {
+    const output = err as { stdout?: unknown; stderr?: unknown };
+    if (isCmdNotFound(output.stdout, output.stderr)) {
+      throw createUnsupportedAndroidVersionError(err);
+    }
     throw new SystemError(`Android package manager failed to ${description}.`, { cause: err });
   }
+  if (isCmdNotFound(stdout, stderr)) {
+    throw createUnsupportedAndroidVersionError();
+  }
+  return stdout;
+}
+
+function isCmdNotFound(...streams: unknown[]): boolean {
+  return streams.some(stream => typeof stream === 'string' && CMD_NOT_FOUND_PATTERN.test(stream));
+}
+
+function createUnsupportedAndroidVersionError(cause?: unknown): UserError {
+  return new UserError(
+    'EAS_ANDROID_LAUNCHER_ACTIVITY_UNSUPPORTED_SYSTEM_IMAGE',
+    'Resolving the launcher activity requires an Android Emulator with Android 7.0 (API level 24) or newer, because older versions have no "cmd package" command. Use a newer system image, or set "activity_name".',
+    cause !== undefined ? { cause } : undefined
+  );
 }
 
 /**
@@ -125,26 +199,52 @@ export function parseAndroidFeatures(stdout: string): Set<string> {
 }
 
 /**
- * Parses the `<package>/<activity>` component lines of `cmd package query-activities --brief`
- * output, in the order that the package manager returns them. Keeps only components of
- * `applicationIdentifier` and expands relative `.Activity` names against it.
+ * Parses the full output of `cmd package query-activities`, in the order that the package manager
+ * returns the activities. Each `Activity #<n>:` block has an `ActivityInfo:` section with
+ * `name=<class>`, `packageName=<package>` and `enabled=<bool> exported=<bool> ...` lines. A nested
+ * `ApplicationInfo:` section follows with its own `name=` and `packageName=` lines, so only the
+ * first value of each field in a block is used. Keeps only activities of `applicationIdentifier`.
+ * An activity counts as exported unless the output says `exported=false`.
  */
 export function parseQueryActivitiesOutput(
   stdout: string,
   applicationIdentifier: string
-): string[] {
-  const activityNames: string[] = [];
-  for (const rawLine of stdout.split(/\r?\n/)) {
-    const match = rawLine.trim().match(/^([\w.]+)\/([\w.$]+)$/);
-    if (!match || match[1] !== applicationIdentifier || match[2] === '.') {
-      continue;
+): AndroidLauncherActivity[] {
+  const activities: AndroidLauncherActivity[] = [];
+  let current: { name?: string; packageName?: string; exported?: boolean } | undefined;
+  let isInActivityInfo = false;
+  const flush = (): void => {
+    if (
+      current?.name &&
+      current.packageName === applicationIdentifier &&
+      !activities.some(activity => activity.name === current?.name)
+    ) {
+      activities.push({ name: current.name, exported: current.exported !== false });
     }
-    const activityName = match[2].startsWith('.')
-      ? `${applicationIdentifier}${match[2]}`
-      : match[2];
-    if (!activityNames.includes(activityName)) {
-      activityNames.push(activityName);
+  };
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^Activity #\d+:$/.test(line)) {
+      flush();
+      current = {};
+      isInActivityInfo = false;
+    } else if (!current) {
+      continue;
+    } else if (line === 'ActivityInfo:') {
+      isInActivityInfo = true;
+    } else if (isInActivityInfo) {
+      const nameMatch = line.match(/^name=(.+)$/);
+      const packageNameMatch = line.match(/^packageName=(.+)$/);
+      const exportedMatch = line.match(/(?:^|\s)exported=(true|false)(?:\s|$)/);
+      if (nameMatch && current.name === undefined) {
+        current.name = nameMatch[1];
+      } else if (packageNameMatch && current.packageName === undefined) {
+        current.packageName = packageNameMatch[1];
+      } else if (exportedMatch && current.exported === undefined) {
+        current.exported = exportedMatch[1] === 'true';
+      }
     }
   }
-  return activityNames;
+  flush();
+  return activities;
 }
