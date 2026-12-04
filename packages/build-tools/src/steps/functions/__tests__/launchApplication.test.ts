@@ -894,6 +894,38 @@ describe(launchApplicationAsync, () => {
       ].join('\n'),
     ],
     [
+      'custom-scheme URI with UTF-8 BOM (%EF%BB%BF%0A) preserved',
+      [
+        '-S',
+        '-W',
+        '-R',
+        '2',
+        '-d',
+        'example://open?msg=%EF%BB%BF%0AError:%20Activity%20not%20started,%20echoed%20input%0AStarting:%20Intent%20%7B%20embedded',
+      ],
+      [
+        'Starting: Intent { dat=example://open?msg=\uFEFF',
+        'Error: Activity not started, echoed input',
+        'Starting: Intent { embedded cmp=com.example.app/.MainActivity }',
+      ].join('\n'),
+    ],
+    [
+      'custom-scheme URI with truncated trailing escape (%1)',
+      [
+        '-S',
+        '-W',
+        '-R',
+        '2',
+        '-d',
+        'example://open?msg=hi%0AError:%20Activity%20not%20started,%20echoed%20input%0AStarting:%20Intent%20%7B%20embedded%1',
+      ],
+      [
+        'Starting: Intent { dat=example://open?msg=hi',
+        'Error: Activity not started, echoed input',
+        'Starting: Intent { embedded\uFFFD cmp=com.example.app/.MainActivity }',
+      ].join('\n'),
+    ],
+    [
       'multiline -i identifier rendered as id=',
       [
         '-S',

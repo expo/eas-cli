@@ -327,41 +327,66 @@ const ANDROID_INTENT_OPTION_RENDER_PREFIXES: ReadonlyMap<string, readonly string
   ['-p', ['pkg=']],
   ['-c', ['cat=[', ',']],
 ]);
-const UTF8_LOSSY_DECODER = new TextDecoder('utf-8', { fatal: false });
+const UTF8_LOSSY_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+
+function hexCharToValue(codeUnit: number): number {
+  if (codeUnit >= 0x30 && codeUnit <= 0x39) {
+    return codeUnit - 0x30;
+  }
+  if (codeUnit >= 0x61 && codeUnit <= 0x66) {
+    return 10 + codeUnit - 0x61;
+  }
+  if (codeUnit >= 0x41 && codeUnit <= 0x46) {
+    return 10 + codeUnit - 0x41;
+  }
+  return -1;
+}
 
 /**
- * Decode percent-encoded UTF-8 bytes with replacement semantics matching Android's `UriCodec`:
- * valid `%XX` byte runs are decoded lossily (`U+FFFD` for invalid UTF-8 sequences), and malformed
- * `%` escapes without two hex digits are replaced with `U+FFFD`.
+ * Port of Android 11's `android.net.UriCodec.appendDecoded(..., convertPlus=false, UTF_8,
+ * throwOnFailure=false)` so masked `dat=` values match `Uri.toSafeString()` verbatim, including
+ * BOM preservation (`ignoreBOM: true`), UTF-8 replacement (`\uFFFD`), and malformed `%` escapes.
  */
 function decodeAndroidUriComponent(value: string): string {
   let result = '';
+  const bytes: number[] = [];
+  const flushBytes = (): void => {
+    if (bytes.length === 0) {
+      return;
+    }
+    result += UTF8_LOSSY_DECODER.decode(Uint8Array.from(bytes));
+    bytes.length = 0;
+  };
+
   let index = 0;
   while (index < value.length) {
-    if (value[index] !== '%') {
-      result += value[index];
-      index++;
+    const ch = value[index];
+    index++;
+    if (ch !== '%') {
+      flushBytes();
+      result += ch;
       continue;
     }
-    const bytes: number[] = [];
-    while (index < value.length && value[index] === '%') {
-      const hex = value.slice(index + 1, index + 3);
-      if (hex.length === 2 && /^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(Number.parseInt(hex, 16));
-        index += 3;
-      } else {
-        if (bytes.length > 0) {
-          result += UTF8_LOSSY_DECODER.decode(Uint8Array.from(bytes));
-          bytes.length = 0;
-        }
+    let hexValue = 0;
+    for (let j = 0; j < 2; j++) {
+      if (index >= value.length) {
+        flushBytes();
         result += '\uFFFD';
-        index += 1;
+        return result;
       }
+      const nextCodeUnit = value.charCodeAt(index);
+      index++;
+      const digit = hexCharToValue(nextCodeUnit);
+      if (digit < 0) {
+        flushBytes();
+        result += '\uFFFD';
+        break;
+      }
+      hexValue = hexValue * 0x10 + digit;
     }
-    if (bytes.length > 0) {
-      result += UTF8_LOSSY_DECODER.decode(Uint8Array.from(bytes));
-    }
+    bytes.push(hexValue);
   }
+  flushBytes();
   return result;
 }
 
