@@ -75,6 +75,7 @@ describe(startAppiumEventCollectionAsync, () => {
     expect(
       source.parseLine({
         line,
+        eventFile,
         sourceKey: source.sourceKeyForFile(eventFile),
         sequenceNumber: 1,
         deviceRunSessionId: 'device-session-id',
