@@ -323,23 +323,50 @@ const ANDROID_INTENT_OPTION_RENDER_PREFIXES: ReadonlyMap<string, readonly string
   ['-a', ['act=']],
   ['-d', ['dat=']],
   ['-t', ['typ=']],
-  ['-i', ['ident=']],
+  ['-i', ['id=']],
   ['-p', ['pkg=']],
   ['-c', ['cat=[', ',']],
 ]);
+const UTF8_LOSSY_DECODER = new TextDecoder('utf-8', { fatal: false });
 
-function decodeUriPermissive(value: string): string {
-  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, match => {
-    try {
-      return decodeURIComponent(match);
-    } catch {
-      return match;
+/**
+ * Decode percent-encoded UTF-8 bytes with replacement semantics matching Android's `UriCodec`:
+ * valid `%XX` byte runs are decoded lossily (`U+FFFD` for invalid UTF-8 sequences), and malformed
+ * `%` escapes without two hex digits are replaced with `U+FFFD`.
+ */
+function decodeAndroidUriComponent(value: string): string {
+  let result = '';
+  let index = 0;
+  while (index < value.length) {
+    if (value[index] !== '%') {
+      result += value[index];
+      index++;
+      continue;
     }
-  });
+    const bytes: number[] = [];
+    while (index < value.length && value[index] === '%') {
+      const hex = value.slice(index + 1, index + 3);
+      if (hex.length === 2 && /^[0-9A-Fa-f]{2}$/.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16));
+        index += 3;
+      } else {
+        if (bytes.length > 0) {
+          result += UTF8_LOSSY_DECODER.decode(Uint8Array.from(bytes));
+          bytes.length = 0;
+        }
+        result += '\uFFFD';
+        index += 1;
+      }
+    }
+    if (bytes.length > 0) {
+      result += UTF8_LOSSY_DECODER.decode(Uint8Array.from(bytes));
+    }
+  }
+  return result;
 }
 
 /**
- * Collapse multiline `Intent` field values (`act=`, `dat=`, `typ=`, `ident=`, `pkg=`, `cat=[...`)
+ * Collapse multiline `Intent` field values (`act=`, `dat=`, `typ=`, `id=`, `pkg=`, `cat=[...`)
  * rendered inside Android's `Intent.toString()` output before splitting `-W -R` attempts or
  * matching diagnostic lines. Only values containing embedded newlines (raw or percent-decoded for
  * `-d`) are masked, and only when preceded by their exact `Intent.toShortString()` field prefix.
@@ -363,9 +390,9 @@ function maskAndroidRenderedIntentValues(output: string, launchArgs: readonly st
       if (token === '-d') {
         const hashIndex = rawValue.indexOf('#');
         const withoutFragment = hashIndex !== -1 ? rawValue.slice(0, hashIndex) : rawValue;
-        candidates.push(decodeUriPermissive(rawValue));
+        candidates.push(decodeAndroidUriComponent(rawValue));
         if (withoutFragment !== rawValue) {
-          candidates.push(decodeUriPermissive(withoutFragment));
+          candidates.push(decodeAndroidUriComponent(withoutFragment));
         }
       }
       for (const candidate of candidates) {

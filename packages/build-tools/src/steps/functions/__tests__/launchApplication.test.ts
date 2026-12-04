@@ -860,56 +860,97 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).toHaveBeenCalledTimes(1);
   });
 
-  it('succeeds and runs open_url when -S -W -R 2 completes all requested attempts even if Starting echoes Starting: Intent and Error lines', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout: [
-          'Stopping: com.example.app',
-          'Starting: Intent { dat=example://open?msg=hi',
-          'Starting: Intent { embedded',
-          'Error: Activity not started, echoed input cmp=com.example.app/.MainActivity }',
-          'Status: ok',
-          'LaunchState: COLD',
-          'Activity: com.example.app/.MainActivity',
-          'TotalTime: 412',
-          'WaitTime: 420',
-          'Complete',
-          'Stopping: com.example.app',
-          'Starting: Intent { dat=example://open?msg=hi',
-          'Starting: Intent { embedded',
-          'Error: Activity not started, echoed input cmp=com.example.app/.MainActivity }',
-          'Status: ok',
-          'LaunchState: COLD',
-          'Activity: com.example.app/.MainActivity',
-          'TotalTime: 310',
-          'WaitTime: 320',
-          'Complete',
-        ].join('\n'),
-        stderr: '',
-        status: 0,
-      } as any)
-      .mockResolvedValueOnce({ stdout: '', stderr: '', status: 0 } as any);
+  it.each([
+    [
+      'custom-scheme URI with embedded Error before Starting: Intent',
+      [
+        '-S',
+        '-W',
+        '-R',
+        '2',
+        '-d',
+        'example://open?msg=hi%0AError:%20Activity%20not%20started,%20echoed%20input%0AStarting:%20Intent%20%7B%20embedded',
+      ],
+      [
+        'Starting: Intent { dat=example://open?msg=hi',
+        'Error: Activity not started, echoed input',
+        'Starting: Intent { embedded cmp=com.example.app/.MainActivity }',
+      ].join('\n'),
+    ],
+    [
+      'custom-scheme URI with invalid UTF-8 byte (%FF%0A) decoded with replacement character',
+      [
+        '-S',
+        '-W',
+        '-R',
+        '2',
+        '-d',
+        'example://open?msg=hi%FF%0AError:%20Activity%20not%20started,%20echoed%20input%0AStarting:%20Intent%20%7B%20embedded',
+      ],
+      [
+        'Starting: Intent { dat=example://open?msg=hi\uFFFD',
+        'Error: Activity not started, echoed input',
+        'Starting: Intent { embedded cmp=com.example.app/.MainActivity }',
+      ].join('\n'),
+    ],
+    [
+      'multiline -i identifier rendered as id=',
+      [
+        '-S',
+        '-W',
+        '-R',
+        '2',
+        '-i',
+        'launch-1\nError: Activity not started, echoed input\nStarting: Intent { embedded',
+      ],
+      [
+        'Starting: Intent { id=launch-1',
+        'Error: Activity not started, echoed input',
+        'Starting: Intent { embedded cmp=com.example.app/.MainActivity }',
+      ].join('\n'),
+    ],
+  ])(
+    'succeeds and runs open_url when -S -W -R 2 completes all requested attempts (%s)',
+    async (_case, launchArgs, startingEcho) => {
+      mockedSpawn
+        .mockResolvedValueOnce({
+          stdout: [
+            'Stopping: com.example.app',
+            startingEcho,
+            'Status: ok',
+            'LaunchState: COLD',
+            'Activity: com.example.app/.MainActivity',
+            'TotalTime: 412',
+            'WaitTime: 420',
+            'Complete',
+            'Stopping: com.example.app',
+            startingEcho,
+            'Status: ok',
+            'LaunchState: COLD',
+            'Activity: com.example.app/.MainActivity',
+            'TotalTime: 310',
+            'WaitTime: 320',
+            'Complete',
+          ].join('\n'),
+          stderr: '',
+          status: 0,
+        } as any)
+        .mockResolvedValueOnce({ stdout: '', stderr: '', status: 0 } as any);
 
-    await expect(
-      launchApplicationAsync({
-        applicationIdentifier: 'com.example.app',
-        activityName: 'com.example.app.MainActivity',
-        launchArgs: [
-          '-S',
-          '-W',
-          '-R',
-          '2',
-          '-d',
-          'example://open?msg=hi%0AStarting:%20Intent%20%7B%20embedded%0AError:%20Activity%20not%20started,%20echoed%20input',
-        ],
-        openUrl: 'exp+example-app://home',
-        runtimePlatform: BuildRuntimePlatform.LINUX,
-        env: {},
-        logger: createMockLogger(),
-      })
-    ).resolves.toBeUndefined();
-    expect(mockedSpawn).toHaveBeenCalledTimes(2);
-  });
+      await expect(
+        launchApplicationAsync({
+          applicationIdentifier: 'com.example.app',
+          activityName: 'com.example.app.MainActivity',
+          launchArgs,
+          openUrl: 'exp+example-app://home',
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env: {},
+          logger: createMockLogger(),
+        })
+      ).resolves.toBeUndefined();
+      expect(mockedSpawn).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it('prefers the terminal launch error over an earlier echoed Error type 3 Activity class pair', async () => {
     mockedSpawn.mockResolvedValueOnce({
