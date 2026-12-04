@@ -1,11 +1,22 @@
+import { SystemError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
+import { createMockLogger } from '../../../../__tests__/utils/logger';
 import {
-  parseLaunchableActivityFromBadging,
-  parseLeanbackLaunchableActivityFromBadging,
-  parseResolvedAndroidActivity,
+  parseAndroidFeatures,
+  parseQueryActivitiesOutput,
   resolveAndroidLauncherActivityAsync,
 } from '../launcherActivity';
+
+import {
+  FakeActivity,
+  LAUNCHER,
+  LEANBACK_LAUNCHER,
+  PHONE_FEATURES,
+  TV_FEATURES,
+  getAdbShellCommands,
+  mockAndroidEmulator,
+} from './fakeAndroidEmulator';
 
 jest.mock('@expo/turtle-spawn', () => ({
   __esModule: true,
@@ -13,381 +24,171 @@ jest.mock('@expo/turtle-spawn', () => ({
 }));
 
 const mockedSpawn = jest.mocked(spawn);
+const APP = 'com.example.app';
 
-describe(parseLaunchableActivityFromBadging, () => {
-  it('extracts launchable-activity from aapt2 dump badging output', () => {
-    const stdout = [
-      "package: name='com.example.app' versionCode='1' versionName='1.0'",
-      "launchable-activity: name='com.example.app.MainActivity'  label='Example' icon=''",
-    ].join('\n');
-
-    expect(parseLaunchableActivityFromBadging(stdout)).toBe('com.example.app.MainActivity');
+async function resolveOnEmulatorAsync({
+  features,
+  activities,
+  user,
+}: {
+  features: string[];
+  activities: FakeActivity[];
+  user?: string;
+}): Promise<string | undefined> {
+  mockAndroidEmulator(mockedSpawn, { features, applicationIdentifier: APP, activities });
+  return await resolveAndroidLauncherActivityAsync({
+    applicationIdentifier: APP,
+    user,
+    env: {},
+    logger: createMockLogger(),
   });
+}
 
-  it('ignores leanback-launchable-activity so package manager can resolve an enabled phone launcher first', () => {
-    const stdout = [
-      "package: name='com.example.app'",
-      "leanback-launchable-activity: name='com.example.app.DisabledTvActivity'  label='' icon=''",
-    ].join('\n');
-
-    expect(parseLaunchableActivityFromBadging(stdout)).toBeUndefined();
-    expect(parseLeanbackLaunchableActivityFromBadging(stdout)).toBe(
-      'com.example.app.DisabledTvActivity'
-    );
-  });
-
-  it('prefers launchable-activity even when leanback-launchable-activity appears earlier', () => {
-    const stdout = [
-      "package: name='com.example.app'",
-      "leanback-launchable-activity: name='com.example.app.TvActivity'  label='' icon=''",
-      "launchable-activity: name='com.example.app.MainActivity'  label='' icon=''",
-    ].join('\n');
-
-    expect(parseLaunchableActivityFromBadging(stdout)).toBe('com.example.app.MainActivity');
-  });
-
-  it('returns undefined when neither activity entry is present', () => {
-    expect(parseLaunchableActivityFromBadging("package: name='com.example.app'\n")).toBeUndefined();
-    expect(
-      parseLeanbackLaunchableActivityFromBadging("package: name='com.example.app'\n")
-    ).toBeUndefined();
-  });
-});
-
-describe(parseResolvedAndroidActivity, () => {
-  it('expands a relative activity name against the package name', () => {
-    const stdout =
-      'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\r\ncom.example.app/.MainActivity\r\n';
-
-    expect(parseResolvedAndroidActivity(stdout, 'com.example.app')).toBe(
-      'com.example.app.MainActivity'
-    );
-  });
-
-  it('expands nested relative activity names and preserves inner class suffixes', () => {
-    const stdout =
-      'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.ui.MainActivity$Default\n';
-
-    expect(parseResolvedAndroidActivity(stdout, 'com.example.app')).toBe(
-      'com.example.app.ui.MainActivity$Default'
-    );
-  });
-
-  it('preserves a fully qualified activity name from a different Java package', () => {
-    const stdout =
-      'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.app.dev/com.example.app.MainActivity\n';
-
-    expect(parseResolvedAndroidActivity(stdout, 'com.example.app.dev')).toBe(
-      'com.example.app.MainActivity'
-    );
-  });
-
-  it('returns undefined for No activity found, empty output, or foreign resolver components', () => {
-    expect(parseResolvedAndroidActivity('No activity found\n', 'com.example.app')).toBeUndefined();
-    expect(parseResolvedAndroidActivity('', 'com.example.app')).toBeUndefined();
-    expect(
-      parseResolvedAndroidActivity(
-        'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nandroid/com.android.internal.app.ResolverActivity\n',
-        'com.example.app'
-      )
-    ).toBeUndefined();
-    expect(
-      parseResolvedAndroidActivity(
-        'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.android.car.activityresolver/.CarResolverActivity\n',
-        'com.example.app'
-      )
-    ).toBeUndefined();
-    expect(parseResolvedAndroidActivity('com.example.app/.\n', 'com.example.app')).toBeUndefined();
-  });
-});
+const phoneActivity = { name: `${APP}.MainActivity`, categories: [LAUNCHER], enabled: true };
+const tvActivity = { name: `${APP}.TvActivity`, categories: [LEANBACK_LAUNCHER], enabled: true };
 
 describe(resolveAndroidLauncherActivityAsync, () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as any);
+  it('uses the LAUNCHER activity on a phone when the app also has a Leanback launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({ features: PHONE_FEATURES, activities: [tvActivity, phoneActivity] })
+    ).resolves.toBe(`${APP}.MainActivity`);
   });
 
-  it('resolves the standard launcher activity in a single adb call with explicit MAIN/LAUNCHER flags', async () => {
-    mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.MainActivityAlias\n',
-      stderr: '',
-    } as any);
-
-    const activity = await resolveAndroidLauncherActivityAsync({
-      applicationIdentifier: 'com.example.app',
-      env: { PATH: '/usr/bin' },
-    });
-
-    expect(activity).toBe('com.example.app.MainActivityAlias');
-    expect(mockedSpawn.mock.calls).toEqual([
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: { PATH: '/usr/bin' } },
-      ],
-    ]);
+  it('uses the LEANBACK_LAUNCHER activity on Android TV when the app also has a phone launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({ features: TV_FEATURES, activities: [phoneActivity, tvActivity] })
+    ).resolves.toBe(`${APP}.TvActivity`);
   });
 
-  it.each([
-    [
-      'stock Android ResolverActivity',
-      'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nandroid/com.android.internal.app.ResolverActivity\n',
-    ],
-    [
-      'custom OEM/Automotive resolver',
-      'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.android.car.activityresolver/.CarResolverActivity\n',
-    ],
-  ])(
-    'falls back to package-scoped query-activities when resolve-activity returns %s',
-    async (_label, resolverOutput) => {
-      mockedSpawn
-        .mockResolvedValueOnce({ stdout: resolverOutput, stderr: '' } as any)
-        .mockResolvedValueOnce({
-          stdout: [
-            'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
-            '  com.example.app/.PrimaryAlias',
-            'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
-            '  com.example.app/.SecondaryAlias',
-          ].join('\n'),
-          stderr: '',
-        } as any);
-
-      const activity = await resolveAndroidLauncherActivityAsync({
-        applicationIdentifier: 'com.example.app',
-        env: {},
-      });
-
-      expect(activity).toBe('com.example.app.PrimaryAlias');
-      expect(mockedSpawn.mock.calls).toEqual([
-        [
-          'adb',
-          [
-            'shell',
-            'cmd',
-            'package',
-            'resolve-activity',
-            '--brief',
-            '-a',
-            'android.intent.action.MAIN',
-            '-c',
-            'android.intent.category.LAUNCHER',
-            '-p',
-            'com.example.app',
-          ],
-          { stdio: 'pipe', env: {} },
-        ],
-        [
-          'adb',
-          [
-            'shell',
-            'cmd',
-            'package',
-            'query-activities',
-            '--brief',
-            '-a',
-            'android.intent.action.MAIN',
-            '-c',
-            'android.intent.category.LAUNCHER',
-            '-p',
-            'com.example.app',
-          ],
-          { stdio: 'pipe', env: {} },
-        ],
-      ]);
-    }
-  );
-
-  it('rejects foreign components returned by query-activities', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.android.car.activityresolver/.CarResolverActivity\n',
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.other.app/.OtherActivity\n',
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any);
-
-    const activity = await resolveAndroidLauncherActivityAsync({
-      applicationIdentifier: 'com.example.app',
-      env: {},
-    });
-
-    expect(activity).toBeUndefined();
+  it('falls back to the LAUNCHER activity on Android TV when the app has no Leanback launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({ features: TV_FEATURES, activities: [phoneActivity] })
+    ).resolves.toBe(`${APP}.MainActivity`);
   });
 
-  it('falls back to LEANBACK_LAUNCHER when standard launcher resolution returns No activity found', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.tv/.TvMainActivity\n',
-        stderr: '',
-      } as any);
-
-    const activity = await resolveAndroidLauncherActivityAsync({
-      applicationIdentifier: 'com.example.tv',
-      env: {},
-    });
-
-    expect(activity).toBe('com.example.tv.TvMainActivity');
-    expect(mockedSpawn.mock.calls).toEqual([
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.tv',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LEANBACK_LAUNCHER',
-          '-p',
-          'com.example.tv',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-    ]);
+  it('falls back to the LEANBACK_LAUNCHER activity on a phone when the app has no phone launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({ features: PHONE_FEATURES, activities: [tvActivity] })
+    ).resolves.toBe(`${APP}.TvActivity`);
   });
 
-  it('keeps dash-prefixed application identifiers in the -p package argument position', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any);
+  it('skips a disabled launcher and uses the enabled launcher alias', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: PHONE_FEATURES,
+        activities: [
+          { ...phoneActivity, enabled: false },
+          { name: `${APP}.AlternateIconAlias`, categories: [LAUNCHER], enabled: true },
+        ],
+      })
+    ).resolves.toBe(`${APP}.AlternateIconAlias`);
+  });
 
-    await resolveAndroidLauncherActivityAsync({
-      applicationIdentifier: '--user',
-      env: {},
+  it('skips a disabled Leanback launcher on Android TV and uses the enabled phone launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: TV_FEATURES,
+        activities: [{ ...tvActivity, enabled: false }, phoneActivity],
+      })
+    ).resolves.toBe(`${APP}.MainActivity`);
+  });
+
+  it('uses the first enabled launcher when the app has multiple launchers', async () => {
+    const logger = createMockLogger();
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [
+        { name: `${APP}.FirstActivity`, categories: [LAUNCHER], enabled: true },
+        { name: 'com.example.shared.SecondActivity', categories: [LAUNCHER], enabled: true },
+      ],
     });
 
-    expect(mockedSpawn).toHaveBeenNthCalledWith(
-      1,
-      'adb',
-      [
-        'shell',
-        'cmd',
-        'package',
-        'resolve-activity',
-        '--brief',
-        '-a',
-        'android.intent.action.MAIN',
-        '-c',
-        'android.intent.category.LAUNCHER',
-        '-p',
-        '--user',
-      ],
-      { stdio: 'pipe', env: {} }
+    await expect(
+      resolveAndroidLauncherActivityAsync({ applicationIdentifier: APP, env: {}, logger })
+    ).resolves.toBe(`${APP}.FirstActivity`);
+    expect(logger.info).toHaveBeenCalledWith(
+      `Found 2 enabled ${LAUNCHER} activities for ${APP} (${APP}.FirstActivity, com.example.shared.SecondActivity). Using ${APP}.FirstActivity.`
     );
   });
 
-  it('forwards --user to both resolve-activity and query-activities when specified', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nandroid/com.android.internal.app.ResolverActivity\n',
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.app/.WorkProfileActivity\n',
-        stderr: '',
-      } as any);
-
-    const activity = await resolveAndroidLauncherActivityAsync({
-      applicationIdentifier: 'com.example.app',
-      user: '10',
-      env: {},
-    });
-
-    expect(activity).toBe('com.example.app.WorkProfileActivity');
-    expect(mockedSpawn.mock.calls).toEqual([
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '--user',
-          '10',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
+  it('returns undefined when the app has no enabled launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: PHONE_FEATURES,
+        activities: [
+          { ...phoneActivity, enabled: false },
+          { ...tvActivity, enabled: false },
+          { name: `${APP}.SettingsActivity`, categories: [], enabled: true },
         ],
-        { stdio: 'pipe', env: {} },
-      ],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'query-activities',
-          '--brief',
-          '--user',
-          '10',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('queries the package manager for the requested Android user', async () => {
+    await resolveOnEmulatorAsync({ features: PHONE_FEATURES, activities: [], user: '10' });
+
+    expect(getAdbShellCommands(mockedSpawn)).toEqual([
+      'cmd package list features',
+      `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p ${APP}`,
+      `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LEANBACK_LAUNCHER} -p ${APP}`,
     ]);
   });
 
-  it('returns undefined when neither standard nor leanback launcher exists', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any);
-
-    const activity = await resolveAndroidLauncherActivityAsync({
-      applicationIdentifier: 'com.example.service',
-      env: {},
+  it('throws a SystemError when the package manager command fails', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [phoneActivity],
+      packageManagerFails: true,
     });
 
-    expect(activity).toBeUndefined();
-    expect(mockedSpawn).toHaveBeenCalledTimes(2);
+    const error = await resolveAndroidLauncherActivityAsync({
+      applicationIdentifier: APP,
+      env: {},
+      logger: createMockLogger(),
+    }).catch(err => err);
+    expect(error).toBeInstanceOf(SystemError);
+    expect(error.message).toBe(
+      'Android package manager failed to list the Android Emulator features.'
+    );
+  });
+});
+
+describe(parseAndroidFeatures, () => {
+  it('parses feature names with and without versions', () => {
+    expect(
+      parseAndroidFeatures(
+        'feature:reqGlEsVersion=0x30000\r\nfeature:android.software.leanback\nfeature:android.hardware.vulkan.level=1\n'
+      )
+    ).toEqual(
+      new Set(['reqGlEsVersion', 'android.software.leanback', 'android.hardware.vulkan.level'])
+    );
+  });
+});
+
+describe(parseQueryActivitiesOutput, () => {
+  it('keeps the components of the app in order and expands relative names', () => {
+    expect(
+      parseQueryActivitiesOutput(
+        [
+          '3 activities found:',
+          '  Activity #0:',
+          '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
+          `    ${APP}/.MainActivity`,
+          '  Activity #1:',
+          '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
+          `    ${APP}/com.example.shared.Launcher$Alias`,
+          '  Activity #2:',
+          '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
+          '    android/com.android.internal.app.ResolverActivity',
+        ].join('\r\n'),
+        APP
+      )
+    ).toEqual([`${APP}.MainActivity`, 'com.example.shared.Launcher$Alias']);
+  });
+
+  it('returns no components when no activities are found', () => {
+    expect(parseQueryActivitiesOutput('No activities found\n', APP)).toEqual([]);
   });
 });

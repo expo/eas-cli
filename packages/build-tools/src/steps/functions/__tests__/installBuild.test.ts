@@ -1,4 +1,4 @@
-import { UserError } from '@expo/eas-build-job';
+import { SystemError, UserError } from '@expo/eas-build-job';
 import { BuildRuntimePlatform } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
@@ -7,6 +7,14 @@ import path from 'node:path';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
+import {
+  LAUNCHER,
+  LEANBACK_LAUNCHER,
+  PHONE_FEATURES,
+  TV_FEATURES,
+  getAdbShellCommands,
+  mockAndroidEmulator,
+} from '../../utils/android/__tests__/fakeAndroidEmulator';
 import { createInstallBuildFunction, installBuildAsync } from '../installBuild';
 
 jest.mock('@expo/turtle-spawn', () => ({
@@ -64,16 +72,17 @@ describe(installBuildAsync, () => {
     ]);
   });
 
-  it('installs an Android Emulator .apk', async () => {
+  it('installs an Android Emulator .apk and resolves its launcher activity after the install', async () => {
     const temporaryDirectory = await makeTemporaryDirectoryAsync();
     const artifactPath = path.join(temporaryDirectory, 'example.apk');
     await fs.promises.writeFile(artifactPath, 'apk');
     const logger = createMockLogger();
-    mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        "package: name='com.example.app'\nlaunchable-activity: name='com.example.app.MainActivity'\n",
-      stderr: '',
-    } as any);
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      badgingLaunchableActivity: 'com.example.app.MainActivity',
+      activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
+    });
 
     const result = await installBuildAsync({
       artifactPath,
@@ -86,10 +95,122 @@ describe(installBuildAsync, () => {
       applicationIdentifier: 'com.example.app',
       activityName: 'com.example.app.MainActivity',
     });
-    expect(mockedSpawn.mock.calls).toEqual([
+    expect(mockedSpawn.mock.calls.slice(0, 2)).toEqual([
       ['aapt2', ['dump', 'badging', artifactPath], { stdio: 'pipe', env: {} }],
       ['adb', ['install', '-r', artifactPath], { env: {}, logger }],
     ]);
+    expect(getAdbShellCommands(mockedSpawn)).toEqual([
+      'cmd package list features',
+      `cmd package query-activities --brief -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
+    ]);
+  });
+
+  it.each([
+    ['a phone', PHONE_FEATURES, 'com.example.app.MainActivity'],
+    ['an Android TV', TV_FEATURES, 'com.example.app.TvActivity'],
+  ])(
+    'resolves the preferred launcher of an app with phone and TV launchers on %s',
+    async (_device, features, expectedActivityName) => {
+      const temporaryDirectory = await makeTemporaryDirectoryAsync();
+      const artifactPath = path.join(temporaryDirectory, 'example.apk');
+      await fs.promises.writeFile(artifactPath, 'apk');
+      mockAndroidEmulator(mockedSpawn, {
+        features,
+        applicationIdentifier: 'com.example.app',
+        badgingLaunchableActivity: 'com.example.app.MainActivity',
+        activities: [
+          { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true },
+          { name: 'com.example.app.TvActivity', categories: [LEANBACK_LAUNCHER], enabled: true },
+        ],
+      });
+
+      const result = await installBuildAsync({
+        artifactPath,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      });
+
+      expect(result.activityName).toBe(expectedActivityName);
+    }
+  );
+
+  it('ignores a launcher from aapt2 that is disabled on the emulator and uses the enabled alternate launcher', async () => {
+    const temporaryDirectory = await makeTemporaryDirectoryAsync();
+    const artifactPath = path.join(temporaryDirectory, 'example.apk');
+    await fs.promises.writeFile(artifactPath, 'apk');
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      badgingLaunchableActivity: 'com.example.app.MainActivity',
+      activities: [
+        { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: false },
+        { name: 'com.example.app.AlternateIconAlias', categories: [LAUNCHER], enabled: true },
+      ],
+    });
+
+    const result = await installBuildAsync({
+      artifactPath,
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env: {},
+      logger: createMockLogger(),
+    });
+
+    expect(result).toEqual({
+      applicationIdentifier: 'com.example.app',
+      activityName: 'com.example.app.AlternateIconAlias',
+    });
+  });
+
+  it('resolves the launcher for the requested Android user', async () => {
+    const temporaryDirectory = await makeTemporaryDirectoryAsync();
+    const artifactPath = path.join(temporaryDirectory, 'example.apk');
+    await fs.promises.writeFile(artifactPath, 'apk');
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
+    });
+
+    await installBuildAsync({
+      artifactPath,
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      androidUser: '10',
+      env: {},
+      logger: createMockLogger(),
+    });
+
+    expect(getAdbShellCommands(mockedSpawn)).toContain(
+      `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`
+    );
+  });
+
+  it('keeps the Android install successful when the package manager lookup fails', async () => {
+    const temporaryDirectory = await makeTemporaryDirectoryAsync();
+    const artifactPath = path.join(temporaryDirectory, 'example.apk');
+    await fs.promises.writeFile(artifactPath, 'apk');
+    const logger = createMockLogger();
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      badgingLaunchableActivity: 'com.example.app.MainActivity',
+      activities: [],
+      packageManagerFails: true,
+    });
+
+    const result = await installBuildAsync({
+      artifactPath,
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env: {},
+      logger,
+    });
+
+    // The launcher from aapt2 is not used: the emulator may have disabled it.
+    expect(result).toEqual({ applicationIdentifier: 'com.example.app' });
+    expect(logger.warn).toHaveBeenCalledWith(
+      { err: expect.any(SystemError) },
+      'Could not resolve the launcher activity of com.example.app.'
+    );
   });
 
   it.each([
@@ -112,19 +233,19 @@ describe(installBuildAsync, () => {
     expect(mockedSpawn).not.toHaveBeenCalled();
   });
 
-  it('installs an Android artifact without a launchable activity', async () => {
+  it('installs an Android artifact without an enabled launcher activity', async () => {
     const temporaryDirectory = await makeTemporaryDirectoryAsync();
     const artifactPath = path.join(temporaryDirectory, 'example.apk');
     await fs.promises.writeFile(artifactPath, 'apk');
     const logger = createMockLogger();
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout: "package: name='com.example.app'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: '', stderr: '' } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any);
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      badgingLaunchableActivity: 'com.example.app.MainActivity',
+      activities: [
+        { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: false },
+      ],
+    });
 
     const result = await installBuildAsync({
       artifactPath,
@@ -134,317 +255,11 @@ describe(installBuildAsync, () => {
     });
 
     expect(result).toEqual({ applicationIdentifier: 'com.example.app' });
-    expect(mockedSpawn.mock.calls).toEqual([
-      ['aapt2', ['dump', 'badging', artifactPath], { stdio: 'pipe', env: {} }],
-      ['adb', ['install', '-r', artifactPath], { env: {}, logger }],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LEANBACK_LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-    ]);
-  });
-
-  it('resolves the Android launcher activity via package manager when aapt2 omits launchable-activity', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'example.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout: "package: name='com.example.app'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.MainActivityAlias\n',
-        stderr: '',
-      } as any);
-
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
+    expect(mockedSpawn).toHaveBeenCalledWith('adb', ['install', '-r', artifactPath], {
       env: {},
       logger,
     });
-
-    expect(result).toEqual({
-      applicationIdentifier: 'com.example.app',
-      activityName: 'com.example.app.MainActivityAlias',
-    });
-    expect(mockedSpawn.mock.calls).toEqual([
-      ['aapt2', ['dump', 'badging', artifactPath], { stdio: 'pipe', env: {} }],
-      ['adb', ['install', '-r', artifactPath], { env: {}, logger }],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-    ]);
-  });
-
-  it('forwards androidUser to package manager fallback resolution', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'example.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout: "package: name='com.example.app'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.WorkProfileAlias\n',
-        stderr: '',
-      } as any);
-
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      androidUser: '10',
-      env: {},
-      logger,
-    });
-
-    expect(result).toEqual({
-      applicationIdentifier: 'com.example.app',
-      activityName: 'com.example.app.WorkProfileAlias',
-    });
-    expect(mockedSpawn).toHaveBeenNthCalledWith(
-      3,
-      'adb',
-      [
-        'shell',
-        'cmd',
-        'package',
-        'resolve-activity',
-        '--brief',
-        '--user',
-        '10',
-        '-a',
-        'android.intent.action.MAIN',
-        '-c',
-        'android.intent.category.LAUNCHER',
-        '-p',
-        'com.example.app',
-      ],
-      { stdio: 'pipe', env: {} }
-    );
-  });
-
-  it('resolves the installed phone launcher alias before accepting leanback-launchable-activity from badging', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'mixed.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout:
-          "package: name='com.example.app'\nleanback-launchable-activity: name='com.example.app.DisabledTvActivity'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.PhoneLauncherAlias\n',
-        stderr: '',
-      } as any);
-
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
-
-    expect(result).toEqual({
-      applicationIdentifier: 'com.example.app',
-      activityName: 'com.example.app.PhoneLauncherAlias',
-    });
-    expect(mockedSpawn.mock.calls).toEqual([
-      ['aapt2', ['dump', 'badging', artifactPath], { stdio: 'pipe', env: {} }],
-      ['adb', ['install', '-r', artifactPath], { env: {}, logger }],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-    ]);
-  });
-
-  it('resolves an enabled TV Leanback launcher via package manager when no phone launcher exists', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'tv.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout:
-          "package: name='com.example.tv'\nleanback-launchable-activity: name='com.example.tv.TvActivity'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.tv/.TvActivity\n',
-        stderr: '',
-      } as any);
-
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
-
-    expect(result).toEqual({
-      applicationIdentifier: 'com.example.tv',
-      activityName: 'com.example.tv.TvActivity',
-    });
-  });
-
-  it('falls back to leanback-launchable-activity from badging only when package manager lookup errors', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'tv.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    const resolveError = new Error('adb shell cmd package failed');
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout:
-          "package: name='com.example.tv'\nleanback-launchable-activity: name='com.example.tv.TvActivity'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockRejectedValueOnce(resolveError);
-
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
-
-    expect(result).toEqual({
-      applicationIdentifier: 'com.example.tv',
-      activityName: 'com.example.tv.TvActivity',
-    });
-    expect(logger.warn).toHaveBeenCalledWith(
-      { err: resolveError },
-      'Could not resolve a launchable activity for com.example.tv via Android package manager.'
-    );
-  });
-
-  it('keeps the Android install successful when fallback activity resolution errors', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'example.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    const resolveError = new Error('adb shell cmd package failed');
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout: "package: name='com.example.app'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockRejectedValueOnce(resolveError);
-
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
-
-    expect(result).toEqual({ applicationIdentifier: 'com.example.app' });
-    expect(logger.warn).toHaveBeenCalledWith(
-      { err: resolveError },
-      'Could not resolve a launchable activity for com.example.app via Android package manager.'
-    );
-  });
-
-  it('exposes a package-manager-resolved activity as a step output', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'example.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    mockedSpawn
-      .mockResolvedValueOnce({
-        stdout: "package: name='com.example.app'\n",
-        stderr: '',
-      } as any)
-      .mockResolvedValueOnce({ stdout: 'Success\n', stderr: '' } as any)
-      .mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.AliasActivity\n',
-        stderr: '',
-      } as any);
-
-    const installBuild = createInstallBuildFunction();
-    const buildStep = installBuild.createBuildStepFromFunctionCall(
-      createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX }),
-      { callInputs: { artifact_path: artifactPath } }
-    );
-    await buildStep.executeAsync();
-
-    expect(buildStep.outputById.application_identifier.value).toBe('com.example.app');
-    expect(buildStep.outputById.activity_name.value).toBe('com.example.app.AliasActivity');
+    expect(logger.warn).toHaveBeenCalledWith('com.example.app has no enabled launcher activity.');
   });
 
   it.each([
@@ -526,15 +341,17 @@ describe(installBuildAsync, () => {
     ).rejects.toBe(installError);
   });
 
-  it('exposes the installed application identifier and activity as step outputs', async () => {
+  it('exposes the installed application identifier and the resolved launcher activity as step outputs', async () => {
     const temporaryDirectory = await makeTemporaryDirectoryAsync();
     const artifactPath = path.join(temporaryDirectory, 'example.apk');
     await fs.promises.writeFile(artifactPath, 'apk');
-    mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        "package: name='com.example.app'\nlaunchable-activity: name='com.example.app.MainActivity'\n",
-      stderr: '',
-    } as any);
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [
+        { name: 'com.example.app.AlternateIconAlias', categories: [LAUNCHER], enabled: true },
+      ],
+    });
 
     const installBuild = createInstallBuildFunction();
     const buildStep = installBuild.createBuildStepFromFunctionCall(
@@ -544,6 +361,6 @@ describe(installBuildAsync, () => {
     await buildStep.executeAsync();
 
     expect(buildStep.outputById.application_identifier.value).toBe('com.example.app');
-    expect(buildStep.outputById.activity_name.value).toBe('com.example.app.MainActivity');
+    expect(buildStep.outputById.activity_name.value).toBe('com.example.app.AlternateIconAlias');
   });
 });

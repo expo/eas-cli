@@ -1,73 +1,69 @@
-import { quoteAndroidShellCommand } from '@expo/eas-build-job';
+import { SystemError, quoteAndroidShellCommand } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
 import { BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 
 const MAIN_ACTION = 'android.intent.action.MAIN';
 const LAUNCHER_CATEGORY = 'android.intent.category.LAUNCHER';
 const LEANBACK_LAUNCHER_CATEGORY = 'android.intent.category.LEANBACK_LAUNCHER';
+// Android TV devices declare this feature. Android uses it to show the Leanback launcher.
+const LEANBACK_FEATURE = 'android.software.leanback';
 
 /**
- * Extracts a standard `launchable-activity` name from `aapt2 dump badging` output.
- */
-export function parseLaunchableActivityFromBadging(badgingStdout: string): string | undefined {
-  return badgingStdout.match(/(?:^|\r?\n)launchable-activity: name='([^']+)'/)?.[1];
-}
-
-/**
- * Extracts a TV `leanback-launchable-activity` name from `aapt2 dump badging` output.
- */
-export function parseLeanbackLaunchableActivityFromBadging(
-  badgingStdout: string
-): string | undefined {
-  return badgingStdout.match(/(?:^|\r?\n)leanback-launchable-activity: name='([^']+)'/)?.[1];
-}
-
-/**
- * Parses a component name (`<package>/<activity>`) for `applicationIdentifier`
- * from `cmd package resolve-activity --brief` or `query-activities --brief` output.
- * Expands relative `.Activity` names against `applicationIdentifier`.
- */
-export function parseResolvedAndroidActivity(
-  stdout: string,
-  applicationIdentifier: string
-): string | undefined {
-  return parseResolveActivityOutput(stdout, applicationIdentifier).activityName;
-}
-
-/**
- * Resolves the launcher activity for an installed Android package on the booted
- * emulator via Android's package manager. Handles apps where `aapt2 dump badging`
- * omits `launchable-activity` (for example `<activity-alias>` launcher entries,
- * multi-launcher manifests, or Android TV Leanback launchers).
+ * Resolves the launcher activity of an installed Android package with the package manager of the
+ * booted emulator. The package manager returns only enabled activities and aliases, so a launcher
+ * that the app disabled at runtime (for example, an alternate app icon) is never selected.
+ *
+ * Android TV devices prefer `LEANBACK_LAUNCHER` and fall back to `LAUNCHER`. Other devices prefer
+ * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one enabled
+ * activity, the first one that the package manager returns is used.
+ *
+ * Returns `undefined` when the package has no enabled launcher activity.
  */
 export async function resolveAndroidLauncherActivityAsync({
   applicationIdentifier,
   user,
   env,
+  logger,
 }: {
   applicationIdentifier: string;
   user?: string;
   env: BuildStepEnv;
+  logger: bunyan;
 }): Promise<string | undefined> {
-  const launcherActivity = await resolveCategoryActivityAsync({
-    applicationIdentifier,
-    category: LAUNCHER_CATEGORY,
-    user,
-    env,
-  });
-  if (launcherActivity) {
-    return launcherActivity;
+  const isTv = await isAndroidTvAsync({ env });
+  const categories = isTv
+    ? [LEANBACK_LAUNCHER_CATEGORY, LAUNCHER_CATEGORY]
+    : [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY];
+  for (const category of categories) {
+    const activityNames = await queryEnabledActivitiesAsync({
+      applicationIdentifier,
+      category,
+      user,
+      env,
+    });
+    const [activityName] = activityNames;
+    if (activityName) {
+      logger.info(
+        activityNames.length > 1
+          ? `Found ${activityNames.length} enabled ${category} activities for ${applicationIdentifier} (${activityNames.join(', ')}). Using ${activityName}.`
+          : `Using ${category} activity ${activityName} for ${applicationIdentifier}.`
+      );
+      return activityName;
+    }
   }
-
-  return await resolveCategoryActivityAsync({
-    applicationIdentifier,
-    category: LEANBACK_LAUNCHER_CATEGORY,
-    user,
-    env,
-  });
+  return undefined;
 }
 
-async function resolveCategoryActivityAsync({
+async function isAndroidTvAsync({ env }: { env: BuildStepEnv }): Promise<boolean> {
+  const stdout = await runPackageManagerCommandAsync(['list', 'features'], {
+    env,
+    description: 'list the Android Emulator features',
+  });
+  return parseAndroidFeatures(stdout).has(LEANBACK_FEATURE);
+}
+
+async function queryEnabledActivitiesAsync({
   applicationIdentifier,
   category,
   user,
@@ -77,100 +73,78 @@ async function resolveCategoryActivityAsync({
   category: string;
   user?: string;
   env: BuildStepEnv;
-}): Promise<string | undefined> {
-  const userArgs = user !== undefined ? ['--user', user] : [];
-  const { stdout } = await spawn(
-    'adb',
+}): Promise<string[]> {
+  const stdout = await runPackageManagerCommandAsync(
     [
-      'shell',
-      ...quoteAndroidShellCommand([
-        'cmd',
-        'package',
-        'resolve-activity',
-        '--brief',
-        ...userArgs,
-        '-a',
-        MAIN_ACTION,
-        '-c',
-        category,
-        '-p',
-        applicationIdentifier,
-      ]),
+      'query-activities',
+      '--brief',
+      ...(user !== undefined ? ['--user', user] : []),
+      '-a',
+      MAIN_ACTION,
+      '-c',
+      category,
+      '-p',
+      applicationIdentifier,
     ],
     {
-      stdio: 'pipe',
       env,
+      description: `list the ${category} activities of ${applicationIdentifier}`,
     }
   );
-  const parsed = parseResolveActivityOutput(stdout, applicationIdentifier);
-  if (parsed.activityName) {
-    return parsed.activityName;
-  }
-  if (!parsed.hasForeignComponentMatch) {
-    return undefined;
-  }
-
-  // Multiple matching launcher activities resolve to a system resolver (such as
-  // android/com.android.internal.app.ResolverActivity or an OEM/Automotive resolver);
-  // fall back to `query-activities` to pick the first matching activity in the package.
-  const queryResult = await spawn(
-    'adb',
-    [
-      'shell',
-      ...quoteAndroidShellCommand([
-        'cmd',
-        'package',
-        'query-activities',
-        '--brief',
-        ...userArgs,
-        '-a',
-        MAIN_ACTION,
-        '-c',
-        category,
-        '-p',
-        applicationIdentifier,
-      ]),
-    ],
-    {
-      stdio: 'pipe',
-      env,
-    }
-  );
-  return parseResolveActivityOutput(queryResult.stdout, applicationIdentifier).activityName;
+  return parseQueryActivitiesOutput(stdout, applicationIdentifier);
 }
 
-function parseResolveActivityOutput(
-  stdout: string,
-  applicationIdentifier: string
-): { activityName?: string; hasForeignComponentMatch: boolean } {
-  let hasForeignComponentMatch = false;
+async function runPackageManagerCommandAsync(
+  args: string[],
+  { env, description }: { env: BuildStepEnv; description: string }
+): Promise<string> {
+  try {
+    const { stdout } = await spawn(
+      'adb',
+      ['shell', ...quoteAndroidShellCommand(['cmd', 'package', ...args])],
+      { stdio: 'pipe', env }
+    );
+    return stdout;
+  } catch (err) {
+    throw new SystemError(`Android package manager failed to ${description}.`, { cause: err });
+  }
+}
+
+/**
+ * Parses `cmd package list features` output (`feature:<name>` or `feature:<name>=<version>` lines).
+ */
+export function parseAndroidFeatures(stdout: string): Set<string> {
+  const features = new Set<string>();
   for (const rawLine of stdout.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || /\s/.test(line)) {
-      continue;
-    }
-    const separatorIndex = line.indexOf('/');
-    if (
-      separatorIndex <= 0 ||
-      separatorIndex !== line.lastIndexOf('/') ||
-      separatorIndex === line.length - 1
-    ) {
-      continue;
-    }
-    const packageName = line.slice(0, separatorIndex);
-    const rawActivity = line.slice(separatorIndex + 1);
-    if (rawActivity === '.') {
-      continue;
-    }
-    if (packageName === applicationIdentifier) {
-      const activityName = rawActivity.startsWith('.')
-        ? `${applicationIdentifier}${rawActivity}`
-        : rawActivity;
-      return { activityName, hasForeignComponentMatch: false };
-    }
-    if (/^[a-zA-Z0-9_.]+$/.test(packageName)) {
-      hasForeignComponentMatch = true;
+    const match = rawLine.trim().match(/^feature:([^=\s]+)(?:=\S*)?$/);
+    if (match) {
+      features.add(match[1]);
     }
   }
-  return { hasForeignComponentMatch };
+  return features;
+}
+
+/**
+ * Parses the `<package>/<activity>` component lines of `cmd package query-activities --brief`
+ * output, in the order that the package manager returns them. Keeps only components of
+ * `applicationIdentifier` and expands relative `.Activity` names against it.
+ */
+export function parseQueryActivitiesOutput(
+  stdout: string,
+  applicationIdentifier: string
+): string[] {
+  const activityNames: string[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = rawLine.trim().match(/^([\w.]+)\/([\w.$]+)$/);
+    if (!match || match[1] !== applicationIdentifier || match[2] === '.') {
+      continue;
+    }
+    const activityName = match[2].startsWith('.')
+      ? `${applicationIdentifier}${match[2]}`
+      : match[2];
+    if (!activityNames.includes(activityName)) {
+      activityNames.push(activityName);
+    }
+  }
+  return activityNames;
 }

@@ -14,61 +14,12 @@ import {
 } from '@expo/steps';
 import spawn, { SpawnResult } from '@expo/turtle-spawn';
 
-import { classifySimctlOpenUrlError, getSpawnOutputDetail } from '../utils/simctlErrors';
-
 import { resolveAndroidLauncherActivityAsync } from '../utils/android/launcherActivity';
+import { classifySimctlOpenUrlError, getSpawnOutputDetail } from '../utils/simctlErrors';
 
 const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval';
 const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
 const ANDROID_MAIN_ACTION = 'android.intent.action.MAIN';
-const ANDROID_TWO_ARG_LONG_INTENT_FLAGS = new Set([
-  '--es',
-  '--ez',
-  '--ei',
-  '--el',
-  '--ef',
-  '--ed',
-  '--eu',
-  '--ecn',
-  '--eia',
-  '--eial',
-  '--ela',
-  '--elal',
-  '--efa',
-  '--efal',
-  '--eda',
-  '--edal',
-  '--esa',
-  '--esal',
-]);
-const ANDROID_ONE_ARG_LONG_INTENT_FLAGS = new Set([
-  '--esn',
-  '--start-profiler',
-  '--profiler-output-version',
-  '--sampling',
-  '--attach-agent',
-  '--attach-agent-bind',
-  '--receiver-permission',
-  '--display',
-  '--windowingMode',
-  '--activityType',
-  '--task',
-  '--task-display-area-feature-id',
-  '--splash-screen-style',
-  '--clock-type',
-  '--allow-fgs-start-reason',
-  '--abi',
-]);
-const ANDROID_ONE_ARG_SHORT_INTENT_FLAGS = new Set([
-  '-t',
-  '-c',
-  '-n',
-  '-p',
-  '-f',
-  '-i',
-  '-P',
-  '-R',
-]);
 // Match recognizable diagnostic/exception lines only so echoed `Starting: Intent { ... }` output
 // containing exception-like action names or extra values cannot trigger misclassification.
 const ANDROID_AM_START_INTENT_ECHO_PATTERN = /^\s*Starting: Intent \{/m;
@@ -140,6 +91,7 @@ export function createLaunchApplicationFunction(): BuildFunction {
 export async function launchApplicationAsync({
   applicationIdentifier,
   activityName,
+  isLauncherActivity = false,
   launchArgs = [],
   openUrl,
   runtimePlatform,
@@ -147,7 +99,13 @@ export async function launchApplicationAsync({
   logger,
 }: {
   applicationIdentifier: string;
+  /**
+   * Android activity to launch. When omitted, the launcher activity is resolved with the package
+   * manager of the emulator.
+   */
   activityName?: string;
+  /** Whether `activityName` is a launcher activity that was resolved by `installBuildAsync`. */
+  isLauncherActivity?: boolean;
   launchArgs?: string[];
   openUrl?: string;
   runtimePlatform: BuildRuntimePlatform;
@@ -172,35 +130,40 @@ export async function launchApplicationAsync({
     return;
   }
 
-  const parsedLaunchArgs = parseAndroidLaunchArgs(launchArgs);
-  let resolvedActivityName = activityName;
-  if (!resolvedActivityName) {
-    resolvedActivityName = await resolveAndroidLauncherActivityAsync({
+  validateAndroidLaunchOptions({ launchArgs, openUrl });
+  const user = getAndroidLaunchOptionValue(launchArgs, '--user');
+
+  let launchActivityName = activityName;
+  let launchesLauncherActivity = isLauncherActivity;
+  if (!launchActivityName) {
+    launchActivityName = await resolveAndroidLauncherActivityAsync({
       applicationIdentifier,
-      user: parsedLaunchArgs.user,
+      user,
       env,
+      logger,
     });
+    launchesLauncherActivity = true;
   }
-  if (!resolvedActivityName) {
+  if (!launchActivityName) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
-      `Could not find a launchable Android activity for "${applicationIdentifier}". Pass "activity_name" explicitly or ensure the app declares a launcher activity in AndroidManifest.xml.`
+      `${applicationIdentifier} has no enabled launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity in AndroidManifest.xml, or set "activity_name".`
     );
   }
-
-  validateAndroidLaunchOptions({ launchArgs, openUrl });
 
   logApplicationLaunch(logger, applicationIdentifier, launchArgs);
   // Android does not support process arguments like iOS. Pass raw `am start` Intent
   // arguments instead, such as `--es key value` or `--ez key true`.
-  // Include ACTION_MAIN unless the caller specified an action, data URI, selector, or
-  // positional target, so API 36 activities enforcing intent filters without
-  // allowNullAction still launch while preserving Android's inferred action/category.
-  const defaultActionArgs = parsedLaunchArgs.shouldSkipDefaultMainAction
-    ? []
-    : ['-a', ANDROID_MAIN_ACTION];
-  const optionLaunchArgs = launchArgs.slice(0, parsedLaunchArgs.componentInsertIndex);
-  const trailingLaunchArgs = launchArgs.slice(parsedLaunchArgs.componentInsertIndex);
+  // Launcher activities get the MAIN action unless `launch_args` sets an action or data URI.
+  // Apps that opt in to `enforceIntentFilter` (Android 16) reject intents without an action.
+  // An explicit `activity_name` keeps the intent without an action, because that activity may
+  // not have a MAIN intent filter.
+  const defaultActionArgs =
+    launchesLauncherActivity &&
+    !hasAndroidLaunchOption(launchArgs, '-a') &&
+    !hasAndroidLaunchOption(launchArgs, '-d')
+      ? ['-a', ANDROID_MAIN_ACTION]
+      : [];
   let launchResult: SpawnResult;
   try {
     launchResult = await spawnAndroidShellCommandAsync(
@@ -208,10 +171,9 @@ export async function launchApplicationAsync({
         'am',
         'start',
         ...defaultActionArgs,
-        ...optionLaunchArgs,
+        ...launchArgs,
         '-n',
-        `${applicationIdentifier}/${resolvedActivityName}`,
-        ...trailingLaunchArgs,
+        `${applicationIdentifier}/${launchActivityName}`,
       ],
       { env, logger }
     );
@@ -267,7 +229,15 @@ export async function launchApplicationAsync({
     let openUrlResult: SpawnResult;
     try {
       openUrlResult = await spawnAndroidShellCommandAsync(
-        ['am', 'start', '-a', 'android.intent.action.VIEW', '-d', openUrl],
+        [
+          'am',
+          'start',
+          ...(user !== undefined ? ['--user', user] : []),
+          '-a',
+          'android.intent.action.VIEW',
+          '-d',
+          openUrl,
+        ],
         { env, logger }
       );
     } catch (err) {
@@ -355,19 +325,38 @@ function findMatchingOutputLine(stream: string, pattern: RegExp): string | undef
 }
 
 function hasAndroidLaunchOption(launchArgs: readonly string[], option: string): boolean {
+  return findAndroidLaunchOptionIndex(launchArgs, option) !== undefined;
+}
+
+/**
+ * Returns the value of a one-argument `am start` option in validated `launch_args`, for example
+ * `--user`.
+ */
+export function getAndroidLaunchOptionValue(
+  launchArgs: readonly string[],
+  option: string
+): string | undefined {
+  const index = findAndroidLaunchOptionIndex(launchArgs, option);
+  return index === undefined ? undefined : launchArgs[index + 1];
+}
+
+function findAndroidLaunchOptionIndex(
+  launchArgs: readonly string[],
+  option: string
+): number | undefined {
   let index = 0;
   while (index < launchArgs.length) {
     const token = launchArgs[index];
     if (token === option) {
-      return true;
+      return index;
     }
     const arity = ANDROID_AM_START_OPTION_ARITIES.get(token);
     if (arity === undefined) {
-      return false;
+      return undefined;
     }
     index += 1 + arity;
   }
-  return false;
+  return undefined;
 }
 
 function getUrlScheme(url: string): string | undefined {
@@ -376,90 +365,6 @@ function getUrlScheme(url: string): string | undefined {
   }
   const scheme = new URL(url).protocol.slice(0, -1);
   return scheme.length > 0 ? scheme : undefined;
-}
-
-export function parseAndroidLaunchArgs(launchArgs: string[]): {
-  shouldSkipDefaultMainAction: boolean;
-  componentInsertIndex: number;
-  user?: string;
-} {
-  let shouldSkipDefaultMainAction = false;
-  let componentInsertIndex = launchArgs.length;
-  let user: string | undefined;
-  let inSelector = false;
-
-  for (let i = 0; i < launchArgs.length; i++) {
-    const arg = launchArgs[i];
-    if (arg === '--') {
-      if (componentInsertIndex === launchArgs.length) {
-        componentInsertIndex = i;
-      }
-      const positionalArg = launchArgs[i + 1];
-      if (positionalArg !== undefined && positionalArg.length > 0) {
-        shouldSkipDefaultMainAction = true;
-      }
-      break;
-    }
-
-    if (!arg.startsWith('-') || arg === '-') {
-      if (componentInsertIndex === launchArgs.length) {
-        componentInsertIndex = i;
-      }
-      if (arg.length > 0) {
-        shouldSkipDefaultMainAction = true;
-      }
-      break;
-    }
-
-    if (arg.startsWith('--')) {
-      if (arg === '--selector') {
-        if (componentInsertIndex === launchArgs.length) {
-          componentInsertIndex = i;
-        }
-        shouldSkipDefaultMainAction = true;
-        inSelector = true;
-        continue;
-      }
-      if (arg === '--user') {
-        if (i + 1 < launchArgs.length) {
-          user = launchArgs[i + 1];
-          i += 1;
-        }
-        continue;
-      }
-      if (ANDROID_TWO_ARG_LONG_INTENT_FLAGS.has(arg)) {
-        i += 2;
-        continue;
-      }
-      if (ANDROID_ONE_ARG_LONG_INTENT_FLAGS.has(arg)) {
-        i += 1;
-      }
-      continue;
-    }
-
-    const shortFlag = arg.slice(0, 2);
-    const hasAttachedValue = arg.length > 2;
-    if (shortFlag === '-a' || shortFlag === '-d') {
-      if (!inSelector) {
-        shouldSkipDefaultMainAction = true;
-      }
-      if (!hasAttachedValue) {
-        i += 1;
-      }
-      continue;
-    }
-    if (shortFlag === '-e') {
-      i += hasAttachedValue ? 1 : 2;
-      continue;
-    }
-    if (ANDROID_ONE_ARG_SHORT_INTENT_FLAGS.has(shortFlag)) {
-      if (!hasAttachedValue) {
-        i += 1;
-      }
-    }
-  }
-
-  return { shouldSkipDefaultMainAction, componentInsertIndex, user };
 }
 
 async function preapproveIosUrlSchemeAsync({

@@ -795,7 +795,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     );
   });
 
-  it('forwards --user from Android launch_args into installBuildAsync for launcher resolution', async () => {
+  it('resolves the Android launcher for the --user from launch_args and launches it as a launcher activity', async () => {
     const launchArgs = [
       '--task-display-area-feature-id',
       '1',
@@ -819,6 +819,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect.objectContaining({
         applicationIdentifier: 'dev.example.app',
         activityName: '.Main',
+        isLauncherActivity: true,
         launchArgs,
       })
     );

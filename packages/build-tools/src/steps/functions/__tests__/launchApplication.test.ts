@@ -1,10 +1,18 @@
-import { UserError } from '@expo/eas-build-job';
+import { SystemError, UserError } from '@expo/eas-build-job';
 import { BuildRuntimePlatform } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { spawnSync } from 'node:child_process';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
+import {
+  LAUNCHER,
+  LEANBACK_LAUNCHER,
+  PHONE_FEATURES,
+  TV_FEATURES,
+  getAdbShellCommands,
+  mockAndroidEmulator,
+} from '../../utils/android/__tests__/fakeAndroidEmulator';
 import { createLaunchApplicationFunction, launchApplicationAsync } from '../launchApplication';
 
 jest.mock('@expo/turtle-spawn', () => ({
@@ -211,15 +219,7 @@ describe(launchApplicationAsync, () => {
 
     expect(mockedSpawn).toHaveBeenCalledWith(
       'adb',
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
+      ['shell', 'am', 'start', '-n', 'com.example.app/com.example.app.MainActivity'],
       { env: {}, logger }
     );
   });
@@ -244,8 +244,6 @@ describe(launchApplicationAsync, () => {
         'shell',
         'am',
         'start',
-        '-a',
-        'android.intent.action.MAIN',
         '--ez',
         'isTest',
         'true',
@@ -266,377 +264,201 @@ describe(launchApplicationAsync, () => {
     );
   });
 
-  it.each([
-    [
-      'explicit -a flag',
-      ['-a', 'com.example.CUSTOM_ACTION', '--es', 'flag', '1'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'com.example.CUSTOM_ACTION',
-        '--es',
-        'flag',
-        '1',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
-    ],
-    [
-      'attached -a value',
-      ['-acom.example.CUSTOM_ACTION'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-acom.example.CUSTOM_ACTION',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
-    ],
-    [
-      'attached -d value',
-      ['-dexample://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-dexample://open',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
-    ],
-    [
-      'positional URI',
-      ['example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        'example://open',
-      ],
-    ],
-    [
-      'positional component',
-      ['com.example.app/.MainActivity'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        'com.example.app/.MainActivity',
-      ],
-    ],
-    [
-      'positional package',
-      ['com.example.app'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        'com.example.app',
-      ],
-    ],
-    [
-      'selector without trailing argument',
-      ['--selector', '-a', 'android.intent.action.VIEW'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        '--selector',
-        '-a',
-        'android.intent.action.VIEW',
-      ],
-    ],
-    [
-      'double-dash followed by positional URI',
-      ['--', 'example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        '--',
-        'example://open',
-      ],
-    ],
-    [
-      'options followed by positional URI',
-      ['--es', 'flag', '1', 'example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '--es',
-        'flag',
-        '1',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        'example://open',
-      ],
-    ],
-    [
-      'zero-arg --streaming before -d',
-      ['--streaming', '-d', 'example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '--streaming',
-        '-d',
-        'example://open',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
-    ],
-    [
-      'wait flag followed by attached -d value',
-      ['-W', '-dexample://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-W',
-        '-dexample://open',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
-    ],
-    [
-      'positional URI after --selector',
-      ['--selector', '-a', 'android.intent.action.VIEW', 'example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        '--selector',
-        '-a',
-        'android.intent.action.VIEW',
-        'example://open',
-      ],
-    ],
-    [
-      'double-dash positional URI after --selector',
-      ['--selector', '-a', 'android.intent.action.VIEW', '--', 'example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-        '--selector',
-        '-a',
-        'android.intent.action.VIEW',
-        '--',
-        'example://open',
-      ],
-    ],
-  ])(
-    'preserves Android action/data semantics without adding MAIN for %s',
-    async (_label, launchArgs, expectedArgs) => {
-      const logger = createMockLogger();
+  describe('when activity_name is omitted on Android', () => {
+    const phoneAndTvActivities = [
+      { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true },
+      { name: 'com.example.app.TvActivity', categories: [LEANBACK_LAUNCHER], enabled: true },
+    ];
+
+    it.each([
+      ['a phone', PHONE_FEATURES, 'com.example.app.MainActivity'],
+      ['an Android TV', TV_FEATURES, 'com.example.app.TvActivity'],
+    ])(
+      'launches the preferred launcher activity on %s with the MAIN action',
+      async (_device, features, expectedActivityName) => {
+        mockAndroidEmulator(mockedSpawn, {
+          features,
+          applicationIdentifier: 'com.example.app',
+          activities: phoneAndTvActivities,
+        });
+
+        await launchApplicationAsync({
+          applicationIdentifier: 'com.example.app',
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env: {},
+          logger: createMockLogger(),
+        });
+
+        expect(
+          getAdbShellCommands(mockedSpawn).filter(command => command.startsWith('am'))
+        ).toEqual([
+          `am start -a android.intent.action.MAIN -n com.example.app/${expectedActivityName}`,
+        ]);
+      }
+    );
+
+    it('launches the enabled launcher alias when the main launcher is disabled', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        badgingLaunchableActivity: 'com.example.app.MainActivity',
+        activities: [
+          { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: false },
+          { name: 'com.example.app.AlternateIconAlias', categories: [LAUNCHER], enabled: true },
+        ],
+      });
 
       await launchApplicationAsync({
         applicationIdentifier: 'com.example.app',
-        activityName: 'com.example.app.MainActivity',
-        launchArgs,
         runtimePlatform: BuildRuntimePlatform.LINUX,
         env: {},
-        logger,
+        logger: createMockLogger(),
       });
 
-      expect(mockedSpawn).toHaveBeenCalledWith('adb', expectedArgs, { env: {}, logger });
-    }
-  );
+      expect(getAdbShellCommands(mockedSpawn)).toContain(
+        'am start -a android.intent.action.MAIN -n com.example.app/com.example.app.AlternateIconAlias'
+      );
+    });
 
-  it.each([
-    ['--es values', ['--es', 'flag', '-a', '--es', 'other', '-d']],
-    ['--ed key', ['--ed', '-a', '1.0']],
-    ['--eda key', ['--eda', '-a', '1.0,2.0']],
-    ['--edal key', ['--edal', '-d', '1.0,2.0']],
-    ['attached -e key', ['-e-a', 'value']],
-  ])('still adds MAIN when -a or -d is consumed by %s', async (_label, launchArgs) => {
+    it.each([
+      [['-a', 'com.example.RUN'], 'am start -a com.example.RUN -n'],
+      [['-d', 'example://home'], 'am start -d example://home -n'],
+      [['--es', 'note', '-a'], 'am start -a android.intent.action.MAIN --es note -a -n'],
+    ])(
+      'adds MAIN only when launch_args %j sets no action or data URI',
+      async (launchArgs, expectedCommandPrefix) => {
+        mockAndroidEmulator(mockedSpawn, {
+          features: PHONE_FEATURES,
+          applicationIdentifier: 'com.example.app',
+          activities: phoneAndTvActivities,
+        });
+
+        await launchApplicationAsync({
+          applicationIdentifier: 'com.example.app',
+          launchArgs,
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env: {},
+          logger: createMockLogger(),
+        });
+
+        expect(getAdbShellCommands(mockedSpawn)).toContain(
+          `${expectedCommandPrefix} com.example.app/com.example.app.MainActivity`
+        );
+      }
+    );
+
+    it('resolves the launcher and opens the URL for the Android user from launch_args', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: phoneAndTvActivities,
+      });
+
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        launchArgs: ['--user', '10'],
+        openUrl: 'example://orders',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      });
+
+      expect(getAdbShellCommands(mockedSpawn)).toEqual([
+        'cmd package list features',
+        `cmd package query-activities --brief --user 10 -a android.intent.action.MAIN -c ${LAUNCHER} -p com.example.app`,
+        'am start -a android.intent.action.MAIN --user 10 -n com.example.app/com.example.app.MainActivity',
+        'am start --user 10 -a android.intent.action.VIEW -d example://orders',
+      ]);
+    });
+
+    it('fails with EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY when the app has no enabled launcher', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: TV_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: [
+          { name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: false },
+          { name: 'com.example.app.TvActivity', categories: [LEANBACK_LAUNCHER], enabled: false },
+        ],
+      });
+
+      const error = await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      }).catch(err => err);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY' });
+      expect(error.message).toBe(
+        'com.example.app has no enabled launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity in AndroidManifest.xml, or set "activity_name".'
+      );
+      expect(getAdbShellCommands(mockedSpawn).some(command => command.startsWith('am'))).toBe(
+        false
+      );
+    });
+
+    it('fails with a SystemError when the package manager lookup fails', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: phoneAndTvActivities,
+        packageManagerFails: true,
+      });
+
+      await expect(
+        launchApplicationAsync({
+          applicationIdentifier: 'com.example.app',
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env: {},
+          logger: createMockLogger(),
+        })
+      ).rejects.toBeInstanceOf(SystemError);
+      expect(getAdbShellCommands(mockedSpawn).some(command => command.startsWith('am'))).toBe(
+        false
+      );
+    });
+
+    it('rejects invalid launch_args before it queries the package manager', async () => {
+      await expect(
+        launchApplicationAsync({
+          applicationIdentifier: 'com.example.app',
+          launchArgs: ['-themeMode', 'dark'],
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env: {},
+          logger: createMockLogger(),
+        })
+      ).rejects.toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
+      expect(mockedSpawn).not.toHaveBeenCalled();
+    });
+
+    it('resolves the launcher in the build step', async () => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
+        applicationIdentifier: 'com.example.app',
+        activities: phoneAndTvActivities,
+      });
+      const buildStep = createLaunchApplicationFunction().createBuildStepFromFunctionCall(
+        createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX }),
+        { callInputs: { application_identifier: 'com.example.app' } }
+      );
+
+      await buildStep.executeAsync();
+
+      expect(getAdbShellCommands(mockedSpawn)).toContain(
+        'am start -a android.intent.action.MAIN -n com.example.app/com.example.app.MainActivity'
+      );
+    });
+  });
+
+  it('adds the MAIN action to a launcher activity resolved by install_build', async () => {
     const logger = createMockLogger();
 
     await launchApplicationAsync({
       applicationIdentifier: 'com.example.app',
       activityName: 'com.example.app.MainActivity',
-      launchArgs,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
-
-    expect(mockedSpawn).toHaveBeenCalledWith(
-      'adb',
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        ...launchArgs,
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
-      { env: {}, logger }
-    );
-  });
-
-  it.each([
-    [
-      'leading --user',
-      ['--user', '10', '--es', 'env', 'work'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        '--user',
-        '10',
-        '--es',
-        'env',
-        'work',
-        '-n',
-        'com.example.app/com.example.app.WorkActivity',
-      ],
-    ],
-    [
-      'one-arg --task-display-area-feature-id before --user and -d',
-      ['--task-display-area-feature-id', '1', '--user', '10', '-d', 'example://open'],
-      [
-        'shell',
-        'am',
-        'start',
-        '--task-display-area-feature-id',
-        '1',
-        '--user',
-        '10',
-        '-d',
-        'example://open',
-        '-n',
-        'com.example.app/com.example.app.WorkActivity',
-      ],
-    ],
-    [
-      'one-arg --clock-type before --user',
-      ['--clock-type', 'wall', '--user', '10'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        '--clock-type',
-        'wall',
-        '--user',
-        '10',
-        '-n',
-        'com.example.app/com.example.app.WorkActivity',
-      ],
-    ],
-    [
-      'one-arg --profiler-output-version before --user',
-      ['--profiler-output-version', '1', '--user', '10'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        '--profiler-output-version',
-        '1',
-        '--user',
-        '10',
-        '-n',
-        'com.example.app/com.example.app.WorkActivity',
-      ],
-    ],
-    [
-      'one-arg --allow-fgs-start-reason before --user',
-      ['--allow-fgs-start-reason', '1', '--user', '10'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        '--allow-fgs-start-reason',
-        '1',
-        '--user',
-        '10',
-        '-n',
-        'com.example.app/com.example.app.WorkActivity',
-      ],
-    ],
-  ])(
-    'forwards --user from launch_args when resolving a missing Android activity (%s)',
-    async (_label, launchArgs, expectedLaunchArgs) => {
-      const logger = createMockLogger();
-      mockedSpawn.mockResolvedValueOnce({
-        stdout:
-          'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.WorkActivity\n',
-        stderr: '',
-      } as any);
-
-      await launchApplicationAsync({
-        applicationIdentifier: 'com.example.app',
-        launchArgs,
-        runtimePlatform: BuildRuntimePlatform.LINUX,
-        env: {},
-        logger,
-      });
-
-      expect(mockedSpawn.mock.calls).toEqual([
-        [
-          'adb',
-          [
-            'shell',
-            'cmd',
-            'package',
-            'resolve-activity',
-            '--brief',
-            '--user',
-            '10',
-            '-a',
-            'android.intent.action.MAIN',
-            '-c',
-            'android.intent.category.LAUNCHER',
-            '-p',
-            'com.example.app',
-          ],
-          { stdio: 'pipe', env: {} },
-        ],
-        ['adb', expectedLaunchArgs, { env: {}, logger }],
-      ]);
-    }
-  );
-
-  it('resolves the Android launcher activity when activity_name is omitted and preserves launch_args and open_url', async () => {
-    const logger = createMockLogger();
-    mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.LauncherAlias\n',
-      stderr: '',
-    } as any);
-
-    await launchApplicationAsync({
-      applicationIdentifier: 'com.example.app',
-      launchArgs: ['--es', 'env', 'hello world'],
-      openUrl: 'exp://example.test/path?a=1&b=2',
+      isLauncherActivity: true,
+      launchArgs: ['--ez', 'isTest', 'true'],
       runtimePlatform: BuildRuntimePlatform.LINUX,
       env: {},
       logger,
@@ -647,102 +469,37 @@ describe(launchApplicationAsync, () => {
         'adb',
         [
           'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-      [
-        'adb',
-        [
-          'shell',
           'am',
           'start',
           '-a',
           'android.intent.action.MAIN',
-          '--es',
-          'env',
-          "'hello world'",
+          '--ez',
+          'isTest',
+          'true',
           '-n',
-          'com.example.app/com.example.app.LauncherAlias',
-        ],
-        { env: {}, logger },
-      ],
-      [
-        'adb',
-        [
-          'shell',
-          'am',
-          'start',
-          '-a',
-          'android.intent.action.VIEW',
-          '-d',
-          "'exp://example.test/path?a=1&b=2'",
+          'com.example.app/com.example.app.MainActivity',
         ],
         { env: {}, logger },
       ],
     ]);
   });
 
-  it('throws EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY when Android launcher resolution finds no activity', async () => {
-    mockedSpawn
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any)
-      .mockResolvedValueOnce({ stdout: 'No activity found\n', stderr: '' } as any);
+  it('launches an explicit activity_name without adding an action', async () => {
+    const logger = createMockLogger();
 
-    await expect(
-      launchApplicationAsync({
-        applicationIdentifier: 'com.example.app',
-        runtimePlatform: BuildRuntimePlatform.LINUX,
-        env: {},
-        logger: createMockLogger(),
-      })
-    ).rejects.toMatchObject({
-      errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
-      message: expect.stringContaining('com.example.app'),
+    await launchApplicationAsync({
+      applicationIdentifier: 'com.example.app',
+      activityName: 'com.example.app.TestEntryActivity',
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env: {},
+      logger,
     });
 
     expect(mockedSpawn.mock.calls).toEqual([
       [
         'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
-      ],
-      [
-        'adb',
-        [
-          'shell',
-          'cmd',
-          'package',
-          'resolve-activity',
-          '--brief',
-          '-a',
-          'android.intent.action.MAIN',
-          '-c',
-          'android.intent.category.LEANBACK_LAUNCHER',
-          '-p',
-          'com.example.app',
-        ],
-        { stdio: 'pipe', env: {} },
+        ['shell', 'am', 'start', '-n', 'com.example.app/com.example.app.TestEntryActivity'],
+        { env: {}, logger },
       ],
     ]);
   });
@@ -869,24 +626,14 @@ describe(launchApplicationAsync, () => {
       return stdout.split('\0').slice(0, -1);
     });
     expect(parsedCommands).toEqual([
-      ['start', '-a', 'android.intent.action.MAIN', ...launchArgs, '-n', component],
+      ['start', ...launchArgs, '-n', component],
       ['start', '-a', 'android.intent.action.VIEW', '-d', openUrl],
     ]);
   });
 
-  it.each([
-    [
-      ['--es', 'key', ''],
-      ['-a', 'android.intent.action.MAIN'],
-    ],
-    [
-      ['-e', 'key', ''],
-      ['-a', 'android.intent.action.MAIN'],
-    ],
-    [['-d', ''], []],
-  ])(
+  it.each([[['--es', 'key', '']], [['-e', 'key', '']], [['-d', '']]])(
     'passes empty Android option values as empty arguments (%j)',
-    async (launchArgs, expectedDefaultActionArgs) => {
+    async launchArgs => {
       await launchApplicationAsync({
         applicationIdentifier: 'com.example.app',
         activityName: 'com.example.app.MainActivity',
@@ -902,7 +649,6 @@ describe(launchApplicationAsync, () => {
           'shell',
           'am',
           'start',
-          ...expectedDefaultActionArgs,
           ...launchArgs.map(argument => (argument === '' ? "''" : argument)),
           '-n',
           'com.example.app/com.example.app.MainActivity',
@@ -1426,9 +1172,7 @@ describe(launchApplicationAsync, () => {
   });
 
   it('accepts an Android launch command of exactly 65,000 bytes', async () => {
-    const fixedLength =
-      'am start -a android.intent.action.MAIN --es key  -n com.example.app/com.example.app.MainActivity'
-        .length;
+    const fixedLength = 'am start --es key  -n com.example.app/com.example.app.MainActivity'.length;
 
     await launchApplicationAsync({
       applicationIdentifier: 'com.example.app',
@@ -1493,8 +1237,6 @@ describe(launchApplicationAsync, () => {
         'shell',
         'am',
         'start',
-        '-a',
-        'android.intent.action.MAIN',
         '--ez',
         'isTest',
         'true',
@@ -1506,58 +1248,6 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).toHaveBeenCalledWith(
       'adb',
       ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', 'exp://example.test'],
-      expect.any(Object)
-    );
-  });
-
-  it('resolves the Android launcher activity when activity_name is omitted in the build step', async () => {
-    mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.example.app/.MainActivity\n',
-      stderr: '',
-    } as any);
-
-    const launchApplication = createLaunchApplicationFunction();
-    const buildStep = launchApplication.createBuildStepFromFunctionCall(
-      createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX }),
-      {
-        callInputs: {
-          application_identifier: 'com.example.app',
-        },
-      }
-    );
-    await buildStep.executeAsync();
-
-    expect(mockedSpawn).toHaveBeenNthCalledWith(
-      1,
-      'adb',
-      [
-        'shell',
-        'cmd',
-        'package',
-        'resolve-activity',
-        '--brief',
-        '-a',
-        'android.intent.action.MAIN',
-        '-c',
-        'android.intent.category.LAUNCHER',
-        '-p',
-        'com.example.app',
-      ],
-      { stdio: 'pipe', env: expect.any(Object) }
-    );
-    expect(mockedSpawn).toHaveBeenNthCalledWith(
-      2,
-      'adb',
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.MAIN',
-        '-n',
-        'com.example.app/com.example.app.MainActivity',
-      ],
       expect.any(Object)
     );
   });
@@ -1582,8 +1272,6 @@ describe(launchApplicationAsync, () => {
         'shell',
         'am',
         'start',
-        '-a',
-        'android.intent.action.MAIN',
         '--es',
         'probe',
         "'hello world'",

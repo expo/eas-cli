@@ -13,13 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+import { resolveAndroidLauncherActivityAsync } from '../utils/android/launcherActivity';
 import { classifySimctlInstallError, getSpawnOutputDetail } from '../utils/simctlErrors';
-
-import {
-  parseLaunchableActivityFromBadging,
-  parseLeanbackLaunchableActivityFromBadging,
-  resolveAndroidLauncherActivityAsync,
-} from '../utils/android/launcherActivity';
 
 export function createInstallBuildFunction(): BuildFunction {
   return new BuildFunction({
@@ -124,7 +119,6 @@ export async function installBuildAsync({
     env,
   });
   const applicationIdentifier = stdout.match(/package: name='([^']+)'/)?.[1];
-  let activityName = parseLaunchableActivityFromBadging(stdout);
   if (!applicationIdentifier) {
     throw new UserError(
       'EAS_INSTALL_BUILD_MISSING_IDENTIFIER',
@@ -134,25 +128,24 @@ export async function installBuildAsync({
 
   logger.info(`Installing ${artifactPath} on the Android Emulator.`);
   await spawn('adb', ['install', '-r', artifactPath], { env, logger });
+
+  // Ask the package manager of the emulator, not `aapt2 dump badging`, for the launcher activity.
+  // Only the package manager knows which launcher activities and aliases are enabled, and whether
+  // the device is an Android TV that prefers the Leanback launcher.
+  let activityName: string | undefined;
+  try {
+    activityName = await resolveAndroidLauncherActivityAsync({
+      applicationIdentifier,
+      user: androidUser,
+      env,
+      logger,
+    });
+  } catch (err) {
+    logger.warn({ err }, `Could not resolve the launcher activity of ${applicationIdentifier}.`);
+    return { applicationIdentifier };
+  }
   if (!activityName) {
-    try {
-      activityName = await resolveAndroidLauncherActivityAsync({
-        applicationIdentifier,
-        user: androidUser,
-        env,
-      });
-      if (activityName) {
-        logger.info(
-          `Resolved launchable activity ${activityName} for ${applicationIdentifier} via Android package manager.`
-        );
-      }
-    } catch (err) {
-      logger.warn(
-        { err },
-        `Could not resolve a launchable activity for ${applicationIdentifier} via Android package manager.`
-      );
-      activityName = parseLeanbackLaunchableActivityFromBadging(stdout);
-    }
+    logger.warn(`${applicationIdentifier} has no enabled launcher activity.`);
   }
   return { applicationIdentifier, activityName };
 }
