@@ -71,7 +71,7 @@ describe(createXcodeWorkflowAsync, () => {
       'eas/configure_xcode_signing',
       'eas/build_xcode_project',
       'eas/verify_ios_app',
-      'eas/update_resolved_version',
+      'eas/update_remote_build_metadata',
       'eas/upload_artifact',
     ]);
   });
@@ -85,7 +85,7 @@ describe(createXcodeWorkflowAsync, () => {
       'eas/detect_xcode_project',
       'eas/build_xcode_project',
       'eas/verify_ios_app',
-      'eas/update_resolved_version',
+      'eas/update_remote_build_metadata',
       'eas/upload_artifact',
     ]);
     const buildStep = workflow.buildSteps.find(
@@ -138,7 +138,7 @@ describe(createXcodeWorkflowAsync, () => {
       'eas/configure_xcode_signing',
       'eas/build_xcode_project',
       'eas/verify_ios_app',
-      'eas/update_resolved_version',
+      'eas/update_remote_build_metadata',
       'eas/upload_artifact',
     ]);
     const rawInputsOf = (metricsId: string): Record<string, unknown> =>
@@ -165,6 +165,22 @@ describe(createXcodeWorkflowAsync, () => {
     expect(rawInputsOf('eas/verify_ios_app')).toMatchObject({
       expected_build_number: buildNumber,
     });
+  });
+
+  it('passes what verification read from the built app to the metadata update', async () => {
+    const workflow = await createWorkflowAsync(createTestXcodeSimulatorJob());
+
+    const updateStep = workflow.buildSteps.find(
+      step => step.__metricsId === 'eas/update_remote_build_metadata'
+    )!;
+    expect(Object.fromEntries(updateStep.inputs!.map(input => [input.id, input.rawValue]))).toEqual(
+      {
+        app_name: '${{ steps.verify_ios_app.outputs.app_name }}',
+        application_identifier: '${{ steps.verify_ios_app.outputs.application_identifier }}',
+        app_version: '${{ steps.verify_ios_app.outputs.app_version }}',
+        build_number: '${{ steps.verify_ios_app.outputs.build_number }}',
+      }
+    );
   });
 
   it.each([false, undefined])(
@@ -303,7 +319,7 @@ describe(createXcodeWorkflowAsync, () => {
         'eas/configure_xcode_signing': projectRoot,
         'eas/build_xcode_project': xcodeDirectory,
         'eas/verify_ios_app': projectRoot,
-        'eas/update_resolved_version': projectRoot,
+        'eas/update_remote_build_metadata': projectRoot,
         'eas/upload_artifact': projectRoot,
       });
       expect(
