@@ -9,6 +9,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { type CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts';
+import { type ProcessOutputOptions } from './processOutput';
 
 export const APPIUM_SERVER_LOG_FILENAME = 'appium-server.log';
 // Keep job console output at `error` while recording incoming HTTP requests, driver progress,
@@ -18,6 +19,8 @@ export const APPIUM_SERVER_LOG_LEVEL = 'error:info';
 // so each log entry stays a single JSON line with escaped newlines, level, and timestamp.
 export const APPIUM_SERVER_LOG_FORMAT = 'json';
 export const MAX_APPIUM_SERVER_LOG_BYTES = 20 * 1024 * 1024;
+export const APPIUM_CONSOLE_RECORD_OMITTED = '[Appium console record omitted]';
+export const MAX_APPIUM_CONSOLE_RECORD_CHARS = 256 * 1024;
 
 const UPLOAD_TIMEOUT_MS = 30_000;
 const MAX_RECORD_CHARS = 16 * 1024;
@@ -52,9 +55,6 @@ const ALLOWED_ERROR_CODES = new Set([
   'ERR_STREAM_PREMATURE_CLOSE',
 ]);
 
-const HTTP_METHODS = new Map<string, string>(
-  (['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const).map(m => [m, m])
-);
 const WDA_STARTUP_STRATEGIES = new Map<string, string>([
   ['existing-url', '[WDA] startup strategy: existing-url'],
   ['simulator', '[WDA] startup strategy: simulator'],
@@ -255,20 +255,16 @@ function formatMs(prefix: string): (match: RegExpExecArray) => string | null {
 }
 
 function formatHttpResponse(match: RegExpExecArray): string | null {
-  const method = HTTP_METHODS.get(match[1]);
-  if (!method) {
-    return null;
-  }
   const route = matchAppiumRouteTemplate(match[2]);
   if (match[3] === '-') {
-    return `[HTTP] <-- ${method} ${route} connection closed before response headers`;
+    return `[HTTP] <-- ${match[1]} ${route} response status unavailable`;
   }
   const status = parseStatusCode(match[3]);
   const durationMs = match[4] === '-' ? '-' : parseNonNegativeDurationString(match[4]);
   const bytes = match[5] === '-' ? '-' : parseNonNegativeInt(match[5]);
   return status === null || durationMs === null || bytes === null
     ? null
-    : `[HTTP] <-- ${method} ${route} ${status} ${durationMs} ms - ${bytes}`;
+    : `[HTTP] <-- ${match[1]} ${route} ${status} ${durationMs} ms - ${bytes}`;
 }
 
 // Single emitter- and level-scoped rule table verified against appium@3.9.1,
@@ -281,10 +277,7 @@ const EVENT_RULES: readonly EventRule[] = [
     HTTP,
     LEVEL_INFO,
     HTTP_REQUEST_REGEX,
-    match => {
-      const method = HTTP_METHODS.get(match[1]);
-      return method ? `[HTTP] --> ${method} ${matchAppiumRouteTemplate(match[2])}` : null;
-    },
+    match => `[HTTP] --> ${match[1]} ${matchAppiumRouteTemplate(match[2])}`,
   ],
   // @appium/base-driver@10.8.3 build/lib/express/express-logging.js:24 (HTTP, info)
   [HTTP, LEVEL_INFO, HTTP_RESPONSE_REGEX, formatHttpResponse],
@@ -504,11 +497,12 @@ type FilteredRecordResult = { keep: true; line: string } | { keep: false; timest
 /**
  * Appium 3.9.1's `--log-format json` applies to both console and file transports, adding a
  * `context` object (which can carry caller headers such as `requestId`) to console error lines.
- * Extract only `message` from JSON log records to match text mode and drop `context`; forward
- * non-JSON lines unchanged.
+ * Extract only `message` from valid JSON log records to match text mode and drop `context`;
+ * replace incomplete or malformed JSON lines (anything starting with `{` after optional
+ * whitespace/VT sequences) with a fixed omission label; forward plain-text lines unchanged.
  */
 export function formatAppiumConsoleLine(line: string): string {
-  const clean = stripVTControlCharacters(line);
+  const clean = stripVTControlCharacters(line).trimStart();
   if (!clean.startsWith('{')) {
     return line;
   }
@@ -516,14 +510,22 @@ export function formatAppiumConsoleLine(line: string): string {
   try {
     parsed = JSON.parse(clean);
   } catch {
-    return line;
+    return APPIUM_CONSOLE_RECORD_OMITTED;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return line;
+    return APPIUM_CONSOLE_RECORD_OMITTED;
   }
   const { level, message } = parsed as Record<string, unknown>;
-  return typeof level === 'string' && typeof message === 'string' ? message : line;
+  return typeof level === 'string' && typeof message === 'string'
+    ? message
+    : APPIUM_CONSOLE_RECORD_OMITTED;
 }
+
+export const APPIUM_CONSOLE_OUTPUT_OPTIONS: ProcessOutputOptions = {
+  transformLine: formatAppiumConsoleLine,
+  maxRawLineChars: MAX_APPIUM_CONSOLE_RECORD_CHARS,
+  overlongRawLineLabel: APPIUM_CONSOLE_RECORD_OMITTED,
+};
 
 function stripSessionSignaturePrefix(message: string, context: unknown): string {
   if (context && typeof context === 'object') {

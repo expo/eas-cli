@@ -8,9 +8,12 @@ import path from 'node:path';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { Sentry } from '../../../sentry';
 import {
+  APPIUM_CONSOLE_OUTPUT_OPTIONS,
+  APPIUM_CONSOLE_RECORD_OMITTED,
   APPIUM_SERVER_LOG_FILENAME,
   APPIUM_SERVER_LOG_FORMAT,
   APPIUM_SERVER_LOG_LEVEL,
+  MAX_APPIUM_CONSOLE_RECORD_CHARS,
   MAX_APPIUM_SERVER_LOG_BYTES,
   formatAppiumConsoleLine,
   sanitizeAppiumLogError,
@@ -120,12 +123,14 @@ describe('Appium server log configuration', () => {
 });
 
 describe(formatAppiumConsoleLine, () => {
-  it('drops context (including requestId) from JSON console records, keeps non-JSON lines, and preserves secrets redaction', () => {
+  it('drops context (including requestId) from JSON console records, omits non-Appium JSON objects, keeps plain-text lines, and preserves secrets redaction', () => {
     const requestIdMarker = 'REQ_ID_SECRET_MARKER_98765';
     const secretDir = '/tmp/eas-appium-log-secretdir';
-    const output = createProcessOutput(logger as unknown as bunyan, [secretDir], {
-      transformLine: formatAppiumConsoleLine,
-    });
+    const output = createProcessOutput(
+      logger as unknown as bunyan,
+      [secretDir],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
 
     output.stderr.append(
       JSON.stringify({
@@ -135,21 +140,133 @@ describe(formatAppiumConsoleLine, () => {
       }) + '\n'
     );
     output.stdout.append(`Plain console warning in ${secretDir}/appium-server.log\n`);
-    output.stderr.append('{"notALogRecord":true}\n');
+    output.stderr.append('{"notALogRecord":true,"requestId":"REVIEW_MARKER"}\n');
     output.finish();
 
     expect(logger.info.mock.calls).toEqual([
       [{ source: 'stderr' }, '[HTTP] Uncaught error: cannot read [REDACTED]/appium-server.log'],
       [{ source: 'stdout' }, 'Plain console warning in [REDACTED]/appium-server.log'],
-      [{ source: 'stderr' }, '{"notALogRecord":true}'],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
     ]);
     for (const text of [JSON.stringify(logger.info.mock.calls), output.getOutput()]) {
       expect(text).not.toContain(requestIdMarker);
+      expect(text).not.toContain('REVIEW_MARKER');
       expect(text).not.toContain(secretDir);
     }
     expect(output.getOutput()).toContain(
       '[HTTP] Uncaught error: cannot read [REDACTED]/appium-server.log'
     );
+  });
+
+  it('omits partial JSON at end of stream and malformed JSON lines without leaking REVIEW_MARKER, while keeping plain-text lines unchanged', () => {
+    const secretDir = '/tmp/eas-appium-log-secretdir';
+    const output = createProcessOutput(
+      logger as unknown as bunyan,
+      [secretDir],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
+
+    output.stderr.append('  {"context":{"requestId":"REVIEW_MARKER"}, broken\n');
+    output.stderr.append('\x1b[31m{"level":"error","context":{"requestId":"REVIEW_MARKER"}}\n');
+    output.stdout.append(`Plain error in ${secretDir}/app.log\n`);
+    output.stderr.append('{"context":{"requestId":"REVIEW_MARKER"},');
+
+    // Before finish(), getOutput() / getPending() must never expose the partial JSON fragment.
+    expect(output.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    expect(output.getOutput()).not.toContain('REVIEW_MARKER');
+    expect(output.getOutput()).toBe(
+      [
+        APPIUM_CONSOLE_RECORD_OMITTED,
+        APPIUM_CONSOLE_RECORD_OMITTED,
+        'Plain error in [REDACTED]/app.log',
+        APPIUM_CONSOLE_RECORD_OMITTED,
+      ].join('\n')
+    );
+
+    output.finish();
+
+    expect(logger.info.mock.calls).toEqual([
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
+      [{ source: 'stdout' }, 'Plain error in [REDACTED]/app.log'],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
+    ]);
+    for (const text of [JSON.stringify(logger.info.mock.calls), output.getOutput()]) {
+      expect(text).not.toContain('REVIEW_MARKER');
+      expect(text).not.toContain(secretDir);
+    }
+  });
+
+  it('splits multi-line JSON console errors into one job-log entry per line, including two 9,000-character lines', () => {
+    const secretDir = '/tmp/eas-appium-log-secretdir';
+    const output = createProcessOutput(
+      logger as unknown as bunyan,
+      [secretDir],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
+
+    const line1 = 'a'.repeat(9_000);
+    const line2 = 'b'.repeat(9_000);
+    output.stderr.append(
+      JSON.stringify({
+        context: { isSensitive: false, requestId: 'REVIEW_MARKER' },
+        level: 'error',
+        message: `${line1}\n${line2}`,
+      }) + '\n'
+    );
+    output.finish();
+
+    expect(logger.info.mock.calls).toEqual([
+      [{ source: 'stderr' }, line1],
+      [{ source: 'stderr' }, line2],
+    ]);
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain('REVIEW_MARKER');
+    expect(output.getOutput()).not.toContain('REVIEW_MARKER');
+    expect(output.getOutput()).toBe(`${line1}\n${line2}\n`);
+  });
+
+  it('splits short multi-line errors, redacts secrets per line, omits overlong decoded lines, and omits raw records above 256 KiB', () => {
+    const secretDir = '/tmp/eas-appium-log-secretdir';
+    const output = createProcessOutput(
+      logger as unknown as bunyan,
+      [secretDir],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
+
+    output.stderr.append(
+      JSON.stringify({
+        context: { requestId: 'REVIEW_MARKER' },
+        level: 'error',
+        message: `[HTTP] Error: boom\r\n    at ${secretDir}/driver.js:42`,
+      }) + '\n'
+    );
+    output.stderr.append(
+      JSON.stringify({
+        context: { requestId: 'REVIEW_MARKER' },
+        level: 'error',
+        message: `kept line\n${'x'.repeat(20_000)}`,
+      }) + '\n'
+    );
+    output.stderr.append(
+      JSON.stringify({
+        context: { requestId: 'REVIEW_MARKER' },
+        level: 'error',
+        message: 'z'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1),
+      }) + '\n'
+    );
+    output.finish();
+
+    expect(logger.info.mock.calls).toEqual([
+      [{ source: 'stderr' }, '[HTTP] Error: boom'],
+      [{ source: 'stderr' }, '    at [REDACTED]/driver.js:42'],
+      [{ source: 'stderr' }, 'kept line'],
+      [{ source: 'stderr' }, '[Overlong output line omitted.]'],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
+    ]);
+    for (const text of [JSON.stringify(logger.info.mock.calls), output.getOutput()]) {
+      expect(text).not.toContain('REVIEW_MARKER');
+      expect(text).not.toContain(secretDir);
+    }
   });
 });
 
@@ -307,7 +424,7 @@ describe(uploadAppiumServerLogAsync, () => {
     expect(await readdir(directory)).toEqual([APPIUM_SERVER_LOG_FILENAME]);
   });
 
-  it('distinguishes disconnect before response headers and preserves idempotent retry labels without keys', async () => {
+  it('formats unavailable response status and preserves idempotent retry labels without keys', async () => {
     const rawLog = [
       rec('26:000', '[HTTP] --> POST /session {"capabilities":{}}'),
       rec(
@@ -346,11 +463,12 @@ describe(uploadAppiumServerLogAsync, () => {
         `${TS}:26:100 [HTTP] duplicate request waiting for original`,
         `${TS}:26:200 [omitted]`,
         `${TS}:26:200 [HTTP] duplicate request replaying cached response`,
-        `${TS}:26:500 [HTTP] <-- POST /session connection closed before response headers`,
+        `${TS}:26:500 [HTTP] <-- POST /session response status unavailable`,
         '',
       ].join('\n')
     );
     expect(uploadedContent).not.toContain('SECRET_');
+    expect(uploadedContent).not.toContain('connection closed');
   });
 
   it('rejects forged milestones from Xcode or mismatched emitters and levels', async () => {

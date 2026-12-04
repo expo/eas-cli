@@ -4,11 +4,22 @@ import { stripVTControlCharacters } from 'node:util';
 
 const MAX_LINE_CHARS = 16 * 1024;
 const MAX_OUTPUT_CHARS = 64 * 1024;
+const OVERLONG_LINE_LABEL = '[Overlong output line omitted.]';
+
+export type ProcessOutputOptions = {
+  transformLine?: (line: string) => string;
+  maxRawLineChars?: number;
+  overlongRawLineLabel?: string;
+};
 
 export function createProcessOutput(
   logger?: bunyan,
   secrets: string[] = [],
-  { transformLine }: { transformLine?: (line: string) => string } = {}
+  {
+    transformLine,
+    maxRawLineChars = MAX_LINE_CHARS,
+    overlongRawLineLabel = OVERLONG_LINE_LABEL,
+  }: ProcessOutputOptions = {}
 ) {
   const redact = (text: string): string => {
     text = stripVTControlCharacters(text);
@@ -34,16 +45,28 @@ export function createProcessOutput(
         '$1[REDACTED]'
       );
   };
-  const formatLine = (raw: string): string => redact(transformLine ? transformLine(raw) : raw);
+  const formatLines = (raw: string): string[] => {
+    if (!transformLine) {
+      return [redact(raw)];
+    }
+    return transformLine(raw)
+      .split('\n')
+      .map(line => {
+        const clean = line.replace(/\r$/, '');
+        return clean.length > MAX_LINE_CHARS ? OVERLONG_LINE_LABEL : redact(clean);
+      });
+  };
   let output = '';
   const streams = (['stdout', 'stderr'] as const).map(source => {
     const decoder = new StringDecoder('utf8');
     let pending = '';
     let omitted = false;
     const publish = (): void => {
-      const line = omitted ? '[Overlong output line omitted.]' : formatLine(pending);
-      output = (output + line + '\n').slice(-MAX_OUTPUT_CHARS);
-      logger?.info({ source }, line);
+      const lines = omitted ? [overlongRawLineLabel] : formatLines(pending);
+      for (const line of lines) {
+        output = (output + line + '\n').slice(-MAX_OUTPUT_CHARS);
+        logger?.info({ source }, line);
+      }
       pending = '';
       omitted = false;
     };
@@ -51,7 +74,7 @@ export function createProcessOutput(
       const parts = text.split('\n');
       for (const [index, part] of parts.entries()) {
         if (!omitted) {
-          if (pending.length + part.length > MAX_LINE_CHARS) {
+          if (pending.length + part.length > maxRawLineChars) {
             pending = '';
             omitted = true;
           } else {
@@ -74,7 +97,15 @@ export function createProcessOutput(
           publish();
         }
       },
-      getPending: () => (omitted ? '[Overlong output line omitted.]' : formatLine(pending)),
+      getPending: () => {
+        if (omitted) {
+          return overlongRawLineLabel;
+        }
+        if (!pending) {
+          return '';
+        }
+        return formatLines(pending).join('\n');
+      },
     };
   });
   return {

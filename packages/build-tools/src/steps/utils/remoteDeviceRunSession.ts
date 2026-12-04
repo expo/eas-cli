@@ -26,7 +26,7 @@ import {
 import { Sentry } from '../../sentry';
 import { isProcessGroupRunning, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
-import { createProcessOutput } from './processOutput';
+import { type ProcessOutputOptions, createProcessOutput } from './processOutput';
 import {
   DeviceRunSessionTimeoutError,
   withDeviceRunSessionTimeoutAsync,
@@ -760,7 +760,7 @@ export function spawnDetached({
   stopGracePeriodMs,
   logger,
   secrets,
-  transformOutputLine,
+  outputOptions,
 }: {
   command: string;
   args: string[];
@@ -769,7 +769,7 @@ export function spawnDetached({
   stopGracePeriodMs?: number;
   logger?: bunyan;
   secrets?: string[];
-  transformOutputLine?: (line: string) => string;
+  outputOptions?: ProcessOutputOptions;
 }): DetachedProcessHandle {
   const promise = spawn(command, args, {
     cwd,
@@ -778,7 +778,7 @@ export function spawnDetached({
     detached: true,
     ignoreStdio: true,
   });
-  const output = createProcessOutput(logger, secrets, { transformLine: transformOutputLine });
+  const output = createProcessOutput(logger, secrets, outputOptions);
   const outputDrained = new Promise<void>(resolve =>
     promise.child.once('close', () => {
       output.finish();
