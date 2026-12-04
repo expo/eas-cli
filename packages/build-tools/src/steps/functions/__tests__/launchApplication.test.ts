@@ -509,14 +509,13 @@ describe(launchApplicationAsync, () => {
     ).rejects.toBe(launchError);
   });
 
-  it('does not misclassify a non-zero missing-activity error when a multiline action continuation starts with Unknown option:', async () => {
+  it('does not misclassify a non-zero missing-activity error when -S prints Stopping before the -W intent echo', async () => {
     const launchError = Object.assign(
       new Error('adb shell am start exited with non-zero code: 1'),
       {
         stdout:
-          'Starting: Intent { act=com.example.action\nUnknown option: -x cmp=com.example.app/.MissingActivity }\n',
-        stderr:
-          'Error type 3\nError: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.\n',
+          'Stopping: com.example.app\nStarting: Intent { act=com.example.action\nUnknown option: -x cmp=com.example.app/.MissingActivity }\nError type 3\nError: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.\n',
+        stderr: '',
       }
     );
     mockedSpawn.mockRejectedValueOnce(launchError);
@@ -525,7 +524,7 @@ describe(launchApplicationAsync, () => {
       launchApplicationAsync({
         applicationIdentifier: 'com.example.app',
         activityName: 'com.example.app.MissingActivity',
-        launchArgs: ['-a', 'com.example.action\nUnknown option: -x'],
+        launchArgs: ['-S', '-W', '-a', 'com.example.action\nUnknown option: -x'],
         runtimePlatform: BuildRuntimePlatform.LINUX,
         env: {},
         logger: createMockLogger(),
@@ -612,10 +611,10 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).toHaveBeenCalledTimes(1);
   });
 
-  it('fails with EAS_LAUNCH_APPLICATION_FAILED when -W reports an exit-0 missing-activity error on stdout', async () => {
+  it('fails with EAS_LAUNCH_APPLICATION_FAILED when -S -W reports an exit-0 missing-activity error on stdout', async () => {
     mockedSpawn.mockResolvedValueOnce({
       stdout:
-        'Starting: Intent { cmp=com.example.app/.MissingActivity }\nError type 3\nError: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.\n',
+        'Stopping: com.example.app\nStarting: Intent { act=com.example.action\nUnknown option: text cmp=com.example.app/.MissingActivity }\nError type 3\nError: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.\n',
       stderr: '',
       status: 0,
     } as any);
@@ -624,7 +623,15 @@ describe(launchApplicationAsync, () => {
       launchApplicationAsync({
         applicationIdentifier: 'com.example.app',
         activityName: 'com.example.app.MissingActivity',
-        launchArgs: ['-W'],
+        launchArgs: [
+          '--es',
+          'label',
+          'value',
+          '-S',
+          '-W',
+          '-a',
+          'com.example.action\nUnknown option: text',
+        ],
         runtimePlatform: BuildRuntimePlatform.LINUX,
         env: {},
         logger: createMockLogger(),
@@ -660,10 +667,39 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).toHaveBeenCalledTimes(1);
   });
 
-  it('succeeds when -W prints a complete trailing WaitResult block even if Starting echoes Error text', async () => {
+  it.each([
+    ['Android 9', 'Activity: com.example.app/.MainActivity\nThisTime: 412\n'],
+    ['Android 11', 'LaunchState: COLD\nActivity: com.example.app/.MainActivity\n'],
+  ])(
+    'succeeds when %s prints a complete -W result after an error-like Starting echo',
+    async (_label, waitDetails) => {
+      mockedSpawn.mockResolvedValueOnce({
+        stdout: `Starting: Intent { dat=example://open?msg=hi\nError: Activity not started, bogus cmp=com.example.app/.MainActivity }\nStatus: ok\n${waitDetails}TotalTime: 412\nWaitTime: 420\nComplete\n`,
+        stderr: '',
+        status: 0,
+      } as any);
+
+      await expect(
+        launchApplicationAsync({
+          applicationIdentifier: 'com.example.app',
+          activityName: 'com.example.app.MainActivity',
+          launchArgs: [
+            '-W',
+            '-d',
+            'example://open?msg=hi%0AError:%20Activity%20not%20started,%20bogus',
+          ],
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env: {},
+          logger: createMockLogger(),
+        })
+      ).resolves.toBeUndefined();
+    }
+  );
+
+  it('treats -W in an extra value as data when reading a successful launch', async () => {
+    const action = 'com.example.action\nError: Activity not started, echoed text';
     mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        'Starting: Intent { dat=example://open?msg=hi\nError: Activity not started, bogus cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: COLD\nActivity: com.example.app/.MainActivity\nTotalTime: 412\nWaitTime: 420\nComplete\n',
+      stdout: `Starting: Intent { act=${action} cmp=com.example.app/.MainActivity (has extras) }\n`,
       stderr: '',
       status: 0,
     } as any);
@@ -672,11 +708,7 @@ describe(launchApplicationAsync, () => {
       launchApplicationAsync({
         applicationIdentifier: 'com.example.app',
         activityName: 'com.example.app.MainActivity',
-        launchArgs: [
-          '-W',
-          '-d',
-          'example://open?msg=hi%0AError:%20Activity%20not%20started,%20bogus',
-        ],
+        launchArgs: ['-a', action, '--es', 'label', '-W'],
         runtimePlatform: BuildRuntimePlatform.LINUX,
         env: {},
         logger: createMockLogger(),

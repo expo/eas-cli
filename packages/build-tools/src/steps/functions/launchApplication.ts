@@ -18,6 +18,7 @@ const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval'
 const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
 // Match recognizable diagnostic/exception lines only so echoed `Starting: Intent { ... }` output
 // containing exception-like action names or extra values cannot trigger misclassification.
+const ANDROID_AM_START_INTENT_ECHO_PATTERN = /^\s*Starting: Intent \{/m;
 const ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN =
   /^(?:(?:[\w.$]*\.)?(?:IllegalArgumentException|NumberFormatException)(?::|$|\s)|(?:Error:\s*)?(?:Unknown option:|Invalid argument\b|Missing argument\b|Argument expected after\b|Can't start (?:activity|service) with user\b))/i;
 const ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN =
@@ -28,7 +29,7 @@ const ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN =
 // Matching the complete trailing block avoids letting a decoded multiline URI line like
 // `Status: ok` inside Android 11's `Starting: Intent` echo mask a real launch failure.
 const ANDROID_AM_START_WAIT_COMPLETE_BLOCK_PATTERN =
-  /(?:^|\r?\n)Status:\s*(?:ok|timeout)\r?\nLaunchState:\s*[^\r\n]+(?:\r?\nActivity:\s*[^\r\n]+)?(?:\r?\nTotalTime:\s*\d+)?\r?\nWaitTime:\s*\d+\r?\nComplete$/;
+  /(?:^|\r?\n)Status:\s*(?:ok|timeout)(?:\r?\nLaunchState:\s*[^\r\n]+)?(?:\r?\nActivity:\s*[^\r\n]+)?(?:\r?\nThisTime:\s*\d+)?(?:\r?\nTotalTime:\s*\d+)?\r?\nWaitTime:\s*\d+\r?\nComplete$/;
 
 export function createLaunchApplicationFunction(): BuildFunction {
   return new BuildFunction({
@@ -140,7 +141,7 @@ export async function launchApplicationAsync({
     const detail =
       findMatchingOutputLine(streams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
       (streams.stderr.trim().length === 0 &&
-      !streams.stdout.trimStart().startsWith('Starting: Intent {')
+      !ANDROID_AM_START_INTENT_ECHO_PATTERN.test(streams.stdout)
         ? findMatchingOutputLine(streams.stdout, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN)
         : undefined);
     if (detail) {
@@ -157,7 +158,7 @@ export async function launchApplicationAsync({
     !ANDROID_AM_START_WAIT_COMPLETE_BLOCK_PATTERN.test(launchStreams.stdout.trimEnd());
   const launchInvalidInputDetail =
     findMatchingOutputLine(launchStreams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
-    (checkMainStdout && !launchStreams.stdout.trimStart().startsWith('Starting: Intent {')
+    (checkMainStdout && !ANDROID_AM_START_INTENT_ECHO_PATTERN.test(launchStreams.stdout)
       ? findMatchingOutputLine(launchStreams.stdout, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN)
       : undefined);
   if (launchInvalidInputDetail) {
