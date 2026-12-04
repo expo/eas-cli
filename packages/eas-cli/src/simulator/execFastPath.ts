@@ -8,7 +8,7 @@ import pkgDir from 'pkg-dir';
 import semver from 'semver';
 
 import { isSimulatorCommandId } from './commandAliases';
-import { loadSimulatorEnvAsync } from './env';
+import { loadSimulatorExecEnvAsync } from './env';
 import { markAsParentCommand } from '../analytics/parentCommand';
 import Log from '../log';
 import { easCliVersion } from '../utils/easCli';
@@ -183,7 +183,7 @@ export async function runSimulatorExecFastPathAsync(
   try {
     ({ command, args } = parseSimulatorExecArgv(rawArgv));
     const projectDir = await resolveSimulatorExecProjectDirAsync(cwd);
-    await loadSimulatorEnvAsync(projectDir);
+    await loadSimulatorExecEnvAsync(projectDir);
   } catch (err: any) {
     Log.errorToStderr(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;

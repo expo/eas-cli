@@ -480,13 +480,25 @@ export function formatRemoteSessionInstructions(
     publicLink,
     frameAncestors = [],
     corsOrigins = [],
-  }: LocalEgressOptions & PreviewLinkOptions = {}
+    sessionFileWritten = true,
+  }: LocalEgressOptions &
+    PreviewLinkOptions & {
+      /**
+       * Pass false when configType is 'dotenv' and the session could not be saved to the
+       * simulator dotenv file. The instructions then leave out the commands that read the file.
+       */
+      sessionFileWritten?: boolean;
+    } = {}
 ): string {
+  const sessionFileMissing = configType === 'dotenv' && !sessionFileWritten;
+  const controllerInstructions = formatControllerInstructions(
+    remoteConfig,
+    configType,
+    { privatePreviewUrl, publicLink },
+    sessionFileMissing
+  );
   const instructions = [
-    formatControllerInstructions(remoteConfig, configType, {
-      privatePreviewUrl,
-      publicLink,
-    }),
+    ...(controllerInstructions ? [controllerInstructions] : []),
     ...formatEmbedInstructions(remoteConfig, { frameAncestors, corsOrigins }),
   ].join('\n');
   const egress = getLocalEgressConfig(remoteConfig, egressAllow, platform);
@@ -513,8 +525,9 @@ export function formatRemoteSessionInstructions(
       getLoopbackForwardPlan(egress.allow, egress.port, egress.platform)
     ),
     // In interactive mode the client starts in this terminal once the session is
-    // ready and stops with it, so there is nothing for the reader to run.
-    ...(egressClientRunsInline
+    // ready and stops with it, so there is nothing for the reader to run. Without the
+    // session file, `eas simulator:egress` has nothing to read.
+    ...(egressClientRunsInline || sessionFileMissing
       ? []
       : [
           ...(configType === 'env'
@@ -534,18 +547,22 @@ export function formatRemoteSessionInstructions(
 function formatControllerInstructions(
   remoteConfig: DeviceRunSessionRemoteConfig,
   configType: RemoteSessionInstructionsConfigType,
-  previewLinkOptions: PreviewLinkOptions
+  previewLinkOptions: PreviewLinkOptions,
+  // The session is not in the simulator dotenv file, so `eas simulator:exec` cannot use it.
+  sessionFileMissing: boolean
 ): string {
   switch (remoteConfig.__typename) {
     case 'AgentDeviceRunSessionRemoteConfig': {
       const environmentVariables = getControllerEnvironmentVariables(remoteConfig);
-      const lines =
+      const lines: string[] =
         configType === 'dotenv'
-          ? [
-              '🔑 Run the following to use agent-device with the simulator:',
-              '',
-              'eas simulator:exec npx agent-device <command>',
-            ]
+          ? sessionFileMissing
+            ? []
+            : [
+                '🔑 Run the following to use agent-device with the simulator:',
+                '',
+                'eas simulator:exec npx agent-device <command>',
+              ]
           : [
               '🔑 Run the following in your shell to attach to the agent-device daemon:',
               '',
@@ -555,7 +572,7 @@ function formatControllerInstructions(
             ];
       if (remoteConfig.webPreviewUrl) {
         lines.push(
-          '',
+          ...(lines.length > 0 ? [''] : []),
           '🌐 Open the following URL in your browser to preview the simulator:',
           '',
           formatBrowserPreviewInstructions(
@@ -613,13 +630,15 @@ function formatControllerInstructions(
     }
     case 'AppiumRunSessionRemoteConfig': {
       const environmentVariables = getControllerEnvironmentVariables(remoteConfig);
-      const lines =
+      const lines: string[] =
         configType === 'dotenv'
-          ? [
-              'Run an Appium client with the simulator session environment:',
-              '',
-              'eas simulator:exec <appium-client> [args...]',
-            ]
+          ? sessionFileMissing
+            ? []
+            : [
+                'Run an Appium client with the simulator session environment:',
+                '',
+                'eas simulator:exec <appium-client> [args...]',
+              ]
           : [
               'Run the following in your shell to attach an Appium client to this session:',
               '',
@@ -631,7 +650,7 @@ function formatControllerInstructions(
             ];
       if (remoteConfig.webPreviewUrl) {
         lines.push(
-          '',
+          ...(lines.length > 0 ? [''] : []),
           'Open the simulator preview:',
           '',
           formatBrowserPreviewInstructions(
