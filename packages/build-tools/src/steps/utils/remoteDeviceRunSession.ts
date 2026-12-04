@@ -6,7 +6,6 @@ import {
   BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
-  spawnAsync,
 } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { z } from 'zod';
@@ -38,8 +37,6 @@ import {
   requireDeviceRunSessionWorkerApi,
 } from './deviceRunSessionWorkerApi';
 import { WorkerApiError } from './workerApi';
-
-const XCODE_DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
 
 const DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS = 5_000;
 // A request to the device run session worker API that hangs counts as a failed poll or stop.
@@ -101,26 +98,6 @@ const TurnIceServersSchema = z.array(
 );
 
 export type TurnIceServers = z.infer<typeof TurnIceServersSchema>;
-
-export async function selectXcodeDeveloperDirectoryAsync({
-  env,
-  logger,
-}: {
-  env: BuildStepEnv;
-  logger: bunyan;
-}): Promise<void> {
-  if (process.env.ENVIRONMENT === 'development') {
-    logger.info('Job running outside of EAS, not selecting Xcode developer directory.');
-    return;
-  }
-
-  logger.info(`Selecting Xcode developer directory: ${XCODE_DEVELOPER_DIR}.`);
-  await spawnAsync('sudo', ['xcode-select', '-s', XCODE_DEVELOPER_DIR], {
-    env,
-    logger,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-}
 
 export type DeviceRunSessionIdleTimeout = {
   /** Stop the session after this many minutes without observed activity. */
