@@ -148,6 +148,8 @@ export default class WorkflowView extends EasCommand {
         { label: 'Workflow', value: result.workflow.fileName },
         { label: 'Trigger Type', value: result.triggerType },
         { label: 'Trigger', value: result.trigger ?? 'null' },
+        { label: 'Git Ref', value: result.requestedGitRef ?? 'null' },
+        { label: 'Git Commit Hash', value: result.gitCommitHash ?? 'null' },
         {
           label: 'Git Commit Message',
           value: result.gitCommitMessage?.split('\n')[0] ?? 'null',
