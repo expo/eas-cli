@@ -6,6 +6,8 @@ import type { DeviceRunSessionHealthEventType } from './commandMetrics';
 import type { DeviceRunSessionHealthEventInput } from './deviceRunSessionEvents';
 import { createNdjsonTailCursor, readNdjsonTailAsync } from './ndjsonTail';
 
+const WARM_LOG_WINDOW_BYTES = 2 * 1024 * 1024;
+
 const shutdownPhases = new Set([
   'daemon_shutdown_requests_abandoned',
   'daemon_shutdown_platform_owner_failed',
@@ -111,15 +113,32 @@ export async function startDaemonDiagnosticsAsync({
     .stat(reportPath)
     .catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? undefined : null));
   let cursor = createNdjsonTailCursor();
+  const logPath = path.join(stateDir, 'daemon.log');
+  let skipPartialLine = false;
+  if (claimedAtMs !== undefined) {
+    const stat = await fs.promises.stat(logPath).catch(() => undefined);
+    if (stat && stat.size > WARM_LOG_WINDOW_BYTES) {
+      cursor = { ino: stat.ino, offset: stat.size - WARM_LOG_WINDOW_BYTES };
+      skipPartialLine = true;
+    }
+  }
   async function readAsync(emit: typeof writeHealthEvent) {
     const tail = await readNdjsonTailAsync({
-      filePath: path.join(stateDir, 'daemon.log'),
+      filePath: logPath,
       cursor,
     }).catch(() => undefined);
     if (!tail) {
       return;
     }
     cursor = tail.cursor;
+    if (skipPartialLine) {
+      if (tail.rotated || tail.truncated) {
+        skipPartialLine = false;
+      } else if (tail.lines.length) {
+        tail.lines.shift();
+        skipPartialLine = false;
+      }
+    }
     for (const line of tail.lines) {
       const event = parseDiagnostic(line, claimedAtMs);
       if (event) {
@@ -128,12 +147,15 @@ export async function startDaemonDiagnosticsAsync({
     }
   }
   let pending: Promise<void> | undefined;
-  const timer = setInterval(() => {
-    pending ??= readAsync(writeHealthEvent).finally(() => {
-      pending = undefined;
-    });
-  }, 1000);
+  let timer: NodeJS.Timeout | undefined;
   return {
+    startLivePolling() {
+      timer ??= setInterval(() => {
+        pending ??= readAsync(writeHealthEvent).finally(() => {
+          pending = undefined;
+        });
+      }, 1000);
+    },
     async stopPollingAsync() {
       clearInterval(timer);
       await pending;

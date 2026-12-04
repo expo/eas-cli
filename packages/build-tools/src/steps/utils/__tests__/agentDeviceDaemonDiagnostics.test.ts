@@ -104,6 +104,7 @@ it('emits only allowlisted phases and fields since the warm claim, resetting on 
       '',
     ].join('\n')
   );
+  diagnostics.startLivePolling();
   jest.advanceTimersByTime(1000);
   await diagnostics.stopPollingAsync();
   expect(writeHealthEvent.mock.calls.map(([event]) => [event.type, event.data])).toEqual(
@@ -119,6 +120,26 @@ it('emits only allowlisted phases and fields since the warm claim, resetting on 
   await diagnostics.drainAsync();
   expect(reportMetric.mock.calls).toEqual([['agent_device.daemon_fatal', 1]]);
   expect(Sentry.capture).not.toHaveBeenCalled();
+});
+
+it('bounds the initial warm read and ignores a JSON-shaped suffix of a partial line', async () => {
+  const windowBytes = 2 * 1024 * 1024;
+  const line = JSON.stringify({ ts, phase: 'daemon_fatal' }) + '\n';
+  const suffix = line + 'x'.repeat(windowBytes - 2 * line.length - 1) + '\n' + line;
+  const history = 'x'.repeat(windowBytes * 2);
+  await fs.promises.writeFile(path.join(stateDir, 'daemon.log'), history + suffix);
+  const allocations = jest.spyOn(Buffer, 'alloc');
+  try {
+    const diagnostics = await startAsync();
+    await diagnostics.stopPollingAsync();
+    await diagnostics.drainAsync();
+    expect(reportMetric.mock.calls).toEqual([['agent_device.daemon_fatal', 1]]);
+    expect(Math.max(...allocations.mock.calls.map(([bytes]) => bytes))).toBeLessThanOrEqual(
+      windowBytes
+    );
+  } finally {
+    allocations.mockRestore();
+  }
 });
 
 const report = {

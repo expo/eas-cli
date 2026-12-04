@@ -134,6 +134,42 @@ function deferred<T = void>(): {
 }
 
 describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
+  it.each(['failed', 'stopped'])('counts a daemon fatal once when startup is %s', async outcome => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const samples = jest.spyOn(Datadog, 'distribution').mockImplementation(() => {});
+    const error = new Error('Config upload failed');
+    jest.mocked(uploadRemoteSessionConfigAsync).mockImplementationOnce(async () => {
+      const dir = path.join(TEST_HOME, '.agent-device');
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, 'daemon.log'), '{"phase":"daemon_fatal"}\n');
+      // Keep startup open for a diagnostic polling interval before the collector can attach.
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      if (outcome === 'failed') {
+        throw error;
+      }
+      return 'stopped';
+    });
+    try {
+      const session = runAsync(logger, BuildRuntimePlatform.LINUX);
+      if (outcome === 'failed') {
+        await expect(session).rejects.toThrow(error);
+      } else {
+        await session;
+      }
+      expect(startAgentDeviceEventCollectionAsync).not.toHaveBeenCalled();
+      expect(
+        samples.mock.calls
+          .filter(
+            ([name, , tags]) =>
+              name.endsWith('health_event.count') && tags?.type === 'agent_device.daemon_fatal'
+          )
+          .map(([, value]) => value)
+      ).toEqual([1]);
+    } finally {
+      samples.mockRestore();
+    }
+  });
+
   it('cleans up a stopped startup without starting live-session polling', async () => {
     const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
     jest.mocked(uploadRemoteSessionConfigAsync).mockResolvedValueOnce('stopped');
@@ -293,6 +329,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
         logger,
         warm ? BuildRuntimePlatform.DARWIN : BuildRuntimePlatform.LINUX,
         {
+          env: { AGENT_DEVICE_EVENT_LOG_MAX_BYTES: '123' },
           maxIdleTimeMinutes: 1,
           warm: warm
             ? ({
@@ -339,6 +376,12 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
           ['agent_device.png_worker_unavailable', 1],
           ['agent_device.shutdown_orphaned_claims', 1],
         ]);
+        expect(timeline.mock.calls.map(([event]) => event.type)).not.toContain('tool.exited');
+        expect(
+          samples.mock.calls
+            .filter(([name]) => name.endsWith('health_event.count'))
+            .map(([, , tags]) => tags?.type)
+        ).not.toContain('tool.exited');
         if (!warm) {
           expect(spawnDetached).toHaveBeenCalledWith(
             expect.objectContaining({

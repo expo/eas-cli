@@ -54,6 +54,7 @@ const STARTUP_TIMEOUT_MS = 60_000;
 const AGENT_DEVICE_DAEMON_ENV = {
   AGENT_DEVICE_DAEMON_SERVER_MODE: 'http',
   AGENT_DEVICE_RETAIN_ARTIFACTS: '1',
+  AGENT_DEVICE_EVENT_LOG_MAX_BYTES: '52428800',
   // The session lifetime is owned by max_idle_time_minutes / max_duration_seconds
   // and the device run session stop, so disable agent-device's own idle timers.
   // Without this the daemon exits after 5 minutes with no open session, and the
@@ -331,6 +332,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       logger,
     });
     healthEvents.attach(eventCollection);
+    diagnostics?.startLivePolling();
 
     await waitForDeviceRunSessionStoppedAsync({
       ctx,
@@ -473,7 +475,6 @@ export async function startAgentDeviceDaemonAsync({
       env: {
         ...env,
         ...AGENT_DEVICE_DAEMON_ENV,
-        AGENT_DEVICE_EVENT_LOG_MAX_BYTES: env.AGENT_DEVICE_EVENT_LOG_MAX_BYTES || '52428800',
       },
       logger,
       secrets,
@@ -593,7 +594,6 @@ async function startAgentDeviceDaemonFromGitAsync({
     env: {
       ...env,
       ...AGENT_DEVICE_DAEMON_ENV,
-      AGENT_DEVICE_EVENT_LOG_MAX_BYTES: env.AGENT_DEVICE_EVENT_LOG_MAX_BYTES || '52428800',
     },
     logger,
     secrets,
