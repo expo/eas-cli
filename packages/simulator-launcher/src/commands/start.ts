@@ -1,5 +1,4 @@
 import { once } from 'node:events';
-import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 import { prefetchAsync } from './prefetch';
 import { createAgentDeviceTool } from '../utils/agentDevice';
@@ -31,6 +30,7 @@ import {
   type WarmSessionInfo,
   readLauncherStateAsync,
   updateLauncherStateAsync,
+  waitForLauncherStateAsync,
 } from '../utils/state';
 import { type StartedTool, type WarmTool, startTool } from '../utils/tools';
 
@@ -120,12 +120,15 @@ export async function runWarmSimulatorSessionAsync(
       shutdown.abort(error);
     },
   });
-  const watcher = (async () => {
-    while (!watcherAbort.signal.aborted) {
-      await throwIfStoppingAsync();
-      await sleepAsync(100, undefined, { signal: watcherAbort.signal });
-    }
-  })().catch(error => {
+  const watcher = waitForLauncherStateAsync(
+    bootUuid,
+    state => {
+      requireOwnedState(state);
+      return false;
+    },
+    Infinity,
+    watcherAbort.signal
+  ).catch(error => {
     if (!watcherAbort.signal.aborted && !signal.aborted) {
       sessionError ??= error;
       requestShutdown();
@@ -147,35 +150,30 @@ export async function runWarmSimulatorSessionAsync(
   }
 
   async function handleOneClaimAsync(): Promise<void> {
-    while (!signal.aborted) {
-      const state = requireOwnedState(await readLauncherStateAsync(bootUuid));
-      if (state.status === 'claiming') {
-        const request = ClaimInputSchema.parse(state);
-        const { device } = await session.claimAsync(request);
-        // Stop can arrive during native work; recheck ownership under the state lock.
-        await updateLauncherStateAsync(
-          bootUuid,
-          current => {
-            const owned = requireOwnedState(current, 'claiming');
-            if (
-              owned.engine !== request.engine ||
-              owned.requestedDevice !== request.requestedDevice
-            ) {
-              throw interruption;
-            }
-            return {
-              ...owned,
-              status: 'claimed',
-              device,
-            };
-          },
-          signal
-        );
-        return;
-      }
-      await sleepAsync(100, undefined, { signal });
-    }
-    signal.throwIfAborted();
+    const state = await waitForLauncherStateAsync(
+      bootUuid,
+      current => requireOwnedState(current).status === 'claiming',
+      Infinity,
+      signal
+    );
+    const request = ClaimInputSchema.parse(state);
+    const { device } = await session.claimAsync(request);
+    // Stop can arrive during native work; recheck ownership under the state lock.
+    await updateLauncherStateAsync(
+      bootUuid,
+      current => {
+        const owned = requireOwnedState(current, 'claiming');
+        if (owned.engine !== request.engine || owned.requestedDevice !== request.requestedDevice) {
+          throw interruption;
+        }
+        return {
+          ...owned,
+          status: 'claimed',
+          device,
+        };
+      },
+      signal
+    );
   }
 
   async function finishSessionAsync(): Promise<void> {
@@ -226,23 +224,25 @@ export async function runWarmSimulatorSessionAsync(
       } else {
         await prepareDefaultDeviceAsync();
         await handleOneClaimAsync();
-        while (!signal.aborted) {
-          const state = requireOwnedState(await readLauncherStateAsync(bootUuid), 'claimed');
-          if (state.prepareToolsRequested && !state.toolsReady) {
-            const prepared = await session.prepareToolsAsync();
-            await updateLauncherStateAsync(
-              bootUuid,
-              current => ({
-                ...requireOwnedState(current, 'claimed'),
-                ...prepared,
-                toolsReady: true,
-              }),
-              signal
-            );
-            break;
-          }
-          await sleepAsync(100, undefined, { signal });
-        }
+        await waitForLauncherStateAsync(
+          bootUuid,
+          current => {
+            const owned = requireOwnedState(current, 'claimed');
+            return Boolean(owned.prepareToolsRequested && !owned.toolsReady);
+          },
+          Infinity,
+          signal
+        );
+        const prepared = await session.prepareToolsAsync();
+        await updateLauncherStateAsync(
+          bootUuid,
+          current => ({
+            ...requireOwnedState(current, 'claimed'),
+            ...prepared,
+            toolsReady: true,
+          }),
+          signal
+        );
         if (!signal.aborted) {
           await once(signal, 'abort');
         }

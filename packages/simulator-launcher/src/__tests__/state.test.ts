@@ -513,3 +513,16 @@ test('the single state record keeps server credentials private to its OS user', 
   await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'ready', ...info }));
   expect((await fs.stat(LAUNCHER_STATE_FILE)).mode & 0o777).toBe(0o600);
 });
+
+test('waitForLauncherStateAsync cancels promptly on AbortSignal', async () => {
+  await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'starting' }));
+  const controller = new AbortController();
+  const waiting = waitForLauncherStateAsync(
+    boot,
+    state => state?.status === 'ready',
+    5_000,
+    controller.signal
+  );
+  controller.abort(new Error('cancelled'));
+  await expect(waiting).rejects.toThrow('cancelled');
+});

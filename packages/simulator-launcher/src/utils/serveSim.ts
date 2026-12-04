@@ -1,3 +1,4 @@
+import { type FSWatcher, watch as watchFs } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { type ChildProcessHandle, commands, isProcessOwnedByServiceAsync } from 
 import { type WarmServer } from './state';
 
 const SERVE_SIM_READY_TIMEOUT_MS = 120_000;
+const SERVE_SIM_READY_POLL_MS = 50;
 // The job needs the token from this file; /readyz itself is not token-gated.
 const ServeSimStateSchema = z.object({
   pid: z.number().int().min(2),
@@ -75,69 +77,119 @@ export async function waitForServeSimReadyAsync(
     }
   };
   const stateDirectory = process.env.SERVE_SIM_STATE_DIR || path.join(os.tmpdir(), 'serve-sim');
-  const stateFile = path.join(stateDirectory, `server-${udid}.json`);
+  const stateFileName = `server-${udid}.json`;
+  const stateFile = path.join(stateDirectory, stateFileName);
   const deadline = Date.now() + SERVE_SIM_READY_TIMEOUT_MS;
-  for (;;) {
-    signal.throwIfAborted();
-    throwIfExited();
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for serve-sim on ${udid} to become ready.`);
+  let stateChanged = false;
+  let wakeController: AbortController | undefined;
+  let watcher: FSWatcher | undefined;
+  const attachStateWatcher = (): void => {
+    if (watcher) {
+      return;
     }
-    const state = await fs
-      .readFile(stateFile, 'utf8')
-      .then(contents => ServeSimStateSchema.parse(JSON.parse(contents)))
-      .catch(() => undefined);
-    // Only the local serve-sim this launcher started may be probed; the job checks the same.
-    if (state && state.url !== url) {
-      throw new Error(`serve-sim on ${udid} reports ${state.url}, not ${url}.`);
+    try {
+      watcher = watchFs(stateDirectory, (_eventType, filename) => {
+        if (!filename || filename === stateFileName) {
+          stateChanged = true;
+          wakeController?.abort();
+        }
+      });
+      watcher.on('error', () => {
+        watcher?.close();
+        watcher = undefined;
+      });
+    } catch {
+      watcher = undefined;
     }
-    if (state && (state.port !== port || state.device.toUpperCase() !== udid.toUpperCase())) {
-      throw new Error('The warm serve-sim registration reports a different device or port.');
-    }
-    let readyForDevice = false;
-    if (state && (await isProcessOwnedByServiceAsync(state.pid, server.child, signal))) {
-      try {
-        const response = await fetch(`${url}/readyz`, {
-          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
-        });
-        const ready = response.ok
-          ? ((await response.json()) as { status?: string; device?: string })
-          : {};
-        readyForDevice =
-          ready.status === 'ready' && ready.device?.toUpperCase() === udid.toUpperCase();
-      } catch {
-        // serve-sim writes its state and answers /readyz only once it is listening.
-      }
-    }
-    signal.throwIfAborted();
-    throwIfExited();
-    if (
-      readyForDevice &&
-      state &&
-      (await isProcessOwnedByServiceAsync(state.pid, server.child, signal))
-    ) {
+  };
+  try {
+    for (;;) {
+      attachStateWatcher();
+      stateChanged = false;
       signal.throwIfAborted();
       throwIfExited();
-      const nativeStartTime = (
-        await commands.runAsync('ps', ['-p', String(state.pid), '-o', 'lstart='], signal)
-      ).trim();
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for serve-sim on ${udid} to become ready.`);
+      }
+      const state = await fs
+        .readFile(stateFile, 'utf8')
+        .then(contents => ServeSimStateSchema.parse(JSON.parse(contents)))
+        .catch(() => undefined);
+      // Only the local serve-sim this launcher started may be probed; the job checks the same.
+      if (state && state.url !== url) {
+        throw new Error(`serve-sim on ${udid} reports ${state.url}, not ${url}.`);
+      }
+      if (state && (state.port !== port || state.device.toUpperCase() !== udid.toUpperCase())) {
+        throw new Error('The warm serve-sim registration reports a different device or port.');
+      }
+      let readyForDevice = false;
+      if (state && (await isProcessOwnedByServiceAsync(state.pid, server.child, signal))) {
+        try {
+          const response = await fetch(`${url}/readyz`, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+          });
+          const ready = response.ok
+            ? ((await response.json()) as { status?: string; device?: string })
+            : {};
+          readyForDevice =
+            ready.status === 'ready' && ready.device?.toUpperCase() === udid.toUpperCase();
+        } catch {
+          // serve-sim writes its state and answers /readyz only once it is listening.
+        }
+      }
       signal.throwIfAborted();
       throwIfExited();
       if (
-        !nativeStartTime ||
-        !(await isProcessOwnedByServiceAsync(state.pid, server.child, signal))
+        readyForDevice &&
+        state &&
+        (await isProcessOwnedByServiceAsync(state.pid, server.child, signal))
       ) {
-        throw new Error('The warm serve-sim process identity could not be confirmed.');
+        signal.throwIfAborted();
+        throwIfExited();
+        const nativeStartTime = (
+          await commands.runAsync('ps', ['-p', String(state.pid), '-o', 'lstart='], signal)
+        ).trim();
+        signal.throwIfAborted();
+        throwIfExited();
+        if (
+          !nativeStartTime ||
+          !(await isProcessOwnedByServiceAsync(state.pid, server.child, signal))
+        ) {
+          throw new Error('The warm serve-sim process identity could not be confirmed.');
+        }
+        return {
+          startupDevice: udid,
+          pid: state.pid,
+          nativeStartTime,
+          port,
+          url,
+          token: state.token,
+        };
       }
-      return {
-        startupDevice: udid,
-        pid: state.pid,
-        nativeStartTime,
-        port,
-        url,
-        token: state.token,
-      };
+      if (stateChanged) {
+        continue;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`Timed out waiting for serve-sim on ${udid} to become ready.`);
+      }
+      const wake = new AbortController();
+      wakeController = wake;
+      try {
+        await sleepAsync(Math.min(SERVE_SIM_READY_POLL_MS, remaining), undefined, {
+          signal: AbortSignal.any([signal, wake.signal]),
+        });
+      } catch (error) {
+        if (!wake.signal.aborted || signal.aborted) {
+          throw error;
+        }
+      } finally {
+        if (wakeController === wake) {
+          wakeController = undefined;
+        }
+      }
     }
-    await sleepAsync(250, undefined, { signal });
+  } finally {
+    watcher?.close();
   }
 }

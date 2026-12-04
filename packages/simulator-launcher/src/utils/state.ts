@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { type FSWatcher, watch as watchFs } from 'node:fs';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 import semver from 'semver';
 import { z } from 'zod';
 
 export const LAUNCHER_STATE_FILE = '/tmp/expo-simulator-startup.json';
+const STATE_WATCH_FALLBACK_POLL_MS = 100;
 
 const NonBlankStringSchema = z.string().regex(/\S/, 'Must not be blank.');
 // semver also accepts a leading v and whitespace; claims keep exact version inputs.
@@ -131,19 +134,69 @@ export async function updateLauncherStateAsync(
 export async function waitForLauncherStateAsync(
   bootUuid: string,
   isComplete: (state: LauncherState | undefined) => boolean,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<LauncherState | undefined> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const state = await readLauncherStateAsync(bootUuid);
-    if (isComplete(state)) {
-      return state;
+  const deadline = Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity;
+  const stateDir = path.dirname(LAUNCHER_STATE_FILE);
+  const stateFileName = path.basename(LAUNCHER_STATE_FILE);
+  let changed = false;
+  let wakeController: AbortController | undefined;
+  let watcher: FSWatcher | undefined;
+  try {
+    watcher = watchFs(stateDir, (_eventType, filename) => {
+      if (!filename || filename === stateFileName) {
+        changed = true;
+        wakeController?.abort();
+      }
+    });
+    watcher.on('error', () => {
+      watcher?.close();
+      watcher = undefined;
+    });
+  } catch {
+    watcher = undefined;
+  }
+  try {
+    for (;;) {
+      changed = false;
+      signal?.throwIfAborted();
+      const state = await readLauncherStateAsync(bootUuid);
+      if (isComplete(state)) {
+        return state;
+      }
+      const remaining = Number.isFinite(deadline)
+        ? deadline - Date.now()
+        : STATE_WATCH_FALLBACK_POLL_MS;
+      if (remaining <= 0) {
+        throw new Error(
+          'Timed out waiting for the Simulator launcher; cleanup may still be running.'
+        );
+      }
+      if (changed) {
+        continue;
+      }
+      const wake = new AbortController();
+      wakeController = wake;
+      const waitSignal = signal ? AbortSignal.any([signal, wake.signal]) : wake.signal;
+      try {
+        await sleepAsync(Math.min(STATE_WATCH_FALLBACK_POLL_MS, remaining), undefined, {
+          signal: waitSignal,
+        });
+      } catch (error) {
+        if (signal?.aborted) {
+          signal.throwIfAborted();
+        }
+        if (!wake.signal.aborted) {
+          throw error;
+        }
+      } finally {
+        if (wakeController === wake) {
+          wakeController = undefined;
+        }
+      }
     }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        'Timed out waiting for the Simulator launcher; cleanup may still be running.'
-      );
-    }
-    await sleepAsync(100);
+  } finally {
+    watcher?.close();
   }
 }
