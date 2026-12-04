@@ -5,7 +5,11 @@ import path from 'node:path';
 import semver from 'semver';
 import { z } from 'zod';
 
-import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../utils/warmSimulator';
+import {
+  claimWarmSimulatorAsync,
+  prepareWarmSimulatorToolsAsync,
+  stopWarmSimulatorAsync,
+} from '../../utils/warmSimulator';
 import { readLocalEgressHandoffAsync } from './localEgress';
 import { type DetachedProcessHandle, isProcessRunning } from './remoteDeviceRunSession';
 
@@ -29,6 +33,8 @@ type Service = z.infer<typeof ServiceSchema>;
 /** The warm Simulator that the launcher handed to this job. */
 export type WarmIosSession = z.infer<typeof ClaimSchema> & {
   claimedAtMs: number;
+  /** Current macOS boot UUID read during claim, reused by adoption, prepare-tools, and stop. */
+  bootUuid?: string;
   /** The selected tool's server; set by prepareToolsAsync. */
   tools?: Service;
   /** Runs after adoption: the launcher prepares the selected tool for the adopted device. */
@@ -69,10 +75,14 @@ export async function tryClaimWarmIosSessionAsync({
       throw new Error('A local egress session needs a cold start.');
     }
     logger.info('Waiting for the warm Simulator launcher.');
-    const claimArgs = ['claim', engine, ...(requestedDevice ? [requestedDevice] : [])];
-    const claim = ClaimSchema.parse(
-      JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
-    );
+    const { state: claimedState, bootUuid } = await claimWarmSimulatorAsync({
+      engine,
+      requestedDevice,
+      env,
+      logger,
+      signal,
+    });
+    const claim = ClaimSchema.parse(claimedState);
     const claimedAtMs = Date.now();
     const selectedVersion = {
       'serve-sim': claim.serveSimVersion,
@@ -88,14 +98,11 @@ export async function tryClaimWarmIosSessionAsync({
     const session: WarmIosSession = {
       ...claim,
       claimedAtMs,
+      bootUuid,
       async prepareToolsAsync(prepareSignal = signal) {
         const prepared = ClaimSchema.pick({ preinstalledExpoGo: true })
           .extend({ tools: ServiceSchema.optional() })
-          .parse(
-            JSON.parse(
-              await runSimulatorLauncherAsync(['prepare-tools'], { env, signal: prepareSignal })
-            )
-          );
+          .parse(await prepareWarmSimulatorToolsAsync({ bootUuid, signal: prepareSignal }));
         // The launcher reports the Expo Go it preinstalled once its install has finished.
         session.preinstalledExpoGo = prepared.preinstalledExpoGo ?? session.preinstalledExpoGo;
         if (engine === 'agent-device') {
@@ -115,7 +122,7 @@ export async function tryClaimWarmIosSessionAsync({
           (!session.tools || isProcessRunning(session.tools.pid))
             ? undefined
             : new Error('A service of the warm Simulator session has exited.'),
-        stopAsync: () => (stopping ??= stopWarmSimulatorAsync(env)),
+        stopAsync: () => (stopping ??= stopWarmSimulatorAsync(env, { bootUuid })),
       },
     };
     return session;

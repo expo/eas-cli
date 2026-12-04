@@ -1,3 +1,4 @@
+import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -6,27 +7,101 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { z } from 'zod';
 
 import {
+  LAUNCHER_STATE_FILE,
+  claimWarmSimulatorAsync,
+  prepareWarmSimulatorToolsAsync,
   readPreparedSimulatorToolAsync,
-  runSimulatorLauncherAsync,
   stopWarmSimulatorAsync,
 } from '../warmSimulator';
 
 jest.mock('@expo/turtle-spawn');
-jest.mock('node:timers/promises');
+jest.mock('node:timers/promises', () => ({
+  ...jest.requireActual<typeof import('node:timers/promises')>('node:timers/promises'),
+  setTimeout: jest.fn(),
+}));
 
 const originalPlatform = process.platform;
+const boot = 'boot-uuid-1';
+const info = {
+  device: { udid: 'PHONE-UDID', name: 'iPhone 17' },
+  server: {
+    startupDevice: 'PHONE-UDID',
+    pid: 9001,
+    nativeStartTime: 'native-start',
+    port: 3200,
+    url: 'http://127.0.0.1:3200',
+    token: 'fixture-token',
+  },
+  controllerPid: 9000,
+  controllerStartTime: 'Thu Oct 22 10:00:00 2026',
+  agentDeviceStateDir: '/agent',
+  argentEventLogPath: '/argent/events',
+};
 
-beforeEach(() => {
+const nativeFs = {
+  readFile: fs.readFile.bind(fs),
+  writeFile: fs.writeFile.bind(fs),
+  rename: fs.rename.bind(fs),
+  rm: fs.rm.bind(fs),
+  mkdir: fs.mkdir.bind(fs),
+  rmdir: fs.rmdir.bind(fs),
+  access: fs.access.bind(fs),
+  mkdtemp: fs.mkdtemp.bind(fs),
+};
+
+let root: string;
+const remap = (file: unknown): unknown =>
+  typeof file === 'string' && file.startsWith(LAUNCHER_STATE_FILE)
+    ? path.join(root, 'control', path.basename(file))
+    : file;
+const realSleep =
+  jest.requireActual<typeof import('node:timers/promises')>('node:timers/promises').setTimeout;
+
+async function writeStateAsync(state: Record<string, unknown>): Promise<void> {
+  await nativeFs.writeFile(
+    path.join(root, 'control', path.basename(LAUNCHER_STATE_FILE)),
+    `${JSON.stringify(state)}\n`
+  );
+}
+
+async function readStateAsync(): Promise<Record<string, unknown>> {
+  return JSON.parse(
+    await nativeFs.readFile(path.join(root, 'control', path.basename(LAUNCHER_STATE_FILE)), 'utf8')
+  );
+}
+
+beforeEach(async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   jest.resetAllMocks();
-  jest.mocked(spawn).mockResolvedValue({ stdout: '{"ok":true}' } as never);
+  root = await nativeFs.mkdtemp(path.join(os.tmpdir(), 'build-tools-warm-sim-'));
+  await nativeFs.mkdir(path.join(root, 'control'));
+  for (const name of ['readFile', 'writeFile', 'rename', 'rm', 'mkdir', 'rmdir'] as const) {
+    jest.spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
+      args[0] = remap(args[0]);
+      if (name === 'rename') {
+        args[1] = remap(args[1]);
+      }
+      return (nativeFs[name] as (...args: unknown[]) => unknown)(...args);
+    }) as never);
+  }
+  jest.spyOn(fs, 'access').mockImplementation((async (file: unknown, ...rest: unknown[]) => {
+    if (file === '/usr/local/share/vm-tools/startup.sh') {
+      throw Object.assign(new Error('no startup script'), { code: 'ENOENT' });
+    }
+    return await nativeFs.access(remap(file) as string, ...(rest as []));
+  }) as typeof fs.access);
+  jest.mocked(spawn).mockResolvedValue({ stdout: `${boot}\n` } as never);
   jest.spyOn(os, 'uptime').mockReturnValue(600);
-  jest.spyOn(fs, 'access').mockRejectedValue(new Error('no startup script'));
-  jest.mocked(sleepAsync).mockResolvedValue(undefined);
+  jest
+    .mocked(sleepAsync)
+    .mockImplementation(((delay: number, value: unknown, options?: { signal?: AbortSignal }) =>
+      realSleep(Math.min(delay ?? 5, 5), value, options)) as typeof sleepAsync);
 });
-afterEach(() => {
+
+afterEach(async () => {
   jest.restoreAllMocks();
   Object.defineProperty(process, 'platform', { value: originalPlatform });
+  await nativeFs.rm(root, { recursive: true, force: true });
 });
 
 it('reads different prepared tool schemas without Appium-specific fields', async () => {
@@ -100,121 +175,215 @@ it.each(['missing', 'invalid JSON', 'invalid fields', 'missing tool', 'older for
   }
 );
 
-it('runs the launcher version that start recorded and returns its output', async () => {
-  jest.spyOn(fs, 'readFile').mockResolvedValue('{"launcherVersion":"27.1.0"}');
-  await expect(runSimulatorLauncherAsync(['claim', 'serve-sim'], { env: {} })).resolves.toBe(
-    '{"ok":true}'
-  );
+it('claims a ready session in-process without spawning bunx and preserves unknown fields', async () => {
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'ready',
+    launcherVersion: '28.0.0',
+    futureField: 'keep-me',
+    ...info,
+  });
+
+  const claiming = claimWarmSimulatorAsync({
+    engine: 'serve-sim',
+    requestedDevice: 'iPhone 17',
+    env: { EAS_USE_WARM_SIMULATOR: '1' },
+  });
+
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.status === 'claiming') {
+      expect(current).toMatchObject({
+        engine: 'serve-sim',
+        requestedDevice: 'iPhone 17',
+        futureField: 'keep-me',
+      });
+      await writeStateAsync({ ...current, status: 'claimed' });
+      break;
+    }
+    await realSleep(5);
+  }
+
+  const result = await claiming;
+  expect(result.bootUuid).toBe(boot);
+  expect(result.state).toMatchObject({
+    ...info,
+    status: 'claimed',
+    engine: 'serve-sim',
+    requestedDevice: 'iPhone 17',
+    futureField: 'keep-me',
+  });
+  expect(spawn).toHaveBeenCalledTimes(1);
   expect(spawn).toHaveBeenCalledWith(
-    'bun',
-    ['x', '@expo/simulator-launcher@27.1.0', 'claim', 'serve-sim'],
+    '/usr/sbin/sysctl',
+    ['-n', 'kern.bootsessionuuid'],
     expect.objectContaining({ stdio: 'pipe' })
   );
-  expect(jest.mocked(spawn).mock.calls[0][2]).not.toHaveProperty('logger');
 });
 
-it.each([
-  [{}, 'bun', ['x']],
-  [{ EAS_OVERRIDE_PACKAGE_MANAGER: 'npm' }, 'npx', ['--yes']],
-])(
-  'stops with the latest launcher and the configured package manager for %j',
-  async (env, command, prefix) => {
-    jest
-      .spyOn(fs, 'readFile')
-      .mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
-    await stopWarmSimulatorAsync(env);
-    expect(spawn).toHaveBeenCalledWith(
-      command,
-      [...prefix, '@expo/simulator-launcher@latest', 'stop'],
-      expect.objectContaining({ env })
-    );
+it('prepares tools in-process using the claimed bootUuid without spawning any process', async () => {
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'claimed',
+    engine: 'argent',
+    ...info,
+  });
+
+  const preparing = prepareWarmSimulatorToolsAsync({ bootUuid: boot });
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.prepareToolsRequested === true) {
+      await writeStateAsync({
+        ...current,
+        toolsReady: true,
+        tools: { pid: 30, port: 3201, token: 'argent-token' },
+      });
+      break;
+    }
+    await realSleep(5);
   }
-);
 
-it('rejects when the launcher cannot confirm cleanup', async () => {
-  jest.spyOn(fs, 'readFile').mockResolvedValue('{}');
-  jest.mocked(spawn).mockRejectedValue(new Error('cleanup failed'));
-  await expect(stopWarmSimulatorAsync({})).rejects.toThrow('cleanup failed');
+  const prepared = await preparing;
+  expect(prepared.toolsReady).toBe(true);
+  expect(prepared.tools).toEqual({ pid: 30, port: 3201, token: 'argent-token' });
+  expect(spawn).not.toHaveBeenCalled();
 });
 
-it('does nothing on other platforms', async () => {
+it('stops warmup in-process, writing disabled when absent and waiting for disabled when running', async () => {
+  await stopWarmSimulatorAsync({}, { bootUuid: boot });
+  expect(await readStateAsync()).toEqual({ bootUuid: boot, status: 'disabled' });
+  expect(spawn).not.toHaveBeenCalled();
+
+  await writeStateAsync({ bootUuid: boot, status: 'ready', ...info });
+  const stopping = stopWarmSimulatorAsync({});
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.status === 'stopping') {
+      await writeStateAsync({ ...current, status: 'disabled' });
+      break;
+    }
+    await realSleep(5);
+  }
+  await stopping;
+  expect((await readStateAsync()).status).toBe('disabled');
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(spawn).toHaveBeenCalledWith(
+    '/usr/sbin/sysctl',
+    ['-n', 'kern.bootsessionuuid'],
+    expect.anything()
+  );
+});
+
+it('does nothing on other platforms when stopping', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   await stopWarmSimulatorAsync({});
   expect(spawn).not.toHaveBeenCalled();
 });
 
-const missing = Object.assign(new Error('missing'), { code: 'ENOENT' });
-const warmEnv = { EAS_USE_WARM_SIMULATOR: '1', EAS_OVERRIDE_PACKAGE_MANAGER: 'bun' };
-
-it('waits for startup to write state, then claims with the recorded launcher version', async () => {
+it('waits for startup to write state on a fresh boot, then claims', async () => {
   jest.mocked(os.uptime).mockReturnValue(10);
-  jest.mocked(fs.access).mockResolvedValue();
-  jest
-    .spyOn(fs, 'readFile')
-    .mockRejectedValueOnce(missing)
-    .mockRejectedValueOnce(missing)
-    .mockResolvedValue('{"launcherVersion":"27.6.0"}');
-  await runSimulatorLauncherAsync(['claim', 'serve-sim'], { env: warmEnv });
-  expect(sleepAsync).toHaveBeenCalled();
-  expect(spawn).toHaveBeenCalledWith(
-    'bun',
-    ['x', '@expo/simulator-launcher@27.6.0', 'claim', 'serve-sim'],
-    expect.objectContaining({ env: warmEnv })
-  );
-});
+  jest.spyOn(fs, 'access').mockImplementation((async (file: unknown) => {
+    if (file === '/usr/local/share/vm-tools/startup.sh') {
+      return;
+    }
+    return await nativeFs.access(remap(file) as string);
+  }) as typeof fs.access);
 
-it.each([
-  ['a later session request', ['claim', 'serve-sim'], warmEnv, 300, true],
-  ['a system without startup', ['claim', 'serve-sim'], warmEnv, 10, false],
-  ['a job without warmup', ['claim', 'serve-sim'], {}, 10, true],
-  ['stop', ['stop'], warmEnv, 10, true],
-  ['prepare-tools', ['prepare-tools'], warmEnv, 10, true],
-])('does not wait for %s', async (_name, args, env, uptime, installed) => {
-  jest.mocked(os.uptime).mockReturnValue(uptime);
-  if (installed) {
-    jest.mocked(fs.access).mockResolvedValue();
+  const warmEnv = { EAS_USE_WARM_SIMULATOR: '1' };
+  const claiming = claimWarmSimulatorAsync({ engine: 'serve-sim', env: warmEnv });
+
+  await realSleep(15);
+  await writeStateAsync({ bootUuid: boot, status: 'ready', ...info });
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.status === 'claiming') {
+      await writeStateAsync({ ...current, status: 'claimed' });
+      break;
+    }
+    await realSleep(5);
   }
-  jest.spyOn(fs, 'readFile').mockRejectedValue(missing);
-  await runSimulatorLauncherAsync(args, { env });
-  expect(sleepAsync).not.toHaveBeenCalled();
-  expect(spawn).toHaveBeenCalled();
+  const result = await claiming;
+  expect(result.state.status).toBe('claimed');
 });
 
-it('times out before invoking claim so its caller can stop warmup before starting cold', async () => {
+it('times out waiting for startup state file on a fresh boot without mutating state', async () => {
   jest.mocked(os.uptime).mockReturnValue(10);
-  jest.mocked(fs.access).mockResolvedValue();
-  jest.spyOn(fs, 'readFile').mockRejectedValue(missing);
+  jest.spyOn(fs, 'access').mockImplementation((async (file: unknown) => {
+    if (file === '/usr/local/share/vm-tools/startup.sh') {
+      return;
+    }
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  }) as typeof fs.access);
   let now = 0;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
-  jest.mocked(sleepAsync).mockImplementation(async delay => {
+  jest.mocked(sleepAsync).mockImplementation((async (delay: number) => {
     now += delay ?? 0;
-  });
-  await expect(runSimulatorLauncherAsync(['claim', 'serve-sim'], { env: warmEnv })).rejects.toThrow(
-    'Timed out waiting for the warm Simulator launcher to start.'
-  );
+  }) as typeof sleepAsync);
+
+  await expect(
+    claimWarmSimulatorAsync({
+      engine: 'serve-sim',
+      env: { EAS_USE_WARM_SIMULATOR: '1' },
+    })
+  ).rejects.toThrow('Timed out waiting for the warm Simulator launcher to start.');
   expect(now).toBe(60_000);
   expect(spawn).not.toHaveBeenCalled();
-  await stopWarmSimulatorAsync(warmEnv);
-  expect(spawn).toHaveBeenCalledWith(
-    'bun',
-    ['x', '@expo/simulator-launcher@latest', 'stop'],
-    expect.anything()
-  );
 });
 
-it('cancels the missing-state wait without invoking claim', async () => {
+it('cancels the missing-state wait without calling sysctl or mutating state', async () => {
   jest.mocked(os.uptime).mockReturnValue(10);
-  jest.mocked(fs.access).mockResolvedValue();
-  jest.spyOn(fs, 'readFile').mockRejectedValue(missing);
+  jest.spyOn(fs, 'access').mockImplementation((async (file: unknown) => {
+    if (file === '/usr/local/share/vm-tools/startup.sh') {
+      return;
+    }
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  }) as typeof fs.access);
   const controller = new AbortController();
-  jest.mocked(sleepAsync).mockImplementation(async () => {
+  jest.mocked(sleepAsync).mockImplementation((async () => {
     controller.abort(new Error('cancelled'));
-  });
+  }) as typeof sleepAsync);
+
   await expect(
-    runSimulatorLauncherAsync(['claim', 'serve-sim'], {
-      env: warmEnv,
+    claimWarmSimulatorAsync({
+      engine: 'serve-sim',
+      env: { EAS_USE_WARM_SIMULATOR: '1' },
       signal: controller.signal,
     })
   ).rejects.toThrow('cancelled');
   expect(spawn).not.toHaveBeenCalled();
+});
+
+it('logs throttled startup progress without leaking the server token', async () => {
+  const logger = { info: jest.fn() } as unknown as bunyan;
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'starting',
+    controllerPid: info.controllerPid,
+  });
+  const claiming = claimWarmSimulatorAsync({
+    engine: 'serve-sim',
+    env: { EAS_USE_WARM_SIMULATOR: '1' },
+    bootUuid: boot,
+    logger,
+  });
+  for (let i = 0; i < 100 && jest.mocked(logger.info).mock.calls.length === 0; i++) {
+    await realSleep(5);
+  }
+  await writeStateAsync({ bootUuid: boot, status: 'ready', ...info });
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.status === 'claiming') {
+      await writeStateAsync({ ...current, status: 'claimed' });
+      break;
+    }
+    await realSleep(5);
+  }
+  await claiming;
+  expect(logger.info).toHaveBeenCalledWith(
+    expect.stringContaining('Warm Simulator is still starting; waiting')
+  );
+  expect(logger.info).toHaveBeenCalledWith(
+    expect.stringContaining('Warm Simulator became ready after waiting')
+  );
+  expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toContain(info.server.token);
 });

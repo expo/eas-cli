@@ -7,6 +7,7 @@ import { stopWarmSimulatorAsync } from '../../utils/warmSimulator';
 import { IosSimulatorRecordingUtils } from './IosSimulatorRecordingUtils';
 import { type DeviceSessionServer } from './deviceSessionHost';
 import { fetchWebPreviewTurnArgsAsync } from './remoteDeviceRunSession';
+import { adoptWarmServeSimDirectAsync } from './serveSimAdoption';
 import { type WarmIosSession, tryClaimWarmIosSessionAsync } from './warmIosSession';
 
 /** Adoption failed before app actions, so the caller can stop warmup and start cold. */
@@ -22,7 +23,11 @@ export class WarmSessionAdoptionError extends Error {
 export function createWarmDeviceSessionServer(
   ctx: CustomBuildContext,
   logger: bunyan,
-  warm: WarmIosSession
+  warm: WarmIosSession,
+  options?: {
+    /** Invoked as soon as warm adoption and tool preparation succeed, before app setup/preview. */
+    onToolsReady?: () => void;
+  }
 ): DeviceSessionServer {
   const { udid, name } = warm.device;
   async function stopAsync(): Promise<void> {
@@ -38,7 +43,7 @@ export function createWarmDeviceSessionServer(
     },
     requiresPreviewRetirement: true,
     stopAsync,
-    async startAsync({ command, args, env, signal }) {
+    async startAsync({ command, args, env, signal, adoption }) {
       try {
         // serve-sim starts this job's recording when it adopts the device.
         const recording = await IosSimulatorRecordingUtils.prepareAdoptedRecordingAsync({
@@ -46,16 +51,38 @@ export function createWarmDeviceSessionServer(
           deviceName: name,
           serverToken: warm.server.token,
         });
-        const recordingArgs = recording
-          ? ['--recording-output', recording.output, '--recording-id', recording.recordingId]
-          : [];
         const timeout = AbortSignal.timeout(360_000);
-        await spawn(command, [...args, '--single-device', udid, '--adopt', ...recordingArgs], {
-          env,
-          stdio: 'pipe',
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
+        const adoptionSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const adoptedDirectly =
+          adoption && process.platform === 'darwin'
+            ? (await adoptWarmServeSimDirectAsync({
+                udid,
+                expectedServer: {
+                  pid: warm.server.pid,
+                  port: warm.server.port,
+                  token: warm.server.token,
+                  version: warm.serveSimVersion,
+                },
+                bootUuid: warm.bootUuid,
+                env,
+                adoption,
+                recording,
+                signal: adoptionSignal,
+              })) === 'adopted'
+            : false;
+        if (!adoptedDirectly) {
+          const recordingArgs = recording
+            ? ['--recording-output', recording.output, '--recording-id', recording.recordingId]
+            : [];
+          await spawn(command, [...args, '--single-device', udid, '--adopt', ...recordingArgs], {
+            env,
+            stdio: 'pipe',
+            signal: adoptionSignal,
+          });
+        }
         await warm.prepareToolsAsync(signal);
+        signal?.throwIfAborted();
+        options?.onToolsReady?.();
       } catch {
         signal?.throwIfAborted();
         throw new WarmSessionAdoptionError();

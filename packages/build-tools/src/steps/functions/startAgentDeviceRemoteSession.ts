@@ -157,6 +157,12 @@ export async function runAgentDeviceRemoteSessionAsync(
 
   // Each task stores what it started, so the teardown below can stop it even when
   // another task failed first.
+  let resolveWarmToolsReady: (() => void) | undefined;
+  const warmToolsReady = warm
+    ? new Promise<void>(resolve => {
+        resolveWarmToolsReady = resolve;
+      })
+    : undefined;
   const sessionHostStartup = tasks.run('session host', async taskLogger => {
     if (externallyBootedDevice) {
       await tasks.untilAborted(externallyBootedDevice.booted);
@@ -183,7 +189,13 @@ export async function runAgentDeviceRemoteSessionAsync(
         bootEnv: hostBootedDevice?.bootEnv,
         application: hostBootedDevice?.application,
       },
-      ...(warm ? [createWarmDeviceSessionServer(ctx, taskLogger, warm)] : [])
+      ...(warm
+        ? [
+            createWarmDeviceSessionServer(ctx, taskLogger, warm, {
+              onToolsReady: resolveWarmToolsReady,
+            }),
+          ]
+        : [])
     );
     tasks.signal.throwIfAborted();
     const webPreview = await sessionHost.openPreviewAsync();
@@ -198,8 +210,10 @@ export async function runAgentDeviceRemoteSessionAsync(
   const agentDeviceStartup = tasks.run('agent-device daemon', async taskLogger => {
     let daemonInfo: { port: number; token: string };
     if (warm) {
-      // Adoption prepares the launcher's daemon for the claimed device.
-      await tasks.untilAborted(sessionHostStartup);
+      // Adoption prepares the launcher's daemon for the claimed device. Once prepared, open
+      // the agent-device tunnel in parallel with app setup and the web-preview tunnel.
+      await tasks.untilAborted(Promise.race([warmToolsReady!, sessionHostStartup]));
+      tasks.signal.throwIfAborted();
       if (!warm.tools) {
         throw new Error('The warm agent-device daemon was not prepared.');
       }

@@ -22,6 +22,7 @@ import { preparePreinstalledWdaAsync } from '../../utils/preinstalledWda';
 import { resolveLocalEgressServeSimBootEnvironmentAsync } from '../../utils/localEgressGuard';
 import {
   WarmSessionAdoptionError,
+  createWarmDeviceSessionServer,
   runOnWarmIosSimulatorAsync,
 } from '../../utils/warmDeviceSessionHost';
 import * as warmIosSession from '../../utils/warmIosSession';
@@ -1185,6 +1186,53 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       expect(fs.existsSync(home ?? '')).toBe(false);
     }
   );
+
+  it('opens the warm Appium tunnel in parallel with app setup once warm tools are ready', async () => {
+    writePreparedHome();
+    mockWarmSession();
+    stopAppium.mockResolvedValue(undefined);
+    let notifyToolsReady: (() => void) | undefined;
+    jest
+      .mocked(createWarmDeviceSessionServer)
+      .mockImplementationOnce((_ctx, _logger, _warm, opts) => {
+        notifyToolsReady = opts?.onToolsReady;
+        return { port: 3200 } as never;
+      });
+    let releaseHost!: (host: Awaited<ReturnType<typeof startDeviceSessionHostAsync>>) => void;
+    const defaultHost = await jest.mocked(startDeviceSessionHostAsync).getMockImplementation()!(
+      {} as CustomBuildContext,
+      {} as never
+    );
+    jest.mocked(startDeviceSessionHostAsync).mockReturnValueOnce(
+      new Promise(resolve => {
+        releaseHost = resolve;
+      })
+    );
+    let markTunnelStarted!: () => void;
+    const tunnelStarted = new Promise<void>(resolve => {
+      markTunnelStarted = resolve;
+    });
+    const defaultTunnel = jest.mocked(startNgrokTunnelAsync).getMockImplementation()!;
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async options => {
+      markTunnelStarted();
+      return await defaultTunnel(options);
+    });
+
+    const running = runSessionAsync(logger, undefined, BuildRuntimePlatform.DARWIN, {}, true);
+    for (let i = 0; i < 50 && !notifyToolsReady; i++) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    expect(notifyToolsReady).toBeDefined();
+    expect(startNgrokTunnelAsync).not.toHaveBeenCalled();
+
+    notifyToolsReady!();
+    await tunnelStarted;
+    expect(startNgrokTunnelAsync).toHaveBeenCalledWith(expect.objectContaining({ port: 4723 }));
+
+    releaseHost(defaultHost);
+    await running;
+    expect(finishHost).toHaveBeenCalledTimes(1);
+  });
 
   it.each(['event collection', 'Appium process'])(
     'finishes the warm host after %s teardown fails',

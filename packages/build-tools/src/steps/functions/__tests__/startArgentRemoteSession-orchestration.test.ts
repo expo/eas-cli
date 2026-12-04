@@ -1097,6 +1097,70 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the warm Argent tunnel in parallel with app setup once tools are ready and closes it if host startup later fails', async () => {
+    const ctx = {} as unknown as CustomBuildContext;
+    const warmServer = { port: 3200 } as never;
+    let notifyToolsReady: (() => void) | undefined;
+    const warm = {
+      device: { udid: 'WARM-UDID', name: 'iPhone 17' },
+      claimedAtMs: 1234,
+      argentEventLogPath: '/warm/argent-events',
+      tools: undefined as WarmIosSession['tools'],
+    } as WarmIosSession;
+    jest.mocked(createWarmDeviceSessionServer).mockImplementation((_ctx, _logger, _warm, opts) => {
+      notifyToolsReady = opts?.onToolsReady;
+      return warmServer;
+    });
+    jest.mocked(runOnWarmIosSimulatorAsync).mockImplementation((_claim, run) => run(warm));
+
+    let failHost!: (error: Error) => void;
+    jest.mocked(startDeviceSessionHostAsync).mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        failHost = reject;
+      })
+    );
+    let markTunnelOpened!: () => void;
+    const tunnelOpened = new Promise<void>(resolve => {
+      markTunnelOpened = resolve;
+    });
+    const defaultTunnel = jest.mocked(startNgrokTunnelAsync).getMockImplementation()!;
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async options => {
+      const result = await defaultTunnel(options);
+      markTunnelOpened();
+      return result;
+    });
+
+    const buildFunction = createStartArgentRemoteSessionBuildFunction(ctx, { warm: true });
+    const running = buildFunction.fn!(
+      {
+        logger: { info: jest.fn(), warn: jest.fn() },
+        global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+      } as unknown as BuildStepContext,
+      {
+        inputs: {
+          package_version: { value: undefined },
+          max_idle_time_minutes: { value: undefined },
+          max_duration_seconds: { value: undefined },
+        },
+        outputs: {},
+        env: {},
+      } as never
+    );
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(startNgrokTunnelAsync).not.toHaveBeenCalled();
+    expect(notifyToolsReady).toBeDefined();
+
+    warm.tools = { pid: 30, port: 3201, token: 'warm-token' };
+    notifyToolsReady!();
+    await tunnelOpened;
+    expect(startNgrokTunnelAsync).toHaveBeenCalledWith(expect.objectContaining({ port: 3201 }));
+
+    failHost(new Error('app launch failed'));
+    await expect(running).rejects.toThrow('app launch failed');
+    expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+  });
+
   it('hands the launch inputs to serve-sim and announces them on an iOS session', async () => {
     const ctx = {} as unknown as CustomBuildContext;
     const logger = { info: jest.fn(), warn: jest.fn() };

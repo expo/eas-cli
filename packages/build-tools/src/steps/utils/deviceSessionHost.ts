@@ -65,12 +65,14 @@ import { verifyLocalEgressGuardAsync } from './localEgressGuard';
 import { type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import { createColdIosSessionAsync } from './coldIosSession';
+import { type ServeSimAdoptionOptions, parseIceServersFromTurnArgs } from './serveSimAdoption';
 import { createStartupTasks } from './startupTasks';
 
 const WEB_PREVIEW_HOST = '127.0.0.1';
 const ANDROID_DEVICE_SERIAL = /^(?!all$|booted$)[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const SERVE_SIM_PACKAGE_NAME = '@expo/serve-sim';
 const SERVE_SIM_MAX_DIMENSION = '1600';
+const SERVE_SIM_MJPEG_FPS = 60;
 const SERVE_SIM_MJPEG_QUALITY = '0.55';
 const SERVE_SIM_VIDEO_BITRATE = '10000000';
 const SERVE_SIM_VIDEO_FPS = '60';
@@ -138,8 +140,7 @@ export function simulatorPreviewPageUrl(env: BuildStepEnv, subdomainId: string):
 // Local website hosts are shared by local and staging simulator sessions.
 const WEBSITE_DEV_ORIGINS = ['https://expo.test', 'https://*.expo.test'];
 
-// serve-sim and expo-device-hub take the same website origin flags and values.
-export function websiteOriginArgs(env: BuildStepEnv): string[] {
+function websiteOrigins(env: BuildStepEnv): string[] {
   const origins = new Set([websiteOrigin(env)]);
   if (!env.EXPO_LOCAL && env.EXPO_STAGING) {
     origins.add('https://*.expo.dev');
@@ -149,7 +150,17 @@ export function websiteOriginArgs(env: BuildStepEnv): string[] {
       origins.add(origin);
     }
   }
-  return [...origins].flatMap(origin => ['--cors-origin', origin, '--frame-ancestor', origin]);
+  return [...origins];
+}
+
+// serve-sim and expo-device-hub take the same website origin flags and values.
+export function websiteOriginArgs(env: BuildStepEnv): string[] {
+  return websiteOrigins(env).flatMap(origin => [
+    '--cors-origin',
+    origin,
+    '--frame-ancestor',
+    origin,
+  ]);
 }
 
 // Both hosts take the same flag; it only applies under --require-token, which both run with.
@@ -476,6 +487,8 @@ export type DeviceSessionServerLaunch = {
   /** Redacted from server output. The host adds the preview token after launch. */
   secrets: string[];
   stopGracePeriodMs: number;
+  /** Structured serve-sim configuration for direct warm socket adoption without spawning a CLI. */
+  adoption?: ServeSimAdoptionOptions;
 };
 
 /**
@@ -845,6 +858,10 @@ async function startDeviceSessionHostInternalAsync(
   try {
     const turnArgs = (await turnArgsResult).enforceValue();
     const localEgress = !isAndroid ? await readLocalEgressHandoffAsync() : null;
+    const networkCaptureProxy = localEgress
+      ? `http://${LOCAL_EGRESS_PROXY_HOST}:${localEgress.port}`
+      : undefined;
+    const allowedWebsiteOrigins = websiteOrigins(env);
     const previewExec = resolvePackageExec(
       resolveConfiguredPackageManager(env, PackageManager.NPM),
       isAndroid
@@ -875,11 +892,36 @@ async function startDeviceSessionHostInternalAsync(
             openUrl: iosSimulatorUdid ? undefined : openUrl,
             networkCapture,
             networkCaptureFields,
-            networkCaptureProxy: localEgress
-              ? `http://${LOCAL_EGRESS_PROXY_HOST}:${localEgress.port}`
-              : undefined,
+            networkCaptureProxy,
           })
     );
+    const iceServers = !isAndroid ? parseIceServersFromTurnArgs(turnArgs) : [];
+    const adoption: ServeSimAdoptionOptions | undefined = !isAndroid
+      ? {
+          host: WEB_PREVIEW_HOST,
+          port,
+          stateDir: serveSimStateDir,
+          tmpdir: serveSimTmpdir,
+          corsOrigins: [...allowedWebsiteOrigins, ...corsOrigins],
+          frameAncestors: [...allowedWebsiteOrigins, ...frameAncestors],
+          shareUrl: disableShare ? undefined : previewPageUrl,
+          disableShare,
+          screenshotsDirectory: screenshots.directory,
+          networkCapture,
+          networkCaptureFields: networkCapture ? [...networkCaptureFields] : [],
+          networkCaptureProxy,
+          ...(iceServers.length > 0 ? { iceServers } : {}),
+          stream: {
+            transport: 'webrtc',
+            codec: 'h264',
+            mjpegFps: SERVE_SIM_MJPEG_FPS,
+            mjpegQuality: Number(SERVE_SIM_MJPEG_QUALITY),
+            maxDimension: Number(SERVE_SIM_MAX_DIMENSION),
+            h264Bitrate: Number(SERVE_SIM_VIDEO_BITRATE),
+            h264Fps: Number(SERVE_SIM_VIDEO_FPS),
+          },
+        }
+      : undefined;
     logger.info(
       `Launching ${packageSpec} on ${WEB_PREVIEW_HOST}:${port} via ${previewExec.command}.`
     );
@@ -923,6 +965,7 @@ async function startDeviceSessionHostInternalAsync(
       stopGracePeriodMs: recording
         ? RECORDING_STOP_GRACE_PERIOD_MS
         : SERVE_SIM_STOP_GRACE_PERIOD_MS,
+      adoption,
     });
   } catch (error) {
     startup.abort(error);

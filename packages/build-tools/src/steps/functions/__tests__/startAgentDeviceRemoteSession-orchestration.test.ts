@@ -288,6 +288,162 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the warm agent-device tunnel in parallel with app setup and preview startup once tools are ready', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const warmServer = { port: 3200 } as never;
+    let notifyToolsReady: (() => void) | undefined;
+    jest.mocked(createWarmDeviceSessionServer).mockImplementation((_ctx, _logger, _warm, opts) => {
+      notifyToolsReady = opts?.onToolsReady;
+      return warmServer;
+    });
+    const warm = {
+      claimedAtMs: 1234,
+      agentDeviceStateDir: '/warm/agent',
+      tools: undefined as WarmIosSession['tools'],
+    } as WarmIosSession;
+
+    let releaseHost!: (host: Awaited<ReturnType<typeof startDeviceSessionHostAsync>>) => void;
+    const hostPromise = new Promise<Awaited<ReturnType<typeof startDeviceSessionHostAsync>>>(
+      resolve => {
+        releaseHost = resolve;
+      }
+    );
+    const defaultHost = await jest.mocked(startDeviceSessionHostAsync).getMockImplementation()!(
+      ctx,
+      {} as never
+    );
+    jest.mocked(startDeviceSessionHostAsync).mockReturnValueOnce(hostPromise);
+
+    let markTunnelStarted!: () => void;
+    const tunnelStarted = new Promise<void>(resolve => {
+      markTunnelStarted = resolve;
+    });
+    const defaultTunnel = jest.mocked(startNgrokTunnelAsync).getMockImplementation()!;
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async options => {
+      markTunnelStarted();
+      return await defaultTunnel(options);
+    });
+
+    const running = runAgentDeviceRemoteSessionAsync(ctx, {
+      env: {},
+      logger: logger as never,
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      sessionEnv: {
+        deviceRunSessionId: 'device-run-session-id',
+        ngrokTunnelDomain: 'tunnel.example.com',
+        ngrokAuthtoken: 'ngrok-token',
+      },
+      packageVersion: undefined,
+      maxIdleTimeMinutes: undefined,
+      maxDurationSeconds: undefined,
+      capture: NO_CAPTURE,
+      tasks: createStartupTasks(logger as never),
+      warm,
+      device: { iosSimulatorUdid: 'UDID', application: Promise.resolve() },
+    });
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(startNgrokTunnelAsync).not.toHaveBeenCalled();
+    expect(notifyToolsReady).toBeDefined();
+
+    // Simulate warm adoption + prepareToolsAsync completing while app install/launch is still running.
+    warm.tools = { pid: 20, port: 4310, token: 'warm-token' };
+    notifyToolsReady!();
+
+    // The agent-device ngrok tunnel must start before startDeviceSessionHostAsync resolves.
+    await tunnelStarted;
+    expect(startNgrokTunnelAsync).toHaveBeenCalledWith(expect.objectContaining({ port: 4310 }));
+
+    releaseHost(defaultHost);
+    await running;
+    expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+    expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the warm agent-device tunnel if session host fails after tools are ready, and opens no tunnel if adoption fails before tools are ready', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const warmServer = { port: 3200 } as never;
+    let notifyToolsReady: (() => void) | undefined;
+    jest.mocked(createWarmDeviceSessionServer).mockImplementation((_ctx, _logger, _warm, opts) => {
+      notifyToolsReady = opts?.onToolsReady;
+      return warmServer;
+    });
+    const warm = {
+      claimedAtMs: 1234,
+      agentDeviceStateDir: '/warm/agent',
+      tools: undefined as WarmIosSession['tools'],
+    } as WarmIosSession;
+
+    // 1) Adoption fails before onToolsReady -> no ngrok tunnel opened.
+    const adoptionError = new Error('adoption failed');
+    jest.mocked(startDeviceSessionHostAsync).mockRejectedValueOnce(adoptionError);
+    await expect(
+      runAgentDeviceRemoteSessionAsync(ctx, {
+        env: {},
+        logger: logger as never,
+        runtimePlatform: BuildRuntimePlatform.DARWIN,
+        sessionEnv: {
+          deviceRunSessionId: 'device-run-session-id',
+          ngrokTunnelDomain: 'tunnel.example.com',
+          ngrokAuthtoken: 'ngrok-token',
+        },
+        packageVersion: undefined,
+        maxIdleTimeMinutes: undefined,
+        maxDurationSeconds: undefined,
+        capture: NO_CAPTURE,
+        tasks: createStartupTasks(logger as never),
+        warm,
+        device: { iosSimulatorUdid: 'UDID', application: Promise.resolve() },
+      })
+    ).rejects.toBe(adoptionError);
+    expect(startNgrokTunnelAsync).not.toHaveBeenCalled();
+
+    // 2) Host fails during app setup after onToolsReady -> opened tunnel is closed cleanly.
+    let failHost!: (error: Error) => void;
+    jest.mocked(startDeviceSessionHostAsync).mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        failHost = reject;
+      })
+    );
+    let markTunnelOpened!: () => void;
+    const tunnelOpened = new Promise<void>(resolve => {
+      markTunnelOpened = resolve;
+    });
+    const defaultTunnel = jest.mocked(startNgrokTunnelAsync).getMockImplementation()!;
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async options => {
+      const result = await defaultTunnel(options);
+      markTunnelOpened();
+      return result;
+    });
+
+    const running = runAgentDeviceRemoteSessionAsync(ctx, {
+      env: {},
+      logger: logger as never,
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      sessionEnv: {
+        deviceRunSessionId: 'device-run-session-id',
+        ngrokTunnelDomain: 'tunnel.example.com',
+        ngrokAuthtoken: 'ngrok-token',
+      },
+      packageVersion: undefined,
+      maxIdleTimeMinutes: undefined,
+      maxDurationSeconds: undefined,
+      capture: NO_CAPTURE,
+      tasks: createStartupTasks(logger as never),
+      warm,
+      device: { iosSimulatorUdid: 'UDID', application: Promise.resolve() },
+    });
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+    warm.tools = { pid: 20, port: 4310, token: 'warm-token' };
+    notifyToolsReady!();
+    await tunnelOpened;
+    failHost(new Error('app install failed'));
+
+    await expect(running).rejects.toThrow('app install failed');
+    expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])(
     'finishes the final artifact upload before stopping its owner (warm=%s)',
     async warm => {

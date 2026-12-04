@@ -239,6 +239,12 @@ export function createStartArgentRemoteSessionBuildFunction(
         let hostStartup: Promise<Result<DeviceSessionHost>> | undefined;
         let sessionHost: DeviceSessionHost | undefined;
         let sessionFailed = false;
+        let resolveWarmToolsReady: (() => void) | undefined;
+        const warmToolsReady = warmSession
+          ? new Promise<void>(resolve => {
+              resolveWarmToolsReady = resolve;
+            })
+          : undefined;
         const startHost = () =>
           startDeviceSessionHostAsync(
             ctx,
@@ -260,7 +266,13 @@ export function createStartArgentRemoteSessionBuildFunction(
               networkCapture,
               networkCaptureFields,
             },
-            ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
+            ...(warmSession
+              ? [
+                  createWarmDeviceSessionServer(ctx, logger, warmSession, {
+                    onToolsReady: resolveWarmToolsReady,
+                  }),
+                ]
+              : [])
           ).catch(error => {
             startupAbortController.abort(error);
             throw error;
@@ -272,8 +284,14 @@ export function createStartArgentRemoteSessionBuildFunction(
           let toolServerPort: number;
           let toolServerToken: string | undefined;
           if (warmSession) {
-            // Adoption prepares the launcher's Argent server for the claimed device.
-            sessionHost = (await (hostStartup ??= asyncResult(startHost()))).enforceValue();
+            // Adoption prepares the launcher's Argent server for the claimed device. Once
+            // prepared, open the Argent tunnel in parallel with app setup and preview startup.
+            const host = (hostStartup ??= asyncResult(startHost()));
+            const ready = await Promise.race([warmToolsReady!.then(() => undefined), host]);
+            if (ready) {
+              sessionHost = ready.enforceValue();
+            }
+            startupSignal.throwIfAborted();
             const tools = warmSession.tools;
             if (!tools) {
               throw new Error('The warm Argent server was not prepared.');

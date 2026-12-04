@@ -6,6 +6,7 @@ import { resolveSimulatorPackageVersionAsync } from '../../../utils/simulatorPac
 import { stopWarmSimulatorAsync } from '../../../utils/warmSimulator';
 import { IosSimulatorRecordingUtils } from '../IosSimulatorRecordingUtils';
 import { fetchWebPreviewTurnArgsAsync } from '../remoteDeviceRunSession';
+import { type ServeSimAdoptionOptions, adoptWarmServeSimDirectAsync } from '../serveSimAdoption';
 import {
   WarmSessionAdoptionError,
   createWarmDeviceSessionServer,
@@ -17,6 +18,7 @@ jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/simulatorPackageVersion');
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../IosSimulatorRecordingUtils');
+jest.mock('../serveSimAdoption');
 jest.mock('../warmIosSession');
 jest.mock('../remoteDeviceRunSession', () => ({
   ...jest.requireActual('../remoteDeviceRunSession'),
@@ -27,7 +29,28 @@ const ctx = {} as CustomBuildContext;
 const logger = { warn: jest.fn() } as unknown as bunyan;
 let warm: WarmIosSession;
 
-function launch(signal?: AbortSignal) {
+const sampleAdoption: ServeSimAdoptionOptions = {
+  host: '127.0.0.1',
+  port: 3200,
+  stateDir: '/tmp/serve-sim',
+  tmpdir: '/tmp',
+  corsOrigins: ['https://expo.dev'],
+  frameAncestors: ['https://expo.dev'],
+  disableShare: false,
+  networkCapture: false,
+  networkCaptureFields: [],
+  stream: {
+    transport: 'webrtc',
+    codec: 'h264',
+    mjpegFps: 60,
+    mjpegQuality: 0.55,
+    maxDimension: 1600,
+    h264Bitrate: 10_000_000,
+    h264Fps: 60,
+  },
+};
+
+function launch(signal?: AbortSignal, adoption?: ServeSimAdoptionOptions) {
   return {
     command: 'bunx',
     args: ['serve-sim', '--port', '3200'],
@@ -36,6 +59,7 @@ function launch(signal?: AbortSignal) {
     signal,
     secrets: [],
     stopGracePeriodMs: 1_000,
+    adoption,
   };
 }
 
@@ -43,6 +67,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(fetchWebPreviewTurnArgsAsync).mockResolvedValue(['--turn', 'creds']);
   jest.mocked(spawn).mockResolvedValue({ stdout: '' } as never);
+  jest.mocked(adoptWarmServeSimDirectAsync).mockResolvedValue('adopted');
   jest
     .mocked(IosSimulatorRecordingUtils.prepareAdoptedRecordingAsync)
     .mockResolvedValue({ output: '/recordings/id', recordingId: 'id' });
@@ -97,6 +122,92 @@ it('adopts the warm device on the warm port with its recording, then prepares to
   expect(handle.pid).toBe(10);
   await handle.stopAsync();
   expect(warm.process.stopAsync).toHaveBeenCalledTimes(1);
+});
+
+it('adopts directly over the serve-sim local owner socket without spawning bunx when adoption options are provided', async () => {
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  try {
+    warm.serveSimVersion = '0.14.7';
+    warm.bootUuid = 'boot-1';
+    const events: string[] = [];
+    jest.mocked(adoptWarmServeSimDirectAsync).mockImplementation(async () => {
+      events.push('adopt');
+      return 'adopted';
+    });
+    jest.mocked(warm.prepareToolsAsync).mockImplementation(async () => {
+      events.push('prepare-tools');
+    });
+    const onToolsReady = jest.fn(() => events.push('tools-ready'));
+    const server = createWarmDeviceSessionServer(ctx, logger, warm, { onToolsReady });
+    await server.startAsync(launch(undefined, sampleAdoption));
+
+    expect(adoptWarmServeSimDirectAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        udid: 'UDID',
+        bootUuid: 'boot-1',
+        expectedServer: { pid: 10, port: 3200, token: 'serve-token', version: '0.14.7' },
+        adoption: sampleAdoption,
+        recording: { output: '/recordings/id', recordingId: 'id' },
+      })
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(events).toEqual(['adopt', 'prepare-tools', 'tools-ready']);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  }
+});
+
+it('falls back to CLI --adopt when direct socket adoption reports fallback', async () => {
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  try {
+    jest.mocked(adoptWarmServeSimDirectAsync).mockResolvedValueOnce('fallback');
+    const onToolsReady = jest.fn();
+    const server = createWarmDeviceSessionServer(ctx, logger, warm, { onToolsReady });
+    await server.startAsync(launch(undefined, sampleAdoption));
+
+    expect(adoptWarmServeSimDirectAsync).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(
+      'bunx',
+      [
+        'serve-sim',
+        '--port',
+        '3200',
+        '--single-device',
+        'UDID',
+        '--adopt',
+        '--recording-output',
+        '/recordings/id',
+        '--recording-id',
+        'id',
+      ],
+      expect.objectContaining({ stdio: 'pipe' })
+    );
+    expect(onToolsReady).toHaveBeenCalledTimes(1);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  }
+});
+
+it('masks direct adoption errors as WarmSessionAdoptionError without leaking credentials or firing onToolsReady', async () => {
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  try {
+    jest
+      .mocked(adoptWarmServeSimDirectAsync)
+      .mockRejectedValueOnce(new Error('socket failed with super-secret-turn-cred'));
+    const onToolsReady = jest.fn();
+    const error = await createWarmDeviceSessionServer(ctx, logger, warm, { onToolsReady })
+      .startAsync(launch(undefined, sampleAdoption))
+      .catch(err => err);
+    expect(error).toBeInstanceOf(WarmSessionAdoptionError);
+    expect(String(error)).not.toContain('super-secret-turn-cred');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(onToolsReady).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  }
 });
 
 it.each([

@@ -203,6 +203,12 @@ export function createStartAppiumRemoteSessionBuildFunction(
         let appiumTunnel: Awaited<ReturnType<typeof startNgrokTunnelAsync>> | undefined;
         let sessionFailed = false;
         let sessionError: unknown;
+        let resolveWarmToolsReady: (() => void) | undefined;
+        const warmToolsReady = warmSession
+          ? new Promise<void>(resolve => {
+              resolveWarmToolsReady = resolve;
+            })
+          : undefined;
         const startHost = () =>
           startDeviceSessionHostAsync(
             ctx,
@@ -225,7 +231,13 @@ export function createStartAppiumRemoteSessionBuildFunction(
               networkCapture,
               networkCaptureFields,
             },
-            ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
+            ...(warmSession
+              ? [
+                  createWarmDeviceSessionServer(ctx, logger, warmSession, {
+                    onToolsReady: resolveWarmToolsReady,
+                  }),
+                ]
+              : [])
           ).catch(error => {
             startupAbortController.abort(error);
             throw error;
@@ -327,7 +339,14 @@ export function createStartAppiumRemoteSessionBuildFunction(
             logger,
           });
           await waitForAppiumReadyAsync({ appiumProcess, logger, signal: startupSignal });
-          if (hostStartup) {
+          if (warmSession && hostStartup) {
+            // Once warm adoption and unused-runner retirement finish, open the Appium tunnel
+            // in parallel with app setup and the web-preview tunnel.
+            const ready = await Promise.race([warmToolsReady!.then(() => undefined), hostStartup]);
+            if (ready) {
+              sessionHost = ready.enforceValue();
+            }
+          } else if (hostStartup) {
             sessionHost = (await hostStartup).enforceValue();
           }
           startupSignal?.throwIfAborted();
