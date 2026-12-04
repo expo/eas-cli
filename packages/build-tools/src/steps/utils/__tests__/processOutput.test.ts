@@ -137,3 +137,146 @@ it('redacts JSON token fields with escaped quotes before the token is known', ()
     '{"authToken":"[REDACTED]","controlToken":"[REDACTED]"}'
   );
 });
+
+it('applies transformLine before secret redaction for logged and retained output', () => {
+  const output = createProcessOutput(logger, ['/tmp/secret-dir'], {
+    transformLine: line => {
+      try {
+        const parsed = JSON.parse(line);
+        return typeof parsed.message === 'string' ? parsed.message : line;
+      } catch {
+        return line;
+      }
+    },
+  });
+  output.stderr.append(
+    JSON.stringify({
+      context: { requestId: 'REQ_SECRET_42' },
+      level: 'error',
+      message: 'failed at /tmp/secret-dir/file.log',
+    }) + '\n'
+  );
+  output.stdout.append('plain /tmp/secret-dir/file.log');
+  expect(logger.info).toHaveBeenCalledWith({ source: 'stderr' }, 'failed at [REDACTED]/file.log');
+  expect(output.getOutput()).toBe('failed at [REDACTED]/file.log\nplain [REDACTED]/file.log');
+  expect(output.getOutput()).not.toContain('REQ_SECRET_42');
+});
+
+it('supports separate raw-line bounds and splits multi-line transformed output with per-line limits', () => {
+  const output = createProcessOutput(logger, ['/tmp/secret-dir'], {
+    maxRawLineChars: 64 * 1024,
+    overlongRawLineLabel: '[Raw record omitted]',
+    transformLine: line => {
+      const parsed = JSON.parse(line);
+      return parsed.message;
+    },
+  });
+  const first = 'a'.repeat(9_000);
+  const second = 'b'.repeat(9_000);
+  output.stderr.append(JSON.stringify({ message: `${first}\n${second} /tmp/secret-dir` }) + '\n');
+  output.stderr.append(JSON.stringify({ message: 'x'.repeat(20_000) }) + '\n');
+  output.stderr.append(JSON.stringify({ message: 'z'.repeat(70_000) }) + '\n');
+  output.finish();
+
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stderr' }, first],
+    [{ source: 'stderr' }, `${second} [REDACTED]`],
+    [{ source: 'stderr' }, '[Overlong output line omitted.]'],
+    [{ source: 'stderr' }, '[Raw record omitted]'],
+  ]);
+  expect(output.getOutput()).not.toContain('/tmp/secret-dir');
+});
+
+it('redacts multi-line secrets in transformed messages before splitting lines and during pending reads', () => {
+  const output = createProcessOutput(logger, ['first\nsecond'], {
+    maxRawLineChars: 64 * 1024,
+    transformLine: line => {
+      const parsed = JSON.parse(line);
+      return parsed.message;
+    },
+  });
+
+  output.stderr.append(
+    JSON.stringify({ message: `header\nfirst\nsecond\n${'x'.repeat(20_000)}\nfooter` }) + '\n'
+  );
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stderr' }, 'header'],
+    [{ source: 'stderr' }, '[REDACTED]'],
+    [{ source: 'stderr' }, '[Overlong output line omitted.]'],
+    [{ source: 'stderr' }, 'footer'],
+  ]);
+  expect(output.getOutput()).toBe('header\n[REDACTED]\n[Overlong output line omitted.]\nfooter\n');
+
+  output.stderr.append(JSON.stringify({ message: 'first\nsecond' }));
+  expect(jest.mocked(logger.info)).toHaveBeenCalledTimes(4);
+  expect(output.stderr.getPending()).toBe('[REDACTED]');
+  expect(output.getOutput()).toBe(
+    'header\n[REDACTED]\n[Overlong output line omitted.]\nfooter\n[REDACTED]'
+  );
+  expect(output.getOutput()).not.toMatch(/first|second/);
+
+  output.finish();
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stderr' }, 'header'],
+    [{ source: 'stderr' }, '[REDACTED]'],
+    [{ source: 'stderr' }, '[Overlong output line omitted.]'],
+    [{ source: 'stderr' }, 'footer'],
+    [{ source: 'stderr' }, '[REDACTED]'],
+  ]);
+  expect(output.stderr.getPending()).toBe('');
+  expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(/first|second/);
+  expect(output.getOutput()).not.toMatch(/first|second/);
+});
+
+it('applies built-in credential patterns per line after splitting transformed messages', () => {
+  const output = createProcessOutput(logger, [], {
+    maxRawLineChars: 64 * 1024,
+    transformLine: line => {
+      const parsed = JSON.parse(line);
+      return parsed.message;
+    },
+  });
+
+  output.stderr.append(JSON.stringify({ message: 'No password:\nDriver failed' }));
+  expect(output.stderr.getPending()).toBe('No password:\nDriver failed');
+  expect(output.getOutput()).toBe('No password:\nDriver failed');
+
+  output.stderr.append('\n');
+  output.stderr.append(
+    JSON.stringify({ message: 'password: hidden-value\nBearer\nDriver failed' }) + '\n'
+  );
+  output.finish();
+
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stderr' }, 'No password:'],
+    [{ source: 'stderr' }, 'Driver failed'],
+    [{ source: 'stderr' }, 'password: [REDACTED]'],
+    [{ source: 'stderr' }, 'Bearer'],
+    [{ source: 'stderr' }, 'Driver failed'],
+  ]);
+  expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toContain('hidden-value');
+});
+
+it('supports conditional overlongRawLineLabel callbacks with default fallback', () => {
+  const output = createProcessOutput(logger, [], {
+    maxRawLineChars: 16,
+    overlongRawLineLabel: prefix =>
+      prefix.trimStart().startsWith('{') ? '[JSON omitted]' : undefined,
+  });
+
+  output.stderr.append('p'.repeat(20));
+  expect(output.stderr.getPending()).toBe('[Overlong output line omitted.]');
+  expect(output.getOutput()).toBe('[Overlong output line omitted.]');
+  output.stderr.append('\n');
+
+  output.stderr.append('  {');
+  output.stderr.append('x'.repeat(20));
+  expect(output.stderr.getPending()).toBe('[JSON omitted]');
+  expect(output.getOutput()).toBe('[Overlong output line omitted.]\n[JSON omitted]');
+  output.finish();
+
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stderr' }, '[Overlong output line omitted.]'],
+    [{ source: 'stderr' }, '[JSON omitted]'],
+  ]);
+});

@@ -1,3 +1,4 @@
+import { SystemError } from '@expo/eas-build-job';
 import { type WarmIosSession } from '../../utils/warmIosSession';
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
@@ -10,6 +11,7 @@ import * as timersPromises from 'node:timers/promises';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
+import { Sentry } from '../../../sentry';
 import { AndroidEmulatorUtils } from '../../../utils/AndroidEmulatorUtils';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { PackageManager, resolveConfiguredPackageManager } from '../../../utils/packageManager';
@@ -17,6 +19,12 @@ import * as processes from '../../../utils/processes';
 import { sleepAsync } from '../../../utils/retry';
 import { turtleFetch } from '../../../utils/turtleFetch';
 import { startAppiumEventCollectionAsync } from '../../utils/appiumEvents';
+import {
+  APPIUM_CONSOLE_OUTPUT_OPTIONS,
+  APPIUM_SERVER_LOG_FILENAME,
+  APPIUM_SERVER_LOG_FORMAT,
+  APPIUM_SERVER_LOG_LEVEL,
+} from '../../utils/appiumServerLogEvents';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import { preparePreinstalledWdaAsync } from '../../utils/preinstalledWda';
 import { resolveLocalEgressServeSimBootEnvironmentAsync } from '../../utils/localEgressGuard';
@@ -572,6 +580,14 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
     const launch = jest.mocked(spawnDetached).mock.calls[0][0];
     const appiumBinPath = path.join(launch.env.APPIUM_HOME!, 'node_modules', '.bin', 'appium');
     const useHelper = runtimePlatform === BuildRuntimePlatform.DARWIN && helperPresent;
+    const logFlagIndex = launch.args.indexOf('--log');
+    const logFilePath = launch.args[logFlagIndex + 1];
+    expect(path.basename(logFilePath)).toBe(APPIUM_SERVER_LOG_FILENAME);
+    const logDirectory = path.dirname(logFilePath);
+    expect(path.dirname(logDirectory)).toBe(os.tmpdir());
+    expect(path.basename(logDirectory)).toMatch(/^eas-appium-log-/);
+    expect(fs.existsSync(logDirectory)).toBe(false);
+    expect(launch.args).not.toContain('--log-filters');
     expect(launch).toEqual({
       command: useHelper ? helper : appiumBinPath,
       args: [
@@ -582,8 +598,12 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
         '4723',
         '--base-path',
         '/',
+        '--log',
+        logFilePath,
         '--log-level',
-        'error',
+        APPIUM_SERVER_LOG_LEVEL,
+        '--log-format',
+        APPIUM_SERVER_LOG_FORMAT,
         '--allow-insecure',
         runtimePlatform === BuildRuntimePlatform.DARWIN
           ? '*:session_discovery'
@@ -595,6 +615,8 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       ],
       env: { ...env, APPIUM_HOME: launch.env.APPIUM_HOME },
       logger,
+      secrets: [logDirectory],
+      outputOptions: APPIUM_CONSOLE_OUTPUT_OPTIONS,
     });
   });
 
@@ -785,6 +807,7 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
 describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => {
   const stopError = new Error('Process output drain timed out after 5000ms.');
   const stopAppium = jest.fn();
+  const stopCommandPolling = jest.fn();
   const stopEventCollection = jest.fn();
   const finishHost = jest.fn();
 
@@ -814,8 +837,10 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       stopAsync: stopAppium,
     });
     jest.mocked(turtleFetch).mockResolvedValue({ ok: true } as never);
+    stopCommandPolling.mockResolvedValue(undefined);
     stopEventCollection.mockResolvedValue(undefined);
     jest.mocked(startAppiumEventCollectionAsync).mockResolvedValue({
+      stopCommandPollingAsync: stopCommandPolling,
       stopAsync: stopEventCollection,
       getLastEventObservedAt: () => undefined,
     });
@@ -1170,8 +1195,8 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
         await teardownStarted;
         await Promise.resolve();
         expect(finishHost).not.toHaveBeenCalled();
-        if (stage === 'event collection') {
-          expect(stopAppium).not.toHaveBeenCalled();
+        if (stage === 'Appium process') {
+          expect(stopEventCollection).not.toHaveBeenCalled();
         }
       } finally {
         finishTeardown();
@@ -1977,8 +2002,230 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       'appium:eventTimings': true,
     });
     expectAppiumStoppedAndHomeRemoved(logger);
-    expect(stopEventCollection.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(stopCommandPolling.mock.invocationCallOrder[0]).toBeLessThan(
       stopAppium.mock.invocationCallOrder[0]
     );
+    expect(stopAppium.mock.invocationCallOrder[0]).toBeLessThan(
+      stopEventCollection.mock.invocationCallOrder[0]
+    );
+  });
+
+  function getSpawnedAppiumLogPath(): string {
+    const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
+    const index = args.indexOf('--log');
+    expect(index).toBeGreaterThanOrEqual(0);
+    return args[index + 1];
+  }
+
+  it('passes the server log path to event collection, stops Appium before flushing events, and removes the temp directory last', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    const order: string[] = [];
+    let sawDirectoryDuringFinalFlush = false;
+    stopCommandPolling.mockImplementationOnce(async () => {
+      order.push('stopCommandPolling');
+    });
+    stopAppium.mockImplementationOnce(async () => {
+      order.push('stopAppium');
+      fs.writeFileSync(getSpawnedAppiumLogPath(), 'final server log line\n');
+    });
+    stopEventCollection.mockImplementationOnce(async () => {
+      order.push('stopEventCollection');
+      sawDirectoryDuringFinalFlush = fs.existsSync(getSpawnedAppiumLogPath());
+    });
+
+    await expect(runSessionAsync(logger)).resolves.toBeUndefined();
+
+    const logFilePath = getSpawnedAppiumLogPath();
+    const logDirectory = path.dirname(logFilePath);
+    expect(startAppiumEventCollectionAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverLogFilePath: logFilePath,
+      })
+    );
+    expect(order).toEqual(['stopCommandPolling', 'stopAppium', 'stopEventCollection']);
+    expect(sawDirectoryDuringFinalFlush).toBe(true);
+    expect(fs.existsSync(logDirectory)).toBe(false);
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(logDirectory);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(logDirectory);
+  });
+
+  it('continues without the file log and does not fail the session when creating the Appium log directory fails', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    stopAppium.mockResolvedValueOnce(undefined);
+    const realMkdtemp = fs.promises.mkdtemp.bind(fs.promises);
+    const failedPrefix = path.join(os.tmpdir(), 'eas-appium-log-');
+    const mkdtempSpy = jest.spyOn(fs.promises, 'mkdtemp').mockImplementation(async prefix => {
+      if (String(prefix) === failedPrefix) {
+        throw Object.assign(
+          new Error(`EACCES: permission denied, mkdtemp '${failedPrefix}XXXXXX'`),
+          { code: 'EACCES', path: `${failedPrefix}XXXXXX` }
+        );
+      }
+      return await realMkdtemp(prefix);
+    });
+
+    try {
+      await expect(runSessionAsync(logger)).resolves.toBeUndefined();
+    } finally {
+      mkdtempSpy.mockRestore();
+    }
+
+    const launchCall = jest.mocked(spawnDetached).mock.calls[0][0];
+    const launchArgs = launchCall.args;
+    expect(launchArgs).not.toContain('--log');
+    expect(launchArgs).not.toContain('--log-format');
+    expect(launchArgs).not.toContain('--log-filters');
+    expect(launchCall.secrets).toBeUndefined();
+    expect(launchCall.outputOptions).toBeUndefined();
+    const levelIndex = launchArgs.indexOf('--log-level');
+    expect(levelIndex).toBeGreaterThanOrEqual(0);
+    expect(launchArgs[levelIndex + 1]).toBe('error');
+    expect(startAppiumEventCollectionAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ serverLogFilePath: undefined })
+    );
+
+    const setupWarnCall = logger.warn.mock.calls.find(
+      ([, message]) =>
+        message ===
+        'Could not prepare the Appium server log directory; continuing without Appium server log events.'
+    );
+    expect(setupWarnCall).toBeDefined();
+    expect(setupWarnCall![0].err).toBeInstanceOf(SystemError);
+    expect(setupWarnCall![0].err.code).toBe('EACCES');
+    expect(setupWarnCall![0].err).not.toHaveProperty('path');
+    expect(setupWarnCall![0].err.message).toBe(
+      'Failed to prepare the Appium server log directory (EACCES).'
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(os.tmpdir());
+
+    expect(Sentry.capture).toHaveBeenCalledWith(
+      'Could not prepare the Appium server log directory',
+      expect.objectContaining({
+        message: 'Failed to prepare the Appium server log directory (EACCES).',
+        code: 'EACCES',
+      }),
+      { level: 'warning' }
+    );
+  });
+
+  it('flushes events and removes the temp directory on a failed session', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    const sessionFailure = new Error('session failed');
+    jest.mocked(waitForDeviceRunSessionStoppedAsync).mockRejectedValueOnce(sessionFailure);
+    stopAppium.mockImplementationOnce(async () => {
+      fs.writeFileSync(getSpawnedAppiumLogPath(), 'POST /session hung\n');
+    });
+
+    await expect(runSessionAsync(logger)).rejects.toBe(sessionFailure);
+
+    const logDirectory = path.dirname(getSpawnedAppiumLogPath());
+    expect(stopEventCollection).toHaveBeenCalledTimes(1);
+    expect(stopAppium.mock.invocationCallOrder[0]).toBeLessThan(
+      stopEventCollection.mock.invocationCallOrder[0]
+    );
+    expect(fs.existsSync(logDirectory)).toBe(false);
+  });
+
+  it('still flushes events and cleans up the temp directory when stopping Appium fails', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    stopAppium.mockImplementationOnce(async () => {
+      fs.writeFileSync(getSpawnedAppiumLogPath(), 'partial server log\n');
+      throw stopError;
+    });
+
+    await expect(runSessionAsync(logger)).rejects.toBe(stopError);
+
+    const logDirectory = path.dirname(getSpawnedAppiumLogPath());
+    expect(stopEventCollection).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(logDirectory)).toBe(false);
+  });
+
+  it('sanitizes the temp directory path when removing the Appium log directory fails', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    stopAppium.mockImplementationOnce(async () => {
+      fs.writeFileSync(getSpawnedAppiumLogPath(), 'server log\n');
+    });
+
+    const realRm = fs.promises.rm.bind(fs.promises);
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockImplementation(async (targetPath, options) => {
+      const target = String(targetPath);
+      if (path.basename(target).startsWith('eas-appium-log-')) {
+        throw Object.assign(
+          new Error(
+            `EACCES: permission denied, unlink '${path.join(target, 'appium-server.log')}'`
+          ),
+          { code: 'EACCES', path: path.join(target, 'appium-server.log') }
+        );
+      }
+      return await realRm(targetPath, options);
+    });
+
+    try {
+      await expect(runSessionAsync(logger)).resolves.toBeUndefined();
+    } finally {
+      rmSpy.mockRestore();
+      await realRm(path.dirname(getSpawnedAppiumLogPath()), { recursive: true, force: true });
+    }
+
+    const logDirectory = path.dirname(getSpawnedAppiumLogPath());
+    const teardownWarnCall = logger.warn.mock.calls.find(
+      ([, message]) =>
+        message === 'Could not stop the Appium server log during remote session teardown.'
+    );
+    expect(teardownWarnCall).toBeDefined();
+    expect(teardownWarnCall![0].err).toBeInstanceOf(SystemError);
+    expect(teardownWarnCall![0].err.code).toBe('EACCES');
+    expect(teardownWarnCall![0].err.message).toBe(
+      'Failed to remove the Appium server log directory (EACCES).'
+    );
+    expect(teardownWarnCall![0].err).not.toHaveProperty('path');
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(logDirectory);
+
+    const sentryCalls = (Sentry.capture as jest.Mock).mock.calls;
+    const sentryCall = sentryCalls.find(
+      ([message]: [unknown]) => typeof message === 'string' && message.includes('Appium server log')
+    );
+    expect(sentryCall).toBeDefined();
+    expect(sentryCall[1]).toBeInstanceOf(SystemError);
+    expect((sentryCall[1] as NodeJS.ErrnoException).code).toBe('EACCES');
+    expect((sentryCall[1] as Error).message).toBe(
+      'Failed to remove the Appium server log directory (EACCES).'
+    );
+    expect(sentryCall[1]).not.toHaveProperty('path');
+    expect(JSON.stringify(sentryCalls)).not.toContain(logDirectory);
+  });
+
+  it('propagates startup cancellation instead of warning when creating the Appium log directory fails after abort', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    const stepController = new AbortController();
+    const abortReason = new Error('job cancelled during log dir setup');
+    const realMkdtemp = fs.promises.mkdtemp.bind(fs.promises);
+    const failedPrefix = path.join(os.tmpdir(), 'eas-appium-log-');
+    const mkdtempSpy = jest.spyOn(fs.promises, 'mkdtemp').mockImplementation(async prefix => {
+      if (String(prefix) === failedPrefix) {
+        stepController.abort(abortReason);
+        throw new Error('mkdtemp interrupted');
+      }
+      return await realMkdtemp(prefix);
+    });
+
+    try {
+      await expect(
+        runSessionAsync(
+          logger,
+          undefined,
+          BuildRuntimePlatform.LINUX,
+          {},
+          false,
+          stepController.signal
+        )
+      ).rejects.toBe(abortReason);
+    } finally {
+      mkdtempSpy.mockRestore();
+    }
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(Sentry.capture).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
