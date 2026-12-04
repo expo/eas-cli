@@ -3,4 +3,4 @@
 '@expo/simulator-launcher': patch
 ---
 
-Forward new warm Simulator server logs to the session worker logs, and stop forwarding when the session ends.
+Forward new warm serve-sim console output to the Simulator preview step. When the dedicated log is missing, forward startup and readiness diagnostics from the shared VM log.

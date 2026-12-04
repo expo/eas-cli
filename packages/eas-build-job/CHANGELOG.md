@@ -1,5 +1,24 @@
 # @expo/eas-build-job
 
+## 28.0.0
+
+### Minor Changes
+
+- Add `builder` to the build metadata. ([#4918](https://github.com/expo/eas-cli/pull/4918) by [@hSATAC](https://github.com/hSATAC))
+- Add the job schema for `builder: gradle`: `builder`, `projectDirectory`, `appIdentifier`, `keystoreName`, and `autoIncrement`. ([#4917](https://github.com/expo/eas-cli/pull/4917) by [@hSATAC](https://github.com/hSATAC))
+- Add the job schema for `builder: xcode`: `builder`, `projectDirectory`, `projectFile`, `appIdentifier`, `distribution`, `enterpriseProvisioning`, and `autoIncrement`. ([#4916](https://github.com/expo/eas-cli/pull/4916) by [@hSATAC](https://github.com/hSATAC))
+
+## 27.11.0
+
+### Minor Changes
+
+- Accept `issue_comment` as a `github.event_name` value in the workflow interpolation context. ([#4906](https://github.com/expo/eas-cli/pull/4906) by [@sswrk](https://github.com/sswrk))
+- Support error occurrence events in Observe workflow context. ([#4860](https://github.com/expo/eas-cli/pull/4860) by [@AbbanMustafa](https://github.com/AbbanMustafa))
+
+## 27.10.0
+
+No changes in this release.
+
 ## 27.9.0
 
 No changes in this release.

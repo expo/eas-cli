@@ -1,6 +1,7 @@
 import { type bunyan } from '@expo/logger';
 import { type BuildStepEnv } from '@expo/steps';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import semver from 'semver';
 import { z } from 'zod';
@@ -30,6 +31,7 @@ type Service = z.infer<typeof ServiceSchema>;
 
 /** The warm Simulator that the launcher handed to this job. */
 export type WarmIosSession = z.infer<typeof ClaimSchema> & {
+  claimedAtMs: number;
   /** The selected tool's server; set by prepareToolsAsync. */
   tools?: Service;
   /** Runs after adoption: the launcher prepares the selected tool for the adopted device. */
@@ -76,6 +78,7 @@ export async function tryClaimWarmIosSessionAsync({
     const claim = ClaimSchema.parse(
       JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
     );
+    const claimedAtMs = Date.now();
     const selectedVersion = {
       'serve-sim': claim.serveSimVersion,
       'agent-device': claim.agentDeviceVersion,
@@ -92,28 +95,45 @@ export async function tryClaimWarmIosSessionAsync({
     let stopping: Promise<void> | undefined;
     const session: WarmIosSession = {
       ...claim,
+      claimedAtMs,
       redactLogs: secrets => logSecrets.push(...secrets),
       forwardServerLogs(previewLogger) {
         if (logReader || stopping) {
           return;
         }
         serverLogLogger = previewLogger;
-        if (!claim.serveSimLogPath) {
-          previewLogger.warn(
-            'Warm serve-sim logs are unavailable. The launcher did not provide a log path.'
-          );
-          return;
+        if (claim.serveSimLogPath) {
+          try {
+            logReader = followWarmLog({
+              file: claim.serveSimLogPath,
+              logger: previewLogger,
+              secrets: logSecrets,
+            });
+            return;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+              previewLogger.warn(
+                { err },
+                'Warm serve-sim logs are unavailable. The log file could not be opened.'
+              );
+              return;
+            }
+          }
         }
         try {
           logReader = followWarmLog({
-            file: claim.serveSimLogPath,
+            file: path.join(os.homedir(), 'Library', 'Logs', 'vm-tools.log'),
             logger: previewLogger,
             secrets: logSecrets,
+            sharedVmLog: true,
           });
+          previewLogger.info(
+            'Forwarding serve-sim diagnostics from the shared VM startup log (vm-tools.log).'
+          );
         } catch (err) {
           previewLogger.warn(
             { err },
-            'Warm serve-sim logs are unavailable. The log file could not be opened.'
+            'Warm serve-sim logs are unavailable. The shared VM startup log could not be opened.'
           );
         }
       },

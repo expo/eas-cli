@@ -68,6 +68,50 @@ it('rejects symlinks and non-regular files before starting to read', async () =>
   expect(logger.info).not.toHaveBeenCalled();
 });
 
+it('skips an in-progress line at attachment and redacts later mixed VM output', async () => {
+  const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
+  await fs.writeFile(file, 'startup\nAuthorization: Bearer ');
+  const reader = followWarmLog({ file, logger, secrets: ['preview-secret'] });
+  try {
+    await fs.appendFile(
+      file,
+      'partial-secret\nConnect with argent://controller-secret@localhost --token "controller-secret"\nserve-sim preview-secret\n'
+    );
+  } finally {
+    await reader.stopAsync();
+  }
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stdout' }, 'Connect with argent://[REDACTED]@localhost --token [REDACTED]'],
+    [{ source: 'stdout' }, 'serve-sim [REDACTED]'],
+  ]);
+});
+
+it('only forwards known serve-sim diagnostics from the shared VM log', async () => {
+  const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
+  await fs.writeFile(file, '[readyz] {"status":"ready"}\n');
+  const reader = followWarmLog({ file, logger, secrets: [], sharedVmLog: true });
+  try {
+    await fs.appendFile(
+      file,
+      [
+        'controller output with private data',
+        '[startup] {invalid}',
+        '[startup] {"phase":"custom-private-value","status":"started"}',
+        '[startup] {"phase":"app.launch","status":"complete","durationMs":42,"deviceName":"private device"}',
+        '[readyz] {"status":"unavailable","reason":"capture-start-failed","error":"private deep link"}',
+        '',
+      ].join('\n')
+    );
+  } finally {
+    await reader.stopAsync();
+  }
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stdout' }, '[startup] {"phase":"app.launch","status":"complete","durationMs":42}'],
+    [{ source: 'stdout' }, '[readyz] {"status":"unavailable","reason":"capture-start-failed"}'],
+  ]);
+  expect(reader.getOutput()).not.toContain('private');
+});
+
 it('warns once and stops reading if the open file is truncated', async () => {
   const info = jest.fn();
   let warned!: () => void;

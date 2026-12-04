@@ -30,7 +30,10 @@ import {
   runOnWarmIosSimulatorAsync,
 } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import {
   createNetworkCaptureInputProviders,
   parseNetworkCaptureInputs,
@@ -52,6 +55,7 @@ import { preparePreinstalledWdaAsync } from '../utils/preinstalledWda';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
   DeviceRunSessionStoppedError,
+  TOOL_TUNNEL_TEARDOWN_OPTIONS,
   createCorsOriginsInputProvider,
   createFrameAncestorsInputProvider,
   createIosSessionStartupInputProviders,
@@ -126,6 +130,9 @@ export function createStartAppiumRemoteSessionBuildFunction(
       const packageVersion = inputs.package_version.value as string | undefined;
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const { runtimePlatform } = global;
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
+        runtimePlatform,
+      });
       const startupStop = new AbortController();
       const watchSignal = signal
         ? AbortSignal.any([signal, startupStop.signal])
@@ -136,7 +143,6 @@ export function createStartAppiumRemoteSessionBuildFunction(
         logger,
         startup: { signal: watchSignal, abort: reason => startupStop.abort(reason) },
       });
-      const deviceIdentifier = inputs.device_identifier?.value as string | undefined;
       let requestedVersion: string | undefined;
       const startSessionAsync = async (warmSession?: WarmIosSession): Promise<void> => {
         const startupAbortController = new AbortController();
@@ -296,8 +302,18 @@ export function createStartAppiumRemoteSessionBuildFunction(
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
               // Appium Event Timings, so enable it for all drivers.
+              // appium-chromedriver ships no Chromedriver binary, so UiAutomator2 can switch
+              // to a WEBVIEW context only when it may download one that matches the WebView.
+              // Clients can choose where Chromedriver files go (chromedriverExecutableDir and
+              // chromedriverChromeMappingFile). That is safe only while each Android session has
+              // its own VM and job-owned APPIUM_HOME; revisit this before sharing an Appium home.
               '--allow-insecure',
-              '*:session_discovery',
+              [
+                '*:session_discovery',
+                ...(device.driverName === 'uiautomator2'
+                  ? ['uiautomator2:chromedriver_autodownload']
+                  : []),
+              ].join(','),
               '--default-capabilities',
               JSON.stringify({
                 'appium:eventTimings': true,
@@ -328,6 +344,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             authtoken: ngrokAuthtoken,
             healthCheck: { path: '/status' },
             logger,
+            signal: startupSignal,
           });
 
           // The preview host uses the same device selected for Appium.
@@ -413,9 +430,10 @@ export function createStartAppiumRemoteSessionBuildFunction(
           })();
           await finishRemoteSessionAsync({
             logger,
+            device: { runtimePlatform, env },
             sessionFailed,
             teardown: [
-              ['Appium tunnel', appiumTunnel?.stopAsync()],
+              ['Appium tunnel', appiumTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
               ['Appium server', appiumTeardown],
               [
                 'session host',

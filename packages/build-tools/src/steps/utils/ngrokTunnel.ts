@@ -6,16 +6,41 @@ import { once } from 'node:events';
 import { type AddressInfo, type Socket, createConnection, createServer } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 
+import { Datadog } from '../../datadog';
 import { turtleFetch } from '../../utils/turtleFetch';
-import { withDeviceRunSessionTimeoutAsync } from './deviceRunSessionTimeout';
+import {
+  DeviceRunSessionTimeoutError,
+  withDeviceRunSessionTimeoutAsync,
+} from './deviceRunSessionTimeout';
 
 const PROBE_INTERVAL_MS = 15_000;
 const FAILURE_THRESHOLD = 3;
 const STOP_TIMEOUT_MS = 4_000;
+const OPEN_TIMEOUT_MS = 15_000;
+// @ngrok/ngrok runs one open at a time, so nothing can open again until a timed-out open
+// settles. The first open waits longer instead, and keeps a listener that arrives late. Retries
+// use OPEN_TIMEOUT_MS, so all attempts fit in the 60-second preview opening bound.
+const FIRST_OPEN_TIMEOUT_MS = 19_000;
+const INITIAL_OPEN_ATTEMPTS = 3;
+const INITIAL_OPEN_RETRY_DELAY_MS = 1_000;
+/** ngrok error codes for failed control-plane requests that can succeed on a retry. */
+const RETRYABLE_NGROK_ERROR_CODES = new Set(['ERR_NGROK_802']);
+/**
+ * Metrics for tunnel opens and stops. The worker sends them through www, which adds the
+ * `expo.www.` prefix. Every metric has a `tunnel` tag with the subdomain prefix.
+ */
+const METRIC_PREFIX = 'eas.device_run_session.ngrok_tunnel';
+/** The `kind` tag of open metrics: an attempt of the first open, or a supervised reopen. */
+type OpenKind = `initial_${number}` | 'reopen';
+type OpenOutcome = 'opened' | 'failed' | 'timed_out' | 'cancelled';
 
 export type NgrokTunnelHandle = {
   url: string;
   subdomainId: string;
+  /**
+   * Stops the tunnel. The local proxy drops every connection at once; then the listeners close.
+   * Rejects when the stop does not complete within the stop time-out.
+   */
   stopAsync: () => Promise<void>;
 };
 
@@ -28,6 +53,8 @@ export async function startNgrokTunnelAsync({
   rewriteHostHeader,
   healthCheck,
   logger,
+  signal: startupSignal,
+  retrySignal,
 }: {
   port: number;
   subdomainPrefix: string;
@@ -37,11 +64,36 @@ export async function startNgrokTunnelAsync({
   rewriteHostHeader?: boolean;
   healthCheck?: { path: string; statuses?: number[] };
   logger: bunyan;
+  /** Cancels startup, including retries of the first open. It has no effect after startup. */
+  signal?: AbortSignal;
+  /**
+   * Stops new attempts of the first open without cancelling the attempt in progress, so the
+   * caller can still wait for that attempt and close its listener. The first attempt always starts.
+   */
+  retrySignal?: AbortSignal;
 }): Promise<NgrokTunnelHandle> {
+  startupSignal?.throwIfAborted();
   const domain = `${subdomainPrefix}-${subdomainId}.${baseDomain}`;
+  function reportMetric(name: string, value: number, tags: Record<string, string>): void {
+    // A metric must not change the tunnel's control flow.
+    try {
+      Datadog.distribution(`${METRIC_PREFIX}.${name}`, value, { tunnel: subdomainPrefix, ...tags });
+    } catch (err) {
+      logger.warn({ err }, `Could not report the ${name} metric of ngrok tunnel ${domain}.`);
+    }
+  }
+  /**
+   * The ngrok error code tag. A cancelled operation has none: its error is the caller's abort
+   * reason, which can come from a different tunnel.
+   */
+  function errorCodeTag(outcome: string, err: unknown): string {
+    return (outcome !== 'cancelled' && getNgrokErrorCode(err)) || 'none';
+  }
   const controller = new AbortController();
   const { signal } = controller;
   const sockets = new Set<Socket>();
+  // After an abort, this proxy drops every connection, even while an ngrok listener is still open.
+  // Session teardown relies on this (TOOL_TUNNEL_TEARDOWN_OPTIONS), so keep it when changing this.
   const target = createServer({ allowHalfOpen: true }, client => {
     if (signal.aborted) {
       client.destroy();
@@ -77,6 +129,8 @@ export async function startNgrokTunnelAsync({
     ...(rewriteHostHeader ? { request_header_add: [`Host:localhost:${port}`] } : {}),
   };
 
+  /** Calls to ngrok. Supervision starts after startup, so during startup these are first opens. */
+  let forwardCalls = 0;
   const ownedListeners = new Set<ngrok.Listener>();
   const retiredListeners = new Set<ngrok.Listener>();
   const closingListeners = new Map<ngrok.Listener, Promise<void>>();
@@ -154,10 +208,35 @@ export async function startNgrokTunnelAsync({
     }
   }
 
-  async function openAsync(forceNewSession = false): Promise<ngrok.Listener> {
+  /**
+   * No open is queued behind a pending one: @ngrok/ngrok runs every forward behind one
+   * process-wide lock, so a new open cannot start until the pending one settles.
+   */
+  async function openAsync({
+    kind,
+    forceNewSession = false,
+    timeoutMs = OPEN_TIMEOUT_MS,
+  }: {
+    kind: OpenKind;
+    forceNewSession?: boolean;
+    timeoutMs?: number;
+  }): Promise<ngrok.Listener> {
     if (pendingOpen) {
       throw new SystemError(`A previous ngrok tunnel open for ${domain} is still pending.`);
     }
+    const startedAt = Date.now();
+    let forwarding = false;
+    // One `open` metric for each call to ngrok, with the time until it settled, timed out, or was
+    // cancelled. An open cancelled before it called ngrok reports nothing.
+    const reportOpen = (outcome: OpenOutcome, err?: unknown) => {
+      if (forwarding) {
+        reportMetric('open', Date.now() - startedAt, {
+          kind,
+          result: outcome,
+          error_code: errorCodeTag(outcome, err),
+        });
+      }
+    };
     let acquired: ngrok.Listener | undefined;
     let retirement: Promise<void> | undefined;
     const retireAcquired = () => {
@@ -166,10 +245,12 @@ export async function startNgrokTunnelAsync({
       }
     };
     try {
-      return await withDeviceRunSessionTimeoutAsync(
-        { name: 'Ngrok tunnel open', timeoutMs: 15_000, signal },
+      const listener = await withDeviceRunSessionTimeoutAsync(
+        { name: 'Ngrok tunnel open', timeoutMs, signal },
         async openSignal => {
           openSignal.throwIfAborted();
+          forwarding = true;
+          forwardCalls++;
           const opening = ngrok
             .forward({
               ...config,
@@ -184,38 +265,129 @@ export async function startNgrokTunnelAsync({
               pendingOpen = undefined;
             });
           pendingOpen = opening;
-          void opening
-            .then(() => {
+          // Records how long a timed-out or cancelled open takes to settle, to tune the time-out.
+          const reportLateSettlement = (outcome: 'opened' | 'failed', err?: unknown) => {
+            const elapsedMs = Date.now() - startedAt;
+            reportMetric('late_open', elapsedMs, {
+              kind,
+              result: outcome,
+              error_code: errorCodeTag(outcome, err),
+            });
+            logger.info(
+              { err, outcome, elapsedMs },
+              `ngrok tunnel open for ${domain} ${outcome} after ${elapsedMs} ms, after it timed out or was cancelled.`
+            );
+          };
+          void opening.then(
+            () => {
               if (openSignal.aborted) {
+                reportLateSettlement('opened');
                 retireAcquired();
               }
-            })
-            .catch(() => releaseTarget());
+            },
+            err => {
+              if (openSignal.aborted) {
+                reportLateSettlement('failed', err);
+              }
+              releaseTarget();
+            }
+          );
           const listener = await opening;
           openSignal.throwIfAborted();
           return listener;
         }
       );
+      reportOpen('opened');
+      return listener;
     } catch (err) {
+      // A stop or a cancelled startup aborts the tunnel's signal; the open's own time-out does not.
+      reportOpen(
+        signal.aborted
+          ? 'cancelled'
+          : err instanceof DeviceRunSessionTimeoutError
+            ? 'timed_out'
+            : 'failed',
+        err
+      );
       retireAcquired();
       throw err;
     }
   }
 
+  // ngrok sometimes rejects an open because a control-plane request failed (for example
+  // ERR_NGROK_802), so a rejected first open is retried before the session fails. A timed-out
+  // open is not retried: it still holds the ngrok lock, so a retry would only wait behind it.
+  async function openInitialAsync(): Promise<ngrok.Listener> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await openAsync({
+          kind: `initial_${attempt}`,
+          // ERR_NGROK_802 is a server error while the endpoint binds on the shared agent session,
+          // so a retry connects a new session, which can reach a different ngrok server.
+          // @ngrok/ngrok 1.7.0 replaces its shared session but does not close the old one: the old
+          // session and its listeners stay connected until the process exits.
+          forceNewSession: attempt > 1,
+          timeoutMs: attempt === 1 ? FIRST_OPEN_TIMEOUT_MS : OPEN_TIMEOUT_MS,
+        });
+      } catch (err) {
+        // A cancelled startup fails with the caller's reason, so the caller can tell it from an error.
+        signal.throwIfAborted();
+        if (
+          attempt >= INITIAL_OPEN_ATTEMPTS ||
+          !isRetryableNgrokError(err) ||
+          retrySignal?.aborted
+        ) {
+          throw err;
+        }
+        logger.warn(
+          { err, attempt },
+          `Could not open ngrok tunnel ${domain} (attempt ${attempt} of ${INITIAL_OPEN_ATTEMPTS}); retrying.`
+        );
+        await waitAsync(
+          INITIAL_OPEN_RETRY_DELAY_MS * attempt,
+          retrySignal ? AbortSignal.any([signal, retrySignal]) : signal
+        );
+        signal.throwIfAborted();
+        if (retrySignal?.aborted) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  // Added after the target listens, so the finally below always removes it.
+  const abortStartup = () => controller.abort(startupSignal?.reason);
+  startupSignal?.addEventListener('abort', abortStartup, { once: true });
+  if (startupSignal?.aborted) {
+    abortStartup();
+  }
   logger.info(`Starting ngrok tunnel ${domain} -> http://localhost:${port}.`);
   let publicUrl: string | null;
   try {
-    currentListener = await openAsync();
+    currentListener = await openInitialAsync();
     publicUrl = currentListener.url();
     if (!publicUrl) {
       await closeAsync(currentListener, signal);
       currentListener = undefined;
       throw new SystemError(`ngrok tunnel for ${domain} did not return a public URL.`);
     }
+    // The value is the number of calls to ngrok.
+    reportMetric('startup', forwardCalls, { result: 'started', error_code: 'none' });
   } catch (error) {
+    const outcome = signal.aborted
+      ? 'cancelled'
+      : error instanceof DeviceRunSessionTimeoutError
+        ? 'timed_out'
+        : 'failed';
+    reportMetric('startup', forwardCalls, {
+      result: outcome,
+      error_code: errorCodeTag(outcome, error),
+    });
     controller.abort();
     releaseTarget();
     throw error;
+  } finally {
+    startupSignal?.removeEventListener('abort', abortStartup);
   }
 
   const url = publicUrl;
@@ -299,7 +471,7 @@ export async function startNgrokTunnelAsync({
       }
       attempts++;
       try {
-        const reopened = await openAsync(/* forceNewSession */ true);
+        const reopened = await openAsync({ kind: 'reopen', forceNewSession: true });
         if (reopened.url() !== url) {
           await closeAsync(reopened, signal);
           throw new SystemError(
@@ -333,21 +505,51 @@ export async function startNgrokTunnelAsync({
     stopAsync: () =>
       (stopTask ??= (async () => {
         controller.abort();
-        await withDeviceRunSessionTimeoutAsync(
-          { name: `Ngrok tunnel ${domain} stop`, timeoutMs: STOP_TIMEOUT_MS },
-          async stopSignal => {
-            await supervision;
-            if (currentListener) {
-              retiredListeners.add(currentListener);
-              currentListener = undefined;
+        const stopStartedAt = Date.now();
+        try {
+          await withDeviceRunSessionTimeoutAsync(
+            { name: `Ngrok tunnel ${domain} stop`, timeoutMs: STOP_TIMEOUT_MS },
+            async stopSignal => {
+              await supervision;
+              if (currentListener) {
+                retiredListeners.add(currentListener);
+                currentListener = undefined;
+              }
+              await Promise.all([pendingOpen?.catch(() => {}), retireListenersAsync(stopSignal)]);
+              await retireListenersAsync(stopSignal);
             }
-            await Promise.all([pendingOpen?.catch(() => {}), retireListenersAsync(stopSignal)]);
-            await retireListenersAsync(stopSignal);
-          }
-        );
+          );
+        } catch (err) {
+          reportMetric('stop', Date.now() - stopStartedAt, {
+            result: err instanceof DeviceRunSessionTimeoutError ? 'timed_out' : 'failed',
+          });
+          throw err;
+        }
+        reportMetric('stop', Date.now() - stopStartedAt, { result: 'stopped' });
         releaseTarget();
       })()),
   };
+}
+
+function isRetryableNgrokError(err: unknown): boolean {
+  const code = getNgrokErrorCode(err);
+  return code !== null && RETRYABLE_NGROK_ERROR_CODES.has(code);
+}
+
+/**
+ * The ngrok error code of a failed open. @ngrok/ngrok sets `errorCode` from the message. When it is
+ * missing, the code is read from the message here. Other errors, such as a `SystemError`, can have an
+ * `errorCode` too, so only an `ERR_NGROK_<n>` code is returned.
+ */
+function getNgrokErrorCode(err: unknown): string | null {
+  if (!(err instanceof Error)) {
+    return null;
+  }
+  const { errorCode } = err as { errorCode?: unknown };
+  if (typeof errorCode === 'string' && /^ERR_NGROK_\d+$/.test(errorCode)) {
+    return errorCode;
+  }
+  return /\berror_code: (ERR_NGROK_\d+)\b/.exec(err.message)?.[1] ?? null;
 }
 
 function waitAsync(ms: number, signal: AbortSignal): Promise<boolean> {
