@@ -397,7 +397,7 @@ describe(launchApplicationAsync, () => {
       expect(error).toBeInstanceOf(UserError);
       expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY' });
       expect(error.message).toBe(
-        'com.example.app has no enabled, exported launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" in AndroidManifest.xml, or set "activity_name".'
+        'com.example.app has no launcher activity that adb can start on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" and no android:permission in AndroidManifest.xml, or set "activity_name".'
       );
       expect(getAdbShellCommands(mockedSpawn).some(command => command.startsWith('am'))).toBe(
         false
@@ -1487,26 +1487,41 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).not.toHaveBeenCalled();
   });
 
-  it.each(['application_identifier', 'activity_name'])(
-    'reports an empty %s input as a user error',
-    async inputName => {
-      const launchApplication = createLaunchApplicationFunction();
-      const buildStep = launchApplication.createBuildStepFromFunctionCall(
-        createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX }),
-        {
-          callInputs: {
-            application_identifier: 'com.example.app',
-            activity_name: 'com.example.app.MainActivity',
-            [inputName]: '',
-          },
-        }
-      );
+  it('reports an empty application_identifier input as a user error', async () => {
+    const launchApplication = createLaunchApplicationFunction();
+    const buildStep = launchApplication.createBuildStepFromFunctionCall(
+      createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX }),
+      {
+        callInputs: {
+          application_identifier: '',
+          activity_name: 'com.example.app.MainActivity',
+        },
+      }
+    );
 
-      await expect(buildStep.executeAsync()).rejects.toMatchObject({
-        errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
-        message: `Input "${inputName}" must be a non-empty string. Pass the "${inputName}" output from eas/install_build.`,
-      });
-      expect(mockedSpawn).not.toHaveBeenCalled();
-    }
-  );
+    await expect(buildStep.executeAsync()).rejects.toMatchObject({
+      errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
+      message:
+        'Input "application_identifier" must be a non-empty string. Pass the "application_identifier" output from eas/install_build.',
+    });
+    expect(mockedSpawn).not.toHaveBeenCalled();
+  });
+
+  it('resolves the launcher when activity_name is an empty string', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
+    });
+    const buildStep = createLaunchApplicationFunction().createBuildStepFromFunctionCall(
+      createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX }),
+      { callInputs: { application_identifier: 'com.example.app', activity_name: '' } }
+    );
+
+    await buildStep.executeAsync();
+
+    expect(getAdbShellCommands(mockedSpawn)).toContain(
+      'am start -a android.intent.action.MAIN -n com.example.app/com.example.app.MainActivity'
+    );
+  });
 });

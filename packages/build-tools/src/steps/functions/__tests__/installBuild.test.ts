@@ -292,7 +292,7 @@ describe(installBuildAsync, () => {
       logger,
     });
     expect(logger.warn).toHaveBeenCalledWith(
-      'com.example.app has no enabled, exported launcher activity.'
+      'com.example.app has no launcher activity that adb can start.'
     );
   });
 
@@ -398,6 +398,28 @@ describe(installBuildAsync, () => {
     expect(buildStep.outputById.activity_name.value).toBe('com.example.app.AlternateIconAlias');
   });
 
+  async function runInstallAndLaunchStepsAsync(artifactPath: string): Promise<void> {
+    const globalContext = createGlobalContextMock({
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+    });
+    const installStep = createInstallBuildFunction().createBuildStepFromFunctionCall(
+      globalContext,
+      { id: 'install', callInputs: { artifact_path: artifactPath } }
+    );
+    const launchStep = createLaunchApplicationFunction().createBuildStepFromFunctionCall(
+      globalContext,
+      {
+        id: 'launch',
+        callInputs: {
+          application_identifier: '${ steps.install.application_identifier }',
+          activity_name: '${ steps.install.activity_name }',
+        },
+      }
+    );
+    await installStep.executeAsync();
+    await launchStep.executeAsync();
+  }
+
   it('launches the activity_name output of install_build with the MAIN action', async () => {
     const temporaryDirectory = await makeTemporaryDirectoryAsync();
     const artifactPath = path.join(temporaryDirectory, 'example.apk');
@@ -407,28 +429,26 @@ describe(installBuildAsync, () => {
       applicationIdentifier: 'com.example.app',
       activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
     });
-    const globalContext = createGlobalContextMock({
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-    });
 
-    const installStep = createInstallBuildFunction().createBuildStepFromFunctionCall(
-      globalContext,
-      { callInputs: { artifact_path: artifactPath } }
-    );
-    await installStep.executeAsync();
-    const launchStep = createLaunchApplicationFunction().createBuildStepFromFunctionCall(
-      globalContext,
-      {
-        callInputs: {
-          application_identifier: installStep.outputById.application_identifier.value,
-          activity_name: installStep.outputById.activity_name.value,
-        },
-      }
-    );
-    await launchStep.executeAsync();
+    await runInstallAndLaunchStepsAsync(artifactPath);
 
     expect(getAdbShellCommands(mockedSpawn).filter(command => command.startsWith('am'))).toEqual([
       'am start -a android.intent.action.MAIN -n com.example.app/com.example.app.MainActivity',
     ]);
+  });
+
+  it('resolves the launcher again in launch_application when install_build found none', async () => {
+    const temporaryDirectory = await makeTemporaryDirectoryAsync();
+    const artifactPath = path.join(temporaryDirectory, 'example.apk');
+    await fs.promises.writeFile(artifactPath, 'apk');
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [],
+    });
+
+    await expect(runInstallAndLaunchStepsAsync(artifactPath)).rejects.toMatchObject({
+      errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
+    });
   });
 });

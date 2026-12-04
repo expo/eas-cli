@@ -145,7 +145,7 @@ export async function installBuildAsync({
     return { applicationIdentifier };
   }
   if (!activityName) {
-    logger.warn(`${applicationIdentifier} has no enabled, exported launcher activity.`);
+    logger.warn(`${applicationIdentifier} has no launcher activity that adb can start.`);
   }
   return { applicationIdentifier, activityName };
 }

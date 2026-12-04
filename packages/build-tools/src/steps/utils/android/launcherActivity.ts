@@ -26,15 +26,14 @@ export interface AndroidLauncherActivity {
  * Resolves the launcher activity of an installed Android package with the package manager of the
  * booted emulator. The package manager returns only enabled activities and aliases, so a launcher
  * that the app disabled at runtime (for example, an alternate app icon) is never selected.
- * Launchers that are not exported are skipped, because `adb shell am start` cannot start them.
- * Launchers that require a permission are used only when no other launcher exists, because the
- * shell usually does not hold that permission.
+ * Launchers that `adb shell am start` cannot start are skipped: activities that are not exported,
+ * and activities that require a permission (`android:permission`), which the shell does not hold.
  *
  * Android TV devices prefer `LEANBACK_LAUNCHER` and fall back to `LAUNCHER`. Other devices prefer
  * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one usable
  * activity, the first one that the package manager returns is used.
  *
- * Returns `undefined` when the package has no enabled, exported launcher activity.
+ * Returns `undefined` when the package has no launcher activity that the shell can start.
  */
 export async function resolveAndroidLauncherActivityAsync({
   applicationIdentifier,
@@ -51,9 +50,6 @@ export async function resolveAndroidLauncherActivityAsync({
   const categories = isTv
     ? [LEANBACK_LAUNCHER_CATEGORY, LAUNCHER_CATEGORY]
     : [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY];
-  let permissionProtectedLauncher:
-    | { category: string; activity: AndroidLauncherActivity }
-    | undefined;
   for (const category of categories) {
     const activities = await queryEnabledActivitiesAsync({
       applicationIdentifier,
@@ -61,18 +57,19 @@ export async function resolveAndroidLauncherActivityAsync({
       user,
       env,
     });
-    const privateActivityNames = activities
-      .filter(activity => !activity.exported)
-      .map(activity => activity.name);
-    if (privateActivityNames.length > 0) {
+    const skippedActivityDescriptions = activities
+      .filter(activity => !isStartableFromShell(activity))
+      .map(activity =>
+        activity.exported
+          ? `${activity.name} (requires ${activity.permission})`
+          : `${activity.name} (not exported)`
+      );
+    if (skippedActivityDescriptions.length > 0) {
       logger.info(
-        `Skipping ${category} activities of ${applicationIdentifier} that are not exported: ${privateActivityNames.join(', ')}.`
+        `Skipping ${category} activities of ${applicationIdentifier} that adb cannot start: ${skippedActivityDescriptions.join(', ')}.`
       );
     }
-    const exportedActivities = activities.filter(activity => activity.exported);
-    const activityNames = exportedActivities
-      .filter(activity => activity.permission === undefined)
-      .map(activity => activity.name);
+    const activityNames = activities.filter(isStartableFromShell).map(activity => activity.name);
     const [activityName] = activityNames;
     if (activityName) {
       logger.info(
@@ -82,19 +79,12 @@ export async function resolveAndroidLauncherActivityAsync({
       );
       return activityName;
     }
-    const firstProtectedActivity = exportedActivities[0];
-    if (!permissionProtectedLauncher && firstProtectedActivity) {
-      permissionProtectedLauncher = { category, activity: firstProtectedActivity };
-    }
-  }
-  if (permissionProtectedLauncher) {
-    const { category, activity } = permissionProtectedLauncher;
-    logger.warn(
-      `Using ${category} activity ${activity.name} for ${applicationIdentifier}. It requires the ${activity.permission} permission, so Android may refuse to start it from adb.`
-    );
-    return activity.name;
   }
   return undefined;
+}
+
+function isStartableFromShell(activity: AndroidLauncherActivity): boolean {
+  return activity.exported && activity.permission === undefined;
 }
 
 /**
@@ -234,7 +224,7 @@ export function parseAndroidFeatures(stdout: string): Set<string> {
  * returns the activities. Each `Activity #<n>:` block has an `ActivityInfo:` section with
  * `name=<class>`, `packageName=<package>`, `enabled=<bool> exported=<bool> ...` and, when set,
  * `permission=<permission>` lines. A nested `ApplicationInfo:` section follows with its own
- * `name=` and `packageName=` lines, so only the first value of each field in a block is used.
+ * `name=`, `packageName=` and `permission=` lines, which are ignored.
  * Keeps only activities of `applicationIdentifier`. An activity counts as exported unless the
  * output says `exported=false`.
  */
@@ -270,6 +260,10 @@ export function parseQueryActivitiesOutput(
       continue;
     } else if (line === 'ActivityInfo:') {
       isInActivityInfo = true;
+    } else if (line === 'ApplicationInfo:') {
+      // The nested application fields (for example, an application-wide `permission=`) do not
+      // describe the activity.
+      isInActivityInfo = false;
     } else if (isInActivityInfo) {
       const nameMatch = line.match(/^name=(.+)$/);
       const packageNameMatch = line.match(/^packageName=(.+)$/);

@@ -115,7 +115,7 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     ).resolves.toBe(`${APP}.MainActivity`);
   });
 
-  it('prefers a launcher without a permission over a permission-protected launcher', async () => {
+  it('skips permission-protected launchers in favor of a launcher in the other category', async () => {
     await expect(
       resolveOnEmulatorAsync({
         features: TV_FEATURES,
@@ -133,7 +133,7 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     ).resolves.toBe(`${APP}.MainActivity`);
   });
 
-  it('uses a permission-protected launcher with a warning when no other launcher exists', async () => {
+  it('returns undefined when every launcher is private or permission-protected', async () => {
     const logger = createMockLogger();
     mockAndroidEmulator(mockedSpawn, {
       features: PHONE_FEATURES,
@@ -146,9 +146,12 @@ describe(resolveAndroidLauncherActivityAsync, () => {
 
     await expect(
       resolveAndroidLauncherActivityAsync({ applicationIdentifier: APP, env: {}, logger })
-    ).resolves.toBe(`${APP}.TvActivity`);
-    expect(logger.warn).toHaveBeenCalledWith(
-      `Using ${LEANBACK_LAUNCHER} activity ${APP}.TvActivity for ${APP}. It requires the com.example.app.PROTECTED permission, so Android may refuse to start it from adb.`
+    ).resolves.toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith(
+      `Skipping ${LAUNCHER} activities of ${APP} that adb cannot start: ${APP}.MainActivity (not exported).`
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      `Skipping ${LEANBACK_LAUNCHER} activities of ${APP} that adb cannot start: ${APP}.TvActivity (requires com.example.app.PROTECTED).`
     );
   });
 
@@ -213,11 +216,18 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     );
   });
 
-  it.each(['+0', '-2', 'current'])('accepts the Android user %s', async user => {
-    await expect(
-      resolveOnEmulatorAsync({ features: PHONE_FEATURES, activities: [phoneActivity], user })
-    ).resolves.toBe(`${APP}.MainActivity`);
-  });
+  it.each(['+0', '-2', 'current'])(
+    'passes the Android user %s to the package manager',
+    async user => {
+      await expect(
+        resolveOnEmulatorAsync({ features: PHONE_FEATURES, activities: [phoneActivity], user })
+      ).resolves.toBe(`${APP}.MainActivity`);
+      expect(getAdbShellCommands(mockedSpawn)).toEqual([
+        'cmd package list features',
+        `cmd package query-activities --user ${user} -a android.intent.action.MAIN -c ${LAUNCHER} -p ${APP}`,
+      ]);
+    }
+  );
 
   it.each([
     ['banana', 'Bad user number: banana'],
@@ -339,6 +349,8 @@ describe(parseQueryActivitiesOutput, () => {
       '      ApplicationInfo:',
       `        name=${packageName}.MainApplication`,
       `        packageName=${packageName}`,
+      // An application-wide android:permission does not apply to an alias without its own.
+      '        permission=com.example.app.APPLICATION_WIDE',
       '        enabled=true minSdkVersion=24 targetSdkVersion=36 versionCode=1',
     ];
     expect(
