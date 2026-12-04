@@ -46,9 +46,24 @@ export interface FakeAndroidEmulator {
   cmdExitsZeroOnException?: boolean;
   /** Install permissions granted to the adb shell. Defaults to a subset of the real ones. */
   shellPermissions?: string[];
-  /** Makes `dumpsys` time out and print partial output. */
-  dumpsysTimesOut?: boolean;
+  /** Makes `dumpsys` fail and exit with status 0, like Android does. */
+  dumpsysFailure?: 'timeout' | 'android7Timeout' | 'missingService';
 }
+
+// What `dumpsys package com.android.shell` prints, with exit status 0, for each failure.
+const DUMPSYS_FAILURE_OUTPUTS = {
+  timeout: {
+    stdout:
+      "Packages:\n  Package [com.android.shell] (2a4c3f1):\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n",
+    stderr: '',
+  },
+  android7Timeout: {
+    stdout:
+      'Packages:\n  Package [com.android.shell] (2a4c3f1):\n*** SERVICE DUMP TIMEOUT EXPIRED ***\n',
+    stderr: '',
+  },
+  missingService: { stdout: '', stderr: "Can't find service: package\n" },
+};
 
 const DEFAULT_SHELL_PERMISSIONS = ['android.permission.INTERNET', 'android.permission.DUMP'];
 
@@ -108,12 +123,8 @@ export function mockAndroidEmulator(
         }
       }
     }
-    if (args.join(' ') === 'shell dumpsys package com.android.shell' && emulator.dumpsysTimesOut) {
-      return {
-        stdout:
-          "Packages:\n  Package [com.android.shell] (2a4c3f1):\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n",
-        stderr: '',
-      };
+    if (args.join(' ') === 'shell dumpsys package com.android.shell' && emulator.dumpsysFailure) {
+      return DUMPSYS_FAILURE_OUTPUTS[emulator.dumpsysFailure];
     }
     if (args.join(' ') === 'shell dumpsys package com.android.shell') {
       // Shortened copy of the output of an Android 17 emulator.

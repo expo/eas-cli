@@ -212,22 +212,29 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     ).resolves.toBe(expectedActivityName);
   });
 
-  it('throws a SystemError when the permission dump of the adb shell times out', async () => {
-    mockAndroidEmulator(mockedSpawn, {
-      features: PHONE_FEATURES,
-      applicationIdentifier: APP,
-      activities: [{ ...phoneActivity, permission: 'android.permission.DUMP' }],
-      dumpsysTimesOut: true,
-    });
-
-    await expect(
-      resolveAndroidLauncherActivityAsync({
+  it.each([
+    ['times out', 'timeout'],
+    ['times out on Android 7', 'android7Timeout'],
+    ['cannot find the package service', 'missingService'],
+  ] as const)(
+    'throws a SystemError when the permission dump of the adb shell %s',
+    async (_, dumpsysFailure) => {
+      mockAndroidEmulator(mockedSpawn, {
+        features: PHONE_FEATURES,
         applicationIdentifier: APP,
-        env: {},
-        logger: createMockLogger(),
-      })
-    ).rejects.toBeInstanceOf(SystemError);
-  });
+        activities: [{ ...phoneActivity, permission: 'android.permission.DUMP' }],
+        dumpsysFailure,
+      });
+
+      await expect(
+        resolveAndroidLauncherActivityAsync({
+          applicationIdentifier: APP,
+          env: {},
+          logger: createMockLogger(),
+        })
+      ).rejects.toBeInstanceOf(SystemError);
+    }
+  );
 
   it('uses the first enabled launcher when the app has multiple launchers', async () => {
     const logger = createMockLogger();

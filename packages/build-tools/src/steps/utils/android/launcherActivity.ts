@@ -14,8 +14,11 @@ const CMD_NOT_FOUND_PATTERN = /\bcmd: (?:inaccessible or )?not found\b/;
 // `Security exception:` or `Exception occurred while dumping:`.
 const SHELL_COMMAND_EXCEPTION_PATTERN =
   /^(?:Exception occurred while (?:executing|dumping)\b|Security exception:)/m;
-// `dumpsys` prints this line and exits with status 0 when a service dump times out.
-const DUMPSYS_TIMEOUT_PATTERN = /^\*\*\* SERVICE '[^']*' DUMP TIMEOUT\b/m;
+// `dumpsys` prints one of these lines and exits with status 0 when a service dump times out
+// (`*** SERVICE 'package' DUMP TIMEOUT ...` on Android 8 and newer, and
+// `*** SERVICE DUMP TIMEOUT EXPIRED ***` on Android 7) or when the service is missing.
+const DUMPSYS_TIMEOUT_PATTERN = /^\*\*\* SERVICE (?:'[^']*' )?DUMP TIMEOUT\b/m;
+const DUMPSYS_MISSING_SERVICE_PATTERN = /^Can't find service: /m;
 // `UserHandle.parseUserArg` and the package manager reject the `--user` value with these messages.
 const INVALID_USER_PATTERN =
   /IllegalArgumentException: (?:Bad user number: .*|Call does not support special user #-?\d+)/;
@@ -125,8 +128,9 @@ export async function resolveAndroidLauncherActivityAsync({
 async function listShellPermissionsAsync({ env }: { env: BuildStepEnv }): Promise<Set<string>> {
   const shellCommand = quoteAndroidShellCommand(['dumpsys', 'package', 'com.android.shell']);
   let stdout: string;
+  let stderr: string;
   try {
-    ({ stdout } = await spawn('adb', ['shell', ...shellCommand], { stdio: 'pipe', env }));
+    ({ stdout, stderr } = await spawn('adb', ['shell', ...shellCommand], { stdio: 'pipe', env }));
   } catch (err) {
     throw new SystemError(
       'Android package manager failed to list the permissions of the adb shell.',
@@ -135,9 +139,13 @@ async function listShellPermissionsAsync({ env }: { env: BuildStepEnv }): Promis
       }
     );
   }
-  if (DUMPSYS_TIMEOUT_PATTERN.test(stdout)) {
+  if (
+    DUMPSYS_TIMEOUT_PATTERN.test(stdout) ||
+    DUMPSYS_MISSING_SERVICE_PATTERN.test(stdout) ||
+    DUMPSYS_MISSING_SERVICE_PATTERN.test(stderr)
+  ) {
     throw new SystemError(
-      'Android package manager timed out while it listed the permissions of the adb shell.'
+      'Android package manager timed out or was not available while it listed the permissions of the adb shell.'
     );
   }
   return parseGrantedPermissions(stdout);
