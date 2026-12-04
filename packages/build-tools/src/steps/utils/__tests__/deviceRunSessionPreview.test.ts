@@ -637,6 +637,59 @@ describe(ensureMacosPreviewEncoderInstalledAsync, () => {
     }
   });
 
+  it('stops the shared install when its last caller is canceled and waits for brew to exit', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const preview = new AbortController();
+      const copies = new AbortController();
+      const previewSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: preview.signal,
+      });
+      const copiesSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: copies.signal,
+      });
+      let copiesSettled = false;
+      void copiesSetup
+        .catch(() => {})
+        .finally(() => {
+          copiesSettled = true;
+        });
+      await new Promise(resolve => setImmediate(resolve));
+      preview.abort(new Error('preview ended'));
+      await expect(previewSetup).rejects.toThrow('preview ended');
+      expect(killed).not.toHaveBeenCalled();
+
+      copies.abort(new Error('session ended'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(killed).toHaveBeenCalledTimes(1);
+      expect(killed).toHaveBeenCalledWith({ pid: 12345 }, 'SIGKILL');
+      // The last caller waits until brew exits.
+      expect(copiesSettled).toBe(false);
+      exitBrew(new Error('brew killed'));
+      await expect(copiesSetup).rejects.toThrow();
+      expect(getEventListeners(copies.signal, 'abort')).toEqual([]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
   it('removes its abort listener after a successful probe', async () => {
     jest.mocked(spawn).mockReset();
     jest.mocked(spawn).mockResolvedValue({ stdout: '', stderr: '' } as never);
