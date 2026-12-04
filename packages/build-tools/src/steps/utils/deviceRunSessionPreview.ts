@@ -117,8 +117,8 @@ let macosEncoderSetup: MacosEncoderSetup | undefined;
  * `cwebp` from Homebrew's webp package instead. Throws when it cannot be installed.
  *
  * Callers at the same time share one probe and install, so two `brew install` commands never run
- * together. A canceled caller stops waiting. The install stops only when its last caller is
- * canceled, and that caller waits until the command closes.
+ * together. A canceled caller rejects at once. The install stops only when its last caller is
+ * canceled. A new install then starts only after the stopped command exits.
  */
 export async function ensureMacosPreviewEncoderInstalledAsync({
   env,
@@ -132,17 +132,11 @@ export async function ensureMacosPreviewEncoderInstalledAsync({
   signal?.throwIfAborted();
   // A stopped install can still hold the Homebrew lock, so wait until it exits before a new one.
   while (macosEncoderSetup?.controller.signal.aborted) {
-    const stopped = macosEncoderSetup.promise;
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = (): void => reject(signal?.reason);
-      signal?.addEventListener('abort', onAbort, { once: true });
-      void stopped
-        .catch(() => {})
-        .then(() => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve();
-        });
-    });
+    await waitUnlessAbortedAsync(
+      macosEncoderSetup.promise.catch(() => {}),
+      signal
+    );
+    signal?.throwIfAborted();
   }
   if (!macosEncoderSetup) {
     const controller = new AbortController();
@@ -152,6 +146,7 @@ export async function ensureMacosPreviewEncoderInstalledAsync({
       promise: installMacosPreviewEncoderAsync({ env, logger, signal: controller.signal }),
     };
     macosEncoderSetup = created;
+    // The install stays registered until its command exits, also after it is stopped.
     const clear = (): void => {
       if (macosEncoderSetup === created) {
         macosEncoderSetup = undefined;
@@ -162,33 +157,53 @@ export async function ensureMacosPreviewEncoderInstalledAsync({
   const setup = macosEncoderSetup;
   setup.waiters++;
   let waiting = true;
-  const leave = (): number => {
+  const leave = (): void => {
     if (waiting) {
       waiting = false;
       setup.waiters--;
     }
-    return setup.waiters;
   };
+  try {
+    await waitUnlessAbortedAsync(setup.promise, signal, () => {
+      leave();
+      if (setup.waiters === 0) {
+        setup.controller.abort(signal?.reason);
+      }
+    });
+  } finally {
+    leave();
+  }
+}
+
+/**
+ * Waits for `promise`. When `signal` aborts, it calls `onAbort` and rejects with the abort reason
+ * at once, also when the signal aborted before the call.
+ */
+async function waitUnlessAbortedAsync<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void
+): Promise<T> {
+  if (!signal) {
+    return await promise;
+  }
   let removeAbortListener = (): void => {};
   try {
-    await new Promise<void>((resolve, reject) => {
-      setup.promise.then(resolve, reject);
-      if (!signal) {
+    return await new Promise<T>((resolve, reject) => {
+      const abort = (): void => {
+        onAbort?.();
+        reject(signal.reason);
+      };
+      if (signal.aborted) {
+        abort();
         return;
       }
-      const onAbort = (): void => {
-        if (leave() > 0) {
-          reject(signal.reason);
-        } else {
-          setup.controller.abort(signal.reason);
-        }
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      removeAbortListener = () => signal.removeEventListener('abort', onAbort);
+      signal.addEventListener('abort', abort, { once: true });
+      removeAbortListener = () => signal.removeEventListener('abort', abort);
+      promise.then(resolve, reject);
     });
   } finally {
     removeAbortListener();
-    leave();
   }
 }
 
