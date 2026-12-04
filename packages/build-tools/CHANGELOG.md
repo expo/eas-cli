@@ -1,5 +1,48 @@
 # @expo/build-tools
 
+## 28.1.0
+
+### Minor Changes
+
+- Add the `eas/download_sandbox_artifact` workflow function, which downloads an artifact that a sandbox uploaded. It finds the artifact by `artifact_id`, or by `agent_run_id` and `name`. ([#4878](https://github.com/expo/eas-cli/pull/4878) by [@sswrk](https://github.com/sswrk))
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+
+### Patch Changes
+
+- Log the exit code, signal, and time when the Android Emulator exits without the worker stopping it, in the job log and in the emulator output log. Session status does not change. ([#4949](https://github.com/expo/eas-cli/pull/4949) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Load Argent's native devtools in iOS Simulator sessions with local egress, which reported `stale_process` for every app. ([#4981](https://github.com/expo/eas-cli/pull/4981) by [@szdziedzic](https://github.com/szdziedzic))
+- Classify iOS Simulator incompatible architecture (`EAS_INSTALL_APPLICATION_INCOMPATIBLE_ARCH`), incompatible device family (`EAS_INSTALL_APPLICATION_INCOMPATIBLE_DEVICE_FAMILY`), and unregistered `open_url` scheme (`EAS_LAUNCH_APPLICATION_UNREGISTERED_URL_SCHEME`) `simctl` failures as user errors in both `serve-sim` actions and direct `install_build`/`launch_application` steps. ([#4990](https://github.com/expo/eas-cli/pull/4990) by [@szdziedzic](https://github.com/szdziedzic))
+- Remove the redundant `bytes` suffix from the archive size in the `eas/download_build` log, so it reads `128 MB` instead of `128 MB bytes`. ([#4975](https://github.com/expo/eas-cli/pull/4975) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Fix warm Simulator sessions showing Activity from before the session started. ([#5010](https://github.com/expo/eas-cli/pull/5010) by [@gwdp](https://github.com/gwdp))
+- Validate Android `launch_args` against supported `am start` Intent options and argument arities before launching (options and values must be passed as separate tokens, such as `["-R", "2"]` instead of `["-R2"]`), and classify Android `am start` invalid argument and unregistered `open_url` scheme failures as `UserError`s (`EAS_LAUNCH_APPLICATION_INVALID_INPUT` and `EAS_LAUNCH_APPLICATION_UNREGISTERED_URL_SCHEME`). ([#4991](https://github.com/expo/eas-cli/pull/4991) by [@szdziedzic](https://github.com/szdziedzic))
+- Forward new warm serve-sim console output to the Simulator preview step. When the dedicated log is missing, forward startup and readiness diagnostics from the shared VM log. ([#4881](https://github.com/expo/eas-cli/pull/4881) by [@gwdp](https://github.com/gwdp))
+
+## 28.0.0
+
+### Minor Changes
+
+- Run the `after_checkout` workflow hook in build jobs that do not use custom steps. ([#4920](https://github.com/expo/eas-cli/pull/4920) by [@hSATAC](https://github.com/hSATAC))
+- Add optional `model` and `effort` inputs to `eas/run_agent` that select the model and the reasoning effort level the agent CLI uses. ([#4936](https://github.com/expo/eas-cli/pull/4936) by [@sswrk](https://github.com/sswrk))
+
+### Patch Changes
+
+- Validate Android `system_image_package` format and host architecture before calling `sdkmanager`, fail fast on deterministic `sdkmanager` package-not-found errors, and detect premature Android emulator exits during startup while surfacing the emulator output tail in error messages. ([#4985](https://github.com/expo/eas-cli/pull/4985) by [@szdziedzic](https://github.com/szdziedzic))
+- Let the Android Appium remote session download a Chromedriver that matches the app's WebView, so clients can switch to a `WEBVIEW` context. ([#4982](https://github.com/expo/eas-cli/pull/4982) by [@szdziedzic](https://github.com/szdziedzic))
+- Keep Appium command list generation on drivers compatible with Appium 3 and add a summary for supported device buttons. ([#4896](https://github.com/expo/eas-cli/pull/4896) by [@gwdp](https://github.com/gwdp))
+- Send an `Idempotency-Key` header when creating device run session and sandbox artifact upload sessions, reuse it when an upload is retried, and stop retrying an upload that EAS rejects. ([#4877](https://github.com/expo/eas-cli/pull/4877) by [@AHGIJMKLKKZNPJKQR](https://github.com/AHGIJMKLKKZNPJKQR))
+- Upgrade the ngrok SDK to 1.8.0 to cap reconnect backoff at 30 seconds. ([#4950](https://github.com/expo/eas-cli/pull/4950) by [@szdziedzic](https://github.com/szdziedzic))
+- Cancel the requests of a Datadog metric or log upload after 10 seconds, so a stalled upload cannot hold the job result. ([#4894](https://github.com/expo/eas-cli/pull/4894) by [@szdziedzic](https://github.com/szdziedzic))
+- Tag the Sentry events of a device run session job with `deviceRunSessionId` and `jobRunId`, so an error in Sentry can be traced to one session. ([#4948](https://github.com/expo/eas-cli/pull/4948) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Skip macOS AppleDouble (`._*`) and `__MACOSX` entries when extracting build archives in `downloadBuildAsync`, ignore non-directory and nested `.app` entries during artifact selection, and sort matched artifacts deterministically by path depth and name. ([#4984](https://github.com/expo/eas-cli/pull/4984) by [@szdziedzic](https://github.com/szdziedzic))
+- Stop forcing the lavapipe renderer when starting Android emulators with experimental emulator capture, and remove the unused `extraArgs` option of `AndroidEmulatorUtils.startAsync`. ([#4898](https://github.com/expo/eas-cli/pull/4898) by [@krystofwoldrich](https://github.com/krystofwoldrich))
+- Remote device run sessions now end the running apps on the Simulator or emulator when the session stops, so a dev server reached through a tunnel drops the app's debugger page instead of listing it until the dev server restarts. ([#4904](https://github.com/expo/eas-cli/pull/4904) by [@vonovak](https://github.com/vonovak))
+- Avoid ephemeral port collisions when launching `expo-device-hub`, `serve-sim`, and local egress servers by probing non-ephemeral local ports and retrying cold session host launches on port-in-use startup failures. ([#4987](https://github.com/expo/eas-cli/pull/4987) by [@szdziedzic](https://github.com/szdziedzic))
+- Report an iOS Simulator app install that fails with "Requires a Newer Version of iOS" as the user error `EAS_INSTALL_APPLICATION_REQUIRES_NEWER_IOS`, with a message that asks for a Simulator device whose iOS version meets the app's minimum, or a lower iOS deployment target. Other install failures still report `SERVER_ERROR`. ([#4910](https://github.com/expo/eas-cli/pull/4910) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Report Datadog metrics for the opens, startups, and stops of ngrok tunnels in device run sessions. ([#4894](https://github.com/expo/eas-cli/pull/4894) by [@szdziedzic](https://github.com/szdziedzic))
+- Reject iOS Simulator UDIDs in the `device_identifier` input of device run sessions. Sessions select the iOS Simulator by name only, because the UDIDs change when the Simulator images are updated. ([#5002](https://github.com/expo/eas-cli/pull/5002) by [@krystofwoldrich](https://github.com/krystofwoldrich))
+- Retry application archive downloads after HTTP 408, 429, 500, 502, 503, or 504 responses. ([#4897](https://github.com/expo/eas-cli/pull/4897) by [@gwdp](https://github.com/gwdp))
+- Send the reason when the worker stops a Simulator session: `idle_timeout` after the idle timeout, and `max_duration` when the session reaches its maximum duration, which now also stops the session through the worker stop route. A canceled build step sends no stop. ([#4911](https://github.com/expo/eas-cli/pull/4911) by [@sjkim-expo](https://github.com/sjkim-expo))
+
 ## 27.11.0
 
 ### Minor Changes

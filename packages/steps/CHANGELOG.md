@@ -1,5 +1,15 @@
 # @expo/steps
 
+## 28.1.0
+
+No changes in this release.
+
+## 28.0.0
+
+### Patch Changes
+
+- Stop evaluating placeholders that appear inside already interpolated values, such as step outputs. Nested references like `${ steps.${{ env.ID }}.out }` are no longer supported. ([#4999](https://github.com/expo/eas-cli/pull/4999) by [@sswrk](https://github.com/sswrk))
+
 ## 27.11.0
 
 No changes in this release.
