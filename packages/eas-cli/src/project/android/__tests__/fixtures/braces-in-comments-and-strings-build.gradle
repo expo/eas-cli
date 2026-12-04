@@ -1,0 +1,29 @@
+apply plugin: "com.android.application"
+
+def versionPattern = ~/^(\d+)\.(\d+)$/
+def cleanName(String name) {
+    // strips a trailing }
+    return name.replaceAll(/[{}]/, "")
+}
+
+android {
+    if (project.hasProperty("ci")) {
+        // }
+        println "building on CI {"
+    }
+    defaultConfig {
+        applicationId "com.helloworld"
+        versionCode 7
+        versionName "1.0"
+    }
+    flavorDimensions "env"
+    productFlavors {
+        staging {
+            applicationId "com.helloworld.staging"
+            versionCode 8
+        }
+        production {
+            versionName "2.0"
+        }
+    }
+}
