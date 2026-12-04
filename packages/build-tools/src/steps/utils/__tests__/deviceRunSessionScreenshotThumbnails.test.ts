@@ -868,6 +868,61 @@ it('logs one warning and still resolves when it cannot remove its files', async 
   );
 });
 
+it.each([0, 10])(
+  'does not wait for a stalled file removal of the running copy at close (timeout=%i)',
+  async timeoutMs => {
+    const thumbnails = createQueue(BuildRuntimePlatform.LINUX);
+    const actualRm = fsPromises.rm;
+    let removalStarted!: () => void;
+    const removalStartedPromise = new Promise<void>(resolve => {
+      removalStarted = resolve;
+    });
+    let releaseRemovals!: () => void;
+    const removalsReleased = new Promise<void>(resolve => {
+      releaseRemovals = resolve;
+    });
+    const removeFile = jest.spyOn(fsPromises, 'rm').mockImplementation(async (target, options) => {
+      // Only the files of the queue stall, not the files of the test.
+      if (!String(target).startsWith(directory)) {
+        removalStarted();
+        await removalsReleased;
+      }
+      await actualRm(target, options);
+    });
+    try {
+      await uploadDeviceRunSessionScreenshotAsync(ctx, {
+        ...(await screenshotOptions()),
+        thumbnails,
+      });
+      await removalStartedPromise;
+      const [[, target]] = link.mock.calls;
+      const queueDirectory = path.dirname(String(target));
+
+      const startedAt = Date.now();
+      const closed = await Promise.race([
+        thumbnails.closeAsync(timeoutMs).then(() => true),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1_000)),
+      ]);
+      expect(closed).toBe(true);
+      expect(Date.now() - startedAt).toBeLessThan(500);
+      expect(existsSync(queueDirectory)).toBe(true);
+
+      releaseRemovals();
+      await waitForAsync(() => !existsSync(queueDirectory));
+      expect(existsSync(String(target))).toBe(false);
+    } finally {
+      releaseRemovals();
+      removeFile.mockRestore();
+    }
+
+    expect(uploaded.map(({ filename }) => filename)).toEqual([
+      'screenshot-1.png',
+      'screenshot-1.thumbnail.webp',
+    ]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  }
+);
+
 async function waitForAsync(condition: () => boolean): Promise<void> {
   for (let attempt = 0; !condition(); attempt++) {
     if (attempt > 100) {

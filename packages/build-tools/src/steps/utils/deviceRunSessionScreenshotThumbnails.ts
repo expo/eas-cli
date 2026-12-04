@@ -76,7 +76,8 @@ export type ScreenshotThumbnails = {
   skipCloseWait(): void;
   /**
    * Waits up to `timeoutMs` for the queue, then cancels the copies that remain. Never rejects. It
-   * does not wait longer for a link in progress. That link removes its own files when it finishes.
+   * does not wait longer for a copy or link in progress, or for the removal of the files. The last
+   * of them to finish removes the files.
    */
   closeAsync(timeoutMs?: number): Promise<void>;
 };
@@ -110,6 +111,7 @@ export function createScreenshotThumbnails(
   let skipWait = false;
   let closed = false;
   let closeTask: Promise<void> | undefined;
+  let cleanup: Promise<void> | undefined;
 
   const onJobAbort = (): void => controller.abort();
   jobSignal?.addEventListener('abort', onJobAbort, { once: true });
@@ -138,6 +140,16 @@ export function createScreenshotThumbnails(
     if (created) {
       await removeAsync(created, true);
     }
+  };
+
+  // After close, the last of the running copy and the links in progress removes the directory
+  // and the files in it. `closeAsync` does not wait for this, so a stalled removal cannot hold up
+  // the end of the session.
+  const cleanUpAfterCloseAsync = async (): Promise<void> => {
+    if (closed && !running && staging.size === 0) {
+      cleanup ??= removeDirectoryAsync();
+    }
+    await cleanup;
   };
 
   const disableAsync = async (err: unknown, message: string): Promise<void> => {
@@ -282,6 +294,7 @@ export function createScreenshotThumbnails(
         if (queue.length > 0 && !controller.signal.aborted) {
           startRunning();
         }
+        void cleanUpAfterCloseAsync();
       });
   };
 
@@ -297,10 +310,7 @@ export function createScreenshotThumbnails(
       }
       const task: Promise<void> = stageAsync(job, signal).finally(async () => {
         staging.delete(task);
-        // A link that finishes after the queue closed removes the directory.
-        if (closed && staging.size === 0) {
-          await removeDirectoryAsync();
-        }
+        await cleanUpAfterCloseAsync();
       });
       staging.add(task);
       if (!signal) {
@@ -347,8 +357,8 @@ export function createScreenshotThumbnails(
         const cancelled = queue.length + (running ? 1 : 0);
         controller.abort();
         jobSignal?.removeEventListener('abort', onJobAbort);
-        await running;
-        await removeQueuedFilesAsync();
+        // The directory removal also removes these files.
+        queue.splice(0);
         if (cancelled > 0) {
           logger.info(
             `Cancelled ${cancelled} small screenshot ${cancelled === 1 ? 'copy' : 'copies'} at the end of the session. The website shows the full screenshots.`
@@ -360,11 +370,9 @@ export function createScreenshotThumbnails(
           );
         }
         closed = true;
-        // A link in progress cannot be canceled, so close does not wait for it. The last one to
-        // finish removes the directory.
-        if (staging.size === 0) {
-          await removeDirectoryAsync();
-        }
+        // A copy or link in progress can stall on the file system, so close does not wait for it
+        // or for the removal of the files.
+        void cleanUpAfterCloseAsync();
       })();
       return closeTask;
     },
