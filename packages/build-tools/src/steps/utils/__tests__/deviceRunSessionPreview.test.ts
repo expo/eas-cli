@@ -690,6 +690,98 @@ describe(ensureMacosPreviewEncoderInstalledAsync, () => {
     }
   });
 
+  it('starts a new install only after a stopped install has exited', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const first = new AbortController();
+      const firstSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: first.signal,
+      });
+      void firstSetup.catch(() => {});
+      await new Promise(resolve => setImmediate(resolve));
+      first.abort(new Error('session ended'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(killed).toHaveBeenCalledTimes(1);
+
+      const nextSetup = ensureMacosPreviewEncoderInstalledAsync({ env: {}, logger });
+      await new Promise(resolve => setImmediate(resolve));
+      // The stopped brew still runs, so the next caller waits for it to exit.
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual(['cwebp', 'brew']);
+
+      jest.mocked(spawn).mockResolvedValue({ stdout: '', stderr: '' } as never);
+      exitBrew(new Error('brew killed'));
+      await expect(firstSetup).rejects.toThrow();
+      await expect(nextSetup).resolves.toBeUndefined();
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([
+        'cwebp',
+        'brew',
+        'cwebp',
+      ]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
+  it('stops waiting for a stopped install to exit when the next caller is canceled', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const first = new AbortController();
+      const firstSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: first.signal,
+      });
+      void firstSetup.catch(() => {});
+      await new Promise(resolve => setImmediate(resolve));
+      first.abort(new Error('session ended'));
+
+      const next = new AbortController();
+      const reason = new Error('next caller canceled');
+      const nextSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: next.signal,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      next.abort(reason);
+      await expect(nextSetup).rejects.toBe(reason);
+      expect(jest.mocked(spawn)).toHaveBeenCalledTimes(2);
+      exitBrew(new Error('brew killed'));
+      await expect(firstSetup).rejects.toThrow();
+      expect(getEventListeners(next.signal, 'abort')).toEqual([]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
   it('removes its abort listener after a successful probe', async () => {
     jest.mocked(spawn).mockReset();
     jest.mocked(spawn).mockResolvedValue({ stdout: '', stderr: '' } as never);

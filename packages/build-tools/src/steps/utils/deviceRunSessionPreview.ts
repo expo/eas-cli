@@ -130,7 +130,21 @@ export async function ensureMacosPreviewEncoderInstalledAsync({
   signal?: AbortSignal;
 }): Promise<void> {
   signal?.throwIfAborted();
-  if (!macosEncoderSetup || macosEncoderSetup.controller.signal.aborted) {
+  // A stopped install can still hold the Homebrew lock, so wait until it exits before a new one.
+  while (macosEncoderSetup?.controller.signal.aborted) {
+    const stopped = macosEncoderSetup.promise;
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => reject(signal?.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void stopped
+        .catch(() => {})
+        .then(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        });
+    });
+  }
+  if (!macosEncoderSetup) {
     const controller = new AbortController();
     const created: MacosEncoderSetup = {
       controller,
