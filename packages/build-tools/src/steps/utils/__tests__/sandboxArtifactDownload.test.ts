@@ -261,11 +261,7 @@ describe(downloadSandboxArtifactAsync, () => {
     const graphqlClient = createMockGraphqlClient({ artifact: artifact });
     jest
       .mocked(fetch)
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 503,
-        text: async () => 'Service Unavailable',
-      } as any)
+      .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }))
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
