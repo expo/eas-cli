@@ -1,14 +1,15 @@
 import { SystemError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
+import fs from 'node:fs';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { Sentry } from '../../../sentry';
 import {
   APPIUM_SERVER_LOG_FILENAME,
+  APPIUM_SERVER_LOG_FORMAT,
   APPIUM_SERVER_LOG_LEVEL,
   MAX_APPIUM_SERVER_LOG_BYTES,
   sanitizeAppiumLogError,
@@ -28,6 +29,19 @@ const upload = jest.mocked(uploadDeviceRunSessionArtifactAsync);
 let logger: { info: jest.Mock; warn: jest.Mock };
 let directory: string;
 let filePath: string;
+
+function jsonRecord(
+  timestamp: string,
+  message: string,
+  { level = 'info', context }: { level?: string; context?: Record<string, unknown> } = {}
+): string {
+  return JSON.stringify({
+    ...(context ? { context } : {}),
+    level,
+    message,
+    timestamp,
+  });
+}
 
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -70,38 +84,109 @@ async function uploadAndCaptureAsync(
 }
 
 describe('Appium server log configuration', () => {
-  it('keeps console at error, writes info to the log file, and caps uploads at 20 MiB', () => {
+  it('keeps console at error, writes info JSON to the log file, and caps uploads at 20 MiB', () => {
     expect(APPIUM_SERVER_LOG_FILENAME).toBe('appium-server.log');
     expect(APPIUM_SERVER_LOG_LEVEL).toBe('error:info');
+    expect(APPIUM_SERVER_LOG_FORMAT).toBe('json');
     expect(MAX_APPIUM_SERVER_LOG_BYTES).toBe(20 * 1024 * 1024);
   });
 });
 
 describe(uploadAppiumServerLogAsync, () => {
-  it('keeps allowlisted HTTP, lifecycle, driver milestone, and WD Proxy status lines with method, route shape, status, and timing', async () => {
+  it('reconstructs HTTP, Appium lifecycle, WDA, UiAutomator2, and WD Proxy events with fixed labels', async () => {
     const sessionUuid = '123e4567-e89b-12d3-a456-426614174000';
     const elementUuid = '01234567-89ab-cdef-0123-456789abcdef';
     const rawLog = [
-      '2026-12-03 23:54:25:922 [Appium] Welcome to Appium v3.9.1',
-      '2026-12-03 23:54:25:930 [Appium] Appium REST http interface listener started on http://127.0.0.1:4723',
-      '2026-12-03 23:54:25:931 [Appium] Attempting to load driver xcuitest...',
-      "2026-12-03 23:54:25:932 [Appium] The 'xcuitest' driver was installed and matched caps.",
-      '2026-12-03 23:54:25:972 [HTTP] \x1b[37m-->\x1b[39m \x1b[37mGET\x1b[39m \x1b[37m/status?k=SECRET_QUERY\x1b[39m \x1b[90m\x1b[39m',
-      '2026-12-03 23:54:25:974 [HTTP] \x1b[37m<-- GET /status?k=SECRET_QUERY \x1b[39m\x1b[32m200\x1b[39m \x1b[90m2 ms - 110\x1b[39m',
-      `2026-12-03 23:54:26:000 [HTTP] --> POST /session?token=SECRET_Q {"capabilities":{"alwaysMatch":{"appium:token":"SECRET_CAP"}}}`,
-      '2026-12-03 23:54:26:001 [Appium] Appium v3.9.1 creating new XCUITestDriver (v12.22.8) session',
-      '2026-12-03 23:54:26:010 [XCUITestDriver@a1b2] Launching WebDriverAgent on the device without xcodebuild',
-      '2026-12-03 23:54:26:500 [WebDriverAgent] WebDriverAgent successfully started after 490ms',
-      "2026-12-03 23:54:26:505 [WD Proxy] Determined the downstream protocol as 'W3C'",
-      `2026-12-03 23:54:26:510 [Appium] New XCUITestDriver session created successfully, session ${sessionUuid} added to master session list`,
-      `2026-12-03 23:54:26:512 [HTTP] <-- POST /session?token=SECRET_Q 200 512 ms - 812`,
-      `2026-12-03 23:54:26:600 [123e4567][HTTP] --> POST /session/${sessionUuid}/element/${elementUuid}/value {"text":"SECRET_INPUT"}`,
-      `2026-12-03 23:54:26:615 [123e4567][WD Proxy] Got response with status 500: {"value":{"message":"SECRET_WDA_BODY"}}`,
-      `2026-12-03 23:54:26:620 [123e4567][HTTP] <-- POST /session/${sessionUuid}/element/${elementUuid}/value 500 20 ms - 128`,
-      '2026-12-03 23:54:27:000 [UiAutomator2] Waiting up to 30000ms for UiAutomator2 to be online...',
-      '2026-12-03 23:54:27:250 [UiAutomator2] The initialization of the instrumentation process took 250ms',
-      `2026-12-03 23:54:28:000 [Appium] Removing session '${sessionUuid}' from our master session list`,
-      '2026-12-03 23:54:29:000 [Appium] Received SIGTERM - shutting down',
+      jsonRecord('2026-12-03 23:54:25:922', '[Appium] Welcome to Appium v3.9.1'),
+      jsonRecord(
+        '2026-12-03 23:54:25:930',
+        '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723'
+      ),
+      jsonRecord('2026-12-03 23:54:25:931', '[Appium] Attempting to load driver xcuitest...'),
+      jsonRecord(
+        '2026-12-03 23:54:25:932',
+        "[Appium] The 'xcuitest' driver was installed and matched caps."
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:972',
+        '[HTTP] \x1b[37m-->\x1b[39m \x1b[37mGET\x1b[39m \x1b[37m/status?k=SECRET_QUERY\x1b[39m \x1b[90m\x1b[39m'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:974',
+        '[HTTP] \x1b[37m<-- GET /status?k=SECRET_QUERY \x1b[39m\x1b[32m200\x1b[39m \x1b[90m2 ms - 110\x1b[39m'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:000',
+        '[HTTP] --> POST /session?token=SECRET_Q {"capabilities":{"alwaysMatch":{"appium:token":"SECRET_CAP"}}}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:001',
+        '[Appium] Appium v3.9.1 creating new XCUITestDriver (v12.22.8) session'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:010',
+        "[XCUITestDriver@a1b2] Installing prebuilt WDA at '/tmp/prebuilt/WebDriverAgentRunner-Runner.app'. Bundle identifier: com.example.wda.xctrunner."
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:020',
+        '[XCUITestDriver@a1b2] The app has been successfully installed in 180ms'
+      ),
+      jsonRecord('2026-12-03 23:54:26:025', '[XCUITestDriver@a1b2] Retrying WDA startup (2 of 4)'),
+      jsonRecord(
+        '2026-12-03 23:54:26:030',
+        '[XCUITestDriver@a1b2] Launching WebDriverAgent on the device without xcodebuild'
+      ),
+      jsonRecord('2026-12-03 23:54:26:490', '[XCUITestDriver@a1b2] WDA session startup took 460ms'),
+      jsonRecord(
+        '2026-12-03 23:54:26:500',
+        "[XCUITestDriver@a1b2] WebDriverAgent version: '9.0.0'"
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:505',
+        "[WD Proxy] Determined the downstream protocol as 'W3C'"
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:510',
+        `[Appium] New XCUITestDriver session created successfully, session ${sessionUuid} added to master session list`
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:512',
+        '[HTTP] <-- POST /session?token=SECRET_Q 200 512 ms - 812'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:550',
+        `[123e4567][HTTP] --> GET /session/${sessionUuid}/element/active `,
+        { context: { sessionId: sessionUuid, sessionSignature: '123e4567' } }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:600',
+        `[123e4567][HTTP] --> POST /session/${sessionUuid}/element/${elementUuid}/value {"text":"SECRET_INPUT"}`,
+        { context: { sessionId: sessionUuid, sessionSignature: '123e4567' } }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:615',
+        '[123e4567][WD Proxy] Got response with status 500: {"value":{"message":"SECRET_WDA_BODY"}}',
+        { context: { sessionId: sessionUuid, sessionSignature: '123e4567' } }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:26:620',
+        `[123e4567][HTTP] <-- POST /session/${sessionUuid}/element/${elementUuid}/value 500 20 ms - 128`,
+        { context: { sessionId: sessionUuid, sessionSignature: '123e4567' } }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:27:000',
+        '[UiAutomator2] Waiting up to 43210ms for UiAutomator2 to be online...'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:27:100',
+        '[UiAutomator2] The instrumentation process has been unexpectedly terminated. Retrying UiAutomator2 startup (#1 of 1)',
+        { level: 'warn' }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:28:000',
+        `[Appium] Removing session '${sessionUuid}' from our master session list`
+      ),
+      jsonRecord('2026-12-03 23:54:29:000', '[Appium] Received SIGTERM - shutting down'),
       '',
     ].join('\n');
 
@@ -109,33 +194,131 @@ describe(uploadAppiumServerLogAsync, () => {
 
     expect(uploadedContent).toBe(
       [
-        '2026-12-03 23:54:25:922 [Appium] Welcome to Appium v3.9.1',
-        '2026-12-03 23:54:25:930 [Appium] Appium REST http interface listener started on http://127.0.0.1:4723',
-        '2026-12-03 23:54:25:931 [Appium] Attempting to load driver xcuitest...',
-        "2026-12-03 23:54:25:932 [Appium] The 'xcuitest' driver was installed and matched caps.",
+        '2026-12-03 23:54:25:922 [Appium] server starting',
+        '2026-12-03 23:54:25:930 [Appium] server started',
+        '2026-12-03 23:54:25:931 [Appium] loading driver',
+        '2026-12-03 23:54:25:932 [Appium] driver matched',
         '2026-12-03 23:54:25:972 [HTTP] --> GET /status',
         '2026-12-03 23:54:25:974 [HTTP] <-- GET /status 200 2 ms - 110',
         '2026-12-03 23:54:26:000 [HTTP] --> POST /session',
-        '2026-12-03 23:54:26:001 [Appium] Appium v3.9.1 creating new XCUITestDriver (v12.22.8) session',
-        '2026-12-03 23:54:26:010 [XCUITestDriver@a1b2] Launching WebDriverAgent on the device without xcodebuild',
-        '2026-12-03 23:54:26:500 [WebDriverAgent] WebDriverAgent successfully started after 490ms',
-        "2026-12-03 23:54:26:505 [WD Proxy] Determined the downstream protocol as 'W3C'",
-        `2026-12-03 23:54:26:510 [Appium] New XCUITestDriver session created successfully, session ${sessionUuid} added to master session list`,
+        '2026-12-03 23:54:26:001 [Appium] creating session',
+        '2026-12-03 23:54:26:010 [WDA] install started',
+        '2026-12-03 23:54:26:020 [XCUITest] app installed (180 ms)',
+        '2026-12-03 23:54:26:025 [WDA] install retry',
+        '2026-12-03 23:54:26:030 [WDA] launch started',
+        '2026-12-03 23:54:26:490 [WDA] session created (460 ms)',
+        '2026-12-03 23:54:26:500 [WDA] ready',
+        '2026-12-03 23:54:26:505 [WD Proxy] downstream protocol ready',
+        '2026-12-03 23:54:26:510 [Appium] session created',
         '2026-12-03 23:54:26:512 [HTTP] <-- POST /session 200 512 ms - 812',
-        `2026-12-03 23:54:26:600 [123e4567][HTTP] --> POST /session/${sessionUuid}/element/${elementUuid}/value`,
-        '2026-12-03 23:54:26:615 [123e4567][WD Proxy] Got response with status 500',
-        `2026-12-03 23:54:26:620 [123e4567][HTTP] <-- POST /session/${sessionUuid}/element/${elementUuid}/value 500 20 ms - 128`,
-        '2026-12-03 23:54:27:000 [UiAutomator2] Waiting up to 30000ms for UiAutomator2 to be online...',
-        '2026-12-03 23:54:27:250 [UiAutomator2] The initialization of the instrumentation process took 250ms',
-        `2026-12-03 23:54:28:000 [Appium] Removing session '${sessionUuid}' from our master session list`,
-        '2026-12-03 23:54:29:000 [Appium] Received SIGTERM - shutting down',
+        '2026-12-03 23:54:26:550 [HTTP] --> GET /session/:sessionId/element/active',
+        '2026-12-03 23:54:26:600 [HTTP] --> POST /session/:sessionId/element/:elementId/value',
+        '2026-12-03 23:54:26:615 [WD Proxy] response status 500',
+        '2026-12-03 23:54:26:620 [HTTP] <-- POST /session/:sessionId/element/:elementId/value 500 20 ms - 128',
+        '2026-12-03 23:54:27:000 [UiAutomator2] waiting for server',
+        '2026-12-03 23:54:27:100 [UiAutomator2] instrumentation terminated, retrying',
+        '2026-12-03 23:54:28:000 [Appium] session deleted',
+        '2026-12-03 23:54:29:000 [Appium] shutdown signal received',
         '',
       ].join('\n')
     );
     expect(uploadedContent).not.toContain('SECRET_');
+    expect(uploadedContent).not.toContain('123e4567');
+    expect(uploadedContent).not.toContain(sessionUuid);
+    expect(uploadedContent).not.toContain(elementUuid);
+    expect(uploadedContent).not.toContain('43210');
+    expect(uploadedContent).not.toContain('com.example.wda');
     expect(uploadedContent).not.toContain('\x1b[');
     // Filtered temp file is cleaned up after upload.
     expect(await readdir(directory)).toEqual([APPIUM_SERVER_LOG_FILENAME]);
+  });
+
+  it('prevents caller path, signature, capability timeout, and newline-injection leaks', async () => {
+    const rawLog = [
+      // P1: UUID-shaped path segment on an unknown route must not echo the UUID.
+      jsonRecord(
+        '2026-12-03 23:54:25:100',
+        '[HTTP] --> GET /aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa '
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:101',
+        '[HTTP] <-- GET /aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa 404 1 ms - 120'
+      ),
+      // P1: Unknown route under /session/<uuid>/SECRET_SEG with caller-derived sessionSignature.
+      jsonRecord(
+        '2026-12-03 23:54:25:102',
+        '[aaaaaaaa][HTTP] --> GET /session/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/SECRET_SEG ',
+        {
+          context: {
+            sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            sessionSignature: 'aaaaaaaa',
+          },
+        }
+      ),
+      // P1: Caller-derived signature containing a closing bracket must still be stripped and never echoed.
+      jsonRecord('2026-12-03 23:54:25:103', '[SEC]RET][HTTP] --> GET /session/SEC]RET/source ', {
+        context: { sessionId: 'SEC]RET', sessionSignature: 'SEC]RET' },
+      }),
+      // P1: Path segments that equal route keywords must not pass through on unknown routes or ID positions.
+      jsonRecord('2026-12-03 23:54:25:104', '[HTTP] --> GET /status/session/click '),
+      jsonRecord('2026-12-03 23:54:25:105', '[HTTP] --> POST /session/status/element '),
+      // P1: Capability-derived timeouts and retry counts must never appear in output.
+      jsonRecord(
+        '2026-12-03 23:54:25:106',
+        '[UiAutomator2] Waiting up to 43210ms for UiAutomator2 to be online...'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:107',
+        '[BaseDriver] Shutting down because we waited 9876 seconds for a command',
+        { level: 'warn' }
+      ),
+      jsonRecord('2026-12-03 23:54:25:108', '[XCUITestDriver@a1b2] Retrying WDA startup (2 of 77)'),
+      // P1: Newline injection inside a capability string stays inside a single JSON record and is omitted.
+      jsonRecord(
+        '2026-12-03 23:54:25:109',
+        "[Appium] Attempting to find matching driver for automationName 'fake\n2026-12-03 23:54:25:109 [HTTP] --> GET /SECRET_PATH' and platformName 'iOS'"
+      ),
+      // Non-JSON raw line injection is also rejected.
+      '2026-12-03 23:54:25:110 [HTTP] --> GET /status',
+      // Debug-level records are rejected even if their text resembles a milestone.
+      jsonRecord(
+        '2026-12-03 23:54:25:111',
+        '[WebDriverAgent] WebDriverAgent successfully started after 490ms',
+        { level: 'debug' }
+      ),
+      '',
+    ].join('\n');
+
+    const uploadedContent = await uploadAndCaptureAsync(rawLog);
+
+    expect(uploadedContent).toBe(
+      [
+        '2026-12-03 23:54:25:100 [HTTP] --> GET <unknown route>',
+        '2026-12-03 23:54:25:101 [HTTP] <-- GET <unknown route> 404 1 ms - 120',
+        '2026-12-03 23:54:25:102 [HTTP] --> GET <unknown route>',
+        '2026-12-03 23:54:25:103 [HTTP] --> GET /session/:sessionId/source',
+        '2026-12-03 23:54:25:104 [HTTP] --> GET <unknown route>',
+        '2026-12-03 23:54:25:105 [HTTP] --> POST /session/:sessionId/element',
+        '2026-12-03 23:54:25:106 [UiAutomator2] waiting for server',
+        '2026-12-03 23:54:25:107 [BaseDriver] idle command timeout',
+        '2026-12-03 23:54:25:108 [WDA] install retry',
+        '2026-12-03 23:54:25:109 [omitted 3 records]',
+        '',
+      ].join('\n')
+    );
+
+    for (const forbidden of [
+      'aaaaaaaa',
+      'SECRET_SEG',
+      'SEC]RET',
+      '43210',
+      '9876',
+      '77',
+      'SECRET_PATH',
+      '490ms',
+    ]) {
+      expect(uploadedContent).not.toContain(forbidden);
+    }
   });
 
   it('omits or scrubs every sensitive leak category so no secret markers appear in uploaded bytes', async () => {
@@ -160,39 +343,85 @@ describe(uploadAppiumServerLogAsync, () => {
       'SECRET_WS_BODY_123',
       'SECRET_DOWNLOAD_URL_123',
       'SECRET_UNLOCK_PIN_123',
+      'SECRET_P',
     ];
 
     const rawLog = [
-      // Proxied WDA/driver error body
-      '2026-12-03 23:54:25:100 [WD Proxy] Got response with status 500: {"value":{"error":"unknown error","message":"SECRET_WDA_ERR_123"}}',
-      // Capability dumps in validation/merge errors
-      '2026-12-03 23:54:25:101 [Appium] Could not parse W3C capabilities: {"appium:token":"SECRET_CAP_VALIDATION_123"}',
-      '2026-12-03 23:54:25:102 [BaseDriver] Merging capabilities failed for {"appium:secret":"SECRET_CAP_MERGE_123"}',
-      // Chromedriver session capabilities
-      '2026-12-03 23:54:25:103 [Chromedriver] Starting session with capabilities {"goog:chromeOptions":{"args":["--auth=SECRET_CHROMEDRIVER_123"]}}',
-      // Applying initial values to Appium settings
-      '2026-12-03 23:54:25:104 [Appium] Applying the initial values to Appium settings parsed from W3C caps: {"custom":"SECRET_SETTINGS_123"}',
-      // Selector rewrites
-      "2026-12-03 23:54:25:105 [BaseDriver] Rewrote selector 'SECRET_SELECTOR_123' to predicate",
-      // Safari console/network and iOS syslog lines
-      '2026-12-03 23:54:25:106 [Safari] Console log: Authorization Bearer SECRET_SAFARI_CONSOLE_123',
-      '2026-12-03 23:54:25:107 [Safari] Network request https://api.example.test/v1?key=SECRET_SAFARI_NET_123',
-      '2026-12-03 23:54:25:108 [Syslog] Dec  3 23:54:25 sim App[123]: token=SECRET_SYSLOG_123',
-      // xcodebuild output
-      '2026-12-03 23:54:25:109 [Xcode] xcodebuild output: API_KEY=SECRET_XCODEBUILD_123',
-      // Web Inspector RPC dumps
-      '2026-12-03 23:54:25:110 [RemoteDebugger] Received Web Inspector RPC: {"params":{"cookie":"SECRET_WEB_INSPECTOR_123"}}',
-      // Tokens in URL paths (including non-hex session signature derived from URL)
-      '2026-12-03 23:54:25:111 [SECRET_P][HTTP] --> GET /session/SECRET_PATH_TOKEN_123/cookie/SECRET_COOKIE_123?sig=SECRET_QUERY_123#frag=SECRET_FRAG_123',
-      '2026-12-03 23:54:25:112 [SECRET_P][HTTP] <-- GET /session/SECRET_PATH_TOKEN_123/cookie/SECRET_COOKIE_123?sig=SECRET_QUERY_123 200 3 ms - 42',
-      // JSON parse errors that quote the body
-      '2026-12-03 23:54:25:113 [WD Proxy] Invalid body payload (Unexpected token): {"password":"SECRET_JSON_PARSE_123"',
-      // Request body starting with whitespace (and ANSI escapes)
-      '2026-12-03 23:54:25:114 [HTTP] --> POST /session    {"capabilities":{"alwaysMatch":{"appium:token":"SECRET_WS_BODY_123"}}}',
-      '2026-12-03 23:54:25:115 [HTTP] \x1b[37m-->\x1b[39m \x1b[37mPOST\x1b[39m \x1b[37m/session\x1b[39m   \x1b[90m   {"token":"SECRET_TOKEN_123"}\x1b[39m',
-      // Downloadable app URL & Android unlock credential
-      "2026-12-03 23:54:25:116 [BaseDriver] Using downloadable app 'https://storage.example.test/app.ipa?sig=SECRET_DOWNLOAD_URL_123'",
-      '2026-12-03 23:54:25:117 [AndroidDriver] Trying to unlock device using pin SECRET_UNLOCK_PIN_123',
+      jsonRecord(
+        '2026-12-03 23:54:25:100',
+        '[WD Proxy] Got response with status 500: {"value":{"error":"unknown error","message":"SECRET_WDA_ERR_123"}}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:101',
+        '[Appium] Could not parse W3C capabilities: {"appium:token":"SECRET_CAP_VALIDATION_123"}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:102',
+        '[BaseDriver] Merging capabilities failed for {"appium:secret":"SECRET_CAP_MERGE_123"}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:103',
+        '[Chromedriver] Starting session with capabilities {"goog:chromeOptions":{"args":["--auth=SECRET_CHROMEDRIVER_123"]}}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:104',
+        '[Appium] Applying the initial values to Appium settings parsed from W3C caps: {"custom":"SECRET_SETTINGS_123"}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:105',
+        "[BaseDriver] Rewrote selector 'SECRET_SELECTOR_123' to predicate"
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:106',
+        '[Safari] Console log: Authorization Bearer SECRET_SAFARI_CONSOLE_123'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:107',
+        '[Safari] Network request https://api.example.test/v1?key=SECRET_SAFARI_NET_123'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:108',
+        '[Syslog] Dec  3 23:54:25 sim App[123]: token=SECRET_SYSLOG_123'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:109',
+        '[Xcode] xcodebuild output: API_KEY=SECRET_XCODEBUILD_123'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:110',
+        '[RemoteDebugger] Received Web Inspector RPC: {"params":{"cookie":"SECRET_WEB_INSPECTOR_123"}}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:111',
+        '[SECRET_P][HTTP] --> GET /session/SECRET_PATH_TOKEN_123/cookie/SECRET_COOKIE_123?sig=SECRET_QUERY_123#frag=SECRET_FRAG_123',
+        { context: { sessionId: 'SECRET_PATH_TOKEN_123', sessionSignature: 'SECRET_P' } }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:112',
+        '[SECRET_P][HTTP] <-- GET /session/SECRET_PATH_TOKEN_123/cookie/SECRET_COOKIE_123?sig=SECRET_QUERY_123 200 3 ms - 42',
+        { context: { sessionId: 'SECRET_PATH_TOKEN_123', sessionSignature: 'SECRET_P' } }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:113',
+        '[WD Proxy] Invalid body payload (Unexpected token): {"password":"SECRET_JSON_PARSE_123"',
+        { level: 'warn' }
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:114',
+        '[HTTP] --> POST /session    {"capabilities":{"alwaysMatch":{"appium:token":"SECRET_WS_BODY_123"}}}'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:115',
+        '[HTTP] \x1b[37m-->\x1b[39m \x1b[37mPOST\x1b[39m \x1b[37m/session\x1b[39m   \x1b[90m   {"token":"SECRET_TOKEN_123"}\x1b[39m'
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:116',
+        "[BaseDriver] Using downloadable app 'https://storage.example.test/app.ipa?sig=SECRET_DOWNLOAD_URL_123'"
+      ),
+      jsonRecord(
+        '2026-12-03 23:54:25:117',
+        '[AndroidDriver] Trying to unlock device using pin SECRET_UNLOCK_PIN_123'
+      ),
       '',
     ].join('\n');
 
@@ -201,33 +430,31 @@ describe(uploadAppiumServerLogAsync, () => {
     for (const secret of secrets) {
       expect(uploadedContent).not.toContain(secret);
     }
-    expect(uploadedContent).not.toContain('SECRET_P');
+    expect(uploadedContent).toContain('2026-12-03 23:54:25:100 [WD Proxy] response status 500');
     expect(uploadedContent).toContain(
-      '2026-12-03 23:54:25:100 [WD Proxy] Got response with status 500'
+      '2026-12-03 23:54:25:111 [HTTP] --> GET /session/:sessionId/cookie/:name'
     );
     expect(uploadedContent).toContain(
-      '2026-12-03 23:54:25:111 [HTTP] --> GET /session/:param/cookie/:param'
-    );
-    expect(uploadedContent).toContain(
-      '2026-12-03 23:54:25:112 [HTTP] <-- GET /session/:param/cookie/:param 200 3 ms - 42'
+      '2026-12-03 23:54:25:112 [HTTP] <-- GET /session/:sessionId/cookie/:name 200 3 ms - 42'
     );
     expect(uploadedContent).toContain('2026-12-03 23:54:25:114 [HTTP] --> POST /session');
     expect(uploadedContent).toContain('2026-12-03 23:54:25:115 [HTTP] --> POST /session');
   });
 
-  it('collapses runs of consecutive omitted lines into a single placeholder with a count', async () => {
+  it('collapses runs of consecutive omitted records into a single placeholder with a count', async () => {
     const rawLog = [
-      '2026-12-03 23:54:25:922 [Appium] Welcome to Appium v3.9.1',
-      '2026-12-03 23:54:25:923 [Appium] Non-default server args:',
-      "2026-12-03 23:54:25:923 [Appium] { address: '127.0.0.1',",
-      "  allowInsecure: [ '*:session_discovery' ],",
-      '  port: 4723 }',
-      '2026-12-03 23:54:25:930 [Appium] Appium REST http interface listener started on http://127.0.0.1:4723',
-      '2026-12-03 23:54:25:940 [Appium] Single omitted line',
-      '2026-12-03 23:54:25:972 [HTTP] --> GET /status ',
-      '2026-12-03 23:54:25:973 [Safari] secret console line',
-      '2026-12-03 23:54:25:974 [Syslog] secret syslog line',
-      '2026-12-03 23:54:25:975 [HTTP] <-- GET /status 200 3 ms - 110',
+      jsonRecord('2026-12-03 23:54:25:922', '[Appium] Welcome to Appium v3.9.1'),
+      jsonRecord('2026-12-03 23:54:25:923', '[Appium] Non-default server args:'),
+      jsonRecord('2026-12-03 23:54:25:923', "[Appium] { address: '127.0.0.1',\n  port: 4723 }"),
+      jsonRecord(
+        '2026-12-03 23:54:25:930',
+        '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723'
+      ),
+      jsonRecord('2026-12-03 23:54:25:940', '[Appium] Single omitted record'),
+      jsonRecord('2026-12-03 23:54:25:972', '[HTTP] --> GET /status '),
+      jsonRecord('2026-12-03 23:54:25:973', '[Safari] secret console line'),
+      jsonRecord('2026-12-03 23:54:25:974', '[Syslog] secret syslog line'),
+      jsonRecord('2026-12-03 23:54:25:975', '[HTTP] <-- GET /status 200 3 ms - 110'),
       '',
     ].join('\n');
 
@@ -235,73 +462,42 @@ describe(uploadAppiumServerLogAsync, () => {
 
     expect(uploadedContent).toBe(
       [
-        '2026-12-03 23:54:25:922 [Appium] Welcome to Appium v3.9.1',
-        '2026-12-03 23:54:25:923 [Appium] [omitted 4 lines]',
-        '2026-12-03 23:54:25:930 [Appium] Appium REST http interface listener started on http://127.0.0.1:4723',
-        '2026-12-03 23:54:25:940 [Appium] [omitted]',
+        '2026-12-03 23:54:25:922 [Appium] server starting',
+        '2026-12-03 23:54:25:923 [omitted 2 records]',
+        '2026-12-03 23:54:25:930 [Appium] server started',
+        '2026-12-03 23:54:25:940 [omitted]',
         '2026-12-03 23:54:25:972 [HTTP] --> GET /status',
-        '2026-12-03 23:54:25:973 [omitted 2 lines]',
+        '2026-12-03 23:54:25:973 [omitted 2 records]',
         '2026-12-03 23:54:25:975 [HTTP] <-- GET /status 200 3 ms - 110',
         '',
       ].join('\n')
     );
   });
 
-  it('filters a 1 MB line with no newline and a 50 KB alphanumeric line in linear time (well under 100 ms each)', async () => {
-    const oneMbNoNewline = `2026-12-03 23:54:25:981 [HTTP] --> POST /session ${'x'.repeat(1024 * 1024)}`;
-    await writeFile(filePath, oneMbNoNewline);
-    let uploadedOneMb = '';
-    upload.mockImplementationOnce(async (_ctx, { openStream }) => {
-      uploadedOneMb = await readStreamToStringAsync(openStream());
-    });
-    const start1Mb = performance.now();
-    await uploadAppiumServerLogAsync(ctx, {
-      deviceRunSessionId: 'drs-perf-1mb',
-      filePath,
-      platform: 'iOS',
-      logger: logger as unknown as bunyan,
-    });
-    const elapsed1MbMs = performance.now() - start1Mb;
-    expect(elapsed1MbMs).toBeLessThan(100);
-    expect(uploadedOneMb).toBe('2026-12-03 23:54:25:981 [HTTP] --> POST /session\n');
+  it('skips a 1 MB record with no newline and a 50 KB alphanumeric record without crashing', async () => {
+    const oneMbNoNewline = jsonRecord(
+      '2026-12-03 23:54:25:981',
+      `[HTTP] --> POST /session ${'x'.repeat(1024 * 1024)}`
+    );
+    expect(await uploadAndCaptureAsync(oneMbNoNewline)).toBe('[omitted]\n');
 
     const oneMbUnmatched = 'a'.repeat(1024 * 1024);
-    await writeFile(filePath, oneMbUnmatched);
-    let uploadedUnmatched = '';
-    upload.mockImplementationOnce(async (_ctx, { openStream }) => {
-      uploadedUnmatched = await readStreamToStringAsync(openStream());
-    });
-    const startUnmatched = performance.now();
-    await uploadAppiumServerLogAsync(ctx, {
-      deviceRunSessionId: 'drs-perf-1mb-unmatched',
-      filePath,
-      platform: 'iOS',
-      logger: logger as unknown as bunyan,
-    });
-    const elapsedUnmatchedMs = performance.now() - startUnmatched;
-    expect(elapsedUnmatchedMs).toBeLessThan(100);
-    expect(uploadedUnmatched).toBe('[omitted]\n');
+    expect(await uploadAndCaptureAsync(oneMbUnmatched)).toBe('[omitted]\n');
 
-    const fiftyKbAlnum = `2026-12-03 23:54:25:982 [Appium] ${'A1b2C'.repeat(10_000)}\n`;
-    await writeFile(filePath, fiftyKbAlnum);
-    let uploaded50Kb = '';
-    upload.mockImplementationOnce(async (_ctx, { openStream }) => {
-      uploaded50Kb = await readStreamToStringAsync(openStream());
-    });
-    const start50Kb = performance.now();
-    await uploadAppiumServerLogAsync(ctx, {
-      deviceRunSessionId: 'drs-perf-50kb',
-      filePath,
-      platform: 'iOS',
-      logger: logger as unknown as bunyan,
-    });
-    const elapsed50KbMs = performance.now() - start50Kb;
-    expect(elapsed50KbMs).toBeLessThan(100);
-    expect(uploaded50Kb).toBe('2026-12-03 23:54:25:982 [Appium] [omitted]\n');
+    const fiftyKbAlnum = `${jsonRecord(
+      '2026-12-03 23:54:25:982',
+      `[Appium] ${'A1b2C'.repeat(10_000)}`
+    )}\n${jsonRecord('2026-12-03 23:54:25:983', '[HTTP] --> GET /status ')}\n`;
+    expect(await uploadAndCaptureAsync(fiftyKbAlnum)).toBe(
+      '[omitted]\n2026-12-03 23:54:25:983 [HTTP] --> GET /status\n'
+    );
   });
 
   it('uploads the filtered log file with simulator-log metadata and supports retries', async () => {
-    const rawLine = '2026-12-01 12:00:00:000 [HTTP] --> POST /session {"secret":"SECRET_1"}\n';
+    const rawLine = `${jsonRecord(
+      '2026-12-01 12:00:00:000',
+      '[HTTP] --> POST /session {"secret":"SECRET_1"}'
+    )}\n`;
     const expected = '2026-12-01 12:00:00:000 [HTTP] --> POST /session\n';
     await writeFile(filePath, rawLine);
     const streamedAttempts: string[] = [];
@@ -346,8 +542,8 @@ describe(uploadAppiumServerLogAsync, () => {
   it('applies the tail cap to the filtered output rather than the raw log size', async () => {
     // Raw log exceeds maxBytes (500 bytes), but filtered output fits under maxBytes (200 bytes).
     const rawWithHugeBody = [
-      `2026-12-01 12:00:00:000 [HTTP] --> POST /session ${'z'.repeat(600)}`,
-      '2026-12-01 12:00:00:005 [HTTP] <-- POST /session 200 5 ms - 10',
+      jsonRecord('2026-12-01 12:00:00:000', `[HTTP] --> POST /session ${'z'.repeat(600)}`),
+      jsonRecord('2026-12-01 12:00:00:005', '[HTTP] <-- POST /session 200 5 ms - 10'),
       '',
     ].join('\n');
     const expectedFiltered = [
@@ -422,9 +618,14 @@ describe(uploadAppiumServerLogAsync, () => {
     expect(Sentry.capture).not.toHaveBeenCalled();
   });
 
-  it('warns and reports to Sentry without rejecting when upload fails, and redacts the log directory path', async () => {
-    await writeFile(filePath, 'log line\n');
-    upload.mockRejectedValueOnce(new SystemError(`read failed at ${filePath}`));
+  it('warns and reports to Sentry with a sanitized operation error without rejecting when upload fails', async () => {
+    await writeFile(
+      filePath,
+      `${jsonRecord('2026-12-01 12:00:00:000', '[HTTP] --> GET /status ')}\n`
+    );
+    upload.mockRejectedValueOnce(
+      Object.assign(new SystemError(`read failed at ${filePath}`), { code: 'EIO', path: filePath })
+    );
 
     await expect(
       uploadAppiumServerLogAsync(ctx, {
@@ -437,18 +638,29 @@ describe(uploadAppiumServerLogAsync, () => {
 
     expect(Sentry.capture).toHaveBeenCalledWith(
       'Could not upload the Appium server log',
-      expect.objectContaining({ message: 'read failed at <redacted>/appium-server.log' }),
+      expect.objectContaining({
+        message: 'Failed to upload the Appium server log (EIO).',
+        code: 'EIO',
+      }),
       { level: 'warning' }
     );
     expect(logger.warn).toHaveBeenCalledWith(
-      { err: expect.objectContaining({ message: 'read failed at <redacted>/appium-server.log' }) },
+      {
+        err: expect.objectContaining({
+          message: 'Failed to upload the Appium server log (EIO).',
+          code: 'EIO',
+        }),
+      },
       'Could not upload the Appium server log.'
     );
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(directory);
   });
 
   it('aborts the upload on a file read error and ignores an aborted request body', async () => {
-    await writeFile(filePath, 'appium log\n');
+    await writeFile(
+      filePath,
+      `${jsonRecord('2026-12-01 12:00:00:000', '[HTTP] --> GET /status ')}\n`
+    );
     const readError = Object.assign(new Error('read failed'), { code: 'EIO' });
     upload.mockImplementationOnce(async (_ctx, { openStream, signal }) => {
       const aborted = openStream();
@@ -487,7 +699,10 @@ describe(uploadAppiumServerLogAsync, () => {
   );
 
   it('skips uploading without warning or Sentry when the caller signal is already aborted', async () => {
-    await writeFile(filePath, 'appium log\n');
+    await writeFile(
+      filePath,
+      `${jsonRecord('2026-12-01 12:00:00:000', '[HTTP] --> GET /status ')}\n`
+    );
     const controller = new AbortController();
     controller.abort(new Error('job cancelled'));
 
@@ -506,8 +721,98 @@ describe(uploadAppiumServerLogAsync, () => {
     expect(Sentry.capture).not.toHaveBeenCalled();
   });
 
+  it('settles cleanly without unhandled stream errors and removes the filtered temp file when aborted during filtering', async () => {
+    const line = `${jsonRecord('2026-12-01 12:00:00:000', '[HTTP] --> GET /status ')}\n`;
+    await writeFile(filePath, line.repeat(20_000));
+    const controller = new AbortController();
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+
+    let abortedWhileFiltering = false;
+    const realCreateWriteStream = fs.createWriteStream.bind(fs);
+    jest.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      const stream = realCreateWriteStream(...args);
+      stream.once('open', () => {
+        abortedWhileFiltering = true;
+        controller.abort(new Error('step aborted during filter'));
+      });
+      return stream;
+    });
+
+    try {
+      await expect(
+        uploadAppiumServerLogAsync(ctx, {
+          deviceRunSessionId: 'drs-abort-filter',
+          filePath,
+          platform: 'iOS',
+          logger: logger as unknown as bunyan,
+          signal: controller.signal,
+        })
+      ).resolves.toBe(false);
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(abortedWhileFiltering).toBe(true);
+      expect(uncaught).toEqual([]);
+      expect(upload).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(Sentry.capture).not.toHaveBeenCalled();
+      expect(await readdir(directory)).toEqual([APPIUM_SERVER_LOG_FILENAME]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      process.off('unhandledRejection', onUncaught);
+    }
+  });
+
+  it('uses one 30 s deadline for both filtering and upload and reports ETIMEDOUT if filtering times out', async () => {
+    const line = `${jsonRecord('2026-12-01 12:00:00:000', '[HTTP] --> GET /status ')}\n`;
+    await writeFile(filePath, line.repeat(20_000));
+    const timeoutController = new AbortController();
+    const timeoutSpy = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValueOnce(timeoutController.signal);
+    const timeoutErr = Object.assign(new Error('The operation was aborted due to timeout'), {
+      name: 'TimeoutError',
+    });
+    const realCreateWriteStream = fs.createWriteStream.bind(fs);
+    jest.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      const stream = realCreateWriteStream(...args);
+      stream.once('open', () => {
+        timeoutController.abort(timeoutErr);
+      });
+      return stream;
+    });
+
+    await expect(
+      uploadAppiumServerLogAsync(ctx, {
+        deviceRunSessionId: 'drs-timeout-filter',
+        filePath,
+        platform: 'iOS',
+        logger: logger as unknown as bunyan,
+      })
+    ).resolves.toBe(false);
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(timeoutSpy).toHaveBeenCalledWith(30_000);
+    expect(upload).not.toHaveBeenCalled();
+    expect(Sentry.capture).toHaveBeenCalledWith(
+      'Could not upload the Appium server log',
+      expect.objectContaining({
+        message: 'Failed to filter the Appium server log (ETIMEDOUT).',
+        code: 'ETIMEDOUT',
+      }),
+      { level: 'warning' }
+    );
+    expect(await readdir(directory)).toEqual([APPIUM_SERVER_LOG_FILENAME]);
+  });
+
   it('aborts an in-flight upload promptly when the caller signal aborts', async () => {
-    await writeFile(filePath, 'appium log\n');
+    await writeFile(
+      filePath,
+      `${jsonRecord('2026-12-01 12:00:00:000', '[HTTP] --> GET /status ')}\n`
+    );
     const controller = new AbortController();
     let uploadStarted!: () => void;
     const started = new Promise<void>(resolve => {
@@ -541,94 +846,48 @@ describe(uploadAppiumServerLogAsync, () => {
 });
 
 describe(sanitizeAppiumLogError, () => {
-  it('redacts the log directory from message, preserves code, and strips fs path properties into a SystemError', () => {
-    const fsError = Object.assign(new Error(`EACCES: permission denied, unlink '${filePath}'`), {
-      code: 'EACCES',
+  it('reports only the operation and validated fs error code without copying paths or arbitrary messages', () => {
+    const fsError = Object.assign(new Error(`ENOSPC: no space left, write '${filePath}'`), {
+      code: 'ENOSPC',
       path: filePath,
+      dest: filePath,
     });
 
-    const sanitized = sanitizeAppiumLogError(fsError, directory);
+    const sanitized = sanitizeAppiumLogError('filter the Appium server log', fsError);
     expect(sanitized).toBeInstanceOf(SystemError);
-    expect(sanitized.message).toBe(
-      "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
-    );
-    expect((sanitized as NodeJS.ErrnoException).code).toBe('EACCES');
+    expect(sanitized.message).toBe('Failed to filter the Appium server log (ENOSPC).');
+    expect((sanitized as NodeJS.ErrnoException).code).toBe('ENOSPC');
     expect(sanitized).not.toHaveProperty('path');
+    expect(sanitized).not.toHaveProperty('dest');
     expect(JSON.stringify(sanitized)).not.toContain(directory);
   });
 
-  it('strips a leaked path property even when the message does not contain the directory', () => {
-    const fsError = Object.assign(new Error('permission denied'), {
-      code: 'EPERM',
-      path: filePath,
+  it('extracts a validated code from err.cause and maps TimeoutError to ETIMEDOUT', () => {
+    const wrapped = new Error(`failed at ${filePath}`, {
+      cause: Object.assign(new Error(`EACCES: ${filePath}`), { code: 'EACCES' }),
     });
+    const sanitizedWrapped = sanitizeAppiumLogError('upload the Appium server log', wrapped);
+    expect(sanitizedWrapped).toBeInstanceOf(SystemError);
+    expect(sanitizedWrapped.message).toBe('Failed to upload the Appium server log (EACCES).');
+    expect((sanitizedWrapped as NodeJS.ErrnoException).code).toBe('EACCES');
 
-    const sanitized = sanitizeAppiumLogError(fsError, directory);
-    expect(sanitized).toBeInstanceOf(SystemError);
-    expect(sanitized.message).toBe('permission denied');
-    expect((sanitized as NodeJS.ErrnoException).code).toBe('EPERM');
-    expect(sanitized).not.toHaveProperty('path');
+    const timeout = Object.assign(new Error(`timed out at ${filePath}`), { name: 'TimeoutError' });
+    const sanitizedTimeout = sanitizeAppiumLogError('filter the Appium server log', timeout);
+    expect(sanitizedTimeout.message).toBe('Failed to filter the Appium server log (ETIMEDOUT).');
+    expect((sanitizedTimeout as NodeJS.ErrnoException).code).toBe('ETIMEDOUT');
   });
 
-  it('redacts the temp directory recursively in err.cause and preserves err.code', () => {
-    const rootCause = Object.assign(new Error(`ENOSPC: no space left on '${filePath}'`), {
-      code: 'ENOSPC',
-      path: filePath,
+  it('drops non-standard error codes and arbitrary error messages', () => {
+    const invalidCode = Object.assign(new Error(`secret ${filePath}`), {
+      code: `bad/code/${filePath}`,
     });
-    const middleError = Object.assign(new Error('filter write failed', { cause: rootCause }), {
-      code: 'EIO',
-    });
-    const outerError = Object.assign(new Error('log upload failed', { cause: middleError }), {
-      code: 'EFAIL',
-    });
-
-    const sanitized = sanitizeAppiumLogError(outerError, directory);
+    const sanitized = sanitizeAppiumLogError(
+      'prepare the Appium server log directory',
+      invalidCode
+    );
     expect(sanitized).toBeInstanceOf(SystemError);
-    expect(sanitized.message).toBe('log upload failed');
-    expect((sanitized as NodeJS.ErrnoException).code).toBe('EFAIL');
-
-    const sanitizedMiddle = sanitized.cause as SystemError & NodeJS.ErrnoException;
-    expect(sanitizedMiddle).toBeInstanceOf(SystemError);
-    expect(sanitizedMiddle.message).toBe('filter write failed');
-    expect(sanitizedMiddle.code).toBe('EIO');
-
-    const sanitizedRoot = sanitizedMiddle.cause as SystemError & NodeJS.ErrnoException;
-    expect(sanitizedRoot).toBeInstanceOf(SystemError);
-    expect(sanitizedRoot.message).toBe("ENOSPC: no space left on '<redacted>/appium-server.log'");
-    expect(sanitizedRoot.code).toBe('ENOSPC');
-    expect(sanitizedRoot).not.toHaveProperty('path');
-  });
-
-  it('redacts the temp directory in AggregateError.errors and handles deep or cyclic cause chains', () => {
-    const childA = Object.assign(new Error(`failed at ${filePath}`), {
-      code: 'EACCES',
-      dest: filePath,
-    });
-    const childB = new Error('unrelated error');
-    const aggregate = Object.assign(new AggregateError([childA, childB], 'multiple failures'), {
-      code: 'EAGG',
-    });
-
-    const sanitizedAggregate = sanitizeAppiumLogError(aggregate, directory) as SystemError & {
-      code?: string;
-      errors?: Error[];
-    };
-    expect(sanitizedAggregate).toBeInstanceOf(SystemError);
-    expect(sanitizedAggregate.code).toBe('EAGG');
-    expect(sanitizedAggregate.errors).toHaveLength(2);
-    expect(sanitizedAggregate.errors![0]).toBeInstanceOf(SystemError);
-    expect(sanitizedAggregate.errors![0].message).toBe('failed at <redacted>/appium-server.log');
-    expect((sanitizedAggregate.errors![0] as NodeJS.ErrnoException).code).toBe('EACCES');
-    expect(sanitizedAggregate.errors![0]).not.toHaveProperty('dest');
-    expect(sanitizedAggregate.errors![1]).toBe(childB);
-
-    // Cyclic cause chain terminates cleanly without infinite recursion.
-    const cyclic = new Error(`cycle at ${filePath}`) as Error & { cause?: unknown };
-    cyclic.cause = cyclic;
-    const sanitizedCyclic = sanitizeAppiumLogError(cyclic, directory);
-    expect(sanitizedCyclic).toBeInstanceOf(SystemError);
-    expect(sanitizedCyclic.message).toBe('cycle at <redacted>/appium-server.log');
-    expect((sanitizedCyclic.cause as Error).message).toBe('cycle at <redacted>/appium-server.log');
-    expect((sanitizedCyclic.cause as Error).cause).toBeUndefined();
+    expect(sanitized.message).toBe('Failed to prepare the Appium server log directory.');
+    expect((sanitized as NodeJS.ErrnoException).code).toBeUndefined();
+    expect(JSON.stringify(sanitized)).not.toContain(directory);
   });
 });

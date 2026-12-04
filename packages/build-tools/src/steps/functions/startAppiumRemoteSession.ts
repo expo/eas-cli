@@ -54,6 +54,7 @@ import { readPreparedSimulatorToolAsync } from '../../utils/warmSimulator';
 import { startAppiumEventCollectionAsync } from '../utils/appiumEvents';
 import {
   APPIUM_SERVER_LOG_FILENAME,
+  APPIUM_SERVER_LOG_FORMAT,
   APPIUM_SERVER_LOG_LEVEL,
   sanitizeAppiumLogError,
   uploadAppiumServerLogAsync,
@@ -309,7 +310,10 @@ export function createStartAppiumRemoteSessionBuildFunction(
             if (dirToClean) {
               await fs.promises.rm(dirToClean, { recursive: true, force: true }).catch(() => {});
             }
-            const sanitizedError = sanitizeAppiumLogError(error, dirToClean ?? os.tmpdir());
+            const sanitizedError = sanitizeAppiumLogError(
+              'prepare the Appium server log directory',
+              error
+            );
             Sentry.capture('Could not prepare the Appium server log directory', sanitizedError, {
               level: 'warning',
             });
@@ -330,7 +334,14 @@ export function createStartAppiumRemoteSessionBuildFunction(
               '--base-path',
               '/',
               ...(appiumLogFilePath
-                ? ['--log', appiumLogFilePath, '--log-level', APPIUM_SERVER_LOG_LEVEL]
+                ? [
+                    '--log',
+                    appiumLogFilePath,
+                    '--log-level',
+                    APPIUM_SERVER_LOG_LEVEL,
+                    '--log-format',
+                    APPIUM_SERVER_LOG_FORMAT,
+                  ]
                 : ['--log-level', 'error']),
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
@@ -358,6 +369,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             ],
             env: appiumEnv,
             logger,
+            ...(appiumLogDirectory ? { secrets: [appiumLogDirectory] } : {}),
           });
           await waitForAppiumReadyAsync({ appiumProcess, logger, signal: startupSignal });
           if (hostStartup) {
@@ -476,7 +488,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
                   try {
                     await fs.promises.rm(logDirectory, { recursive: true, force: true });
                   } catch (error) {
-                    throw sanitizeAppiumLogError(error, logDirectory);
+                    throw sanitizeAppiumLogError('remove the Appium server log directory', error);
                   }
                 }
               })

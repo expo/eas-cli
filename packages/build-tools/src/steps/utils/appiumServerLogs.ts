@@ -1,9 +1,10 @@
 import { SystemError, formatBytes } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
-import { once } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { stripVTControlCharacters } from 'node:util';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
@@ -11,333 +12,149 @@ import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts
 
 export const APPIUM_SERVER_LOG_FILENAME = 'appium-server.log';
 // Keep job console output at `error` while recording incoming HTTP requests, driver progress,
-// warnings, and errors to the log file at `info` (verified against Appium 3's logsink/schema).
+// warnings, and errors to the log file at `info` (verified against Appium 3.9.1's logsink).
 export const APPIUM_SERVER_LOG_LEVEL = 'error:info';
+// Use Appium's NDJSON format (available since Appium 2.10.0, covering all Appium 3.x releases)
+// so each log entry stays a single JSON line with escaped newlines, level, and timestamp.
+export const APPIUM_SERVER_LOG_FORMAT = 'json';
 export const MAX_APPIUM_SERVER_LOG_BYTES = 20 * 1024 * 1024;
 
 const UPLOAD_TIMEOUT_MS = 30_000;
-const MAX_INSPECTED_LINE_CHARS = 16 * 1024;
-const MAX_SANITIZE_ERROR_DEPTH = 8;
+const MAX_RECORD_CHARS = 16 * 1024;
+const UNKNOWN_ROUTE = '<unknown route>';
 
-const ANSI_ESCAPE_REGEX = /\x1b\[[0-9;?]*[A-Za-z]/g;
-const TIMESTAMP_PREFIX_REGEX = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[:.]\d{3}) /;
-const BRACKET_PREFIX_REGEX = /^\[([^\]]{1,80})\](?:\[([^\]]{1,80})\])? /;
-const HEX_SESSION_SIGNATURE_REGEX = /^[0-9a-fA-F]{8}$/;
-const COMPONENT_NAME_REGEX = /^([A-Za-z][A-Za-z0-9 ]{0,40})(?:@(?:[0-9a-fA-F]{4,8}|\?{4}))?$/;
-const UUID_SEGMENT_REGEX =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const ALLOWED_LOG_LEVELS = new Set(['info', 'warn', 'error']);
+const TIMESTAMP_REGEX = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[:.]\d{3})$/;
+const COMPONENT_PREFIX_REGEX = /^\[([A-Za-z][A-Za-z0-9 ]{0,40})(?:@(?:[0-9a-fA-F]{4,8}|\?{4}))?\] /;
+const LEADING_SIGNATURE_REGEX = /^\[[^\]\r\n]{1,8}\](?=\[)/;
+const SAFE_ERROR_CODE_REGEX = /^[A-Z][A-Z0-9_]{1,31}$/;
 
+const HTTP_METHODS = new Map<string, string>(
+  (['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const).map(m => [m, m])
+);
 const HTTP_REQUEST_REGEX = /^--> (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+)(?:\s|$)/;
-const HTTP_REQUEST_TRUNCATED_REGEX = /^--> (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+)\s/;
 const HTTP_RESPONSE_REGEX =
   /^<-- (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+) (\d{3}|-) (\d+(?:\.\d+)?|-) ms - (\d+|-)$/;
-const WD_PROXY_STATUS_REGEX = /^Got response with status (\d{3})(?::|$)/;
-const WD_PROXY_UNKNOWN_STATUS_REGEX = /^Got response with unknown status(?::|$)/;
 
-const KNOWN_LOG_COMPONENTS = new Set([
-  'Appium',
-  'AppiumDriver',
-  'AppiumServer',
-  'HTTP',
-  'BaseDriver',
-  'WD Proxy',
-  'JWProxy',
-  'XCUITest',
-  'XCUITestDriver',
-  'WebDriverAgent',
-  'WDA',
-  'Xcode',
-  'xcodebuild',
-  'Simulator',
-  'Simctl',
-  'iOSSimulator',
-  'UiAutomator2',
-  'AndroidUiautomator2Driver',
-  'AndroidDriver',
-  'ADB',
-  'Chromedriver',
-  'RemoteDebugger',
-  'Safari',
-  'Syslog',
-  'Logcat',
-  'Express',
-  'Settings',
-]);
-
-const APPIUM_LIFECYCLE_COMPONENTS = new Set(['Appium', 'AppiumDriver']);
-const XCUITEST_MILESTONE_COMPONENTS = new Set([
-  'XCUITest',
-  'XCUITestDriver',
-  'WebDriverAgent',
-  'WDA',
-]);
-const UIAUTOMATOR2_MILESTONE_COMPONENTS = new Set([
-  'UiAutomator2',
-  'AndroidUiautomator2Driver',
-  'AndroidDriver',
-  'ADB',
-]);
-const SHARED_DRIVER_MILESTONE_COMPONENTS = new Set([
-  'Appium',
-  'AppiumDriver',
-  'BaseDriver',
-  'WD Proxy',
-  'JWProxy',
-  'XCUITest',
-  'XCUITestDriver',
-  'UiAutomator2',
-  'AndroidUiautomator2Driver',
-  'AndroidDriver',
-]);
-const WD_PROXY_COMPONENTS = new Set([
-  'WD Proxy',
-  'JWProxy',
-  'XCUITest',
-  'XCUITestDriver',
-  'UiAutomator2',
-  'AndroidUiautomator2Driver',
-  'AndroidDriver',
-]);
-
-// Known WebDriver, Appium 3, and WDA/UiAutomator2 route keywords. Any path segment outside this
-// set (and not matching a UUID) is replaced with `:param` so tokens or customer identifiers in
-// URLs never leak into the uploaded log.
-const KNOWN_APPIUM_ROUTE_SEGMENTS = new Set([
-  'accept',
-  'accountlist',
-  'actions',
-  'activate',
-  'activate_app',
-  'activated',
-  'active',
-  'active_engine',
-  'alert',
-  'app_installed',
-  'app_state',
-  'appium',
-  'async',
-  'attribute',
-  'authenticator',
-  'available_engines',
-  'back',
-  'canceldialog',
-  'capabilities',
-  'cdp',
-  'clear',
-  'click',
-  'clickdialogbutton',
-  'close',
-  'commands',
-  'computedlabel',
-  'computedrole',
-  'context',
-  'contexts',
-  'cookie',
-  'credential',
-  'credentials',
-  'css',
-  'current_activity',
-  'current_package',
-  'custom-handlers',
-  'deactivate',
-  'device',
-  'deviceposture',
-  'dismiss',
-  'displayed',
-  'element',
-  'elements',
-  'enabled',
-  'events',
-  'execute',
-  'extensions',
-  'fedcm',
-  'forward',
-  'frame',
-  'fullscreen',
-  'generate_test_report',
-  'get_clipboard',
-  'getdialogtype',
-  'gettitle',
-  'handles',
-  'health',
-  'hide_keyboard',
-  'hub',
-  'ime',
-  'install_app',
-  'is_keyboard_shown',
-  'is_locked',
-  'keys',
-  'launch',
-  'location',
-  'lock',
-  'log',
-  'log_event',
-  'long_press_keycode',
-  'maximize',
-  'minimize',
-  'name',
-  'network_connection',
-  'new',
-  'orientation',
-  'parent',
-  'perform',
-  'permissions',
-  'press_keycode',
-  'pressuresource',
-  'print',
-  'privacy',
-  'property',
-  'pull_file',
-  'pull_folder',
-  'push_file',
-  'ready',
-  'receive_async_response',
-  'rect',
-  'refresh',
-  'remove_app',
-  'reporting',
-  'reset',
-  'resetcooldown',
-  'rotation',
-  'screenshot',
-  'se',
-  'secure-payment-confirmation',
-  'selectaccount',
-  'selected',
-  'sensor',
-  'session',
-  'sessions',
-  'set-mode',
-  'set_clipboard',
-  'setdelayenabled',
-  'settings',
-  'shadow',
-  'size',
-  'source',
-  'start_recording_screen',
-  'status',
-  'stop_recording_screen',
-  'storageaccess',
-  'strings',
-  'sync',
-  'system_time',
-  'terminate_app',
-  'text',
-  'timeouts',
-  'title',
-  'touch',
-  'types',
-  'unlock',
-  'url',
-  'uv',
-  'value',
-  'wd',
-  'wda',
-  'webauthn',
-  'window',
-]);
-
-const APPIUM_LIFECYCLE_PATTERNS: readonly RegExp[] = [
-  /^Welcome to Appium v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,40})?(?: \(REV [0-9a-fA-F]{4,40}\))?$/,
-  /^Appium REST http interface listener started on https?:\/\/(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]):\d{1,5}\/?$/,
-  /^Attempting to load (?:driver|plugin) [A-Za-z0-9_@/-]{1,64}\.\.\.$/,
-  /^The '[A-Za-z0-9_@/-]{1,64}' driver was installed and matched caps\.$/,
-  /^Available (?:drivers|plugins):$/,
-  /^  - [A-Za-z0-9_@./-]{1,80}(?: \(automationName '[A-Za-z0-9_.-]{1,40}'\))?(?: \(ACTIVE\))?$/,
-  /^No plugins activated\. Use the --use-plugins flag with names of plugins to activate$/,
-  /^No plugins have been installed\. Use the "appium plugin" command to install the one\(s\) you want to use\.$/,
-  /^Appium v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,40})? creating new [A-Za-z0-9_]{1,64}(?: \(v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,40})?\))? session$/,
-  /^Checking BaseDriver versions for Appium and [A-Za-z0-9_]{1,64}$/,
-  /^(?:Appium|[A-Za-z0-9_]{1,64})'s BaseDriver version is \d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,40})?$/,
-  /^New [A-Za-z0-9_]{1,64} session created successfully, session [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12} added to master session list$/,
-  /^Removing session '?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'? from our master session list$/,
-  /^Received SIG[A-Z0-9]{1,12} - shutting down$/,
+// Known W3C WebDriver and Appium 3 route templates. Every parameter position becomes its fixed
+// placeholder regardless of shape, and any unrecognized path becomes `<unknown route>`.
+const KNOWN_APPIUM_ROUTES: readonly string[] = [
+  '/status',
+  '/sessions',
+  '/appium/sessions',
+  '/session',
+  '/session/:sessionId',
+  ...[
+    'timeouts',
+    'url',
+    'title',
+    'window',
+    'window/handles',
+    'window/rect',
+    'frame',
+    'frame/parent',
+    'element',
+    'elements',
+    'element/active',
+    'element/:elementId',
+    'source',
+    'execute/sync',
+    'execute/async',
+    'cookie',
+    'cookie/:name',
+    'actions',
+    'keys',
+    'alert/dismiss',
+    'alert/accept',
+    'alert/text',
+    'screenshot',
+    'orientation',
+    'location',
+    'context',
+    'contexts',
+    'log',
+    'se/log',
+    'appium/context',
+    'appium/contexts',
+    'appium/capabilities',
+    'appium/settings',
+    'appium/events',
+    'appium/log_event',
+    'appium/start_recording_screen',
+    'appium/stop_recording_screen',
+  ].map(suffix => `/session/:sessionId/${suffix}`),
+  ...[
+    'element',
+    'elements',
+    'selected',
+    'displayed',
+    'attribute/:name',
+    'property/:name',
+    'text',
+    'name',
+    'rect',
+    'enabled',
+    'click',
+    'clear',
+    'value',
+    'screenshot',
+  ].map(suffix => `/session/:sessionId/element/:elementId/${suffix}`),
+  ...[
+    'activate_app',
+    'terminate_app',
+    'app_state',
+    'install_app',
+    'remove_app',
+    'app_installed',
+    'hide_keyboard',
+    'push_file',
+    'pull_file',
+    'lock',
+    'unlock',
+    'press_keycode',
+    'current_activity',
+    'current_package',
+  ].map(suffix => `/session/:sessionId/appium/device/${suffix}`),
 ];
 
-const XCUITEST_MILESTONE_PATTERNS: readonly RegExp[] = [
-  /^Launching WebDriverAgent on the device(?: without xcodebuild)?$/,
-  /^Waiting (?:up to \d+ms )?for WebDriverAgent to start(?: on device)?$/,
-  /^WebDriverAgent successfully started after \d+(?:\.\d+)?m?s$/,
-  /^WebDriverAgent (?:is ready|process is already running)$/,
-  /^WebDriverAgent exited with (?:code -?\d+|signal SIG[A-Z0-9]{1,12})$/,
-  /^Shutting down (?:WebDriverAgent|sub-processes)$/,
-  /^Using prebuilt WebDriverAgent$/,
-  /^Building WebDriverAgent$/,
-  /^Simulator (?:is already booted|booted in \d+(?:\.\d+)?m?s)$/,
-  /^Booting simulator$/,
-  /^Setting up simulator$/,
-  /^Deleting XCUITest session$/,
-];
+type RouteNode = { literals: Map<string, RouteNode>; param?: RouteNode; template?: string };
 
-const UIAUTOMATOR2_MILESTONE_PATTERNS: readonly RegExp[] = [
-  /^Starting (?:Appium )?(?:UI|Ui)Automator2 server(?: v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,40})?)?$/,
-  /^Waiting (?:up to \d+ms )?for (?:UI|Ui)Automator2 to be online\.{0,3}$/,
-  /^The initialization of the instrumentation process took \d+(?:\.\d+)?m?s$/,
-  /^(?:UI|Ui)Automator2 server is (?:ready|online)$/,
-  /^(?:Deleting|Closing) (?:UI|Ui)Automator2 session$/,
-  /^Stopping (?:UI|Ui)Automator2 server$/,
-  /^Instrumentation process exited with (?:code -?\d+|signal SIG[A-Z0-9]{1,12})$/,
-  /^Forwarding system:\d{1,5} to device:\d{1,5}$/,
-  /^Removing forwarded port socket connection: \d{1,5}$/,
-];
+const ROUTE_TRIE: RouteNode = (() => {
+  const root: RouteNode = { literals: new Map() };
+  for (const template of KNOWN_APPIUM_ROUTES) {
+    let node = root;
+    for (const segment of template.slice(1).split('/')) {
+      if (segment.startsWith(':')) {
+        node = node.param ??= { literals: new Map() };
+      } else {
+        let next = node.literals.get(segment);
+        if (!next) {
+          next = { literals: new Map() };
+          node.literals.set(segment, next);
+        }
+        node = next;
+      }
+    }
+    node.template = template;
+  }
+  return root;
+})();
 
-const SHARED_DRIVER_MILESTONE_PATTERNS: readonly RegExp[] = [
-  /^Driver proxy active, passing request on via HTTP proxy$/,
-  /^Determined the downstream protocol as '(?:W3C|MJSONWP)'$/,
-  /^Session created with session id: [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
-  /^Shutting down because we waited \d+(?:\.\d+)? seconds for a command$/,
-];
-
-type ParsedHeader = {
-  timestamp: string;
-  safePrefix: string;
-  componentName: string;
-  message: string;
-};
-
-type FilteredLineResult =
-  | { keep: true; line: string }
-  | { keep: false; timestamp: string; safePrefix: string };
-
-function parseAppiumLogHeader(cleanLine: string): ParsedHeader | null {
-  const tsMatch = TIMESTAMP_PREFIX_REGEX.exec(cleanLine);
-  if (!tsMatch) {
+function matchRouteSegments(node: RouteNode, segments: string[], index: number): string | null {
+  if (index === segments.length) {
+    return node.template ?? null;
+  }
+  const segment = segments[index];
+  if (segment.length === 0) {
     return null;
   }
-  const timestamp = tsMatch[1];
-  const afterTs = cleanLine.slice(tsMatch[0].length);
-  const bracketMatch = BRACKET_PREFIX_REGEX.exec(afterTs);
-  if (!bracketMatch) {
-    return { timestamp, safePrefix: '', componentName: '', message: afterTs };
-  }
-  const firstBracket = bracketMatch[1];
-  const secondBracket = bracketMatch[2];
-  const message = afterTs.slice(bracketMatch[0].length);
-
-  let rawComponent: string;
-  let safeSessionSig = '';
-  if (secondBracket !== undefined) {
-    if (HEX_SESSION_SIGNATURE_REGEX.test(firstBracket)) {
-      safeSessionSig = `[${firstBracket}]`;
-    }
-    rawComponent = secondBracket;
-  } else {
-    rawComponent = firstBracket;
-  }
-
-  const componentMatch = COMPONENT_NAME_REGEX.exec(rawComponent);
-  if (!componentMatch || !KNOWN_LOG_COMPONENTS.has(componentMatch[1])) {
-    return { timestamp, safePrefix: '', componentName: '', message };
-  }
-  return {
-    timestamp,
-    safePrefix: `${safeSessionSig}[${rawComponent}]`,
-    componentName: componentMatch[1],
-    message,
-  };
+  // Prefer literal segment matches over `:param` so e.g. `/element/active` beats `/element/:elementId`.
+  const literalChild = node.literals.get(segment);
+  const literalMatch = literalChild ? matchRouteSegments(literalChild, segments, index + 1) : null;
+  return literalMatch ?? (node.param ? matchRouteSegments(node.param, segments, index + 1) : null);
 }
 
-function sanitizeAppiumRoutePath(rawUrl: string): string {
+function matchAppiumRouteTemplate(rawUrl: string): string {
   const queryIndex = rawUrl.indexOf('?');
   const hashIndex = rawUrl.indexOf('#');
   let end = rawUrl.length;
@@ -347,118 +164,356 @@ function sanitizeAppiumRoutePath(rawUrl: string): string {
   if (hashIndex !== -1 && hashIndex < end) {
     end = hashIndex;
   }
-  const pathname = rawUrl.slice(0, end);
-  if (!pathname.startsWith('/')) {
-    return '/:param';
+  let pathname = rawUrl.slice(0, end);
+  if (!pathname.startsWith('/') || pathname === '/') {
+    return UNKNOWN_ROUTE;
   }
-  if (pathname === '/') {
-    return '/';
+  if (pathname.endsWith('/')) {
+    pathname = pathname.slice(0, -1);
   }
-  const rawSegments = pathname.slice(1).split('/');
-  const maxSegments = 16;
-  const sanitizedSegments: string[] = [];
-  for (let i = 0; i < Math.min(rawSegments.length, maxSegments); i++) {
-    const segment = rawSegments[i];
-    if (segment === '') {
-      continue;
-    }
-    if (KNOWN_APPIUM_ROUTE_SEGMENTS.has(segment) || UUID_SEGMENT_REGEX.test(segment)) {
-      sanitizedSegments.push(segment);
-    } else {
-      sanitizedSegments.push(':param');
-    }
+  const segments = pathname.slice(1).split('/');
+  if (segments.length > 10) {
+    return UNKNOWN_ROUTE;
   }
-  if (rawSegments.length > maxSegments) {
-    sanitizedSegments.push(':param');
-  }
-  return sanitizedSegments.length > 0 ? `/${sanitizedSegments.join('/')}` : '/';
+  return matchRouteSegments(ROUTE_TRIE, segments, 0) ?? UNKNOWN_ROUTE;
 }
 
-function matchesAny(patterns: readonly RegExp[], message: string): boolean {
-  for (const pattern of patterns) {
-    if (pattern.test(message)) {
-      return true;
-    }
-  }
-  return false;
+type MilestoneFormatter = string | ((match: RegExpExecArray) => string | null);
+type MilestoneRule = readonly [ReadonlySet<string>, RegExp, MilestoneFormatter];
+
+const APPIUM = new Set(['Appium', 'AppiumDriver']);
+const DRIVER = new Set([
+  'Appium',
+  'AppiumDriver',
+  'BaseDriver',
+  'XCUITest',
+  'XCUITestDriver',
+  'UiAutomator2',
+  'AndroidUiautomator2Driver',
+  'AndroidDriver',
+]);
+const WD_PROXY = new Set([
+  'WD Proxy',
+  'XCUITest',
+  'XCUITestDriver',
+  'UiAutomator2',
+  'AndroidUiautomator2Driver',
+  'AndroidDriver',
+]);
+const XCUITEST = new Set(['XCUITest', 'XCUITestDriver', 'WebDriverAgent', 'Xcode', 'Simulator']);
+const UIA2 = new Set(['UiAutomator2', 'AndroidUiautomator2Driver', 'AndroidDriver']);
+
+function parseNonNegativeInt(raw: string): number | null {
+  const value = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function filterAppiumServerLogLine(rawLine: string, truncatedLine: boolean): FilteredLineResult {
-  const cleanLine = rawLine.replace(ANSI_ESCAPE_REGEX, '');
-  const header = parseAppiumLogHeader(cleanLine);
-  if (!header) {
-    return { keep: false, timestamp: '', safePrefix: '' };
+function parseStatusCode(raw: string): number | null {
+  const value = Number.parseInt(raw, 10);
+  return Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+}
+
+function parseNonNegativeDurationString(raw: string): string | null {
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? String(value) : null;
+}
+
+function formatMs(prefix: string): (match: RegExpExecArray) => string | null {
+  return match => {
+    const ms = parseNonNegativeInt(match[1]);
+    return ms === null ? null : `${prefix} (${ms} ms)`;
+  };
+}
+
+// Reconstructed event rules verified against real info/warn/error statements in appium@3.9.1,
+// @appium/base-driver@10.8.3, appium-xcuitest-driver@12.22.8 (with appium-webdriveragent), and
+// appium-uiautomator2-driver@8.7.3. Rules emit fixed labels (never copied substrings); only
+// Appium-measured integers are parsed (never capability values).
+const MILESTONE_RULES: readonly MilestoneRule[] = [
+  // appium/build/lib/bootstrap/main-helpers.js:115: "Welcome to Appium v..."
+  [APPIUM, /^Welcome to Appium v\d+\.\d+\.\d+/, '[Appium] server starting'],
+  // appium/build/lib/bootstrap/main-helpers.js:63: "Appium REST http interface listener started on ${url}"
+  [
+    APPIUM,
+    /^Appium REST http interface listener started on https?:\/\/[^\r\n]+$/,
+    '[Appium] server started',
+  ],
+  // appium/build/lib/extension/index.js:92: "Attempting to load driver ${extName}..."
+  [APPIUM, /^Attempting to load driver [A-Za-z0-9_@/-]{1,64}\.\.\.$/, '[Appium] loading driver'],
+  // appium/build/lib/extension/driver-config.js:43: "The '${driverName}' driver was installed and matched caps."
+  [
+    APPIUM,
+    /^The '[A-Za-z0-9_@/-]{1,64}' driver was installed and matched caps\.$/,
+    '[Appium] driver matched',
+  ],
+  // appium/build/lib/appium.js:170: "Appium v${ver} creating new ${driver} session"
+  [
+    APPIUM,
+    /^Appium v\d+\.\d+\.\d+[^\r\n]{0,40} creating new [A-Za-z0-9_]{1,64}(?: \(v[^\r\n]{1,40}\))? session$/,
+    '[Appium] creating session',
+  ],
+  // appium/build/lib/appium.js:284: "New ${InnerDriver.name} session created successfully, session ${id} added to master session list"
+  [
+    APPIUM,
+    /^New [A-Za-z0-9_]{1,64} session created successfully, session [^\s\r\n]+ added to master session list$/,
+    '[Appium] session created',
+  ],
+  // appium/build/lib/appium.js:343,410: "Removing session '${id}' from our master session list"
+  [
+    APPIUM,
+    /^Removing session '?[^\s'\r\n]+'? from our master session list$/,
+    '[Appium] session deleted',
+  ],
+  // appium/build/lib/appium.js:326 (warn): "Ending session, cause was '${cause.message}'"
+  [APPIUM, /^Ending session, cause was '/, '[Appium] unexpected session shutdown'],
+  // appium/build/lib/bootstrap/appium-main-runner.js:89: "Received ${signal} - shutting down"
+  [APPIUM, /^Received SIG[A-Z0-9]{1,12} - shutting down$/, '[Appium] shutdown signal received'],
+  // @appium/base-driver/build/lib/basedriver/driver.js:302: "Session created with session id: ${id}"
+  [DRIVER, /^Session created with session id: [^\s\r\n]+$/, '[BaseDriver] session created'],
+  // @appium/base-driver/build/lib/basedriver/driver.js:204 (warn): "Shutting down because we waited ${sec} seconds for a command"
+  [
+    DRIVER,
+    /^Shutting down because we waited \d+(?:\.\d+)? seconds for a command$/,
+    '[BaseDriver] idle command timeout',
+  ],
+  // @appium/base-driver/build/lib/jsonwp-proxy/proxy.js:207,228,229
+  [
+    WD_PROXY,
+    /^Determined the downstream protocol as '(?:W3C|MJSONWP)'$/,
+    '[WD Proxy] downstream protocol ready',
+  ],
+  [
+    WD_PROXY,
+    /^Got response with status (\d{3})(?::|$)/,
+    match => {
+      const status = parseStatusCode(match[1]);
+      return status === null ? null : `[WD Proxy] response status ${status}`;
+    },
+  ],
+  [WD_PROXY, /^Got response with unknown status(?::|$)/, '[WD Proxy] response status unknown'],
+  // appium-xcuitest-driver/build/lib/driver.js:1164 & device/simulator-management.js:181
+  [XCUITEST, /^Setting up simulator$/, '[XCUITest] setting up simulator'],
+  [
+    XCUITEST,
+    /^The app has been successfully installed in (\d+)ms$/,
+    formatMs('[XCUITest] app installed'),
+  ],
+  // appium-xcuitest-driver/build/lib/commands/wda/startup.js:45,180,262,265,335
+  [
+    XCUITEST,
+    /^Installing prebuilt WDA at '[^'\r\n]+'\. Bundle identifier: [^\r\n]+\.$/,
+    '[WDA] install started',
+  ],
+  [XCUITEST, /^Retrying WDA startup \(\d+ of \d+\)$/, '[WDA] install retry'],
+  [
+    XCUITEST,
+    /^(?:WebDriverAgent version: '[^'\r\n]+'|WebDriverAgent does not provide any version information\.)/,
+    '[WDA] ready',
+  ],
+  [XCUITEST, /^WDA session startup took (\d+)ms$/, formatMs('[WDA] session created')],
+  // appium-webdriveragent/build/lib/wda-strategies.js:161,188: "Launching WebDriverAgent on the device[ without xcodebuild]"
+  [
+    XCUITEST,
+    /^Launching WebDriverAgent on the device(?: without xcodebuild)?$/,
+    '[WDA] launch started',
+  ],
+  // appium-uiautomator2-driver/build/lib/uiautomator2-server/core.js:91,125,134,158,168,171
+  [
+    UIA2,
+    /^Server packages are going to be \(re\)installed$/,
+    '[UiAutomator2] installing server packages',
+  ],
+  [UIA2, /^Starting UIAutomator2 server [^\r\n]+$/, '[UiAutomator2] starting server'],
+  [
+    UIA2,
+    /^Waiting up to \d+ms for UiAutomator2 to be online\.{0,3}$/,
+    '[UiAutomator2] waiting for server',
+  ],
+  [
+    UIA2,
+    /^The instrumentation process has been unexpectedly terminated\. Retrying UiAutomator2 startup \(#\d+ of \d+\)$/,
+    '[UiAutomator2] instrumentation terminated, retrying',
+  ],
+  [
+    UIA2,
+    /^The instrumentation process cannot be initialized/,
+    '[UiAutomator2] instrumentation startup failed',
+  ],
+];
+
+type FilteredRecordResult = { keep: true; line: string } | { keep: false; timestamp: string };
+
+function formatHttpEvent(timestamp: string, body: string): string | null {
+  const reqMatch = HTTP_REQUEST_REGEX.exec(body);
+  if (reqMatch) {
+    const method = HTTP_METHODS.get(reqMatch[1]);
+    return method
+      ? `${timestamp} [HTTP] --> ${method} ${matchAppiumRouteTemplate(reqMatch[2])}`
+      : null;
   }
-  const { timestamp, safePrefix, componentName, message } = header;
-  if (!componentName) {
-    return { keep: false, timestamp, safePrefix: '' };
+  const resMatch = HTTP_RESPONSE_REGEX.exec(body);
+  if (!resMatch) {
+    return null;
   }
+  const method = HTTP_METHODS.get(resMatch[1]);
+  const status = resMatch[3] === '-' ? '-' : parseStatusCode(resMatch[3]);
+  const durationMs = resMatch[4] === '-' ? '-' : parseNonNegativeDurationString(resMatch[4]);
+  const bytes = resMatch[5] === '-' ? '-' : parseNonNegativeInt(resMatch[5]);
+  if (!method || status === null || durationMs === null || bytes === null) {
+    return null;
+  }
+  return `${timestamp} [HTTP] <-- ${method} ${matchAppiumRouteTemplate(resMatch[2])} ${status} ${durationMs} ms - ${bytes}`;
+}
+
+function stripSessionSignaturePrefix(message: string, context: unknown): string {
+  if (context && typeof context === 'object') {
+    const sig = (context as { sessionSignature?: unknown }).sessionSignature;
+    if (typeof sig === 'string' && sig.length > 0 && message.startsWith(`[${sig}]`)) {
+      return message.slice(sig.length + 2);
+    }
+  }
+  const sigMatch = LEADING_SIGNATURE_REGEX.exec(message);
+  return sigMatch ? message.slice(sigMatch[0].length) : message;
+}
+
+function filterAppiumLogRecord(rawLine: string): FilteredRecordResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawLine);
+  } catch {
+    return { keep: false, timestamp: '' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { keep: false, timestamp: '' };
+  }
+  const { level, message, timestamp: rawTimestamp, context } = parsed as Record<string, unknown>;
+  if (
+    typeof rawTimestamp !== 'string' ||
+    typeof message !== 'string' ||
+    typeof level !== 'string'
+  ) {
+    return { keep: false, timestamp: '' };
+  }
+  const tsMatch = TIMESTAMP_REGEX.exec(rawTimestamp);
+  if (!tsMatch) {
+    return { keep: false, timestamp: '' };
+  }
+  const timestamp = tsMatch[1];
+  if (!ALLOWED_LOG_LEVELS.has(level)) {
+    return { keep: false, timestamp };
+  }
+
+  const cleanMessage = stripSessionSignaturePrefix(stripVTControlCharacters(message), context);
+  const prefixMatch = COMPONENT_PREFIX_REGEX.exec(cleanMessage);
+  if (!prefixMatch) {
+    return { keep: false, timestamp };
+  }
+  const componentName = prefixMatch[1];
+  const body = cleanMessage.slice(prefixMatch[0].length);
 
   if (componentName === 'HTTP') {
-    const reqMatch = truncatedLine
-      ? HTTP_REQUEST_TRUNCATED_REGEX.exec(message)
-      : HTTP_REQUEST_REGEX.exec(message);
-    if (reqMatch) {
-      const method = reqMatch[1];
-      const sanitizedPath = sanitizeAppiumRoutePath(reqMatch[2]);
-      return { keep: true, line: `${timestamp} ${safePrefix} --> ${method} ${sanitizedPath}` };
+    const line = formatHttpEvent(timestamp, body);
+    return line ? { keep: true, line } : { keep: false, timestamp };
+  }
+
+  for (const [components, pattern, formatter] of MILESTONE_RULES) {
+    if (!components.has(componentName)) {
+      continue;
     }
-    if (!truncatedLine) {
-      const resMatch = HTTP_RESPONSE_REGEX.exec(message);
-      if (resMatch) {
-        const method = resMatch[1];
-        const sanitizedPath = sanitizeAppiumRoutePath(resMatch[2]);
-        const status = resMatch[3];
-        const durationMs = resMatch[4];
-        const size = resMatch[5];
-        return {
-          keep: true,
-          line: `${timestamp} ${safePrefix} <-- ${method} ${sanitizedPath} ${status} ${durationMs} ms - ${size}`,
-        };
+    const match = pattern.exec(body);
+    if (match) {
+      const label = typeof formatter === 'string' ? formatter : formatter(match);
+      if (label) {
+        return { keep: true, line: `${timestamp} ${label}` };
       }
     }
-    return { keep: false, timestamp, safePrefix };
   }
+  return { keep: false, timestamp };
+}
 
-  if (WD_PROXY_COMPONENTS.has(componentName)) {
-    const statusMatch = WD_PROXY_STATUS_REGEX.exec(message);
-    if (statusMatch) {
-      return {
-        keep: true,
-        line: `${timestamp} ${safePrefix} Got response with status ${statusMatch[1]}`,
-      };
+async function* filterAppiumLogChunks(
+  source: AsyncIterable<string | Buffer>
+): AsyncGenerator<string> {
+  let lineBuffer = '';
+  let lineOversized = false;
+  let omittedCount = 0;
+  let omittedTimestamp = '';
+
+  const appendFragment = (slice: string): void => {
+    if (lineOversized) {
+      return;
     }
-    if (WD_PROXY_UNKNOWN_STATUS_REGEX.test(message)) {
-      return {
-        keep: true,
-        line: `${timestamp} ${safePrefix} Got response with unknown status`,
-      };
+    if (slice.length > MAX_RECORD_CHARS - lineBuffer.length) {
+      lineBuffer = '';
+      lineOversized = true;
+    } else {
+      lineBuffer += slice;
+    }
+  };
+
+  const flushOmitted = (): string | null => {
+    if (omittedCount === 0) {
+      return null;
+    }
+    const label = omittedCount === 1 ? '[omitted]' : `[omitted ${omittedCount} records]`;
+    const line = omittedTimestamp ? `${omittedTimestamp} ${label}\n` : `${label}\n`;
+    omittedCount = 0;
+    omittedTimestamp = '';
+    return line;
+  };
+
+  const handleRecord = (rawLine: string, oversized: boolean): string[] => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!oversized && line.length === 0) {
+      return [];
+    }
+    const result = oversized
+      ? { keep: false as const, timestamp: '' }
+      : filterAppiumLogRecord(line);
+    if (result.keep) {
+      const omitted = flushOmitted();
+      return omitted ? [omitted, `${result.line}\n`] : [`${result.line}\n`];
+    }
+    if (omittedCount === 0) {
+      omittedTimestamp = result.timestamp;
+    }
+    omittedCount += 1;
+    return [];
+  };
+
+  for await (const chunk of source) {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let pos = 0;
+    while (pos < text.length) {
+      const nlIndex = text.indexOf('\n', pos);
+      if (nlIndex === -1) {
+        appendFragment(text.slice(pos));
+        break;
+      }
+      appendFragment(text.slice(pos, nlIndex));
+      for (const out of handleRecord(lineBuffer, lineOversized)) {
+        yield out;
+      }
+      lineBuffer = '';
+      lineOversized = false;
+      pos = nlIndex + 1;
     }
   }
 
-  if (truncatedLine) {
-    return { keep: false, timestamp, safePrefix };
+  if (lineOversized || lineBuffer.length > 0) {
+    for (const out of handleRecord(lineBuffer, lineOversized)) {
+      yield out;
+    }
   }
-
-  if (
-    (APPIUM_LIFECYCLE_COMPONENTS.has(componentName) &&
-      matchesAny(APPIUM_LIFECYCLE_PATTERNS, message)) ||
-    (XCUITEST_MILESTONE_COMPONENTS.has(componentName) &&
-      matchesAny(XCUITEST_MILESTONE_PATTERNS, message)) ||
-    (UIAUTOMATOR2_MILESTONE_COMPONENTS.has(componentName) &&
-      matchesAny(UIAUTOMATOR2_MILESTONE_PATTERNS, message)) ||
-    (SHARED_DRIVER_MILESTONE_COMPONENTS.has(componentName) &&
-      matchesAny(SHARED_DRIVER_MILESTONE_PATTERNS, message))
-  ) {
-    return { keep: true, line: `${timestamp} ${safePrefix} ${message}` };
+  const omitted = flushOmitted();
+  if (omitted) {
+    yield omitted;
   }
-
-  return { keep: false, timestamp, safePrefix };
 }
 
 /**
- * Stream-filter an Appium server log file line by line into `outputPath`, keeping only
- * allowlisted lines and collapsing runs of consecutive omitted lines into a single placeholder.
+ * Stream-filter an Appium NDJSON server log file into `outputPath`, emitting only reconstructed
+ * known events and collapsing consecutive omitted records into a single placeholder.
  */
 export async function filterAppiumServerLogFileAsync(
   inputPath: string,
@@ -466,159 +521,12 @@ export async function filterAppiumServerLogFileAsync(
   { signal }: { signal?: AbortSignal } = {}
 ): Promise<void> {
   signal?.throwIfAborted();
-  const input = createReadStream(inputPath, { encoding: 'utf8', highWaterMark: 64 * 1024 });
-  const output = createWriteStream(outputPath, { encoding: 'utf8', mode: 0o600 });
-
-  let outputError: unknown;
-  const onOutputError = (err: unknown): void => {
-    outputError ??= err;
-    input.destroy(err instanceof Error ? err : new Error(String(err)));
-  };
-  output.on('error', onOutputError);
-
-  const onAbort = (): void => {
-    const reason = signal?.reason;
-    const abortError = reason instanceof Error ? reason : new Error('Operation aborted');
-    input.destroy(abortError);
-    output.destroy(abortError);
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  const writeLineAsync = async (line: string): Promise<void> => {
-    signal?.throwIfAborted();
-    if (outputError) {
-      throw outputError;
-    }
-    if (!output.write(`${line}\n`)) {
-      await once(output, 'drain', signal ? { signal } : undefined);
-    }
-  };
-
-  let omittedCount = 0;
-  let omittedTimestamp = '';
-  let omittedPrefix: string | null = null;
-  let omittedPrefixesDiffer = false;
-
-  const flushOmittedAsync = async (): Promise<void> => {
-    if (omittedCount === 0) {
-      return;
-    }
-    const label = omittedCount === 1 ? '[omitted]' : `[omitted ${omittedCount} lines]`;
-    const parts: string[] = [];
-    if (omittedTimestamp) {
-      parts.push(omittedTimestamp);
-    }
-    if (omittedPrefix && !omittedPrefixesDiffer) {
-      parts.push(omittedPrefix);
-    }
-    parts.push(label);
-    const placeholder = parts.join(' ');
-    omittedCount = 0;
-    omittedTimestamp = '';
-    omittedPrefix = null;
-    omittedPrefixesDiffer = false;
-    await writeLineAsync(placeholder);
-  };
-
-  const processLineAsync = async (rawLine: string, truncatedLine: boolean): Promise<void> => {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    const result = filterAppiumServerLogLine(line, truncatedLine);
-    if (result.keep) {
-      await flushOmittedAsync();
-      await writeLineAsync(result.line);
-      return;
-    }
-    if (omittedCount === 0) {
-      omittedTimestamp = result.timestamp;
-      omittedPrefix = result.safePrefix || null;
-      omittedPrefixesDiffer = false;
-    } else if (result.safePrefix) {
-      if (omittedPrefix === null) {
-        omittedPrefix = result.safePrefix;
-      } else if (omittedPrefix !== result.safePrefix) {
-        omittedPrefixesDiffer = true;
-      }
-    }
-    omittedCount += 1;
-  };
-
-  try {
-    let lineBuffer = '';
-    let lineTruncated = false;
-    let hasCurrentLine = false;
-
-    for await (const chunk of input) {
-      signal?.throwIfAborted();
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      let pos = 0;
-      while (pos < text.length) {
-        const nlIndex = text.indexOf('\n', pos);
-        if (nlIndex === -1) {
-          hasCurrentLine = true;
-          if (!lineTruncated) {
-            const remaining = MAX_INSPECTED_LINE_CHARS - lineBuffer.length;
-            const slice = text.slice(pos);
-            if (slice.length > remaining) {
-              lineBuffer += slice.slice(0, remaining);
-              lineTruncated = true;
-            } else {
-              lineBuffer += slice;
-            }
-          }
-          break;
-        }
-        if (!lineTruncated) {
-          const remaining = MAX_INSPECTED_LINE_CHARS - lineBuffer.length;
-          const slice = text.slice(pos, nlIndex);
-          if (slice.length > remaining) {
-            lineBuffer += slice.slice(0, remaining);
-            lineTruncated = true;
-          } else {
-            lineBuffer += slice;
-          }
-        }
-        await processLineAsync(lineBuffer, lineTruncated);
-        lineBuffer = '';
-        lineTruncated = false;
-        hasCurrentLine = false;
-        pos = nlIndex + 1;
-      }
-    }
-
-    if (hasCurrentLine) {
-      await processLineAsync(lineBuffer, lineTruncated);
-    }
-    await flushOmittedAsync();
-
-    signal?.throwIfAborted();
-    if (outputError) {
-      throw outputError;
-    }
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = (): void => {
-        output.off('finish', onFinish);
-        output.off('error', onErr);
-      };
-      const onFinish = (): void => {
-        cleanup();
-        resolve();
-      };
-      const onErr = (err: unknown): void => {
-        cleanup();
-        reject(err);
-      };
-      output.once('finish', onFinish);
-      output.once('error', onErr);
-      output.end();
-    });
-  } catch (err) {
-    input.destroy();
-    output.destroy();
-    throw err;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    output.off('error', onOutputError);
-  }
+  await pipeline(
+    createReadStream(inputPath, { encoding: 'utf8', highWaterMark: 64 * 1024 }),
+    filterAppiumLogChunks,
+    createWriteStream(outputPath, { encoding: 'utf8', mode: 0o600 }),
+    signal ? { signal } : {}
+  );
 }
 
 /**
@@ -654,8 +562,13 @@ export async function uploadAppiumServerLogAsync(
   if (signal?.aborted) {
     return false;
   }
+
+  const deadlineSignal = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+  const operationSignal = signal ? AbortSignal.any([deadlineSignal, signal]) : deadlineSignal;
   const logDirectory = path.dirname(filePath);
   const filteredFilePath = path.join(logDirectory, `${path.basename(filePath)}.filtered`);
+  let failedOperation = 'stat the Appium server log';
+
   try {
     let rawSizeBytes: number;
     try {
@@ -670,7 +583,10 @@ export async function uploadAppiumServerLogAsync(
       return false;
     }
 
-    await filterAppiumServerLogFileAsync(filePath, filteredFilePath, { signal });
+    failedOperation = 'filter the Appium server log';
+    await filterAppiumServerLogFileAsync(filePath, filteredFilePath, { signal: operationSignal });
+
+    failedOperation = 'stat the filtered Appium server log';
     const { size: filteredSizeBytes } = await stat(filteredFilePath);
     if (filteredSizeBytes === 0) {
       return false;
@@ -681,12 +597,9 @@ export async function uploadAppiumServerLogAsync(
     const truncated = offset > 0;
     const truncationNote = truncated ? `; truncated, last ${formatBytes(size)} retained` : '';
 
+    failedOperation = 'upload the Appium server log';
     const readController = new AbortController();
-    const uploadSignal = AbortSignal.any([
-      readController.signal,
-      AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-      ...(signal ? [signal] : []),
-    ]);
+    const uploadSignal = AbortSignal.any([readController.signal, operationSignal]);
 
     await uploadDeviceRunSessionArtifactAsync(ctx, {
       deviceRunSessionId,
@@ -726,7 +639,7 @@ export async function uploadAppiumServerLogAsync(
     if (signal?.aborted) {
       return false;
     }
-    const error = sanitizeAppiumLogError(err, logDirectory);
+    const error = sanitizeAppiumLogError(failedOperation, err);
     Sentry.capture('Could not upload the Appium server log', error, { level: 'warning' });
     logger.warn({ err: error }, 'Could not upload the Appium server log.');
     return false;
@@ -735,107 +648,36 @@ export async function uploadAppiumServerLogAsync(
   }
 }
 
-function normalizeRedactionDirectory(logDirectory: string): string {
-  if (!logDirectory) {
-    return '';
+function extractSafeErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') {
+    return undefined;
   }
-  const normalized = logDirectory.replace(/[\\/]+$/, '');
-  return normalized || logDirectory;
-}
-
-function redactDirectoryString(text: string, redactedDir: string): string {
-  return redactedDir ? text.replaceAll(redactedDir, '<redacted>') : text;
-}
-
-function sanitizeUnknownValue(
-  value: unknown,
-  redactedDir: string,
-  depth: number,
-  seen: Set<object>
-): unknown {
-  if (value instanceof Error) {
-    return sanitizeErrorInternal(value, redactedDir, depth, seen);
+  const { code, name, cause } = err as { code?: unknown; name?: unknown; cause?: unknown };
+  if (name === 'TimeoutError') {
+    return 'ETIMEDOUT';
   }
-  if (typeof value === 'string') {
-    return redactDirectoryString(value, redactedDir);
+  if (cause && typeof cause === 'object' && (cause as { name?: unknown }).name === 'TimeoutError') {
+    return 'ETIMEDOUT';
   }
-  if (value === null || typeof value !== 'object') {
-    return value;
+  if (typeof code === 'string' && SAFE_ERROR_CODE_REGEX.test(code)) {
+    return code;
   }
-  return redactDirectoryString(String(value), redactedDir);
-}
-
-function sanitizeErrorInternal(
-  err: unknown,
-  redactedDir: string,
-  depth: number,
-  seen: Set<object>
-): Error {
-  if (!(err instanceof Error)) {
-    return new SystemError(redactDirectoryString(String(err), redactedDir));
-  }
-
-  const sanitizedMessage = redactDirectoryString(err.message, redactedDir);
-  const rawCode = (err as NodeJS.ErrnoException).code;
-  const sanitizedCode =
-    typeof rawCode === 'string' ? redactDirectoryString(rawCode, redactedDir) : undefined;
-
-  if (depth >= MAX_SANITIZE_ERROR_DEPTH || seen.has(err)) {
-    const truncatedError = new SystemError(sanitizedMessage);
-    if (sanitizedCode !== undefined) {
-      (truncatedError as NodeJS.ErrnoException).code = sanitizedCode;
+  if (cause && typeof cause === 'object') {
+    const causeCode = (cause as { code?: unknown }).code;
+    if (typeof causeCode === 'string' && SAFE_ERROR_CODE_REGEX.test(causeCode)) {
+      return causeCode;
     }
-    return truncatedError;
   }
-
-  const nextSeen = new Set(seen);
-  nextSeen.add(err);
-
-  const hasLeakedProperty =
-    Boolean(redactedDir) &&
-    (['path', 'dest'] as const).some(key => {
-      const value = (err as unknown as Record<string, unknown>)[key];
-      return typeof value === 'string' && value.includes(redactedDir);
-    });
-
-  const hasCause = 'cause' in err && err.cause !== undefined;
-  let sanitizedCause: unknown;
-  let causeChanged = false;
-  if (hasCause) {
-    sanitizedCause = sanitizeUnknownValue(err.cause, redactedDir, depth + 1, nextSeen);
-    causeChanged = sanitizedCause !== err.cause;
-  }
-
-  let sanitizedErrors: unknown[] | undefined;
-  let errorsChanged = false;
-  if (err instanceof AggregateError) {
-    sanitizedErrors = err.errors.map(child =>
-      sanitizeUnknownValue(child, redactedDir, depth + 1, nextSeen)
-    );
-    errorsChanged = sanitizedErrors.some((child, index) => child !== err.errors[index]);
-  }
-
-  const messageChanged = sanitizedMessage !== err.message;
-  const codeChanged = typeof rawCode === 'string' && sanitizedCode !== rawCode;
-
-  if (!messageChanged && !hasLeakedProperty && !causeChanged && !errorsChanged && !codeChanged) {
-    return err;
-  }
-
-  const sanitized = new SystemError(
-    sanitizedMessage,
-    hasCause ? { cause: sanitizedCause } : undefined
-  );
-  if (sanitizedCode !== undefined) {
-    (sanitized as NodeJS.ErrnoException).code = sanitizedCode;
-  }
-  if (sanitizedErrors !== undefined) {
-    (sanitized as SystemError & { errors?: unknown[] }).errors = sanitizedErrors;
-  }
-  return sanitized;
+  return undefined;
 }
 
-export function sanitizeAppiumLogError(err: unknown, logDirectory: string): Error {
-  const redactedDir = normalizeRedactionDirectory(logDirectory);
-  return sanitizeErrorInternal(err, redactedDir, 0, new Set());
+export function sanitizeAppiumLogError(operation: string, err: unknown): SystemError {
+  const code = extractSafeErrorCode(err);
+  const error = new SystemError(
+    code ? `Failed to ${operation} (${code}).` : `Failed to ${operation}.`
+  );
+  if (code) {
+    (error as NodeJS.ErrnoException).code = code;
+  }
+  return error;
 }

@@ -19,7 +19,11 @@ import * as processes from '../../../utils/processes';
 import { sleepAsync } from '../../../utils/retry';
 import { turtleFetch } from '../../../utils/turtleFetch';
 import { startAppiumEventCollectionAsync } from '../../utils/appiumEvents';
-import { APPIUM_SERVER_LOG_FILENAME, APPIUM_SERVER_LOG_LEVEL } from '../../utils/appiumServerLogs';
+import {
+  APPIUM_SERVER_LOG_FILENAME,
+  APPIUM_SERVER_LOG_FORMAT,
+  APPIUM_SERVER_LOG_LEVEL,
+} from '../../utils/appiumServerLogs';
 import { uploadDeviceRunSessionArtifactAsync } from '../../utils/deviceRunSessionArtifacts';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import { preparePreinstalledWdaAsync } from '../../utils/preinstalledWda';
@@ -599,6 +603,8 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
         logFilePath,
         '--log-level',
         APPIUM_SERVER_LOG_LEVEL,
+        '--log-format',
+        APPIUM_SERVER_LOG_FORMAT,
         '--allow-insecure',
         runtimePlatform === BuildRuntimePlatform.DARWIN
           ? '*:session_discovery'
@@ -610,6 +616,7 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       ],
       env: { ...env, APPIUM_HOME: launch.env.APPIUM_HOME },
       logger,
+      secrets: [logDirectory],
     });
   });
 
@@ -2006,8 +2013,11 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
 
   it('uploads the filtered Appium server log after Appium stops on a successful session and removes the temp directory', async () => {
     const logger = { info: jest.fn(), warn: jest.fn() };
-    const rawLogContent =
-      '2026-12-01 12:00:00:000 [HTTP] --> POST /session {"capabilities":{"appium:token":"SECRET_TOKEN_123"}}\n';
+    const rawLogContent = `${JSON.stringify({
+      level: 'info',
+      message: '[HTTP] --> POST /session {"capabilities":{"appium:token":"SECRET_TOKEN_123"}}',
+      timestamp: '2026-12-01 12:00:00:000',
+    })}\n`;
     const expectedFilteredContent = '2026-12-01 12:00:00:000 [HTTP] --> POST /session\n';
     let appiumStopped = false;
     let sawDirectoryDuringUpload = false;
@@ -2078,9 +2088,12 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       mkdtempSpy.mockRestore();
     }
 
-    const launchArgs = jest.mocked(spawnDetached).mock.calls[0][0].args;
+    const launchCall = jest.mocked(spawnDetached).mock.calls[0][0];
+    const launchArgs = launchCall.args;
     expect(launchArgs).not.toContain('--log');
+    expect(launchArgs).not.toContain('--log-format');
     expect(launchArgs).not.toContain('--log-filters');
+    expect(launchCall.secrets).toBeUndefined();
     const levelIndex = launchArgs.indexOf('--log-level');
     expect(levelIndex).toBeGreaterThanOrEqual(0);
     expect(launchArgs[levelIndex + 1]).toBe('error');
@@ -2096,14 +2109,14 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(setupWarnCall![0].err.code).toBe('EACCES');
     expect(setupWarnCall![0].err).not.toHaveProperty('path');
     expect(setupWarnCall![0].err.message).toBe(
-      "EACCES: permission denied, mkdtemp '<redacted>/eas-appium-log-XXXXXX'"
+      'Failed to prepare the Appium server log directory (EACCES).'
     );
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(os.tmpdir());
 
     expect(Sentry.capture).toHaveBeenCalledWith(
       'Could not prepare the Appium server log directory',
       expect.objectContaining({
-        message: "EACCES: permission denied, mkdtemp '<redacted>/eas-appium-log-XXXXXX'",
+        message: 'Failed to prepare the Appium server log directory (EACCES).',
         code: 'EACCES',
       }),
       { level: 'warning' }
@@ -2234,7 +2247,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(teardownWarnCall![0].err).toBeInstanceOf(SystemError);
     expect(teardownWarnCall![0].err.code).toBe('EACCES');
     expect(teardownWarnCall![0].err.message).toBe(
-      "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
+      'Failed to remove the Appium server log directory (EACCES).'
     );
     expect(teardownWarnCall![0].err).not.toHaveProperty('path');
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(logDirectory);
@@ -2247,7 +2260,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(sentryCall[1]).toBeInstanceOf(SystemError);
     expect((sentryCall[1] as NodeJS.ErrnoException).code).toBe('EACCES');
     expect((sentryCall[1] as Error).message).toBe(
-      "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
+      'Failed to remove the Appium server log directory (EACCES).'
     );
     expect(sentryCall[1]).not.toHaveProperty('path');
     expect(JSON.stringify(sentryCalls)).not.toContain(logDirectory);
