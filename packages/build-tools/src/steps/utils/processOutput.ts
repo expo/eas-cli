@@ -8,8 +8,9 @@ const OVERLONG_LINE_LABEL = '[Overlong output line omitted.]';
 
 export type ProcessOutputOptions = {
   transformLine?: (line: string) => string;
+  /** Maximum raw input line length in characters (UTF-16 code units) before omission. */
   maxRawLineChars?: number;
-  overlongRawLineLabel?: string;
+  overlongRawLineLabel?: string | ((rawLinePrefix: string) => string | undefined);
 };
 
 export function createProcessOutput(
@@ -49,32 +50,41 @@ export function createProcessOutput(
     if (!transformLine) {
       return [redact(raw)];
     }
-    return transformLine(raw)
+    return redact(transformLine(raw))
       .split('\n')
       .map(line => {
         const clean = line.replace(/\r$/, '');
-        return clean.length > MAX_LINE_CHARS ? OVERLONG_LINE_LABEL : redact(clean);
+        return clean.length > MAX_LINE_CHARS ? OVERLONG_LINE_LABEL : clean;
       });
   };
+  const resolveOverlongLabel = (rawLinePrefix: string): string =>
+    (typeof overlongRawLineLabel === 'function'
+      ? overlongRawLineLabel(rawLinePrefix)
+      : overlongRawLineLabel) ?? OVERLONG_LINE_LABEL;
   let output = '';
   const streams = (['stdout', 'stderr'] as const).map(source => {
     const decoder = new StringDecoder('utf8');
     let pending = '';
     let omitted = false;
+    let omittedLabel = OVERLONG_LINE_LABEL;
     const publish = (): void => {
-      const lines = omitted ? [overlongRawLineLabel] : formatLines(pending);
+      const lines = omitted ? [omittedLabel] : formatLines(pending);
       for (const line of lines) {
         output = (output + line + '\n').slice(-MAX_OUTPUT_CHARS);
         logger?.info({ source }, line);
       }
       pending = '';
       omitted = false;
+      omittedLabel = OVERLONG_LINE_LABEL;
     };
     const appendText = (text: string): void => {
       const parts = text.split('\n');
       for (const [index, part] of parts.entries()) {
         if (!omitted) {
           if (pending.length + part.length > maxRawLineChars) {
+            const rawLinePrefix =
+              pending + part.slice(0, Math.max(0, maxRawLineChars + 1 - pending.length));
+            omittedLabel = resolveOverlongLabel(rawLinePrefix);
             pending = '';
             omitted = true;
           } else {
@@ -99,7 +109,7 @@ export function createProcessOutput(
       },
       getPending: () => {
         if (omitted) {
-          return overlongRawLineLabel;
+          return omittedLabel;
         }
         if (!pending) {
           return '';

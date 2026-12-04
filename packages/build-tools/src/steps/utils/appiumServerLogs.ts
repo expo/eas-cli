@@ -20,7 +20,8 @@ export const APPIUM_SERVER_LOG_LEVEL = 'error:info';
 export const APPIUM_SERVER_LOG_FORMAT = 'json';
 export const MAX_APPIUM_SERVER_LOG_BYTES = 20 * 1024 * 1024;
 export const APPIUM_CONSOLE_RECORD_OMITTED = '[Appium console record omitted]';
-export const MAX_APPIUM_CONSOLE_RECORD_CHARS = 256 * 1024;
+// Maximum raw console line length in characters (UTF-16 code units) before omission.
+export const MAX_APPIUM_CONSOLE_RECORD_CHARS = 262_144;
 
 const UPLOAD_TIMEOUT_MS = 30_000;
 const MAX_RECORD_CHARS = 16 * 1024;
@@ -494,37 +495,65 @@ const EVENT_RULES: readonly EventRule[] = [
 
 type FilteredRecordResult = { keep: true; line: string } | { keep: false; timestamp: string };
 
+const JSON_ARRAY_CONSOLE_PREFIX_REGEX = /^\[\s*[{"[\]]/;
+
+function normalizeConsoleLinePrefix(line: string): string {
+  // stripVTControlCharacters removes ANSI/VT escape sequences; trimStart removes leading
+  // whitespace as well as UTF-8 BOM (\uFEFF).
+  return stripVTControlCharacters(line).trimStart();
+}
+
+function hasAppiumConsoleJsonPrefix(line: string): boolean {
+  const clean = normalizeConsoleLinePrefix(line);
+  return clean.startsWith('{') || JSON_ARRAY_CONSOLE_PREFIX_REGEX.test(clean);
+}
+
 /**
  * Appium 3.9.1's `--log-format json` applies to both console and file transports, adding a
  * `context` object (which can carry caller headers such as `requestId`) to console error lines.
  * Extract only `message` from valid JSON log records to match text mode and drop `context`;
- * replace incomplete or malformed JSON lines (anything starting with `{` after optional
- * whitespace/VT sequences) with a fixed omission label; forward plain-text lines unchanged.
+ * replace incomplete, malformed, or array JSON lines (anything starting with `{`, parsing as a
+ * JSON array, or starting with `[` followed by optional whitespace and `{`, `[`, `"`, or `]`
+ * after stripping ANSI/VT sequences, BOM, and leading whitespace) with a fixed omission label;
+ * forward plain-text lines unchanged.
  */
 export function formatAppiumConsoleLine(line: string): string {
-  const clean = stripVTControlCharacters(line).trimStart();
-  if (!clean.startsWith('{')) {
-    return line;
+  const clean = normalizeConsoleLinePrefix(line);
+  if (clean.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(clean);
+    } catch {
+      return APPIUM_CONSOLE_RECORD_OMITTED;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return APPIUM_CONSOLE_RECORD_OMITTED;
+    }
+    const { level, message } = parsed as Record<string, unknown>;
+    return typeof level === 'string' && typeof message === 'string'
+      ? message
+      : APPIUM_CONSOLE_RECORD_OMITTED;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(clean);
-  } catch {
-    return APPIUM_CONSOLE_RECORD_OMITTED;
+  if (clean.startsWith('[')) {
+    if (JSON_ARRAY_CONSOLE_PREFIX_REGEX.test(clean)) {
+      return APPIUM_CONSOLE_RECORD_OMITTED;
+    }
+    try {
+      if (Array.isArray(JSON.parse(clean))) {
+        return APPIUM_CONSOLE_RECORD_OMITTED;
+      }
+    } catch {
+      // Plain bracket-prefixed lines (e.g. `[HTTP] warning`) pass through unchanged.
+    }
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return APPIUM_CONSOLE_RECORD_OMITTED;
-  }
-  const { level, message } = parsed as Record<string, unknown>;
-  return typeof level === 'string' && typeof message === 'string'
-    ? message
-    : APPIUM_CONSOLE_RECORD_OMITTED;
+  return line;
 }
 
 export const APPIUM_CONSOLE_OUTPUT_OPTIONS: ProcessOutputOptions = {
   transformLine: formatAppiumConsoleLine,
   maxRawLineChars: MAX_APPIUM_CONSOLE_RECORD_CHARS,
-  overlongRawLineLabel: APPIUM_CONSOLE_RECORD_OMITTED,
+  overlongRawLineLabel: linePrefix =>
+    hasAppiumConsoleJsonPrefix(linePrefix) ? APPIUM_CONSOLE_RECORD_OMITTED : undefined,
 };
 
 function stripSessionSignaturePrefix(message: string, context: unknown): string {
