@@ -458,7 +458,8 @@ export async function startDeviceRunSessionScreenshotsAsync(
   return {
     directory,
     finishAsync(hostStopped) {
-      // The copies run while the screenshots drain. The copies that remain then get a short wait.
+      // The copies run while the screenshots drain. The copies that remain then get a short wait,
+      // but no time after a timed-out drain.
       finishTask ??= finishCollectionAsync({
         directory,
         hostStopped,
@@ -472,7 +473,7 @@ export async function startDeviceRunSessionScreenshotsAsync(
         },
         totals,
         failedUploads,
-      }).finally(() => thumbnails?.closeAsync());
+      }).finally(() => thumbnails?.closeAsync(controller.signal.aborted ? 0 : undefined));
       return finishTask;
     },
   };

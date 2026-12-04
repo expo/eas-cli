@@ -1,4 +1,5 @@
 import type { bunyan } from '@expo/logger';
+import { BuildRuntimePlatform } from '@expo/steps';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -17,12 +18,20 @@ import {
   startDeviceRunSessionScreenshotsAsync,
   uploadDeviceRunSessionScreenshotsAsync,
 } from '../deviceRunSessionScreenshots';
+import {
+  type ScreenshotThumbnails,
+  createScreenshotThumbnails,
+} from '../deviceRunSessionScreenshotThumbnails';
 
 jest.mock('../deviceRunSessionArtifacts', () => ({
   ...jest.requireActual('../deviceRunSessionArtifacts'),
   uploadDeviceRunSessionArtifactAsync: jest.fn(),
 }));
 jest.mock('../deviceRunSessionScreenshotMetadata');
+jest.mock('../deviceRunSessionScreenshotThumbnails', () => ({
+  ...jest.requireActual('../deviceRunSessionScreenshotThumbnails'),
+  createScreenshotThumbnails: jest.fn(),
+}));
 jest.mock('../../../sentry');
 const ctx = {} as CustomBuildContext;
 const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
@@ -360,6 +369,60 @@ it('warns with the files not uploaded and their last error, and reports them to 
       { extras: { files: notUploaded } }
     );
   } finally {
+    await rm(collector.directory, { recursive: true, force: true });
+  }
+});
+
+function mockScreenshotThumbnails(): jest.Mocked<ScreenshotThumbnails> {
+  const thumbnails = {
+    addAsync: jest.fn().mockResolvedValue(undefined),
+    closeAsync: jest.fn().mockResolvedValue(undefined),
+  };
+  jest.mocked(createScreenshotThumbnails).mockReturnValue(thumbnails);
+  return thumbnails;
+}
+const thumbnailEncoder = { runtimePlatform: BuildRuntimePlatform.LINUX, env: {} };
+
+it('gives the screenshot copies the default wait after the screenshots drain', async () => {
+  const thumbnails = mockScreenshotThumbnails();
+  const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+    ...options,
+    thumbnailEncoder,
+  });
+  await collector.finishAsync(true);
+  expect(thumbnails.closeAsync).toHaveBeenCalledWith(undefined);
+});
+
+it('gives the screenshot copies no time after the shutdown deadline cuts off the drain', async () => {
+  jest.useFakeTimers();
+  const thumbnails = mockScreenshotThumbnails();
+  const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+    ...options,
+    thumbnailEncoder,
+  });
+  let signalUploadStarted!: () => void;
+  const uploadStarted = new Promise<void>(resolve => {
+    signalUploadStarted = resolve;
+  });
+  jest.mocked(uploadDeviceRunSessionArtifactAsync).mockImplementation(async (_ctx, { signal }) => {
+    signalUploadStarted();
+    await new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason));
+    });
+  });
+  try {
+    await writeFile(
+      path.join(collector.directory, 'screenshot-2026-09-24T08-45-59-123Z-aaaaaaaaaaaa.png'),
+      'png'
+    );
+    const finish = collector.finishAsync(true);
+    await uploadStarted;
+    jest.advanceTimersByTime(30_000);
+    await finish;
+    expect(thumbnails.closeAsync).toHaveBeenCalledWith(0);
+    expect(thumbnails.addAsync).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
     await rm(collector.directory, { recursive: true, force: true });
   }
 });
