@@ -16,6 +16,7 @@ const POLL_INTERVAL_MS = 1_000;
 const UPLOAD_INTERVAL_MS = 5_000;
 const EAS_LOGS_THREAD = 'session-events';
 const EAS_LOGS_BUFFER_RETENTION_MS = 30_000;
+const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
 const EventTimestampSchema = z.iso.datetime({ offset: true });
 
 /**
@@ -76,6 +77,17 @@ export type DeviceRunSessionEventSource = {
     sequenceNumber: number;
     deviceRunSessionId: string;
   }) => DeviceRunSessionEventParseResult;
+  /**
+   * Whether accepted events from this source refresh the collection's
+   * last-event timestamp used for idle detection. Defaults to `true`.
+   */
+  countsAsActivity?: boolean;
+  /**
+   * Optional maximum line length in characters (UTF-16 code units). When set,
+   * any line exceeding this limit is discarded without buffering its remainder
+   * until the next newline. Defaults to unbounded.
+   */
+  maxLineChars?: number;
 };
 
 type EventFileState = {
@@ -83,7 +95,16 @@ type EventFileState = {
   nextSequenceNumber: number;
   nextLineNumber: number;
   pending: string;
+  droppingOversizedLine: boolean;
   decoder: StringDecoder;
+};
+
+type EventSourceRunner = {
+  source: DeviceRunSessionEventSource;
+  states: Map<string, EventFileState>;
+  parseFailureCount: number;
+  parseFailureCounts: Record<DeviceRunSessionEventParseFailure, number>;
+  didReportCollectionFailure: boolean;
 };
 
 export type DeviceRunSessionEventCollection = {
@@ -100,17 +121,21 @@ export async function startDeviceRunSessionEventCollectionAsync({
   deviceRunSessionId,
   sessionStartedAtMs,
   source,
+  sources,
   logger,
   pollIntervalMs = POLL_INTERVAL_MS,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
   sessionStartedAtMs?: number;
-  source: DeviceRunSessionEventSource;
   logger: bunyan;
   pollIntervalMs?: number;
-}): Promise<DeviceRunSessionEventCollection> {
-  const { producer } = source;
+} & (
+  | { source: DeviceRunSessionEventSource; sources?: never }
+  | { sources: [DeviceRunSessionEventSource, ...DeviceRunSessionEventSource[]]; source?: never }
+)): Promise<DeviceRunSessionEventCollection> {
+  const allSources: DeviceRunSessionEventSource[] = sources ?? [source];
+  const primaryProducer = allSources[0].producer;
   let didReportEventLogFailure = false;
   const reportEventLogFailure = (error: Error, operation: 'setup' | 'cleanup'): void => {
     if (didReportEventLogFailure) {
@@ -119,7 +144,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
     didReportEventLogFailure = true;
     Sentry.capture('Could not persist device run session events', error, {
       level: 'warning',
-      tags: { phase: 'device-run-session-event-collection', operation, producer },
+      tags: { phase: 'device-run-session-event-collection', operation, producer: primaryProducer },
       extras: { deviceRunSessionId },
     });
   };
@@ -156,7 +181,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
     didReportRealtimeLogFailure = true;
     Sentry.capture('Could not publish device run session events in real time', error, {
       level: 'warning',
-      tags: { phase: 'device-run-session-event-collection', operation, producer },
+      tags: { phase: 'device-run-session-event-collection', operation, producer: primaryProducer },
       extras: { deviceRunSessionId },
     });
   };
@@ -173,18 +198,24 @@ export async function startDeviceRunSessionEventCollectionAsync({
     reportRealtimeLogFailure(error, 'setup');
   }
 
-  const states = new Map<string, EventFileState>();
+  const runners: EventSourceRunner[] = allSources.map(eventSource => ({
+    source: eventSource,
+    states: new Map<string, EventFileState>(),
+    parseFailureCount: 0,
+    parseFailureCounts: {
+      'invalid-json': 0,
+      'invalid-event': 0,
+      'invalid-timestamp': 0,
+    },
+    didReportCollectionFailure: false,
+  }));
   const controller = new AbortController();
   let lastEventObservedAt: Date | undefined;
-  let parseFailureCount = 0;
-  const parseFailureCounts: Record<DeviceRunSessionEventParseFailure, number> = {
-    'invalid-json': 0,
-    'invalid-event': 0,
-    'invalid-timestamp': 0,
-  };
-  let didReportCollectionFailure = false;
-  const collectAsync = async (): Promise<void> => {
-    const eventFiles = await source.findEventFilesAsync();
+
+  const collectSourceAsync = async (runner: EventSourceRunner): Promise<void> => {
+    const { source: eventSource, states } = runner;
+    const { producer } = eventSource;
+    const eventFiles = await eventSource.findEventFilesAsync();
     await Promise.all(
       eventFiles.map(async eventFile => {
         const state = states.get(eventFile) ?? {
@@ -192,24 +223,27 @@ export async function startDeviceRunSessionEventCollectionAsync({
           nextSequenceNumber: 1,
           nextLineNumber: 1,
           pending: '',
+          droppingOversizedLine: false,
           decoder: new StringDecoder('utf8'),
         };
         states.set(eventFile, state);
         await collectEventFileAsync({
           eventFile,
           state,
-          source,
+          source: eventSource,
           deviceRunSessionId,
           sessionStartedAtMs,
           writeEvent: event => {
-            lastEventObservedAt = new Date();
+            if (eventSource.countsAsActivity !== false) {
+              lastEventObservedAt = new Date();
+            }
             eventLogStream.write(event);
             realtimeLogStream?.write({ ...event, logId: event.eventId });
           },
           onParseFailure: ({ failure, lineNumber }) => {
-            parseFailureCount += 1;
-            parseFailureCounts[failure] += 1;
-            if (parseFailureCount !== 1) {
+            runner.parseFailureCount += 1;
+            runner.parseFailureCounts[failure] += 1;
+            if (runner.parseFailureCount !== 1) {
               return;
             }
             logger.warn(
@@ -226,15 +260,17 @@ export async function startDeviceRunSessionEventCollectionAsync({
       })
     );
   };
-  const collectSafelyAsync = async (): Promise<void> => {
+
+  const collectSourceSafelyAsync = async (runner: EventSourceRunner): Promise<void> => {
+    const { producer } = runner.source;
     try {
-      await collectAsync();
-      didReportCollectionFailure = false;
+      await collectSourceAsync(runner);
+      runner.didReportCollectionFailure = false;
     } catch (err) {
-      if (didReportCollectionFailure) {
+      if (runner.didReportCollectionFailure) {
         return;
       }
-      didReportCollectionFailure = true;
+      runner.didReportCollectionFailure = true;
       const error = err instanceof Error ? err : new Error(String(err));
       logger.warn({ err: error }, `Could not collect ${producer} events.`);
       Sentry.capture(`Could not collect ${producer} events`, error, {
@@ -243,6 +279,10 @@ export async function startDeviceRunSessionEventCollectionAsync({
         extras: { deviceRunSessionId },
       });
     }
+  };
+
+  const collectSafelyAsync = async (): Promise<void> => {
+    await Promise.all(runners.map(runner => collectSourceSafelyAsync(runner)));
   };
 
   const pollingPromise = (async () => {
@@ -260,10 +300,10 @@ export async function startDeviceRunSessionEventCollectionAsync({
   })()
     .catch(err => {
       const error = err instanceof Error ? err : new Error(String(err));
-      logger.warn({ err: error }, `Event collection poller for ${producer} failed.`);
-      Sentry.capture(`Event collection poller for ${producer} failed`, error, {
+      logger.warn({ err: error }, `Event collection poller for ${primaryProducer} failed.`);
+      Sentry.capture(`Event collection poller for ${primaryProducer} failed`, error, {
         level: 'warning',
-        tags: { phase: `${producer}-event-collection`, operation: 'poll' },
+        tags: { phase: `${primaryProducer}-event-collection`, operation: 'poll' },
         extras: { deviceRunSessionId },
       });
     })
@@ -277,16 +317,27 @@ export async function startDeviceRunSessionEventCollectionAsync({
       controller.abort();
       await pollingPromise;
       await collectSafelyAsync();
-      if (parseFailureCount > 1) {
-        logger.warn(
-          { producer, eventParseFailures: parseFailureCounts, parseFailureCount },
-          `Could not parse ${parseFailureCount} ${producer} event log records.`
-        );
-        Sentry.capture(`Could not parse multiple ${producer} event log records`, {
-          level: 'warning',
-          tags: { phase: `${producer}-event-collection` },
-          extras: { deviceRunSessionId, parseFailureCount, parseFailureCounts },
-        });
+      for (const runner of runners) {
+        if (runner.parseFailureCount > 1) {
+          const { producer } = runner.source;
+          logger.warn(
+            {
+              producer,
+              eventParseFailures: runner.parseFailureCounts,
+              parseFailureCount: runner.parseFailureCount,
+            },
+            `Could not parse ${runner.parseFailureCount} ${producer} event log records.`
+          );
+          Sentry.capture(`Could not parse multiple ${producer} event log records`, {
+            level: 'warning',
+            tags: { phase: `${producer}-event-collection` },
+            extras: {
+              deviceRunSessionId,
+              parseFailureCount: runner.parseFailureCount,
+              parseFailureCounts: runner.parseFailureCounts,
+            },
+          });
+        }
       }
       await Promise.all([cleanUpEventLogStreamAsync(), cleanUpRealtimeLogStreamAsync()]);
     },
@@ -389,6 +440,7 @@ async function collectEventFileAsync({
   if (fileSize < state.offset) {
     state.offset = 0;
     state.pending = '';
+    state.droppingOversizedLine = false;
     state.decoder = new StringDecoder('utf8');
   }
   if (fileSize === state.offset) {
@@ -396,41 +448,101 @@ async function collectEventFileAsync({
   }
 
   const sourceKey = source.sourceKeyForFile(eventFile);
+  const processLine = (line: string): void => {
+    const lineNumber = state.nextLineNumber++;
+    const sequenceNumber = state.nextSequenceNumber++;
+    const { event, failure } = source.parseLine({
+      line,
+      sourceKey,
+      sequenceNumber,
+      deviceRunSessionId,
+    });
+    if (failure) {
+      onParseFailure({ failure, lineNumber });
+    }
+    if (!event) {
+      return;
+    }
+    // The warm claim and the event producers use the same VM clock.
+    if (sessionStartedAtMs !== undefined) {
+      if (!EventTimestampSchema.safeParse(event.ts).success) {
+        onParseFailure({ failure: 'invalid-timestamp', lineNumber });
+        return;
+      }
+      if (Date.parse(event.ts) < sessionStartedAtMs) {
+        return;
+      }
+    }
+    writeEvent(event);
+  };
+
   const handle = await fs.promises.open(eventFile, 'r');
   try {
-    const buffer = new Uint8Array(new ArrayBuffer(fileSize - state.offset));
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, state.offset);
-    state.offset += bytesRead;
-    const text = state.decoder.write(buffer.subarray(0, bytesRead));
-    const lines = `${state.pending}${text}`.split('\n');
-    state.pending = lines.pop() ?? '';
+    if (source.maxLineChars === undefined) {
+      const buffer = new Uint8Array(new ArrayBuffer(fileSize - state.offset));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, state.offset);
+      state.offset += bytesRead;
+      const text = state.decoder.write(buffer.subarray(0, bytesRead));
+      const lines = `${state.pending}${text}`.split('\n');
+      state.pending = lines.pop() ?? '';
 
-    for (const line of lines) {
-      const lineNumber = state.nextLineNumber++;
-      const sequenceNumber = state.nextSequenceNumber++;
-      const { event, failure } = source.parseLine({
-        line,
-        sourceKey,
-        sequenceNumber,
-        deviceRunSessionId,
-      });
-      if (failure) {
-        onParseFailure({ failure, lineNumber });
+      for (const line of lines) {
+        processLine(line);
       }
-      if (!event) {
-        continue;
+      return;
+    }
+
+    const maxLineChars = source.maxLineChars;
+    const chunk = new Uint8Array(
+      new ArrayBuffer(Math.min(BOUNDED_READ_CHUNK_BYTES, fileSize - state.offset))
+    );
+    while (state.offset < fileSize) {
+      const toRead = Math.min(chunk.length, fileSize - state.offset);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, state.offset);
+      if (bytesRead === 0) {
+        break;
       }
-      // The warm claim and the event producers use the same VM clock.
-      if (sessionStartedAtMs !== undefined) {
-        if (!EventTimestampSchema.safeParse(event.ts).success) {
-          onParseFailure({ failure: 'invalid-timestamp', lineNumber });
-          continue;
+      state.offset += bytesRead;
+      const text = state.decoder.write(chunk.subarray(0, bytesRead));
+      let pos = 0;
+      while (pos < text.length) {
+        const nlIndex = text.indexOf('\n', pos);
+        if (nlIndex === -1) {
+          if (!state.droppingOversizedLine) {
+            const fragment = text.slice(pos);
+            const maxPending = fragment.endsWith('\r') ? maxLineChars + 1 : maxLineChars;
+            if (state.pending.length + fragment.length > maxPending) {
+              state.pending = '';
+              state.droppingOversizedLine = true;
+            } else {
+              state.pending += fragment;
+            }
+          }
+          break;
         }
-        if (Date.parse(event.ts) < sessionStartedAtMs) {
-          continue;
+        const fragment = text.slice(pos, nlIndex);
+        if (state.droppingOversizedLine) {
+          state.droppingOversizedLine = false;
+          state.pending = '';
+          state.nextLineNumber += 1;
+          state.nextSequenceNumber += 1;
+        } else if (state.pending.length + fragment.length > maxLineChars + 1) {
+          state.pending = '';
+          state.nextLineNumber += 1;
+          state.nextSequenceNumber += 1;
+        } else {
+          const rawLine = `${state.pending}${fragment}`;
+          state.pending = '';
+          const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+          if (line.length > maxLineChars) {
+            state.nextLineNumber += 1;
+            state.nextSequenceNumber += 1;
+          } else {
+            processLine(line);
+          }
         }
+        pos = nlIndex + 1;
       }
-      writeEvent(event);
     }
   } finally {
     await handle.close();

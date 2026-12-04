@@ -1,7 +1,10 @@
 import { type bunyan } from '@expo/logger';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { APPIUM_CONSOLE_OUTPUT_OPTIONS, APPIUM_CONSOLE_RECORD_OMITTED } from '../appiumServerLogs';
+import {
+  APPIUM_CONSOLE_OUTPUT_OPTIONS,
+  APPIUM_CONSOLE_RECORD_OMITTED,
+} from '../appiumServerLogEvents';
 import { spawnDetached } from '../remoteDeviceRunSession';
 
 jest.unmock('node:fs');

@@ -58,8 +58,7 @@ import {
   APPIUM_SERVER_LOG_FORMAT,
   APPIUM_SERVER_LOG_LEVEL,
   sanitizeAppiumLogError,
-  uploadAppiumServerLogAsync,
-} from '../utils/appiumServerLogs';
+} from '../utils/appiumServerLogEvents';
 import { preparePreinstalledWdaAsync } from '../utils/preinstalledWda';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
@@ -320,7 +319,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             });
             logger.warn(
               { err: sanitizedError },
-              'Could not prepare the Appium server log directory; continuing without uploading Appium server logs.'
+              'Could not prepare the Appium server log directory; continuing without Appium server log events.'
             );
           }
           startupSignal?.throwIfAborted();
@@ -386,6 +385,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             ctx,
             deviceRunSessionId,
             appiumUrl: `http://${APPIUM_HOST}:${APPIUM_PORT}/`,
+            serverLogFilePath: appiumLogFilePath,
             logger,
           });
           appiumTunnel = await startNgrokTunnelAsync({
@@ -465,37 +465,31 @@ export function createStartAppiumRemoteSessionBuildFunction(
           const appiumStopErrors: unknown[] = [];
           const appiumTeardown = (async () => {
             try {
-              await eventCollection?.stopAsync();
-            } finally {
               try {
-                await appiumProcess?.stopAsync();
-              } catch (error) {
-                appiumStopErrors.push(error);
-                throw error;
+                await eventCollection?.stopCommandPollingAsync?.();
               } finally {
-                if (appiumHome) {
-                  await fs.promises.rm(appiumHome, { recursive: true, force: true });
+                try {
+                  await appiumProcess?.stopAsync();
+                } catch (error) {
+                  appiumStopErrors.push(error);
+                  throw error;
+                } finally {
+                  if (appiumHome) {
+                    await fs.promises.rm(appiumHome, { recursive: true, force: true });
+                  }
                 }
               }
+            } finally {
+              await eventCollection?.stopAsync();
             }
           })();
           const logDirectory = appiumLogDirectory;
-          const appiumLogUpload = logDirectory
+          const appiumLogCleanup = logDirectory
             ? Promise.allSettled([appiumTeardown]).then(async () => {
                 try {
-                  await uploadAppiumServerLogAsync(ctx, {
-                    deviceRunSessionId,
-                    filePath: path.join(logDirectory, APPIUM_SERVER_LOG_FILENAME),
-                    platform: device.platformName,
-                    logger,
-                    signal,
-                  });
-                } finally {
-                  try {
-                    await fs.promises.rm(logDirectory, { recursive: true, force: true });
-                  } catch (error) {
-                    throw sanitizeAppiumLogError('remove the Appium server log directory', error);
-                  }
+                  await fs.promises.rm(logDirectory, { recursive: true, force: true });
+                } catch (error) {
+                  throw sanitizeAppiumLogError('remove the Appium server log directory', error);
                 }
               })
             : undefined;
@@ -506,7 +500,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             teardown: [
               ['Appium tunnel', appiumTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
               ['Appium server', appiumTeardown],
-              ['Appium server log', appiumLogUpload, { failsSession: false }],
+              ['Appium server log', appiumLogCleanup, { failsSession: false }],
               [
                 'session host',
                 hostStartup?.then(async result => {
