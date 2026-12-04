@@ -395,6 +395,22 @@ it('gives the screenshot copies the default wait after the screenshots drain', a
   expect(thumbnails.closeAsync).toHaveBeenCalledWith();
 });
 
+it('gives its own copy queue the job cancellation', async () => {
+  mockScreenshotThumbnails();
+  const job = new AbortController();
+  const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+    ...options,
+    thumbnailEncoder,
+    jobSignal: job.signal,
+  });
+  await collector.finishAsync(true);
+  expect(createScreenshotThumbnails).toHaveBeenCalledWith(ctx, {
+    ...thumbnailEncoder,
+    logger,
+    signal: job.signal,
+  });
+});
+
 it('leaves a shared copy queue open for its owner after the screenshots drain', async () => {
   const thumbnails = mockScreenshotThumbnails();
   jest.mocked(createScreenshotThumbnails).mockClear();

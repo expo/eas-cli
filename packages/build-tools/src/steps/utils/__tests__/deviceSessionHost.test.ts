@@ -2450,6 +2450,7 @@ it.each([false, true])(
   'hands the manual screenshots the session copy queue, or its own encoder (shared=%s)',
   async shared => {
     const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
+    const job = new AbortController();
     const screenshots = jest.spyOn(screenshotCollector, 'startDeviceRunSessionScreenshotsAsync');
     const host = await startDeviceSessionHostAsync(ctx, {
       preview: { baseDomain, authtoken },
@@ -2457,6 +2458,7 @@ it.each([false, true])(
       env,
       logger,
       timeoutMs: 10_000,
+      jobSignal: job.signal,
       ...(shared ? { thumbnails } : {}),
     });
     try {
@@ -2465,12 +2467,15 @@ it.each([false, true])(
       if (shared) {
         expect(options.thumbnails).toBe(thumbnails);
         expect(options.thumbnailEncoder).toBeUndefined();
+        expect(options.jobSignal).toBeUndefined();
       } else {
         expect(options.thumbnails).toBeUndefined();
         expect(options.thumbnailEncoder).toEqual({
           runtimePlatform: BuildRuntimePlatform.LINUX,
           env,
         });
+        // The job cancellation stops the host's own copies at once.
+        expect(options.jobSignal).toBe(job.signal);
       }
       // The session owner closes a shared queue.
       expect(thumbnails.closeAsync).not.toHaveBeenCalled();

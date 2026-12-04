@@ -406,14 +406,20 @@ export async function startDeviceRunSessionScreenshotsAsync(
     thumbnails?: ScreenshotThumbnails;
     /** Without a shared queue, this function makes and closes its own queue with this encoder. */
     thumbnailEncoder?: ScreenshotThumbnailEncoder;
+    /** The job cancellation. It cancels the copies of this function's own queue at once. */
+    jobSignal?: AbortSignal;
   }
 ): Promise<{ directory: string; finishAsync: (hostStopped: boolean) => Promise<void> }> {
-  const { thumbnailEncoder, thumbnails: sharedThumbnails, ...uploadOptions } = options;
+  const { thumbnailEncoder, thumbnails: sharedThumbnails, jobSignal, ...uploadOptions } = options;
   const session = loadScreenshotSessionAsync(ctx, options.deviceRunSessionId, options.logger);
   const directory = await mkdtemp(path.join(os.tmpdir(), 'device-session-screenshots-'));
   const ownThumbnails =
     !sharedThumbnails && thumbnailEncoder
-      ? createScreenshotThumbnails(ctx, { ...thumbnailEncoder, logger: options.logger })
+      ? createScreenshotThumbnails(ctx, {
+          ...thumbnailEncoder,
+          logger: options.logger,
+          ...(jobSignal ? { signal: jobSignal } : {}),
+        })
       : undefined;
   const thumbnails = sharedThumbnails ?? ownThumbnails;
   const failedUploads: FailedUploads = new Map();
