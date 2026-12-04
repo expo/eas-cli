@@ -185,8 +185,8 @@ describe(installBuildAsync, () => {
     expect(error).toBeInstanceOf(UserError);
     expect(error).toMatchObject({
       errorCode: expectedErrorCode,
-      cause: installError,
     });
+    expect(error.cause).toBe(installError);
   });
 
   it('rethrows unrelated iOS simctl install failures unchanged', async () => {

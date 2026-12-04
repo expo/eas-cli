@@ -4,8 +4,9 @@ const INSTALL_HEADER =
   /^(?:simctl install: )?An error was encountered processing the command \(domain=IXUserPresentableErrorDomain(?:, code=(\d+))?\):$/;
 const NEWER_IOS_TITLE =
   /^(?:App installation failed: )?(?:(?:“.*”|".*") )?Requires a Newer Version of iOS$/;
+// serve-sim's temp-path redaction can consume the executable path's closing quote.
 const ARCH_EXECUTABLE_DETAIL =
-  /^The executable at ".+" does not contain code for any platform and CPU architecture combination that is runnable on this device\./;
+  /^The executable at "(?:.+"|<tmp>) does not contain code for any platform and CPU architecture combination that is runnable on this device\./;
 
 export function classifySimctlInstallError(detail: string, cause: unknown): UserError | undefined {
   const [header, title, ...reasons] = detail.trim().split(/\r?\n/);

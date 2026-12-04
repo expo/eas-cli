@@ -174,6 +174,13 @@ it('recognizes the standalone newer-iOS title with an unnumbered install header'
 it.each([
   ['matching arch failure', INCOMPATIBLE_ARCH_STDERR],
   ['missing platform/arch combination', INCOMPATIBLE_ARCH_PLATFORM_STDERR],
+  [
+    'serve-sim redacted the macOS temp path including its closing quote',
+    INCOMPATIBLE_ARCH_PLATFORM_STDERR.replace(
+      '/tmp/serve-sim-uploads/eas-app-123/Example.app/Example"',
+      '<tmp>'
+    ),
+  ],
 ])(
   'classifies an incompatible architecture app install (%s) as a user error',
   async (_, stderr) => {

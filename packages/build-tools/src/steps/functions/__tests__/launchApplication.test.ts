@@ -164,8 +164,8 @@ describe(launchApplicationAsync, () => {
     expect(error).toMatchObject({
       errorCode: 'EAS_LAUNCH_APPLICATION_UNREGISTERED_URL_SCHEME',
       message: expect.stringContaining('registers the URL scheme specified in open_url'),
-      cause: openUrlError,
     });
+    expect(error.cause).toBe(openUrlError);
   });
 
   it('preserves a code 114 failure when the echoed URL contains a code 115 marker', async () => {
