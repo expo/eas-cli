@@ -1159,6 +1159,8 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     failHost(new Error('app launch failed'));
     await expect(running).rejects.toThrow('app launch failed');
     expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+    expect(pollArgentArtifactsForUploadAsync).not.toHaveBeenCalled();
+    expect(startArgentEventCollectionAsync).not.toHaveBeenCalled();
   });
 
   it('hands the launch inputs to serve-sim and announces them on an iOS session', async () => {

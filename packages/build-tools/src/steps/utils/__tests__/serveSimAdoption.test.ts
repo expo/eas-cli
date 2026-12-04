@@ -10,6 +10,7 @@ import path from 'node:path';
 import {
   type ServeSimAdoptionOptions,
   adoptWarmServeSimDirectAsync,
+  normalizeNetworkCaptureFields,
   parseIceServersFromTurnArgs,
 } from '../serveSimAdoption';
 
@@ -206,6 +207,18 @@ describe('parseIceServersFromTurnArgs', () => {
   });
 });
 
+describe('normalizeNetworkCaptureFields', () => {
+  it('splits comma-separated values, trims, lowercases, and deduplicates like serve-sim CLI', () => {
+    expect(normalizeNetworkCaptureFields([' Header,QUERY ', 'header', ''])).toEqual([
+      'header',
+      'query',
+    ]);
+    expect(() => normalizeNetworkCaptureFields(['header', 'bogus'])).toThrow(
+      "Unknown network capture field 'bogus'."
+    );
+  });
+});
+
 describe('adoptWarmServeSimDirectAsync', () => {
   it('adopts a warm serve-sim directly over its local owner Unix socket', async () => {
     const mock = await startMockOwnerServerAsync({
@@ -335,7 +348,96 @@ describe('adoptWarmServeSimDirectAsync', () => {
     }
   });
 
-  it('returns fallback when owner-port file is absent on a running server', async () => {
+  it('normalizes comma-separated and mixed-case networkCaptureFields before sending configure', async () => {
+    const mock = await startMockOwnerServerAsync();
+    try {
+      const adoption = {
+        ...baseAdoption(mock.stateDir, mock.tmpdir),
+        networkCapture: true,
+        networkCaptureFields: [' Header,QUERY ', 'header'],
+      };
+      await expect(
+        adoptWarmServeSimDirectAsync({
+          udid: STARTUP_UDID,
+          expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+          bootUuid: BOOT_UUID,
+          env: {},
+          adoption,
+          ownerRoot: mock.ownerRoot,
+        })
+      ).resolves.toBe('adopted');
+      expect(mock.requests[1]).toMatchObject({
+        method: 'configure',
+        configuration: {
+          networkCapture: true,
+          networkCaptureFields: ['header', 'query'],
+        },
+      });
+    } finally {
+      await mock.closeAsync();
+    }
+  });
+
+  it('rejects unknown networkCaptureFields without probing or consuming the owner', async () => {
+    const mock = await startMockOwnerServerAsync();
+    try {
+      const adoption = {
+        ...baseAdoption(mock.stateDir, mock.tmpdir),
+        networkCapture: true,
+        networkCaptureFields: ['invalid-field'],
+      };
+      await expect(
+        adoptWarmServeSimDirectAsync({
+          udid: STARTUP_UDID,
+          expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+          bootUuid: BOOT_UUID,
+          env: {},
+          adoption,
+          ownerRoot: mock.ownerRoot,
+        })
+      ).rejects.toThrow("Unknown network capture field 'invalid-field'.");
+      expect(mock.requests).toHaveLength(0);
+    } finally {
+      await mock.closeAsync();
+    }
+  });
+
+  it('rejects symlinked or oversized server state files without blocking', async () => {
+    const mock = await startMockOwnerServerAsync();
+    try {
+      const stateFile = path.join(mock.stateDir, `server-${STARTUP_UDID}.json`);
+      const target = path.join(mock.stateDir, 'real-state.json');
+      fs.renameSync(stateFile, target);
+      fs.symlinkSync(target, stateFile);
+      await expect(
+        adoptWarmServeSimDirectAsync({
+          udid: STARTUP_UDID,
+          expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+          bootUuid: BOOT_UUID,
+          env: {},
+          adoption: baseAdoption(mock.stateDir, mock.tmpdir),
+          ownerRoot: mock.ownerRoot,
+        })
+      ).rejects.toThrow();
+
+      fs.unlinkSync(stateFile);
+      fs.writeFileSync(stateFile, 'x'.repeat(70_000));
+      await expect(
+        adoptWarmServeSimDirectAsync({
+          udid: STARTUP_UDID,
+          expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+          bootUuid: BOOT_UUID,
+          env: {},
+          adoption: baseAdoption(mock.stateDir, mock.tmpdir),
+          ownerRoot: mock.ownerRoot,
+        })
+      ).rejects.toThrow('Invalid local device state file');
+    } finally {
+      await mock.closeAsync();
+    }
+  });
+
+  it('fails closed without falling back when owner-port file is absent (including an already-claimed server)', async () => {
     const mock = await startMockOwnerServerAsync();
     try {
       fs.unlinkSync(path.join(mock.stateDir, 'owner-port-3200.json'));
@@ -348,15 +450,38 @@ describe('adoptWarmServeSimDirectAsync', () => {
           adoption: baseAdoption(mock.stateDir, mock.tmpdir),
           ownerRoot: mock.ownerRoot,
         })
-      ).resolves.toBe('fallback');
+      ).rejects.toThrow();
     } finally {
       await mock.closeAsync();
     }
   });
 
-  it('returns fallback when identity probe reports an unrecognized protocol error', async () => {
+  it.each(['incompatible_session', 'session_already_configured', 'local_owner_required'])(
+    'treats %s from identity probe as terminal without falling back',
+    async remoteError => {
+      const mock = await startMockOwnerServerAsync({
+        onRequest: () => ({ ok: false, error: remoteError }),
+      });
+      try {
+        await expect(
+          adoptWarmServeSimDirectAsync({
+            udid: STARTUP_UDID,
+            expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+            bootUuid: BOOT_UUID,
+            env: {},
+            adoption: baseAdoption(mock.stateDir, mock.tmpdir),
+            ownerRoot: mock.ownerRoot,
+          })
+        ).rejects.toThrow(remoteError);
+      } finally {
+        await mock.closeAsync();
+      }
+    }
+  );
+
+  it('treats an ok identity response missing the identity object as terminal without falling back', async () => {
     const mock = await startMockOwnerServerAsync({
-      onRequest: () => ({ ok: false, error: 'unsupported_method' }),
+      onRequest: () => ({ ok: true }),
     });
     try {
       await expect(
@@ -368,11 +493,34 @@ describe('adoptWarmServeSimDirectAsync', () => {
           adoption: baseAdoption(mock.stateDir, mock.tmpdir),
           ownerRoot: mock.ownerRoot,
         })
-      ).resolves.toBe('fallback');
+      ).rejects.toThrow('invalid session identity');
     } finally {
       await mock.closeAsync();
     }
   });
+
+  it.each(['unsupported_method', 'unknown_method'])(
+    'returns fallback only when identity probe explicitly reports %s',
+    async remoteError => {
+      const mock = await startMockOwnerServerAsync({
+        onRequest: () => ({ ok: false, error: remoteError }),
+      });
+      try {
+        await expect(
+          adoptWarmServeSimDirectAsync({
+            udid: STARTUP_UDID,
+            expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+            bootUuid: BOOT_UUID,
+            env: {},
+            adoption: baseAdoption(mock.stateDir, mock.tmpdir),
+            ownerRoot: mock.ownerRoot,
+          })
+        ).resolves.toBe('fallback');
+      } finally {
+        await mock.closeAsync();
+      }
+    }
+  );
 
   it('destroys the socket and rejects when aborted during configure', async () => {
     const controller = new AbortController();

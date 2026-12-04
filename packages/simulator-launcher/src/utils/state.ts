@@ -162,6 +162,7 @@ export async function waitForLauncherStateAsync(
       changed = false;
       signal?.throwIfAborted();
       const state = await readLauncherStateAsync(bootUuid);
+      signal?.throwIfAborted();
       if (isComplete(state)) {
         return state;
       }

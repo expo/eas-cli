@@ -20,6 +20,9 @@ const STARTUP_FILE_FALLBACK_POLL_MS = 250;
 const CLAIM_TIMEOUT_MS = 420_000;
 const PREPARE_TOOLS_TIMEOUT_MS = 420_000;
 const STOP_TIMEOUT_MS = 140_000;
+// Launchers before 27.4.0 reject `engine: 'appium'` in their state schema, which would strand
+// their stop/cleanup path if the worker wrote an Appium claim.
+const MIN_APPIUM_LAUNCHER_VERSION = '27.4.0';
 
 const NonBlankStringSchema = z.string().regex(/\S/, 'Must not be blank.');
 const PackageVersionSchema = z
@@ -27,40 +30,53 @@ const PackageVersionSchema = z
   .refine(
     value => semver.valid(value) !== null && value.trim() === value && !value.startsWith('v')
   );
-const SimulatorDeviceSchema = z.object({
-  udid: NonBlankStringSchema,
-  name: NonBlankStringSchema,
-});
-const WarmServerSchema = z.object({
-  startupDevice: NonBlankStringSchema,
-  pid: z.number().int().gt(1),
-  nativeStartTime: NonBlankStringSchema,
-  port: z.number().int().min(1).max(65535),
-  url: z.string().url(),
-  token: NonBlankStringSchema,
-});
-const ToolServerSchema = WarmServerSchema.pick({ pid: true, port: true, token: true });
+// Preserve unknown nested fields written by newer simulator-launcher daemons across state updates.
+const SimulatorDeviceSchema = z
+  .object({
+    udid: NonBlankStringSchema,
+    name: NonBlankStringSchema,
+  })
+  .passthrough();
+const WarmServerSchema = z
+  .object({
+    startupDevice: NonBlankStringSchema,
+    pid: z.number().int().gt(1),
+    nativeStartTime: NonBlankStringSchema,
+    port: z.number().int().min(1).max(65535),
+    url: z.string().url(),
+    token: NonBlankStringSchema,
+  })
+  .passthrough();
+const ToolServerSchema = WarmServerSchema.pick({
+  pid: true,
+  port: true,
+  token: true,
+}).passthrough();
 const ClaimInputSchema = z.object({
   engine: z.enum(['serve-sim', 'agent-device', 'argent', 'appium']),
   requestedDevice: NonBlankStringSchema.optional(),
 });
-const PreinstalledAppSchema = z.object({
-  udid: NonBlankStringSchema,
-  bundleIdentifier: NonBlankStringSchema,
-  shortVersion: z.string(),
-  version: z.string(),
-});
-const WarmSessionInfoSchema = z.object({
-  serveSimVersion: PackageVersionSchema.optional(),
-  agentDeviceVersion: PackageVersionSchema.optional(),
-  argentVersion: PackageVersionSchema.optional(),
-  device: SimulatorDeviceSchema,
-  server: WarmServerSchema,
-  controllerPid: z.number().int().gt(1),
-  controllerStartTime: NonBlankStringSchema,
-  agentDeviceStateDir: NonBlankStringSchema,
-  argentEventLogPath: NonBlankStringSchema,
-});
+const PreinstalledAppSchema = z
+  .object({
+    udid: NonBlankStringSchema,
+    bundleIdentifier: NonBlankStringSchema,
+    shortVersion: z.string(),
+    version: z.string(),
+  })
+  .passthrough();
+const WarmSessionInfoSchema = z
+  .object({
+    serveSimVersion: PackageVersionSchema.optional(),
+    agentDeviceVersion: PackageVersionSchema.optional(),
+    argentVersion: PackageVersionSchema.optional(),
+    device: SimulatorDeviceSchema,
+    server: WarmServerSchema,
+    controllerPid: z.number().int().gt(1),
+    controllerStartTime: NonBlankStringSchema,
+    agentDeviceStateDir: NonBlankStringSchema,
+    argentEventLogPath: NonBlankStringSchema,
+  })
+  .passthrough();
 // Preserve unknown fields written by newer simulator-launcher daemons.
 const LauncherStateSchema = WarmSessionInfoSchema.partial()
   .extend({
@@ -215,6 +231,7 @@ async function waitForFileChangeLoopAsync<T>({
       changed = false;
       signal?.throwIfAborted();
       const result = await checkAsync();
+      signal?.throwIfAborted();
       if (result.done) {
         return result.value;
       }
@@ -313,6 +330,19 @@ async function maybeWaitForLauncherStateFileAsync(
   }
 }
 
+function assertLauncherSupportsEngine(state: LauncherState, engine: WarmSimulatorEngine): void {
+  if (engine !== 'appium') {
+    return;
+  }
+  if (
+    typeof state.launcherVersion !== 'string' ||
+    semver.valid(state.launcherVersion) === null ||
+    semver.lt(state.launcherVersion, MIN_APPIUM_LAUNCHER_VERSION)
+  ) {
+    throw new Error('The warm Simulator launcher version does not support Appium sessions.');
+  }
+}
+
 /**
  * Claims the warm Simulator directly via the launcher's `/tmp/expo-simulator-startup.json`
  * state-file protocol, avoiding repeated `bunx @expo/simulator-launcher` process spawns.
@@ -354,9 +384,8 @@ export async function claimWarmSimulatorAsync({
     bootUuid,
     state => {
       if (state?.status === 'stopping' || state?.status === 'disabled' || state?.error) {
-        throw new Error(
-          `Simulator preparation was interrupted; cleanup may still be running.${state.error ? ` ${state.error}` : ''}`
-        );
+        // Keep raw launcher diagnostics out of worker logs in case they contain sensitive URLs.
+        throw new Error('Simulator preparation was interrupted; cleanup may still be running.');
       }
       if (
         !state ||
@@ -365,6 +394,7 @@ export async function claimWarmSimulatorAsync({
       ) {
         throw new Error('No warm Simulator session is available to claim on this VM.');
       }
+      assertLauncherSupportsEngine(state, input.data.engine);
       if (
         controller &&
         (state.controllerPid !== controller.controllerPid ||
@@ -395,6 +425,7 @@ export async function claimWarmSimulatorAsync({
       if (state?.status !== 'ready') {
         throw new Error('No warm Simulator session is available to claim on this VM.');
       }
+      assertLauncherSupportsEngine(state, input.data.engine);
       if (
         state.controllerPid !== prepared.controllerPid ||
         state.controllerStartTime !== prepared.controllerStartTime
@@ -420,9 +451,7 @@ export async function claimWarmSimulatorAsync({
     bootUuid,
     state => {
       if (!state || state.status === 'stopping' || state.status === 'disabled') {
-        throw new Error(
-          `Simulator preparation was interrupted; cleanup may still be running.${state?.error ? ` ${state.error}` : ''}`
-        );
+        throw new Error('Simulator preparation was interrupted; cleanup may still be running.');
       }
       if (
         state.controllerPid !== acquired.controllerPid ||

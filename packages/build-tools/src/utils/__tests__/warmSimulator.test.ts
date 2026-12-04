@@ -1,5 +1,12 @@
+jest.unmock('fs');
+jest.unmock('node:fs');
+jest.unmock('fs/promises');
+jest.unmock('node:fs/promises');
+
 import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
+import { EventEmitter } from 'node:events';
+import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -175,13 +182,15 @@ it.each(['missing', 'invalid JSON', 'invalid fields', 'missing tool', 'older for
   }
 );
 
-it('claims a ready session in-process without spawning bunx and preserves unknown fields', async () => {
+it('claims a ready session in-process without spawning bunx and preserves unknown top-level and nested fields', async () => {
   await writeStateAsync({
     bootUuid: boot,
     status: 'ready',
     launcherVersion: '28.0.0',
     futureField: 'keep-me',
     ...info,
+    device: { ...info.device, futureNestedDeviceField: 'keep-nested-device' },
+    server: { ...info.server, futureNestedServerField: 'keep-nested-server' },
   });
 
   const claiming = claimWarmSimulatorAsync({
@@ -197,6 +206,8 @@ it('claims a ready session in-process without spawning bunx and preserves unknow
         engine: 'serve-sim',
         requestedDevice: 'iPhone 17',
         futureField: 'keep-me',
+        device: { ...info.device, futureNestedDeviceField: 'keep-nested-device' },
+        server: { ...info.server, futureNestedServerField: 'keep-nested-server' },
       });
       await writeStateAsync({ ...current, status: 'claimed' });
       break;
@@ -212,6 +223,8 @@ it('claims a ready session in-process without spawning bunx and preserves unknow
     engine: 'serve-sim',
     requestedDevice: 'iPhone 17',
     futureField: 'keep-me',
+    device: { ...info.device, futureNestedDeviceField: 'keep-nested-device' },
+    server: { ...info.server, futureNestedServerField: 'keep-nested-server' },
   });
   expect(spawn).toHaveBeenCalledTimes(1);
   expect(spawn).toHaveBeenCalledWith(
@@ -219,6 +232,179 @@ it('claims a ready session in-process without spawning bunx and preserves unknow
     ['-n', 'kern.bootsessionuuid'],
     expect.objectContaining({ stdio: 'pipe' })
   );
+});
+
+it.each(['27.2.0', '27.3.0', undefined])(
+  'rejects an Appium claim without mutating state when launcherVersion is %s',
+  async launcherVersion => {
+    await writeStateAsync({
+      bootUuid: boot,
+      status: 'ready',
+      ...(launcherVersion ? { launcherVersion } : {}),
+      ...info,
+    });
+
+    await expect(
+      claimWarmSimulatorAsync({
+        engine: 'appium',
+        env: { EAS_USE_WARM_SIMULATOR: '1' },
+        bootUuid: boot,
+      })
+    ).rejects.toThrow('does not support Appium');
+
+    // The state record must remain untouched so stopWarmSimulatorAsync can cleanly disable warmup.
+    expect(await readStateAsync()).toMatchObject({
+      bootUuid: boot,
+      status: 'ready',
+    });
+    expect(await readStateAsync()).not.toHaveProperty('engine');
+  }
+);
+
+it('allows an Appium claim when launcherVersion is 27.4.0 or newer', async () => {
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'ready',
+    launcherVersion: '27.4.0',
+    ...info,
+  });
+
+  const claiming = claimWarmSimulatorAsync({
+    engine: 'appium',
+    env: { EAS_USE_WARM_SIMULATOR: '1' },
+    bootUuid: boot,
+  });
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.status === 'claiming') {
+      expect(current.engine).toBe('appium');
+      await writeStateAsync({ ...current, status: 'claimed' });
+      break;
+    }
+    await realSleep(5);
+  }
+  await expect(claiming).resolves.toMatchObject({
+    state: { status: 'claimed', engine: 'appium' },
+  });
+});
+
+it('does not leak raw state.error secrets in claim failure errors', async () => {
+  const secretUrl = 'http://user:sentinel-secret@127.0.0.1:9999/?token=sentinel-token';
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'stopping',
+    error: `serve-sim on PHONE-UDID reports ${secretUrl}, not http://127.0.0.1:3200.`,
+    ...info,
+  });
+
+  const error = await claimWarmSimulatorAsync({
+    engine: 'serve-sim',
+    env: { EAS_USE_WARM_SIMULATOR: '1' },
+    bootUuid: boot,
+  }).catch(err => err);
+
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toContain('Simulator preparation was interrupted');
+  expect(String(error)).not.toContain('sentinel-secret');
+  expect(String(error)).not.toContain('sentinel-token');
+});
+
+it('rejects with the abort reason when cancelled while a state read is in flight', async () => {
+  await writeStateAsync({ bootUuid: boot, status: 'ready', ...info });
+  const controller = new AbortController();
+  let releaseRead!: () => void;
+  const readBlocked = new Promise<void>(resolve => {
+    releaseRead = resolve;
+  });
+  jest.spyOn(fs, 'readFile').mockImplementationOnce((async (file: unknown, encoding: unknown) => {
+    await readBlocked;
+    return await nativeFs.readFile(remap(file) as string, encoding as BufferEncoding);
+  }) as typeof fs.readFile);
+
+  const claiming = claimWarmSimulatorAsync({
+    engine: 'serve-sim',
+    env: { EAS_USE_WARM_SIMULATOR: '1' },
+    bootUuid: boot,
+    signal: controller.signal,
+  });
+  await realSleep(10);
+  controller.abort(new Error('in-flight cancel'));
+  releaseRead();
+
+  await expect(claiming).rejects.toThrow('in-flight cancel');
+  expect((await readStateAsync()).status).toBe('ready');
+});
+
+it('wakes immediately via fs.watch on atomic state rename without relying on the fallback timer', async () => {
+  const controlDir = path.join(root, 'control');
+  const nativeWatch = nodeFs.watch.bind(nodeFs);
+  jest
+    .spyOn(nodeFs, 'watch')
+    .mockImplementation(((target: unknown, ...rest: unknown[]) =>
+      nativeWatch(
+        target === path.dirname(LAUNCHER_STATE_FILE) ? controlDir : (target as string),
+        ...(rest as [never])
+      )) as typeof nodeFs.watch);
+
+  // Hold the fallback poll pending unless aborted by fs.watch wakeup.
+  jest.mocked(sleepAsync).mockImplementation(
+    ((_delay: number, _value: unknown, options?: { signal?: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        if (options?.signal?.aborted) {
+          reject(options.signal.reason);
+          return;
+        }
+        options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), {
+          once: true,
+        });
+      })) as typeof sleepAsync
+  );
+
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'claimed',
+    engine: 'serve-sim',
+    ...info,
+  });
+  const preparing = prepareWarmSimulatorToolsAsync({ bootUuid: boot });
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.prepareToolsRequested === true) {
+      const tmp = path.join(controlDir, 'next-state.tmp');
+      await nativeFs.writeFile(tmp, `${JSON.stringify({ ...current, toolsReady: true })}\n`);
+      await nativeFs.rename(tmp, path.join(controlDir, path.basename(LAUNCHER_STATE_FILE)));
+      break;
+    }
+    await realSleep(5);
+  }
+  await expect(preparing).resolves.toMatchObject({ toolsReady: true });
+});
+
+it('falls back to polling when fs.watch emits an error', async () => {
+  const fakeWatcher = Object.assign(new EventEmitter(), { close: jest.fn() });
+  jest
+    .spyOn(nodeFs, 'watch')
+    .mockImplementationOnce((() => fakeWatcher) as unknown as typeof nodeFs.watch);
+
+  await writeStateAsync({
+    bootUuid: boot,
+    status: 'claimed',
+    engine: 'serve-sim',
+    ...info,
+  });
+  const preparing = prepareWarmSimulatorToolsAsync({ bootUuid: boot });
+  await realSleep(10);
+  fakeWatcher.emit('error', new Error('EMFILE'));
+  for (let i = 0; i < 100; i++) {
+    const current = await readStateAsync();
+    if (current.prepareToolsRequested === true) {
+      await writeStateAsync({ ...current, toolsReady: true });
+      break;
+    }
+    await realSleep(5);
+  }
+  await expect(preparing).resolves.toMatchObject({ toolsReady: true });
+  expect(fakeWatcher.close).toHaveBeenCalled();
 });
 
 it('prepares tools in-process using the claimed bootUuid without spawning any process', async () => {

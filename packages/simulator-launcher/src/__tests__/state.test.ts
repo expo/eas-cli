@@ -1,6 +1,18 @@
+import { EventEmitter } from 'node:events';
+import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleepAsync } from 'node:timers/promises';
+
+jest.mock('node:timers/promises', () => ({
+  ...jest.requireActual<typeof import('node:timers/promises')>('node:timers/promises'),
+  setTimeout: jest.fn((...args: Parameters<typeof sleepAsync>) =>
+    jest
+      .requireActual<typeof import('node:timers/promises')>('node:timers/promises')
+      .setTimeout(...args)
+  ),
+}));
 
 import { claimAsync } from '../commands/claim';
 import { stopAsync } from '../commands/stop';
@@ -525,4 +537,73 @@ test('waitForLauncherStateAsync cancels promptly on AbortSignal', async () => {
   );
   controller.abort(new Error('cancelled'));
   await expect(waiting).rejects.toThrow('cancelled');
+});
+
+test('waitForLauncherStateAsync rejects when cancelled during an in-flight read', async () => {
+  await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'ready', ...info }));
+  const controller = new AbortController();
+  const releaseRead = deferred();
+  jest.spyOn(fs, 'readFile').mockImplementationOnce((async (file: unknown, encoding: unknown) => {
+    await releaseRead.promise;
+    return await nativeFs.readFile(remap(file) as string, encoding as BufferEncoding);
+  }) as typeof fs.readFile);
+
+  const waiting = waitForLauncherStateAsync(
+    boot,
+    state => state?.status === 'ready',
+    5_000,
+    controller.signal
+  );
+  controller.abort(new Error('in-flight cancel'));
+  releaseRead.resolve();
+  await expect(waiting).rejects.toThrow('in-flight cancel');
+});
+
+test('waitForLauncherStateAsync wakes via fs.watch on atomic rename with fallback timer held pending', async () => {
+  await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'starting' }));
+  const nativeWatch = nodeFs.watch.bind(nodeFs);
+  jest
+    .spyOn(nodeFs, 'watch')
+    .mockImplementation(((target: unknown, ...rest: unknown[]) =>
+      nativeWatch(
+        target === path.dirname(LAUNCHER_STATE_FILE) ? directory() : (target as string),
+        ...(rest as [never])
+      )) as typeof nodeFs.watch);
+  jest.mocked(sleepAsync).mockImplementationOnce(
+    ((_delay: number, _value: unknown, options?: { signal?: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        if (options?.signal?.aborted) {
+          reject(options.signal.reason);
+          return;
+        }
+        options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), {
+          once: true,
+        });
+      })) as typeof sleepAsync
+  );
+
+  const waiting = waitForLauncherStateAsync(boot, state => state?.status === 'ready', 5_000);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const tmp = path.join(directory(), 'atomic-ready.tmp');
+  await nativeFs.writeFile(
+    tmp,
+    `${JSON.stringify({ bootUuid: boot, status: 'ready', ...info })}\n`
+  );
+  await nativeFs.rename(tmp, path.join(directory(), path.basename(LAUNCHER_STATE_FILE)));
+  await expect(waiting).resolves.toMatchObject({ status: 'ready' });
+});
+
+test('waitForLauncherStateAsync falls back to polling after a watcher error', async () => {
+  await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'starting' }));
+  const fakeWatcher = Object.assign(new EventEmitter(), { close: jest.fn() });
+  jest
+    .spyOn(nodeFs, 'watch')
+    .mockImplementationOnce((() => fakeWatcher) as unknown as typeof nodeFs.watch);
+
+  const waiting = waitForLauncherStateAsync(boot, state => state?.status === 'ready', 5_000);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  fakeWatcher.emit('error', new Error('EMFILE'));
+  await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'ready', ...info }));
+  await expect(waiting).resolves.toMatchObject({ status: 'ready' });
+  expect(fakeWatcher.close).toHaveBeenCalled();
 });

@@ -1361,4 +1361,91 @@ describe('metrics', () => {
       { tunnel: 'web-preview', result: 'timed_out' },
     ]);
   });
+
+  it('serializes concurrent ngrok.forward opens so a queued tunnel keeps its full open timeout budget', async () => {
+    const firstListener = listener('https://web-preview-first.example.test');
+    const secondListener = listener('https://agent-device-second.example.test');
+    let resolveFirst!: (value: ReturnType<typeof listener>) => void;
+    let resolveSecond!: (value: ReturnType<typeof listener>) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)) as never)
+      .mockImplementationOnce(() => new Promise(resolve => (resolveSecond = resolve)) as never);
+
+    const first = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'web-preview',
+      subdomainId: 'first',
+      healthCheck: undefined,
+    });
+    const second = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'second',
+      healthCheck: undefined,
+    });
+
+    await jest.advanceTimersByTimeAsync(12_000);
+    // Only the first open has entered ngrok.forward while the second waits in the queue.
+    expect(ngrok.forward).toHaveBeenCalledTimes(1);
+    resolveFirst(firstListener);
+    const firstHandle = await first;
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+    // 12s queued + 8s opening = 20s total > 19s FIRST_OPEN_TIMEOUT_MS, yet succeeds because its
+    // 19s open deadline started only when it acquired the forward slot.
+    await jest.advanceTimersByTimeAsync(8_000);
+    resolveSecond(secondListener);
+    const secondHandle = await second;
+
+    expect(firstHandle.url).toBe('https://web-preview-first.example.test');
+    expect(secondHandle.url).toBe('https://agent-device-second.example.test');
+    await Promise.all([firstHandle.stopAsync(), secondHandle.stopAsync()]);
+  });
+
+  it('cancels a queued tunnel immediately without calling ngrok.forward or blocking later tunnels', async () => {
+    const firstListener = listener('https://web-preview-first.example.test');
+    const thirdListener = listener('https://agent-device-third.example.test');
+    let resolveFirst!: (value: ReturnType<typeof listener>) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)) as never)
+      .mockResolvedValueOnce(thirdListener as never);
+
+    const first = startNgrokTunnelAsync({
+      ...options,
+      subdomainId: 'first',
+      healthCheck: undefined,
+    });
+    await jest.advanceTimersByTimeAsync(0);
+
+    const cancelSecond = new AbortController();
+    const second = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'second',
+      signal: cancelSecond.signal,
+      healthCheck: undefined,
+    });
+    const third = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'third',
+      healthCheck: undefined,
+    });
+    await jest.advanceTimersByTimeAsync(0);
+
+    const secondRejected = expect(second).rejects.toThrow('cancelled while queued');
+    cancelSecond.abort(new Error('cancelled while queued'));
+    await secondRejected;
+
+    resolveFirst(firstListener);
+    const [firstHandle, thirdHandle] = await Promise.all([first, third]);
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+    expect(thirdHandle.url).toBe('https://agent-device-third.example.test');
+    await Promise.all([firstHandle.stopAsync(), thirdHandle.stopAsync()]);
+  });
 });

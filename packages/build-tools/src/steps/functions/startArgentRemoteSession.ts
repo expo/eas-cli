@@ -398,24 +398,33 @@ export function createStartArgentRemoteSessionBuildFunction(
             startupSignal?.throwIfAborted();
           }
           logger.info(`Argent tool-server is listening on port ${toolServerPort}.`);
-          const artifactPollSignal = signal
-            ? AbortSignal.any([signal, artifactPollAbortController.signal])
-            : artifactPollAbortController.signal;
-          artifactPollingPromise = pollArgentArtifactsForUploadAsync(ctx, {
-            deviceRunSessionId,
-            toolsUrl: `http://127.0.0.1:${toolServerPort}`,
-            toolsAuthToken: toolServerToken,
-            logger,
-            signal: artifactPollSignal,
-          });
+          const startArgentCollectionAsync = async (): Promise<
+            Awaited<ReturnType<typeof startArgentEventCollectionAsync>>
+          > => {
+            const artifactPollSignal = signal
+              ? AbortSignal.any([signal, artifactPollAbortController.signal])
+              : artifactPollAbortController.signal;
+            artifactPollingPromise = pollArgentArtifactsForUploadAsync(ctx, {
+              deviceRunSessionId,
+              toolsUrl: `http://127.0.0.1:${toolServerPort}`,
+              toolsAuthToken: toolServerToken,
+              logger,
+              signal: artifactPollSignal,
+            });
+            // Attach a handler at once; teardown still awaits and reports any rejection.
+            void artifactPollingPromise?.catch(() => {});
 
-          eventCollection = await startArgentEventCollectionAsync({
-            ctx,
-            deviceRunSessionId,
-            sessionStartedAtMs: warmSession?.claimedAtMs,
-            eventLogPath: warmSession?.argentEventLogPath ?? ARGENT_EVENT_LOG_PATH,
-            logger,
-          });
+            eventCollection = await startArgentEventCollectionAsync({
+              ctx,
+              deviceRunSessionId,
+              sessionStartedAtMs: warmSession?.claimedAtMs,
+              eventLogPath: warmSession?.argentEventLogPath ?? ARGENT_EVENT_LOG_PATH,
+              logger,
+            });
+            return eventCollection;
+          };
+
+          let activeEventCollection = !warmSession ? await startArgentCollectionAsync() : undefined;
 
           toolsTunnel = await startNgrokTunnelAsync({
             port: toolServerPort,
@@ -436,6 +445,11 @@ export function createStartArgentRemoteSessionBuildFunction(
           }
           sessionHost ??= (await (hostStartup ??= asyncResult(startHost()))).enforceValue();
           startupSignal.throwIfAborted();
+
+          // On warm sessions, start polling and event collection only after the session host
+          // succeeds so host-startup cleanup cannot stop the warm Argent server mid-inventory.
+          activeEventCollection ??= await startArgentCollectionAsync();
+
           const webPreview = await sessionHost.openPreviewAsync();
           logger.info(
             webPreview.sharePageUrl
@@ -472,7 +486,7 @@ export function createStartArgentRemoteSessionBuildFunction(
               maxIdleTimeMinutes !== undefined && maxIdleTimeMinutes > 0
                 ? {
                     maxIdleTimeMinutes,
-                    getLastEventObservedAt: eventCollection.getLastEventObservedAt,
+                    getLastEventObservedAt: activeEventCollection.getLastEventObservedAt,
                     getLastPreviewActivityAt: () => sessionHost?.getLastPreviewActivityAt(),
                   }
                 : undefined,

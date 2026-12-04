@@ -117,7 +117,7 @@ export async function waitForServeSimReadyAsync(
         .catch(() => undefined);
       // Only the local serve-sim this launcher started may be probed; the job checks the same.
       if (state && state.url !== url) {
-        throw new Error(`serve-sim on ${udid} reports ${state.url}, not ${url}.`);
+        throw new Error(`serve-sim on ${udid} reported an unexpected server URL.`);
       }
       if (state && (state.port !== port || state.device.toUpperCase() !== udid.toUpperCase())) {
         throw new Error('The warm serve-sim registration reports a different device or port.');

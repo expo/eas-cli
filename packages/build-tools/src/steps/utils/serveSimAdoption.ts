@@ -8,10 +8,14 @@ import { readBootSessionUuidAsync } from '../../utils/warmSimulator';
 import { isProcessRunning } from './remoteDeviceRunSession';
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
+const MAX_OWNER_FILE_BYTES = 8 * 1024;
+const MAX_DEVICE_STATE_FILE_BYTES = 64 * 1024;
 const IDENTITY_TIMEOUT_MS = 5_000;
 const CONFIGURATION_TIMEOUT_MS = 360_000;
 const UPPERCASE_UUID_PATTERN = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/;
 const OWNER_DIR_PATTERN = /^serve-sim-owner-[A-Za-z0-9]{6}$/;
+const SUPPORTED_CAPTURE_FIELDS = new Set(['header', 'query', 'request-body', 'response-body']);
+const UNSUPPORTED_IDENTITY_METHOD_ERRORS = new Set(['unknown_method', 'unsupported_method']);
 
 export type ServeSimIceServer = {
   urls: string[];
@@ -114,6 +118,22 @@ export function parseIceServersFromTurnArgs(turnArgs: readonly string[]): ServeS
   return iceServers;
 }
 
+/** Matches serve-sim's parseCaptureFields(): split commas, trim, lowercase, validate, deduplicate. */
+export function normalizeNetworkCaptureFields(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const part of values.flatMap(value => value.split(','))) {
+    const normalized = part.trim().toLowerCase();
+    if (!normalized) {
+      continue;
+    }
+    if (!SUPPORTED_CAPTURE_FIELDS.has(normalized)) {
+      throw new Error(`Unknown network capture field '${part.trim()}'.`);
+    }
+    seen.add(normalized);
+  }
+  return [...seen];
+}
+
 function isLoopbackHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
   return (
@@ -153,7 +173,10 @@ function identityMatches(identity: unknown, expected: SessionIdentity): boolean 
   );
 }
 
-function readOwnerFile(file: string): string {
+function readBoundedRegularFile(
+  file: string,
+  { maxBytes, requireMode0600 }: { maxBytes: number; requireMode0600: boolean }
+): string {
   const fd = fs.openSync(
     file,
     fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
@@ -163,20 +186,45 @@ function readOwnerFile(file: string): string {
     if (
       !stat.isFile() ||
       stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o777) !== 0o600 ||
-      stat.size > 8192
+      (requireMode0600 && (stat.mode & 0o777) !== 0o600) ||
+      stat.size > maxBytes
     ) {
-      throw new Error('Invalid local session owner file.');
+      throw new Error(
+        requireMode0600 ? 'Invalid local session owner file.' : 'Invalid local device state file.'
+      );
     }
-    return fs.readFileSync(fd, 'utf8');
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const buffer = Buffer.allocUnsafe(Math.min(maxBytes + 1, 16 * 1024));
+    for (;;) {
+      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) {
+        throw new Error(
+          requireMode0600 ? 'Invalid local session owner file.' : 'Invalid local device state file.'
+        );
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, totalBytes).toString('utf8');
   } finally {
     fs.closeSync(fd);
   }
 }
 
+function readOwnerFile(file: string): string {
+  return readBoundedRegularFile(file, { maxBytes: MAX_OWNER_FILE_BYTES, requireMode0600: true });
+}
+
 function readDeviceStateFile(stateDir: string, device: string): ServeSimDeviceState {
   return JSON.parse(
-    fs.readFileSync(path.join(stateDir, `server-${device}.json`), 'utf8')
+    readBoundedRegularFile(path.join(stateDir, `server-${device}.json`), {
+      maxBytes: MAX_DEVICE_STATE_FILE_BYTES,
+      requireMode0600: false,
+    })
   ) as ServeSimDeviceState;
 }
 
@@ -314,19 +362,14 @@ export async function adoptWarmServeSimDirectAsync({
     throw new Error('Direct serve-sim adoption requires a matching server port.');
   }
 
+  // Normalize and validate capture fields before probing/consuming the owner so invalid inputs
+  // never consume the warm server.
+  const normalizedCaptureFields = adoption.networkCapture
+    ? normalizeNetworkCaptureFields(adoption.networkCaptureFields)
+    : [];
+
   const ownerFile = path.join(adoption.stateDir, `owner-port-${adoption.port}.json`);
-  let ownerRaw: string;
-  try {
-    ownerRaw = readOwnerFile(ownerFile);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (isProcessRunning(expectedServer.pid)) {
-        return 'fallback';
-      }
-      throw new Error('Prepared serve-sim is no longer running.');
-    }
-    throw error;
-  }
+  const ownerRaw = readOwnerFile(ownerFile);
 
   const owner = JSON.parse(ownerRaw) as { pid?: unknown; directory?: unknown; device?: unknown };
   if (typeof owner.device !== 'string' || !UPPERCASE_UUID_PATTERN.test(owner.device)) {
@@ -392,7 +435,8 @@ export async function adoptWarmServeSimDirectAsync({
     signal?.throwIfAborted();
     if (
       error instanceof LocalOwnerProtocolError &&
-      error.remoteError !== 'local_owner_required' &&
+      error.remoteError !== undefined &&
+      UNSUPPORTED_IDENTITY_METHOD_ERRORS.has(error.remoteError) &&
       isProcessRunning(expectedServer.pid)
     ) {
       return 'fallback';
@@ -402,7 +446,7 @@ export async function adoptWarmServeSimDirectAsync({
 
   const remoteIdentity = identityResponse.identity;
   if (!remoteIdentity || typeof remoteIdentity !== 'object') {
-    return 'fallback';
+    throw new Error('Prepared serve-sim returned an invalid session identity.');
   }
   const remoteVersion = (remoteIdentity as { version?: unknown }).version;
   const expectedVersion =
@@ -457,7 +501,7 @@ export async function adoptWarmServeSimDirectAsync({
       : {}),
     ...(videoRecording ? { videoRecording } : {}),
     networkCapture: adoption.networkCapture,
-    networkCaptureFields: adoption.networkCaptureFields,
+    networkCaptureFields: normalizedCaptureFields,
     ...(adoption.networkCaptureProxy !== undefined
       ? { networkCaptureProxy: adoption.networkCaptureProxy }
       : {}),
