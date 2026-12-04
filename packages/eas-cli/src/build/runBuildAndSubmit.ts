@@ -22,6 +22,7 @@ import { createBuildContextAsync } from './createContext';
 import { evaluateConfigWithEnvVarsAsync } from './evaluateConfigWithEnvVarsAsync';
 import { prepareIosBuildAsync } from './ios/build';
 import { LocalBuildMode, LocalBuildOptions } from './local';
+import { findBuildToReuseForFingerprintAsync } from './matchingFingerprintBuild';
 import { ensureLockfileExistsAsync } from './validateLockfile';
 import { ensureExpoDevClientInstalledForDevClientBuildsAsync } from './utils/devClient';
 import {
@@ -111,6 +112,12 @@ export interface BuildFlags {
   isVerboseLoggingEnabled?: boolean;
   whatToTest?: string;
   simulator?: SimulatorRunTarget;
+  /**
+   * Reuse an existing finished (not expired) or still running build with the same fingerprint,
+   * build profile, distribution and channel instead of starting a new build. Each platform is
+   * checked separately.
+   */
+  skipOnMatchingFingerprint?: boolean;
 }
 
 export async function runBuildAndSubmitAsync({
@@ -222,6 +229,8 @@ export async function runBuildAndSubmitAsync({
   const startedBuilds: {
     build: BuildWithSubmissions | BuildFragment;
     buildProfile: ProfileData<'build'>;
+    /** The build already existed on EAS and was reused because its fingerprint matches. */
+    reused: boolean;
   }[] = [];
   const buildCtxByPlatform: { [p in AppPlatform]?: BuildContext<Platform> } = {};
 
@@ -237,6 +246,22 @@ export async function runBuildAndSubmitAsync({
         getProjectConfig: getDynamicPrivateProjectConfigAsync,
         opts: { env: buildProfile.profile.env },
       }));
+
+    if (flags.skipOnMatchingFingerprint) {
+      const reusedBuild = await findBuildToReuseForFingerprintAsync({
+        graphqlClient,
+        vcsClient,
+        projectDir,
+        projectId,
+        buildProfile,
+        exp,
+        env,
+      });
+      if (reusedBuild) {
+        startedBuilds.push({ build: reusedBuild, buildProfile, reused: true });
+        continue;
+      }
+    }
 
     const { build: maybeBuild, buildCtx } = await prepareAndStartBuildAsync({
       projectDir,
@@ -257,7 +282,7 @@ export async function runBuildAndSubmitAsync({
       authenticationInfo,
     });
     if (maybeBuild) {
-      startedBuilds.push({ build: maybeBuild, buildProfile });
+      startedBuilds.push({ build: maybeBuild, buildProfile, reused: false });
     }
     buildCtxByPlatform[platform] = buildCtx;
   }
@@ -273,7 +298,7 @@ export async function runBuildAndSubmitAsync({
       graphqlClient,
       nullthrows(process.env.EAS_BUILD_ID, 'EAS_BUILD_ID is not defined')
     );
-    startedBuilds.push({ build: startedBuild, buildProfile: buildProfiles[0] });
+    startedBuilds.push({ build: startedBuild, buildProfile: buildProfiles[0], reused: false });
   }
 
   if (!flags.localBuildOptions.localBuildMode) {
@@ -291,7 +316,15 @@ export async function runBuildAndSubmitAsync({
       type: 'submit',
       projectDir,
     });
-    for (const startedBuild of startedBuilds) {
+    const buildsToSubmit = startedBuilds.filter(({ reused }) => !reused);
+    for (const reusedBuild of startedBuilds.filter(({ reused }) => reused)) {
+      Log.log(
+        `${appPlatformEmojis[reusedBuild.build.platform]} Skipping the ${
+          appPlatformDisplayNames[reusedBuild.build.platform]
+        } submission, because the build was reused instead of started by this command.`
+      );
+    }
+    for (const startedBuild of buildsToSubmit) {
       const submitProfile = nullthrows(
         submitProfiles.find(
           ({ platform }) => toAppPlatform(platform) === startedBuild.build.platform
@@ -300,7 +333,7 @@ export async function runBuildAndSubmitAsync({
       const submission = await prepareAndStartAutoSubmissionAsync({
         build: startedBuild.build,
         buildCtx: nullthrows(buildCtxByPlatform[startedBuild.build.platform]),
-        moreBuilds: startedBuilds.length > 1,
+        moreBuilds: buildsToSubmit.length > 1,
         projectDir,
         submitProfile,
         nonInteractive: flags.nonInteractive,
@@ -313,7 +346,7 @@ export async function runBuildAndSubmitAsync({
       submissions.push(submission);
     }
 
-    if (!flags.localBuildOptions.localBuildMode) {
+    if (!flags.localBuildOptions.localBuildMode && submissions.length > 0) {
       Log.newLine();
       printSubmissionDetailsUrls(submissions);
       Log.newLine();
@@ -326,25 +359,44 @@ export async function runBuildAndSubmitAsync({
     };
   }
 
+  const reusedBuildIds = new Set(
+    startedBuilds.filter(({ reused }) => reused).map(({ build }) => build.id)
+  );
+  // With --skip-on-matching-fingerprint, every build in the JSON output says whether it was reused
+  // or started by this command. A reused build is otherwise reported like a started one.
+  const formatBuildsForJson = (builds: ({ id: string } | null)[]): object =>
+    flags.skipOnMatchingFingerprint
+      ? builds.map(
+          build => build && { ...build, reusedExistingBuild: reusedBuildIds.has(build.id) }
+        )
+      : builds;
+
   if (!flags.wait) {
     if (flags.json) {
-      printJsonOnlyOutput(startedBuilds.map(buildInfo => buildInfo.build));
+      printJsonOnlyOutput(formatBuildsForJson(startedBuilds.map(buildInfo => buildInfo.build)));
     }
     return {
       buildIds: startedBuilds.map(({ build }) => build.id),
     };
   }
 
-  const { accountName } = Object.values(buildCtxByPlatform)[0];
-  const builds = await waitForBuildEndAsync(graphqlClient, {
-    buildIds: startedBuilds.map(({ build }) => build.id),
-    accountName,
-  });
+  // Builds reused with --skip-on-matching-fingerprint can already be finished; there is nothing
+  // to wait for when no build is still running.
+  const builds: MaybeBuildFragment[] = startedBuilds.every(
+    ({ build }) => build.status === BuildStatus.Finished
+  )
+    ? startedBuilds.map(({ build }) => build)
+    : await waitForBuildEndAsync(graphqlClient, {
+        buildIds: startedBuilds.map(({ build }) => build.id),
+        accountName:
+          Object.values(buildCtxByPlatform)[0]?.accountName ??
+          startedBuilds[0].build.app.ownerAccount.name,
+      });
   if (!flags.json) {
     printBuildResults(builds);
   }
   await maybeSuggestEASUpdateToAgentNearFreeTierLimitAsync(
-    builds,
+    builds.filter(build => !build || !reusedBuildIds.has(build.id)),
     getFreeTierNearLimitAgentUpdatesTipExperiment(buildCtxByPlatform, { json: flags.json })
   );
 
@@ -358,20 +410,23 @@ export async function runBuildAndSubmitAsync({
 
   if (haveAllBuildsFailedOrCanceled || !flags.autoSubmit) {
     if (flags.json) {
-      printJsonOnlyOutput(builds);
+      printJsonOnlyOutput(formatBuildsForJson(builds));
     }
     exitWithNonZeroCodeIfSomeBuildsFailed(builds);
   } else {
-    const completedSubmissions = await waitForSubmissionsToCompleteAsync(
-      graphqlClient,
-      submissions
-    );
+    // There is nothing to wait for when every build was reused with --skip-on-matching-fingerprint.
+    const completedSubmissions =
+      submissions.length > 0
+        ? await waitForSubmissionsToCompleteAsync(graphqlClient, submissions)
+        : [];
     if (flags.json) {
       printJsonOnlyOutput(
-        await Promise.all(
-          builds
-            .filter((i): i is BuildWithSubmissions => !!i)
-            .map(build => BuildQuery.withSubmissionsByIdAsync(graphqlClient, build.id))
+        formatBuildsForJson(
+          await Promise.all(
+            builds
+              .filter((i): i is BuildWithSubmissions => !!i)
+              .map(build => BuildQuery.withSubmissionsByIdAsync(graphqlClient, build.id))
+          )
         )
       );
     }
