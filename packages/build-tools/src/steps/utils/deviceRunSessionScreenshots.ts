@@ -402,15 +402,20 @@ export async function startDeviceRunSessionScreenshotsAsync(
   options: {
     deviceRunSessionId: string;
     logger: bunyan;
+    /** The session owner's copy queue. The owner closes it. */
+    thumbnails?: ScreenshotThumbnails;
+    /** Without a shared queue, this function makes and closes its own queue with this encoder. */
     thumbnailEncoder?: ScreenshotThumbnailEncoder;
   }
 ): Promise<{ directory: string; finishAsync: (hostStopped: boolean) => Promise<void> }> {
-  const { thumbnailEncoder, ...uploadOptions } = options;
+  const { thumbnailEncoder, thumbnails: sharedThumbnails, ...uploadOptions } = options;
   const session = loadScreenshotSessionAsync(ctx, options.deviceRunSessionId, options.logger);
   const directory = await mkdtemp(path.join(os.tmpdir(), 'device-session-screenshots-'));
-  const thumbnails = thumbnailEncoder
-    ? createScreenshotThumbnails(ctx, { ...thumbnailEncoder, logger: options.logger })
-    : undefined;
+  const ownThumbnails =
+    !sharedThumbnails && thumbnailEncoder
+      ? createScreenshotThumbnails(ctx, { ...thumbnailEncoder, logger: options.logger })
+      : undefined;
+  const thumbnails = sharedThumbnails ?? ownThumbnails;
   const failedUploads: FailedUploads = new Map();
   const totals = { uploaded: 0, saveFailures: 0 };
   const controller = new AbortController();
@@ -459,7 +464,7 @@ export async function startDeviceRunSessionScreenshotsAsync(
     directory,
     finishAsync(hostStopped) {
       // The copies run while the screenshots drain. The copies that remain then get a short wait,
-      // but no time after a timed-out drain.
+      // but no time after a timed-out drain. A shared queue otherwise waits for its owner to close.
       finishTask ??= finishCollectionAsync({
         directory,
         hostStopped,
@@ -473,7 +478,9 @@ export async function startDeviceRunSessionScreenshotsAsync(
         },
         totals,
         failedUploads,
-      }).finally(() => thumbnails?.closeAsync(controller.signal.aborted ? 0 : undefined));
+      }).finally(() =>
+        controller.signal.aborted ? thumbnails?.closeAsync(0) : ownThumbnails?.closeAsync()
+      );
       return finishTask;
     },
   };

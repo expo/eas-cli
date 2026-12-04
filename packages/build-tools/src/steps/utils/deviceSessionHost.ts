@@ -28,6 +28,7 @@ import {
   startDeviceRunSessionPreview,
 } from './deviceRunSessionPreview';
 import { startDeviceRunSessionScreenshotsAsync } from './deviceRunSessionScreenshots';
+import type { ScreenshotThumbnails } from './deviceRunSessionScreenshotThumbnails';
 import {
   type DetachedProcessHandle,
   type ServeSimApplicationOptions,
@@ -465,6 +466,11 @@ export type DeviceSessionHostOptions = {
    * Only web preview sets it; the host rejects a capture request from any other session type.
    */
   emulatorCapture?: boolean;
+  /**
+   * The session owner's screenshot copy queue, shared with its other screenshot producers. The
+   * owner closes it. Without it, the host makes and closes its own queue.
+   */
+  thumbnails?: ScreenshotThumbnails;
 } & ServeSimLaunchOptions;
 
 export type DeviceSessionServerLaunch = {
@@ -628,6 +634,7 @@ async function startDeviceSessionHostInternalAsync(
     bootEnv = {},
     preview,
     emulatorCapture = false,
+    thumbnails,
   }: DeviceSessionHostOptions,
   onFinished: (successful: boolean) => void,
   artifactLogger: bunyan,
@@ -709,7 +716,7 @@ async function startDeviceSessionHostInternalAsync(
   const screenshots = await startDeviceRunSessionScreenshotsAsync(ctx, {
     deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
     logger: artifactLogger,
-    thumbnailEncoder: { runtimePlatform, env },
+    ...(thumbnails ? { thumbnails } : { thumbnailEncoder: { runtimePlatform, env } }),
   });
   let stagedAppDirectory: string | undefined;
   let simulatorSetup: ReturnType<typeof asyncResult<void>> | undefined;

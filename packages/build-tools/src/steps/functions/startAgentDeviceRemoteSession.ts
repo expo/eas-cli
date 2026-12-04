@@ -19,6 +19,7 @@ import {
   resolvePackageInstall,
 } from '../../utils/packageManager';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../utils/agentDeviceArtifacts';
+import { createScreenshotThumbnails } from '../utils/deviceRunSessionScreenshotThumbnails';
 import { type parseNetworkCaptureInputs } from '../utils/networkCaptureFields';
 import { startAgentDeviceEventCollectionAsync } from '../utils/agentDeviceEvents';
 import { type ServeSimApplicationOptions } from '../utils/remoteDeviceRunSession';
@@ -154,6 +155,13 @@ export async function runAgentDeviceRemoteSessionAsync(
   const daemonSecrets = [ngrokAuthtoken];
   const hostBootedDevice = 'iosSimulatorUdid' in device ? device : undefined;
   const externallyBootedDevice = 'booted' in device ? device : undefined;
+  // One copy queue for the manual and agent-device screenshots. It is closed after both drains.
+  const thumbnails = createScreenshotThumbnails(ctx, {
+    runtimePlatform,
+    env,
+    logger,
+    ...(signal ? { signal } : {}),
+  });
 
   // Each task stores what it started, so the teardown below can stop it even when
   // another task failed first.
@@ -182,6 +190,7 @@ export async function runAgentDeviceRemoteSessionAsync(
         iosSimulatorUdid: hostBootedDevice?.iosSimulatorUdid,
         bootEnv: hostBootedDevice?.bootEnv,
         application: hostBootedDevice?.application,
+        thumbnails,
       },
       ...(warm ? [createWarmDeviceSessionServer(ctx, taskLogger, warm)] : [])
     );
@@ -288,7 +297,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       logger,
       signal,
       stopPollingSignal: stopArtifactPolling.signal,
-      thumbnailEncoder: { runtimePlatform, env },
+      thumbnails,
     });
     // Attach a handler at once; the teardown still awaits and reports a rejection.
     void artifactUploads.catch(() => {});
@@ -354,6 +363,13 @@ export async function runAgentDeviceRemoteSessionAsync(
         }
       }
     })();
+    const hostTeardown = (async () => {
+      if (warm) {
+        // The warm host owns the daemon too; keep it alive through the final downloads.
+        await Promise.allSettled([toolTeardown]);
+      }
+      await sessionHost?.finishAsync();
+    })();
     await finishRemoteSessionAsync({
       logger,
       device: { runtimePlatform, env },
@@ -366,15 +382,11 @@ export async function runAgentDeviceRemoteSessionAsync(
         ),
         ['agent-device tunnel', agentDeviceTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
         ['agent-device daemon', toolTeardown],
+        ['session host', hostTeardown],
         [
-          'session host',
-          (async () => {
-            if (warm) {
-              // The warm host owns the daemon too; keep it alive through the final downloads.
-              await Promise.allSettled([toolTeardown]);
-            }
-            await sessionHost?.finishAsync();
-          })(),
+          'screenshot copies',
+          // Both screenshot drains add copies, so the queue closes after both. Never rejects.
+          Promise.allSettled([toolTeardown, hostTeardown]).then(() => thumbnails.closeAsync()),
         ],
       ],
     });

@@ -390,42 +390,60 @@ it('gives the screenshot copies the default wait after the screenshots drain', a
     thumbnailEncoder,
   });
   await collector.finishAsync(true);
-  expect(thumbnails.closeAsync).toHaveBeenCalledWith(undefined);
+  expect(thumbnails.closeAsync).toHaveBeenCalledWith();
 });
 
-it('gives the screenshot copies no time after the shutdown deadline cuts off the drain', async () => {
-  jest.useFakeTimers();
+it('leaves a shared copy queue open for its owner after the screenshots drain', async () => {
   const thumbnails = mockScreenshotThumbnails();
+  jest.mocked(createScreenshotThumbnails).mockClear();
   const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
     ...options,
+    thumbnails,
     thumbnailEncoder,
   });
-  let signalUploadStarted!: () => void;
-  const uploadStarted = new Promise<void>(resolve => {
-    signalUploadStarted = resolve;
-  });
-  jest.mocked(uploadDeviceRunSessionArtifactAsync).mockImplementation(async (_ctx, { signal }) => {
-    signalUploadStarted();
-    await new Promise((_resolve, reject) => {
-      signal?.addEventListener('abort', () => reject(signal.reason));
-    });
-  });
-  try {
-    await writeFile(
-      path.join(collector.directory, 'screenshot-2026-09-24T08-45-59-123Z-aaaaaaaaaaaa.png'),
-      'png'
-    );
-    const finish = collector.finishAsync(true);
-    await uploadStarted;
-    jest.advanceTimersByTime(30_000);
-    await finish;
-    expect(thumbnails.closeAsync).toHaveBeenCalledWith(0);
-    expect(thumbnails.addAsync).not.toHaveBeenCalled();
-  } finally {
-    jest.useRealTimers();
-    await rm(collector.directory, { recursive: true, force: true });
-  }
+  await collector.finishAsync(true);
+  expect(createScreenshotThumbnails).not.toHaveBeenCalled();
+  expect(thumbnails.closeAsync).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  'gives the screenshot copies no time after the shutdown deadline cuts off the drain (shared=%s)',
+  async shared => {
+    jest.useFakeTimers();
+    const thumbnails = mockScreenshotThumbnails();
+    const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+      ...options,
+      ...(shared ? { thumbnails } : { thumbnailEncoder }),
+    });
+    let signalUploadStarted!: () => void;
+    const uploadStarted = new Promise<void>(resolve => {
+      signalUploadStarted = resolve;
+    });
+    jest
+      .mocked(uploadDeviceRunSessionArtifactAsync)
+      .mockImplementation(async (_ctx, { signal }) => {
+        signalUploadStarted();
+        await new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason));
+        });
+      });
+    try {
+      await writeFile(
+        path.join(collector.directory, 'screenshot-2026-09-24T08-45-59-123Z-aaaaaaaaaaaa.png'),
+        'png'
+      );
+      const finish = collector.finishAsync(true);
+      await uploadStarted;
+      jest.advanceTimersByTime(30_000);
+      await finish;
+      expect(thumbnails.closeAsync).toHaveBeenCalledWith(0);
+      expect(thumbnails.addAsync).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+      await rm(collector.directory, { recursive: true, force: true });
+    }
+  }
+);
 
 it('reports a screenshot as not uploaded when the shutdown deadline cuts off its upload', async () => {
   jest.useFakeTimers();

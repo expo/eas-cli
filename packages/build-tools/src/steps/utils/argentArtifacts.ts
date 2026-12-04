@@ -14,9 +14,7 @@ import { Sentry } from '../../sentry';
 import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts';
 import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
 import {
-  type ScreenshotThumbnailEncoder,
   type ScreenshotThumbnails,
-  createScreenshotThumbnails,
   uploadDeviceRunSessionScreenshotAsync,
 } from './deviceRunSessionScreenshotThumbnails';
 
@@ -74,23 +72,21 @@ export async function pollArgentArtifactsForUploadAsync(
     toolsAuthToken,
     logger,
     signal,
-    thumbnailEncoder,
+    thumbnails,
   }: {
     deviceRunSessionId: string;
     toolsUrl: string;
     toolsAuthToken?: string;
     logger: bunyan;
     signal: AbortSignal;
-    thumbnailEncoder?: ScreenshotThumbnailEncoder;
+    /** The session's copy queue. The session owner closes it after a complete drain. */
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
   logger.info('Started polling Argent tool-server for artifacts.');
   const seenArtifactIds = new Set<string>();
   const pendingUploads = new Set<Promise<void>>();
   let listArtifactsErrorCount = 0;
-  const thumbnails = thumbnailEncoder
-    ? createScreenshotThumbnails(ctx, { ...thumbnailEncoder, logger })
-    : undefined;
 
   const queueArtifactUpload = (artifact: ArgentArtifact): void => {
     if (seenArtifactIds.has(artifact.id)) {
@@ -169,8 +165,10 @@ export async function pollArgentArtifactsForUploadAsync(
     });
     drained = true;
   } finally {
-    // The copies are optional, so they get no time after a timed-out drain.
-    await thumbnails?.closeAsync(drained ? undefined : 0);
+    if (!drained) {
+      // The copies are optional, so they get no time after a timed-out drain.
+      await thumbnails?.closeAsync(0);
+    }
   }
 }
 

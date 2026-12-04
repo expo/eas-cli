@@ -19,9 +19,7 @@ import {
 } from './deviceRunSessionArtifacts';
 import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
 import {
-  type ScreenshotThumbnailEncoder,
   type ScreenshotThumbnails,
-  createScreenshotThumbnails,
   uploadDeviceRunSessionScreenshotAsync,
 } from './deviceRunSessionScreenshotThumbnails';
 
@@ -59,7 +57,7 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
     logger,
     signal,
     stopPollingSignal,
-    thumbnailEncoder,
+    thumbnails,
   }: {
     deviceRunSessionId: string;
     daemonUrl: string;
@@ -67,15 +65,13 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
     logger: bunyan;
     signal?: AbortSignal;
     stopPollingSignal?: AbortSignal;
-    thumbnailEncoder?: ScreenshotThumbnailEncoder;
+    /** The session's copy queue. The session owner closes it after a complete drain. */
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
   logger.info('Started polling agent-device daemon for artifacts.');
   const finishedArtifactIds = new Set<string>();
   const uploadRequests = new Map<string, ArtifactUploadRequest>();
-  const thumbnails = thumbnailEncoder
-    ? createScreenshotThumbnails(ctx, { ...thumbnailEncoder, logger })
-    : undefined;
   let listArtifactsErrorCount = 0;
 
   // Ending normal polling must not cancel a transfer that the session already produced.
@@ -180,8 +176,10 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
         'Timed out draining agent-device artifacts; some session artifacts may not have been uploaded.'
       );
     }
-    // The copies are optional, so they get no time after a canceled or timed-out drain.
-    await thumbnails?.closeAsync(transferSignal?.aborted ? 0 : undefined);
+    if (transferSignal?.aborted) {
+      // The copies are optional, so they get no time after a canceled or timed-out drain.
+      await thumbnails?.closeAsync(0);
+    }
   }
 }
 

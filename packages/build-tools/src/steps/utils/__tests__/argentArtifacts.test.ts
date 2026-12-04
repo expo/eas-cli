@@ -225,6 +225,53 @@ describe(uploadArgentArtifactAsync, () => {
     );
   });
 
+  it.each(['screenshot', 'screenshot-diff'])(
+    'queues a small copy of a wide %s with the key it uploaded',
+    async kind => {
+      const png = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+      png.writeUInt32BE(13, 8);
+      png.write('IHDR', 12, 'latin1');
+      png.writeUInt32BE(1179, 16);
+      png.writeUInt32BE(2556, 20);
+      const ctx = {} as unknown as CustomBuildContext;
+      const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
+      jest.mocked(fetch).mockResolvedValueOnce(new Response(Readable.from([png])));
+      jest
+        .mocked(uploadDeviceRunSessionArtifactAsync)
+        .mockImplementationOnce(async (_ctx, { openStream }) => {
+          await readStreamAsync(openStream());
+        });
+
+      await uploadArgentArtifactAsync(ctx, {
+        deviceRunSessionId: 'drs-id',
+        toolsUrl: 'http://127.0.0.1:1234',
+        logger: createLoggerMock(),
+        artifact: { id: 'artifact-id', kind, filename: 'screen.png', mimeType: 'image/png' },
+        thumbnails,
+      });
+
+      const [[, upload]] = jest.mocked(uploadDeviceRunSessionArtifactAsync).mock.calls;
+      expect(upload).toEqual(
+        expect.objectContaining({
+          kind,
+          metadata: {
+            source: 'argent',
+            width: 1179,
+            height: 2556,
+            thumbnailKey: expect.any(String),
+          },
+        })
+      );
+      expect(thumbnails.addAsync).toHaveBeenCalledWith({
+        file: expect.stringMatching(/screen\.png$/),
+        thumbnailKey: upload.metadata?.thumbnailKey,
+        artifact: expect.objectContaining({ artifactId: 'artifact-id', kind }),
+        metadata: { source: 'argent', width: 1179, height: 2556 },
+      });
+    }
+  );
+
   it('sends no screenshot metadata for other artifacts', async () => {
     await uploadAsync({ id: 'artifact-id', filename: 'session.mp4', mimeType: 'video/mp4' });
     await uploadAsync({
@@ -389,12 +436,14 @@ describe(pollArgentArtifactsForUploadAsync, () => {
         await readStreamAsync(openStream());
       });
 
+    const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
     const pollingPromise = pollArgentArtifactsForUploadAsync(ctx, {
       deviceRunSessionId: 'drs-id',
       toolsUrl: 'http://127.0.0.1:1234',
       toolsAuthToken: 'tools-token',
       logger,
       signal: abortController.signal,
+      thumbnails,
     });
 
     await waitForAssertionAsync(() => {
@@ -403,6 +452,8 @@ describe(pollArgentArtifactsForUploadAsync, () => {
     abortController.abort();
     await pollingPromise;
 
+    // After a complete drain, the session owner closes the shared copy queue.
+    expect(thumbnails.closeAsync).not.toHaveBeenCalled();
     expect(listCallCount).toBe(2);
     expect(jest.mocked(uploadDeviceRunSessionArtifactAsync)).toHaveBeenCalledTimes(2);
     expect(jest.mocked(uploadDeviceRunSessionArtifactAsync)).toHaveBeenLastCalledWith(ctx, {
@@ -458,12 +509,14 @@ describe(pollArgentArtifactsForUploadAsync, () => {
         .mocked(uploadDeviceRunSessionArtifactAsync)
         .mockImplementation(() => new Promise<void>(() => {}));
 
+      const thumbnails = { addAsync: jest.fn(), closeAsync: jest.fn() };
       const pollingPromise = pollArgentArtifactsForUploadAsync(ctx, {
         deviceRunSessionId: 'drs-id',
         toolsUrl: 'http://127.0.0.1:1234',
         toolsAuthToken: 'tools-token',
         logger,
         signal: abortController.signal,
+        thumbnails,
       });
 
       await waitForAssertionAsync(() => {
@@ -474,6 +527,8 @@ describe(pollArgentArtifactsForUploadAsync, () => {
       await expect(pollingPromise).rejects.toThrow(
         'Timed out after 30s waiting for Argent artifact uploads.'
       );
+      // The copies get no time after a timed-out drain.
+      expect(thumbnails.closeAsync).toHaveBeenCalledWith(0);
     } finally {
       setTimeoutSpy.mockRestore();
     }
