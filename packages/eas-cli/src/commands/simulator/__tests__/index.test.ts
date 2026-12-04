@@ -3235,6 +3235,102 @@ describe(Simulator, () => {
     await command.runAsync();
 
     expect(mockByIdAsync).toHaveBeenCalledTimes(2);
+    expect(promiseUtils.sleepAsync).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
+  });
+
+  it('polls quickly during startup, backs off while queued or slow to start, and keeps 5s live polling', async () => {
+    const timestamps = [
+      // Initial startup timestamp before entering the loop.
+      0,
+      // Queued polls: 0s, 15s (still fast), 30s (mid-ramp), 60s (max backoff).
+      0, 15_000, 30_000, 60_000,
+      // Transitions to InProgress at 70s -> resets to fast 1s polling.
+      70_000,
+      // Still starting at 130s (60s elapsed starting -> still fast 1s).
+      130_000,
+      // Still starting at 160s (90s elapsed starting -> mid-ramp 3s).
+      160_000,
+      // Still starting at 190s (120s elapsed starting -> max backoff 5s).
+      190_000,
+    ];
+    let timeIndex = 0;
+    jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => timestamps[Math.min(timeIndex++, timestamps.length - 1)]);
+    const sleepCalls: number[] = [];
+    jest.spyOn(promiseUtils, 'sleepAsync').mockImplementation(async ms => {
+      sleepCalls.push(ms);
+    });
+
+    mockByIdAsync
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.New },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        })
+      )
+      .mockResolvedValueOnce(
+        makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        })
+      )
+      // Ready!
+      .mockResolvedValueOnce(makeDeviceRunSession())
+      // Live session active, then stopped.
+      .mockResolvedValueOnce(makeDeviceRunSession())
+      .mockResolvedValueOnce(makeDeviceRunSession({ status: DeviceRunSessionStatus.Stopped }));
+
+    const { command } = createCommand(['--platform', 'ios']);
+    await command.runAsync();
+
+    expect(sleepCalls).toEqual([
+      1_000, // queued 0s
+      1_000, // queued 15s
+      2_333, // queued 30s
+      5_000, // queued 60s
+      1_000, // starting 0s (reset after queue)
+      1_000, // starting 60s
+      3_000, // starting 90s
+      5_000, // starting 120s
+      5_000, // live session steady-state polling
+    ]);
   });
 
   it('stops the session and rethrows when polling for readiness fails', async () => {
