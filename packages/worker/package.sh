@@ -51,6 +51,9 @@ copy_package() {
   if [[ -d "$src/bin" ]]; then
     cp -r "$src/bin" "$dst/bin"
   fi
+  if [[ -d "$src/schema" ]]; then
+    cp -r "$src/schema" "$dst/schema"
+  fi
 }
 
 copy_manifest() {
@@ -70,6 +73,7 @@ cp "$ROOT_DIR/yarn.lock" $target_root_dir
 cp "$ROOT_DIR/.yarnrc.yml" $target_root_dir
 cp "$ROOT_DIR/package.json" $target_root_dir
 cp "$ROOT_DIR/lerna.json" $target_root_dir
+cp -r "$ROOT_DIR/ts-declarations" $target_root_dir
 
 for package_dir in "$ROOT_DIR"/packages/*; do
   if [[ -f "$package_dir/package.json" ]]; then
@@ -88,8 +92,9 @@ done <<< "$(cd "$ROOT_DIR" && yarn run -T lerna list --scope "@expo/worker" --in
 pushd $target_root_dir >/dev/null 2>&1
 yarn install --immutable
 yarn run -T lerna run build --scope @expo/worker --include-dependencies
+(cd packages/eas-cli && yarn run -T oclif manifest)
 yarn workspaces focus @expo/worker --production
-rm -rf tsconfig.json tsconfig.build.json
+rm -rf tsconfig.json tsconfig.build.json ts-declarations
 popd >/dev/null 2>&1
 
 if [[ "$PLATFORM" != "ios" ]]; then

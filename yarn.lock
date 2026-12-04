@@ -3265,6 +3265,7 @@ __metadata:
     "@types/uuid": "npm:8.3.4"
     "@types/ws": "npm:8.5.10"
     check-disk-space: "npm:3.4.0"
+    eas-cli: "npm:28.0.0"
     fast-glob: "npm:3.3.2"
     filesize: "npm:7.0.0"
     fs-extra: "npm:11.2.0"
@@ -10758,7 +10759,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"eas-cli@workspace:packages/eas-cli":
+"eas-cli@npm:28.0.0, eas-cli@workspace:packages/eas-cli":
   version: 0.0.0-use.local
   resolution: "eas-cli@workspace:packages/eas-cli"
   dependencies:
