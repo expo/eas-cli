@@ -22,7 +22,7 @@ export function createProcessOutput(
     overlongRawLineLabel = OVERLONG_LINE_LABEL,
   }: ProcessOutputOptions = {}
 ) {
-  const redact = (text: string): string => {
+  const redactSecrets = (text: string): string => {
     text = stripVTControlCharacters(text);
     for (const secret of secrets.filter(Boolean)) {
       for (const value of [
@@ -33,7 +33,10 @@ export function createProcessOutput(
         text = text.replaceAll(value, '[REDACTED]');
       }
     }
-    return text
+    return text;
+  };
+  const redactCredentialPatterns = (text: string): string =>
+    text
       .replace(/([?&]token=)[^\s&#"'<>]+/gi, '$1[REDACTED]')
       .replace(/(argent:\/\/)[^\s/@]+@/gi, '$1[REDACTED]@')
       .replace(
@@ -45,16 +48,18 @@ export function createProcessOutput(
         /((?:--)?(?:token|credential|password)[=:]\s*|--(?:token|credential|password)\s+)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,&#"'<>()]+)/gi,
         '$1[REDACTED]'
       );
-  };
+  const redact = (text: string): string => redactCredentialPatterns(redactSecrets(text));
   const formatLines = (raw: string): string[] => {
     if (!transformLine) {
       return [redact(raw)];
     }
-    return redact(transformLine(raw))
+    return redactSecrets(transformLine(raw))
       .split('\n')
       .map(line => {
         const clean = line.replace(/\r$/, '');
-        return clean.length > MAX_LINE_CHARS ? OVERLONG_LINE_LABEL : clean;
+        return clean.length > MAX_LINE_CHARS
+          ? OVERLONG_LINE_LABEL
+          : redactCredentialPatterns(clean);
       });
   };
   const resolveOverlongLabel = (rawLinePrefix: string): string =>
@@ -82,6 +87,9 @@ export function createProcessOutput(
       for (const [index, part] of parts.entries()) {
         if (!omitted) {
           if (pending.length + part.length > maxRawLineChars) {
+            // The Appium-specific label is used only when a JSON-shaped prefix is visible
+            // within the first 262,145 UTF-16 units (`maxRawLineChars + 1`); the line
+            // content is omitted either way.
             const rawLinePrefix =
               pending + part.slice(0, Math.max(0, maxRawLineChars + 1 - pending.length));
             omittedLabel = resolveOverlongLabel(rawLinePrefix);

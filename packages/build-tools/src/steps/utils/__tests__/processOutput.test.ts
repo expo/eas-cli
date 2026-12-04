@@ -228,6 +228,35 @@ it('redacts multi-line secrets in transformed messages before splitting lines an
   expect(output.getOutput()).not.toMatch(/first|second/);
 });
 
+it('applies built-in credential patterns per line after splitting transformed messages', () => {
+  const output = createProcessOutput(logger, [], {
+    maxRawLineChars: 64 * 1024,
+    transformLine: line => {
+      const parsed = JSON.parse(line);
+      return parsed.message;
+    },
+  });
+
+  output.stderr.append(JSON.stringify({ message: 'No password:\nDriver failed' }));
+  expect(output.stderr.getPending()).toBe('No password:\nDriver failed');
+  expect(output.getOutput()).toBe('No password:\nDriver failed');
+
+  output.stderr.append('\n');
+  output.stderr.append(
+    JSON.stringify({ message: 'password: hidden-value\nBearer\nDriver failed' }) + '\n'
+  );
+  output.finish();
+
+  expect(jest.mocked(logger.info).mock.calls).toEqual([
+    [{ source: 'stderr' }, 'No password:'],
+    [{ source: 'stderr' }, 'Driver failed'],
+    [{ source: 'stderr' }, 'password: [REDACTED]'],
+    [{ source: 'stderr' }, 'Bearer'],
+    [{ source: 'stderr' }, 'Driver failed'],
+  ]);
+  expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toContain('hidden-value');
+});
+
 it('supports conditional overlongRawLineLabel callbacks with default fallback', () => {
   const output = createProcessOutput(logger, [], {
     maxRawLineChars: 16,

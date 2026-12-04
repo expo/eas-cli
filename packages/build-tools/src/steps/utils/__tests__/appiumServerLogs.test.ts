@@ -324,7 +324,110 @@ describe(formatAppiumConsoleLine, () => {
     }
     expect(formatAppiumConsoleLine('[\t"cut-off')).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
     expect(formatAppiumConsoleLine('[ [1')).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    expect(formatAppiumConsoleLine('[]')).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
     expect(formatAppiumConsoleLine('[ ]')).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    expect(formatAppiumConsoleLine('[ ]  ')).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+  });
+
+  it('omits pending and single-scalar JSON arrays (including chunked "[1," / " 2") while keeping plain bracketed lines unchanged', () => {
+    const chunkedOutput = createProcessOutput(
+      logger as unknown as bunyan,
+      [],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
+    chunkedOutput.stderr.append('[1,');
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(chunkedOutput.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    expect(chunkedOutput.getOutput()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+
+    chunkedOutput.stderr.append(' 2');
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(chunkedOutput.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    expect(chunkedOutput.getOutput()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+
+    chunkedOutput.finish();
+    expect(logger.info.mock.calls).toEqual([[{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED]]);
+    expect(chunkedOutput.stderr.getPending()).toBe('');
+    expect(chunkedOutput.getOutput()).toBe(`${APPIUM_CONSOLE_RECORD_OMITTED}\n`);
+    for (const text of [JSON.stringify(logger.info.mock.calls), chunkedOutput.getOutput()]) {
+      expect(text).not.toContain('[1, 2');
+    }
+
+    const omittedArrays = [
+      '[]',
+      '[ ]',
+      '[ ]   ',
+      '\x1b[31m[ ]\x1b[39m',
+      '[1,',
+      '[1, 2',
+      '[ -3.14e+2 , 0',
+      '[true, false',
+      '[false,',
+      '[null, 1',
+      '["a", "b"',
+      '\uFEFF  \x1b[31m[1, 2\x1b[39m',
+      '[1]',
+      '[ -0.5e2 ]  ',
+      '[true]',
+      '[false]',
+      '[null]',
+      '["a"]',
+      '\x1b[31m[true]\x1b[39m',
+    ];
+    for (const line of omittedArrays) {
+      expect(formatAppiumConsoleLine(line)).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    }
+
+    const plainLines = [
+      '[ 1.2s ] building',
+      '[HTTP] warning',
+      '[ info ] plain',
+      '[Appium] Welcome',
+      '[XCUITestDriver@1a2b] text',
+      '[',
+      '[1] first item',
+      '[ ] item',
+    ];
+    logger.info.mockClear();
+    const plainOutput = createProcessOutput(
+      logger as unknown as bunyan,
+      [],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
+    for (const line of plainLines) {
+      expect(formatAppiumConsoleLine(line)).toBe(line);
+      plainOutput.stdout.append(`${line}\n`);
+    }
+    plainOutput.finish();
+    expect(logger.info.mock.calls).toEqual(plainLines.map(line => [{ source: 'stdout' }, line]));
+    expect(plainOutput.getOutput()).toBe(`${plainLines.join('\n')}\n`);
+  });
+
+  it('does not redact across newlines in decoded JSON messages', () => {
+    const output = createProcessOutput(
+      logger as unknown as bunyan,
+      [],
+      APPIUM_CONSOLE_OUTPUT_OPTIONS
+    );
+
+    output.stderr.append(
+      JSON.stringify({
+        context: { tag: 'sample' },
+        level: 'error',
+        message: 'No password:\nDriver failed',
+      })
+    );
+    expect(output.stderr.getPending()).toBe('No password:\nDriver failed');
+    expect(output.getOutput()).toBe('No password:\nDriver failed');
+
+    output.stderr.append('\n');
+    output.finish();
+
+    expect(logger.info.mock.calls).toEqual([
+      [{ source: 'stderr' }, 'No password:'],
+      [{ source: 'stderr' }, 'Driver failed'],
+    ]);
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain('sample');
   });
 
   it('redacts newline-containing secrets in decoded JSON messages for live logs and pending reads', () => {
@@ -390,6 +493,7 @@ describe(formatAppiumConsoleLine, () => {
       APPIUM_CONSOLE_OUTPUT_OPTIONS
     );
     mixedOutput.stdout.append(`[HTTP] ${'p'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}\n`);
+    mixedOutput.stdout.append(`[ ] item ${'p'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}\n`);
     mixedOutput.stderr.append(
       `{"context":{"tag":"sample"},"message":"${'z'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}`
     );
@@ -400,10 +504,15 @@ describe(formatAppiumConsoleLine, () => {
       `{"context":{"tag":"sample"},"message":"${'z'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}`
     );
     expect(mixedOutput.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
+    mixedOutput.stderr.append('\n');
+    mixedOutput.stderr.append(`[1, ${'2,'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS)}`);
+    expect(mixedOutput.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
     mixedOutput.finish();
 
     expect(logger.info.mock.calls).toEqual([
       [{ source: 'stdout' }, '[Overlong output line omitted.]'],
+      [{ source: 'stdout' }, '[Overlong output line omitted.]'],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
       [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
       [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
     ]);

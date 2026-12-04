@@ -495,7 +495,10 @@ const EVENT_RULES: readonly EventRule[] = [
 
 type FilteredRecordResult = { keep: true; line: string } | { keep: false; timestamp: string };
 
-const JSON_ARRAY_CONSOLE_PREFIX_REGEX = /^\[\s*[{"[\]]/;
+const JSON_ARRAY_CONTAINER_OR_STRING_PREFIX_REGEX = /^\[\s*[{"[]/;
+const JSON_ARRAY_EMPTY_REGEX = /^\[\s*\]\s*$/;
+const JSON_ARRAY_SCALAR_REGEX =
+  /^\[\s*(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|"(?:\\.|[^"\\])*")\s*(?:,|\]\s*$)/;
 
 function normalizeConsoleLinePrefix(line: string): string {
   // stripVTControlCharacters removes ANSI/VT escape sequences; trimStart removes leading
@@ -503,9 +506,17 @@ function normalizeConsoleLinePrefix(line: string): string {
   return stripVTControlCharacters(line).trimStart();
 }
 
+function isJsonArrayConsoleLine(clean: string): boolean {
+  return (
+    JSON_ARRAY_CONTAINER_OR_STRING_PREFIX_REGEX.test(clean) ||
+    JSON_ARRAY_EMPTY_REGEX.test(clean) ||
+    JSON_ARRAY_SCALAR_REGEX.test(clean)
+  );
+}
+
 function hasAppiumConsoleJsonPrefix(line: string): boolean {
   const clean = normalizeConsoleLinePrefix(line);
-  return clean.startsWith('{') || JSON_ARRAY_CONSOLE_PREFIX_REGEX.test(clean);
+  return clean.startsWith('{') || isJsonArrayConsoleLine(clean);
 }
 
 /**
@@ -513,9 +524,9 @@ function hasAppiumConsoleJsonPrefix(line: string): boolean {
  * `context` object (which can carry caller headers such as `requestId`) to console error lines.
  * Extract only `message` from valid JSON log records to match text mode and drop `context`;
  * replace incomplete, malformed, or array JSON lines (anything starting with `{`, parsing as a
- * JSON array, or starting with `[` followed by optional whitespace and `{`, `[`, `"`, or `]`
- * after stripping ANSI/VT sequences, BOM, and leading whitespace) with a fixed omission label;
- * forward plain-text lines unchanged.
+ * JSON array, or matching a JSON array shape after stripping ANSI/VT sequences, BOM, and leading
+ * whitespace: `[` + `{`/`[`/`"`, empty `[ ]`, `[` + JSON scalar + `,`, or exact `[` + JSON
+ * scalar + `]`) with a fixed omission label; forward plain-text lines unchanged.
  */
 export function formatAppiumConsoleLine(line: string): string {
   const clean = normalizeConsoleLinePrefix(line);
@@ -535,7 +546,7 @@ export function formatAppiumConsoleLine(line: string): string {
       : APPIUM_CONSOLE_RECORD_OMITTED;
   }
   if (clean.startsWith('[')) {
-    if (JSON_ARRAY_CONSOLE_PREFIX_REGEX.test(clean)) {
+    if (isJsonArrayConsoleLine(clean)) {
       return APPIUM_CONSOLE_RECORD_OMITTED;
     }
     try {
