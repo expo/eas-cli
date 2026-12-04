@@ -91,12 +91,13 @@ export async function prepareRuntimeEnvironment(
     return;
   }
 
-  const [currentYarnVersion, currentPnpmVersion, currentBunVersion] = await Promise.all(
-    ['yarn', 'pnpm', 'bun'].map(async command => {
-      const result = await spawn(command, ['--version'], { stdio: 'pipe', cwd: os.tmpdir() });
-      return result.stdout.trim();
-    })
-  );
+  // Resolve any fallback versions before switching Node or enabling Corepack.
+  const reinstallForNode = Boolean(builderConfig.node);
+  const [yarnVersion, pnpmVersion, bunVersion] = await Promise.all([
+    resolvePackageManagerInstallVersionIfNeeded('yarn', builderConfig.yarn, reinstallForNode),
+    resolvePackageManagerInstallVersionIfNeeded('pnpm', builderConfig.pnpm, reinstallForNode),
+    resolvePackageManagerInstallVersionIfNeeded('bun', builderConfig.bun),
+  ]);
 
   if (builderConfig.node) {
     const installedNodeVersion = await installNode(ctx, builderConfig.node);
@@ -106,32 +107,14 @@ export async function prepareRuntimeEnvironment(
     ctx.logger.info(`Enabling corepack`);
     await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env });
   }
-  if (
-    Boolean(builderConfig.pnpm && currentPnpmVersion !== builderConfig.pnpm) ||
-    builderConfig.node
-  ) {
-    await installPnpm({
-      ctx,
-      userSpecifiedVersion: builderConfig.pnpm,
-      currentVersion: currentPnpmVersion,
-    });
+  if (pnpmVersion !== undefined) {
+    await installPnpm(ctx, pnpmVersion);
   }
-  if (
-    Boolean(builderConfig.yarn && currentYarnVersion !== builderConfig.yarn) ||
-    builderConfig.node
-  ) {
-    await installYarn({
-      ctx,
-      userSpecifiedVersion: builderConfig.yarn,
-      currentVersion: currentYarnVersion,
-    });
+  if (yarnVersion !== undefined) {
+    await installYarn(ctx, yarnVersion);
   }
-  if (builderConfig.bun && currentBunVersion !== builderConfig.bun) {
-    await installBun({
-      ctx,
-      userSpecifiedVersion: builderConfig.bun,
-      currentVersion: currentBunVersion,
-    });
+  if (bunVersion !== undefined) {
+    await installBun(ctx, bunVersion);
   }
   if ('ndk' in builderConfig && builderConfig.ndk) {
     await installNdk(ctx, builderConfig.ndk);
@@ -145,6 +128,26 @@ export async function prepareRuntimeEnvironment(
   if ('cocoapods' in builderConfig && builderConfig.cocoapods) {
     await installCocoapods(ctx, builderConfig.cocoapods);
   }
+}
+
+async function resolvePackageManagerInstallVersionIfNeeded(
+  command: string,
+  requestedVersion: string | undefined,
+  reinstallForNode = false
+): Promise<string | undefined> {
+  if (reinstallForNode && requestedVersion != null) {
+    return requestedVersion;
+  }
+  if (!reinstallForNode && !requestedVersion) {
+    return undefined;
+  }
+
+  const { stdout } = await spawn(command, ['--version'], { stdio: 'pipe', cwd: os.tmpdir() });
+  const installedVersion = stdout.trim();
+  if (reinstallForNode) {
+    return installedVersion;
+  }
+  return installedVersion === requestedVersion ? undefined : requestedVersion;
 }
 
 async function installNode(ctx: PreDownloadBuildContext, version: string): Promise<string> {
@@ -212,16 +215,7 @@ async function installBundler(ctx: PreDownloadBuildContext, version: string): Pr
   }
 }
 
-async function installBun({
-  ctx,
-  userSpecifiedVersion,
-  currentVersion,
-}: {
-  ctx: PreDownloadBuildContext;
-  userSpecifiedVersion: string | undefined;
-  currentVersion: string;
-}): Promise<void> {
-  const versionToInstall = userSpecifiedVersion ?? currentVersion;
+async function installBun(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
   try {
     ctx.logger.info(`Installing bun@${versionToInstall}`);
 
@@ -263,16 +257,7 @@ async function installBun({
   }
 }
 
-async function installPnpm({
-  ctx,
-  userSpecifiedVersion,
-  currentVersion,
-}: {
-  ctx: PreDownloadBuildContext;
-  userSpecifiedVersion: string | undefined;
-  currentVersion: string;
-}): Promise<void> {
-  const versionToInstall = userSpecifiedVersion ?? currentVersion;
+async function installPnpm(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
   try {
     ctx.logger.info(`Installing pnpm@${versionToInstall}`);
 
@@ -302,16 +287,7 @@ async function installPnpm({
   }
 }
 
-async function installYarn({
-  ctx,
-  userSpecifiedVersion,
-  currentVersion,
-}: {
-  ctx: PreDownloadBuildContext;
-  userSpecifiedVersion: string | undefined;
-  currentVersion: string;
-}): Promise<void> {
-  const versionToInstall = userSpecifiedVersion ?? currentVersion;
+async function installYarn(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
   try {
     ctx.logger.info(`Installing yarn@${versionToInstall}`);
     await spawn('npm', ['-g', 'install', `yarn@${versionToInstall}`], {
