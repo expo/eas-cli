@@ -226,7 +226,10 @@ export async function createBuildLoggerWithSecretsFilter(secrets: Job['secrets']
       stallTimeoutMs: 2_000,
       onAttempt: attempt => attempts.push(attempt),
       onSettled: ({ succeeded, budgetExpired, elapsedMs }) => {
-        const failedAttempts = attempts.filter(attempt => attempt.failure);
+        // Sentry truncates deeper fields when it normalizes event extras.
+        const failedAttempts = attempts.flatMap(({ attempt, failure }) =>
+          failure ? [{ attempt, ...failure }] : []
+        );
         if (succeeded && failedAttempts.length === 0) {
           return;
         }

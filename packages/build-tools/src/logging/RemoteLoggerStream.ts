@@ -68,11 +68,17 @@ class RemoteLoggerStream extends Writable {
     const startedAt = performance.now();
     const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
     const succeeded = await this.flush(true, { ...uploadOptions, signal });
-    onSettled?.({
-      succeeded,
-      budgetExpired: !succeeded && signal?.aborted === true,
-      elapsedMs: Math.round(performance.now() - startedAt),
-    });
+    if (onSettled) {
+      const result = {
+        succeeded,
+        budgetExpired: !succeeded && signal?.aborted === true,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      };
+      // Keep diagnostic errors from rejecting initialization.
+      void Promise.resolve()
+        .then(() => onSettled(result))
+        .catch(() => {});
+    }
   }
 
   public async cleanUp(): Promise<void> {

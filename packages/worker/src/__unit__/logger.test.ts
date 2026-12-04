@@ -147,7 +147,7 @@ describe('logger', () => {
             elapsedMs: 300,
             budgetExpired: outcome === 'failed',
             attemptCount: outcome === 'failed' ? 1 : 2,
-            failedAttempts: [failedAttempt],
+            failedAttempts: [{ attempt: failedAttempt.attempt, ...failedAttempt.failure }],
           },
         });
       }

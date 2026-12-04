@@ -80,4 +80,21 @@ describe(RemoteLoggerStream.name, () => {
       elapsedMs: expect.any(Number),
     });
   });
+
+  it('allows cleanup when the initial upload observer throws', async () => {
+    const stream = new RemoteLoggerStream({
+      logger: createMockLogger(),
+      uploadMethod: { signedUrl },
+      options: { uploadIntervalMs: 10_000 },
+    });
+    const onSettled = jest.fn(() => {
+      throw new Error('observer failed');
+    });
+
+    await stream.init({ timeoutMs: 2_000, onSettled });
+    await stream.cleanUp();
+
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(uploadMock).toHaveBeenCalledTimes(2);
+  });
 });
