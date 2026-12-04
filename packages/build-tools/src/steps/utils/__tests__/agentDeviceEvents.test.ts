@@ -4,11 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { type CustomBuildContext } from '../../../customBuildContext';
+import { Datadog } from '../../../datadog';
 import HttpLogStream from '../../../logging/HttpLogStream';
 import RemoteLoggerStream from '../../../logging/RemoteLoggerStream';
 import { Sentry } from '../../../sentry';
 import { turtleFetch } from '../../../utils/turtleFetch';
 import { startAgentDeviceEventCollectionAsync } from '../agentDeviceEvents';
+import { AGENT_DEVICE_ERROR_CODES, AGENT_DEVICE_TRACE_PHASES } from '../agentDeviceTrace';
+import { type DeviceRunSessionEventCollection } from '../deviceRunSessionEvents';
 import { DEVICE_RUN_SESSION_TOKEN_HEADER } from '../deviceRunSessionWorkerApi';
 import { WorkerApiError } from '../workerApi';
 
@@ -32,6 +35,11 @@ jest.mock('../../../logging/RemoteLoggerStream', () => ({
 }));
 jest.mock('../../../sentry');
 jest.mock('../../../utils/turtleFetch');
+// Real files: rotation depends on inodes and renames, and traces are read with file handles.
+jest.unmock('fs');
+jest.unmock('node:fs');
+jest.unmock('fs/promises');
+jest.unmock('node:fs/promises');
 
 const { Response } = jest.requireActual('node-fetch') as typeof import('node-fetch');
 
@@ -754,6 +762,583 @@ describe(startAgentDeviceEventCollectionAsync, () => {
       }
     );
     expect(mockEventLogStream.cleanUp).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('agent-device failed request traces', () => {
+  let stateDir: string;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    jest.mocked(turtleFetch).mockImplementation(async () => eventLogUploadSessionResponse());
+    stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-traces-'));
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await fs.promises.rm(stateDir, { recursive: true, force: true });
+  });
+
+  async function writeSessionAsync(
+    sessionDirectoryName: string,
+    events: Record<string, unknown>[],
+    traces: Record<string, unknown[]> = {}
+  ): Promise<string> {
+    const sessionDirectory = path.join(stateDir, 'sessions', sessionDirectoryName);
+    await fs.promises.mkdir(path.join(sessionDirectory, 'requests'), { recursive: true });
+    await fs.promises.writeFile(
+      path.join(sessionDirectory, 'events.ndjson'),
+      events.map(event => `${JSON.stringify(event)}\n`).join('')
+    );
+    for (const [requestId, lines] of Object.entries(traces)) {
+      await fs.promises.writeFile(
+        path.join(sessionDirectory, 'requests', `${requestId}.ndjson`),
+        lines.map(line => `${JSON.stringify(line)}\n`).join('')
+      );
+    }
+    return sessionDirectory;
+  }
+
+  /** Collects everything that is on disk now: the first poll at start and the final poll. */
+  async function collectOnceAsync(): Promise<void> {
+    const collection = await startAgentDeviceEventCollectionAsync({
+      ctx: createContext({ realtimeLogs: true }),
+      deviceRunSessionId: 'session-id',
+      stateDir,
+      logger: createLogger(),
+      pollIntervalMs: 60_000,
+    });
+    await collection.stopAsync();
+  }
+
+  function writtenEvents(): Record<string, any>[] {
+    return mockEventLogStream.write.mock.calls.map(([event]) => JSON.parse(JSON.stringify(event)));
+  }
+
+  function commandMetricCalls(distribution: jest.SpyInstance): unknown[][] {
+    return distribution.mock.calls.filter(([name]) =>
+      String(name).startsWith('eas.device_run_session.command.')
+    );
+  }
+
+  function traceFileOpens(open: jest.SpyInstance): string[] {
+    return open.mock.calls
+      .map(([file]) => String(file))
+      .filter(file => !file.endsWith('events.ndjson') && !file.endsWith('events.ndjson.1'));
+  }
+
+  it('keeps the Slice 1 event shape of a failed request and adds only the typed trace', async () => {
+    await writeSessionAsync(
+      'shape-session',
+      [
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:01.000Z',
+          session: 'upstream-session',
+          kind: 'request.finished',
+          requestId: 'request-7',
+          command: 'tap',
+          status: 'error',
+          summary: 'Tap failed: no element matched',
+          details: {
+            durationMs: 40,
+            code: 'AMBIGUOUS_MATCH',
+            errorCode: 'upstream-error-code',
+            hint: 'Use a more specific selector',
+            trace: { upstream: 'replaced' },
+          },
+        },
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:02.000Z',
+          session: 'upstream-session',
+          kind: 'request.finished',
+          requestId: 'request-8',
+          command: 'tap',
+          status: 'error',
+          details: { durationMs: 9 },
+        },
+      ],
+      {
+        'request-7': [
+          { level: 'info', phase: 'request_start', command: 'tap' },
+          { level: 'info', phase: 'ios_runner_command_send', durationMs: 150 },
+          {
+            level: 'error',
+            phase: 'ios_runner_command_send',
+            durationMs: 50,
+            data: { code: 'AMBIGUOUS_MATCH', message: 'Two elements matched' },
+          },
+          { level: 'error', phase: 'request_failed', data: { code: 'AMBIGUOUS_MATCH' } },
+        ],
+      }
+    );
+
+    await collectOnceAsync();
+
+    expect(writtenEvents()).toEqual([
+      {
+        v: 1,
+        eventId: 'agent-device:session-id:shape-session:1',
+        ts: '2026-07-10T12:00:01.000Z',
+        producer: 'agent-device',
+        type: 'operation.completed',
+        operationId: 'request-7',
+        outcome: 'failure',
+        durationMs: 40,
+        summary: 'Tap failed: no element matched',
+        data: {
+          durationMs: 40,
+          code: 'AMBIGUOUS_MATCH',
+          errorCode: 'upstream-error-code',
+          hint: 'Use a more specific selector',
+          session: 'upstream-session',
+          sourceVersion: 1,
+          sourceStatus: 'error',
+          trace: {
+            errorCode: 'AMBIGUOUS_MATCH',
+            failingPhase: 'ios_runner_command_send',
+            phaseDurationsMs: { ios_runner_command_send: 200 },
+            retryAttempts: 0,
+            hasRetry: false,
+            canceledDrain: false,
+            runnerRoundTrips: 2,
+            traceTruncated: false,
+          },
+        },
+      },
+      {
+        v: 1,
+        eventId: 'agent-device:session-id:shape-session:2',
+        ts: '2026-07-10T12:00:02.000Z',
+        producer: 'agent-device',
+        type: 'operation.completed',
+        operationId: 'request-8',
+        outcome: 'failure',
+        durationMs: 9,
+        summary: 'Finished tap',
+        data: {
+          durationMs: 9,
+          session: 'upstream-session',
+          sourceVersion: 1,
+          sourceStatus: 'error',
+          trace: {
+            errorCode: 'other',
+            failingPhase: 'none',
+            phaseDurationsMs: {},
+            retryAttempts: 0,
+            hasRetry: false,
+            canceledDrain: false,
+            runnerRoundTrips: 0,
+            traceTruncated: false,
+          },
+        },
+      },
+    ]);
+    expect(mockRealtimeLogStream.write.mock.calls.map(([event]) => event.data.trace)).toEqual(
+      writtenEvents().map(event => event.data.trace)
+    );
+    expect(Sentry.capture).not.toHaveBeenCalled();
+  });
+
+  it('keeps envelope and trace text out of Datadog, and trace text out of the event', async () => {
+    const distribution = jest.spyOn(Datadog, 'distribution');
+    await writeSessionAsync(
+      'ENVELOPE_MARKER_DIRECTORY',
+      [
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:01.000Z ENVELOPE_MARKER_TS',
+          session: 'ENVELOPE_MARKER_SESSION',
+          kind: 'request.finished',
+          requestId: 'ENVELOPE_MARKER_REQUEST',
+          command: 'ENVELOPE_MARKER_COMMAND',
+          status: 'error',
+          summary: 'ENVELOPE_MARKER_SUMMARY',
+          details: {
+            durationMs: 33,
+            code: 'ENVELOPE_MARKER_CODE',
+            message: 'ENVELOPE_MARKER_DETAIL',
+          },
+        },
+      ],
+      {
+        ENVELOPE_MARKER_REQUEST: [
+          {
+            ts: '2026-07-10T12:00:00.000Z',
+            level: 'info',
+            phase: 'request_start',
+            session: 'TRACE_MARKER_SESSION',
+            requestId: 'TRACE_MARKER_REQUEST',
+            command: 'TRACE_MARKER_COMMAND',
+            data: {
+              session: 'TRACE_MARKER_DATA_SESSION',
+              requestId: 'TRACE_MARKER_DATA_REQUEST',
+              path: '/Users/TRACE_MARKER_PATH',
+            },
+          },
+          { level: 'info', phase: 'TRACE_MARKER_PHASE', durationMs: 7 },
+          { level: 'warn', phase: 'retry', data: { message: 'TRACE_MARKER_RETRY_MESSAGE' } },
+          {
+            level: 'error',
+            phase: 'TRACE_MARKER_FAILING_PHASE',
+            durationMs: 3,
+            data: {
+              code: 'TRACE_MARKER_CODE',
+              message: 'TRACE_MARKER_MESSAGE',
+              stderr: 'TRACE_MARKER_STDERR',
+              deviceId: 'TRACE_MARKER_DEVICE',
+            },
+          },
+          { level: 'error', phase: 'request_failed', data: { error: 'TRACE_MARKER_ERROR' } },
+        ],
+      }
+    );
+
+    await collectOnceAsync();
+
+    expect(JSON.stringify(distribution.mock.calls)).not.toMatch(/MARKER/);
+    const tags = {
+      producer: 'agent-device',
+      platform: 'unknown',
+      outcome: 'failure',
+      error_code: 'other',
+      failing_phase: 'other',
+    };
+    expect(commandMetricCalls(distribution)).toEqual([
+      ['eas.device_run_session.command.observed', 1, tags],
+      ['eas.device_run_session.command.duration_ms', 33, tags],
+    ]);
+
+    const [event] = writtenEvents();
+    for (const stream of [mockEventLogStream, mockRealtimeLogStream]) {
+      expect(JSON.stringify(stream.write.mock.calls)).not.toMatch(/TRACE_MARKER/);
+    }
+    const trace = event.data.trace;
+    expect(Object.keys(trace).sort()).toEqual([
+      'canceledDrain',
+      'errorCode',
+      'failingPhase',
+      'hasRetry',
+      'phaseDurationsMs',
+      'retryAttempts',
+      'runnerRoundTrips',
+      'traceTruncated',
+    ]);
+    expect([...AGENT_DEVICE_ERROR_CODES, 'other']).toContain(trace.errorCode);
+    expect([...AGENT_DEVICE_TRACE_PHASES, 'other', 'none']).toContain(trace.failingPhase);
+    for (const key of ['retryAttempts', 'runnerRoundTrips']) {
+      expect(Number.isInteger(trace[key]) && trace[key] >= 0).toBe(true);
+    }
+    for (const key of ['hasRetry', 'canceledDrain', 'traceTruncated']) {
+      expect(typeof trace[key]).toBe('boolean');
+    }
+    for (const [phase, durationMs] of Object.entries(trace.phaseDurationsMs)) {
+      expect([...AGENT_DEVICE_TRACE_PHASES, 'other']).toContain(phase);
+      expect(Number.isFinite(durationMs) && (durationMs as number) >= 0).toBe(true);
+    }
+    expect(trace).toEqual({
+      errorCode: 'other',
+      failingPhase: 'other',
+      phaseDurationsMs: { other: 10 },
+      retryAttempts: 1,
+      hasRetry: true,
+      canceledDrain: false,
+      runnerRoundTrips: 0,
+      traceTruncated: false,
+    });
+  });
+
+  it('tags command metrics only from the collector trace read, never from an upstream trace', async () => {
+    const distribution = jest.spyOn(Datadog, 'distribution');
+    const open = jest.spyOn(fs.promises, 'open');
+    const traceLines = [
+      { level: 'error', phase: 'snapshot_capture', data: { code: 'COMMAND_FAILED' } },
+      { level: 'error', phase: 'request_failed', data: { code: 'COMMAND_FAILED' } },
+    ];
+    await writeSessionAsync(
+      'default',
+      [
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:01.000Z',
+          session: 'default',
+          kind: 'operation.completed',
+          requestId: 'request-untrusted',
+          status: 'error',
+          details: {
+            durationMs: 12,
+            trace: { errorCode: 'UNTRUSTED_MARKER_CODE', failingPhase: 'UNTRUSTED_MARKER_PHASE' },
+          },
+        },
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:02.000Z',
+          session: 'default',
+          kind: 'operation.completed',
+          requestId: 'request-forged',
+          status: 'error',
+          details: { durationMs: 12, trace: { errorCode: 'DEVICE_IN_USE', failingPhase: 'retry' } },
+        },
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:03.000Z',
+          session: 'default',
+          kind: 'request.finished',
+          requestId: 'request-genuine',
+          command: 'snapshot',
+          status: 'error',
+          details: { durationMs: 12 },
+        },
+      ],
+      {
+        'request-untrusted': traceLines,
+        'request-forged': traceLines,
+        'request-genuine': traceLines,
+      }
+    );
+
+    await collectOnceAsync();
+
+    const slice1Tags = { producer: 'agent-device', platform: 'unknown', outcome: 'failure' };
+    const enrichedTags = {
+      ...slice1Tags,
+      error_code: 'COMMAND_FAILED',
+      failing_phase: 'snapshot_capture',
+    };
+    expect(commandMetricCalls(distribution)).toEqual([
+      ['eas.device_run_session.command.observed', 1, slice1Tags],
+      ['eas.device_run_session.command.duration_ms', 12, slice1Tags],
+      ['eas.device_run_session.command.observed', 1, slice1Tags],
+      ['eas.device_run_session.command.duration_ms', 12, slice1Tags],
+      ['eas.device_run_session.command.observed', 1, enrichedTags],
+      ['eas.device_run_session.command.duration_ms', 12, enrichedTags],
+    ]);
+    expect(JSON.stringify(distribution.mock.calls)).not.toMatch(/MARKER/);
+    // The upstream trace objects pass through unchanged; only the genuine failure is read.
+    expect(writtenEvents().map(event => event.data.trace)).toEqual([
+      { errorCode: 'UNTRUSTED_MARKER_CODE', failingPhase: 'UNTRUSTED_MARKER_PHASE' },
+      { errorCode: 'DEVICE_IN_USE', failingPhase: 'retry' },
+      expect.objectContaining({ errorCode: 'COMMAND_FAILED', failingPhase: 'snapshot_capture' }),
+    ]);
+    expect(traceFileOpens(open)).toEqual([
+      path.join(stateDir, 'sessions', 'default', 'requests', 'request-genuine.ndjson'),
+    ]);
+  });
+
+  it('passes an upstream trace of a successful request through, reads no trace and adds no tags', async () => {
+    const distribution = jest.spyOn(Datadog, 'distribution');
+    const open = jest.spyOn(fs.promises, 'open');
+    const upstreamTrace = { upstream: 'kept', nested: { steps: [1, 2] } };
+    await writeSessionAsync(
+      'default',
+      [
+        {
+          version: 1,
+          ts: '2026-07-10T12:00:01.000Z',
+          session: 'default',
+          kind: 'request.finished',
+          requestId: 'request-ok',
+          command: 'tap',
+          status: 'ok',
+          details: { durationMs: 5, trace: upstreamTrace },
+        },
+      ],
+      { 'request-ok': [{ level: 'error', phase: 'snapshot_capture' }] }
+    );
+
+    await collectOnceAsync();
+
+    expect(writtenEvents()[0].data.trace).toEqual(upstreamTrace);
+    expect(traceFileOpens(open)).toEqual([]);
+    const tags = { producer: 'agent-device', platform: 'unknown', outcome: 'success' };
+    expect(commandMetricCalls(distribution)).toEqual([
+      ['eas.device_run_session.command.observed', 1, tags],
+      ['eas.device_run_session.command.duration_ms', 5, tags],
+    ]);
+  });
+
+  it('gives none for a missing trace or an unsafe request ID, reads nothing outside requests and reports nothing', async () => {
+    const distribution = jest.spyOn(Datadog, 'distribution');
+    const open = jest.spyOn(fs.promises, 'open');
+    const failedRequest = (requestId: string): Record<string, unknown> => ({
+      version: 1,
+      ts: '2026-07-10T12:00:01.000Z',
+      session: 'default',
+      kind: 'request.finished',
+      requestId,
+      command: 'tap',
+      status: 'error',
+      details: { durationMs: 4, code: 'DEVICE_NOT_FOUND' },
+    });
+    const sessionDirectory = await writeSessionAsync('default', [
+      failedRequest('missing-request'),
+      failedRequest('../escape'),
+      failedRequest('nested/escape'),
+    ]);
+    // Files that a traversal would reach. Reading them would give a failing phase.
+    const escapeTrace = `${JSON.stringify({ level: 'error', phase: 'snapshot_capture' })}\n`;
+    await fs.promises.writeFile(path.join(sessionDirectory, 'escape.ndjson'), escapeTrace);
+    await fs.promises.mkdir(path.join(sessionDirectory, 'requests', 'nested'));
+    await fs.promises.writeFile(
+      path.join(sessionDirectory, 'requests', 'nested', 'escape.ndjson'),
+      escapeTrace
+    );
+
+    await collectOnceAsync();
+
+    expect(writtenEvents().map(event => event.data.trace)).toEqual(
+      Array(3).fill({
+        errorCode: 'DEVICE_NOT_FOUND',
+        failingPhase: 'none',
+        phaseDurationsMs: {},
+        retryAttempts: 0,
+        hasRetry: false,
+        canceledDrain: false,
+        runnerRoundTrips: 0,
+        traceTruncated: false,
+      })
+    );
+    expect(traceFileOpens(open)).toEqual([
+      path.join(sessionDirectory, 'requests', 'missing-request.ndjson'),
+    ]);
+    expect(
+      commandMetricCalls(distribution).filter(([name]) => String(name).endsWith('.observed'))
+    ).toEqual(
+      Array(3).fill([
+        'eas.device_run_session.command.observed',
+        1,
+        {
+          producer: 'agent-device',
+          platform: 'unknown',
+          outcome: 'failure',
+          error_code: 'DEVICE_NOT_FOUND',
+          failing_phase: 'none',
+        },
+      ])
+    );
+    expect(Sentry.capture).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent-device event log rotation', () => {
+  let stateDir: string;
+  let eventsFile: string;
+  let logger: bunyan;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    jest.mocked(turtleFetch).mockImplementation(async () => eventLogUploadSessionResponse());
+    stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-rotation-'));
+    const eventsDir = path.join(stateDir, 'sessions', 'rotating');
+    await fs.promises.mkdir(eventsDir, { recursive: true });
+    eventsFile = path.join(eventsDir, 'events.ndjson');
+    logger = createLogger();
+  });
+
+  afterEach(async () => {
+    await fs.promises.rm(stateDir, { recursive: true, force: true });
+  });
+
+  function line(summary: string): string {
+    return `${JSON.stringify(createAgentDeviceEvent({ summary }))}\n`;
+  }
+
+  async function startAsync(pollIntervalMs: number): Promise<DeviceRunSessionEventCollection> {
+    return await startAgentDeviceEventCollectionAsync({
+      ctx: createContext(),
+      deviceRunSessionId: 'session-id',
+      stateDir,
+      logger,
+      pollIntervalMs,
+    });
+  }
+
+  function expectCollected(summaries: string[]): void {
+    expect(mockEventLogStream.write.mock.calls.map(([event]) => event.summary)).toEqual(summaries);
+    expect(mockEventLogStream.write.mock.calls.map(([event]) => event.eventId)).toEqual(
+      summaries.map((_, index) => `agent-device:session-id:rotating:${index + 1}`)
+    );
+    expect(Sentry.capture).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  }
+
+  it('collects the unread tail of the rotated file when the new file is smaller', async () => {
+    await fs.promises.writeFile(eventsFile, `${line('line-1')}${line('line-2')}`);
+    const collection = await startAsync(60_000);
+    await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(2));
+
+    await fs.promises.appendFile(eventsFile, `${line('line-3')}${line('line-4')}`);
+    await fs.promises.rename(eventsFile, `${eventsFile}.1`);
+    await fs.promises.appendFile(eventsFile, line('line-5'));
+    await collection.stopAsync();
+
+    expectCollected(['line-1', 'line-2', 'line-3', 'line-4', 'line-5']);
+  });
+
+  it('detects a rotation when the new file is larger than the old offset', async () => {
+    await fs.promises.writeFile(eventsFile, line('line-1'));
+    const collection = await startAsync(60_000);
+    await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+
+    await fs.promises.appendFile(eventsFile, `${line('line-2')}${line('line-3')}`);
+    await fs.promises.rename(eventsFile, `${eventsFile}.1`);
+    const long = (name: string): string => `${name} ${'x'.repeat(200)}`;
+    await fs.promises.writeFile(
+      eventsFile,
+      `${line(long('line-4'))}${line(long('line-5'))}${line(long('line-6'))}`
+    );
+    expect((await fs.promises.stat(eventsFile)).size).toBeGreaterThan(
+      Buffer.byteLength(line('line-1'))
+    );
+    await collection.stopAsync();
+
+    expectCollected(['line-1', 'line-2', 'line-3', long('line-4'), long('line-5'), long('line-6')]);
+  });
+
+  it('collects the rotated tail when the final poll lands before the new file exists', async () => {
+    await fs.promises.writeFile(eventsFile, line('line-1'));
+    const collection = await startAsync(60_000);
+    await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+
+    await fs.promises.appendFile(eventsFile, line('line-2'));
+    await fs.promises.rename(eventsFile, `${eventsFile}.1`);
+    await collection.stopAsync();
+
+    expectCollected(['line-1', 'line-2']);
+  });
+
+  it('reads the rotated tail once across a missing file, then the new file', async () => {
+    await fs.promises.writeFile(eventsFile, line('line-1'));
+    const collection = await startAsync(10);
+    try {
+      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+      await fs.promises.appendFile(eventsFile, line('line-2'));
+      await fs.promises.rename(eventsFile, `${eventsFile}.1`);
+      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(2));
+      // Several polls run while the file is missing.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await fs.promises.writeFile(eventsFile, line('line-3'));
+      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(3));
+    } finally {
+      await collection.stopAsync();
+    }
+
+    expectCollected(['line-1', 'line-2', 'line-3']);
+  });
+
+  it('reads a file truncated in place from the start and ignores the rotated file', async () => {
+    await fs.promises.writeFile(`${eventsFile}.1`, line('unrelated'));
+    await fs.promises.writeFile(eventsFile, `${line('line-1')}${line('line-2')}`);
+    const collection = await startAsync(60_000);
+    await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(2));
+
+    const { ino } = await fs.promises.stat(eventsFile);
+    await fs.promises.writeFile(eventsFile, line('line-3'));
+    expect((await fs.promises.stat(eventsFile)).ino).toBe(ino);
+    await collection.stopAsync();
+
+    expectCollected(['line-1', 'line-2', 'line-3']);
   });
 });
 

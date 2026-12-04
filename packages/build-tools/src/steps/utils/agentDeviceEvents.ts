@@ -4,10 +4,12 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
+import { readAgentDeviceRequestTraceAsync } from './agentDeviceTrace';
 import {
   type DeviceRunSessionEvent,
   type DeviceRunSessionEventCollection,
   type DeviceRunSessionEventParseFailure,
+  type DeviceRunSessionEventParseResult,
   startDeviceRunSessionEventCollectionAsync,
 } from './deviceRunSessionEvents';
 
@@ -60,22 +62,56 @@ export async function startAgentDeviceEventCollectionAsync({
       producer: AGENT_DEVICE_PRODUCER,
       findEventFilesAsync: () => findAgentDeviceEventFilesAsync(stateDir),
       sourceKeyForFile: eventFile => path.basename(path.dirname(eventFile)),
-      parseLine: ({ line, sourceKey, sequenceNumber, deviceRunSessionId }) => {
+      // agent-device rotates `events.ndjson` by renaming it to `events.ndjson.1`.
+      rotatedFileForEventFile: eventFile => `${eventFile}.1`,
+      parseLine: async ({ line, eventFile, sourceKey, sequenceNumber, deviceRunSessionId }) => {
         const { event, failure } = parseAgentDeviceEvent(line);
         if (!event) {
           return { failure };
         }
-        return {
-          event: normalizeAgentDeviceEvent({
-            event,
-            sequenceNumber,
-            sourceSessionDirectory: sourceKey,
-            deviceRunSessionId,
-          }),
-        };
+        const normalizedEvent = normalizeAgentDeviceEvent({
+          event,
+          sequenceNumber,
+          sourceSessionDirectory: sourceKey,
+          deviceRunSessionId,
+        });
+        if (event.kind !== 'request.finished' || event.status !== 'error') {
+          return { event: normalizedEvent };
+        }
+        return await addRequestTraceAsync({
+          event,
+          normalizedEvent,
+          sessionDirectory: path.dirname(eventFile),
+        });
       },
     },
   });
+}
+
+/**
+ * Adds the typed trace summary of a failed request as `data.trace`. Every other field stays as
+ * normalized. `data.trace` is set after the upstream `details`, so it replaces an upstream
+ * `details.trace` and nothing else. The metric tags go out of band, so a metric never reads them
+ * from `data`.
+ */
+async function addRequestTraceAsync({
+  event,
+  normalizedEvent,
+  sessionDirectory,
+}: {
+  event: AgentDeviceEvent;
+  normalizedEvent: DeviceRunSessionEvent;
+  sessionDirectory: string;
+}): Promise<DeviceRunSessionEventParseResult> {
+  const trace = await readAgentDeviceRequestTraceAsync({
+    sessionDirectory,
+    requestId: event.requestId,
+    eventErrorCode: event.details?.code,
+  });
+  return {
+    event: { ...normalizedEvent, data: { ...normalizedEvent.data, trace } },
+    commandMetricTags: { errorCode: trace.errorCode, failingPhase: trace.failingPhase },
+  };
 }
 
 async function findAgentDeviceEventFilesAsync(stateDir: string): Promise<string[]> {

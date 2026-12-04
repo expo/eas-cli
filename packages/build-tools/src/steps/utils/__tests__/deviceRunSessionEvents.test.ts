@@ -327,6 +327,14 @@ describe(startDeviceRunSessionEventCollectionAsync, () => {
       'tunnel.reopened',
       'tunnel.connection_errors',
       'health_events.dropped',
+      'agent_device.daemon_fatal',
+      'agent_device.rpc_flow_failed',
+      'agent_device.metadata_lost',
+      'agent_device.png_worker_unavailable',
+      'agent_device.shutdown_issue',
+      'agent_device.shutdown_orphaned_claims',
+      'agent_device.shutdown_unattributable_claims',
+      'agent_device.shutdown_pending_releases',
     ]);
     expect(unregistered.type).toBe('unregistered.type');
   });
