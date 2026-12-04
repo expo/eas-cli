@@ -95,6 +95,35 @@ describe('hook anchor stamps', () => {
   });
 });
 
+describe('interpolable inputs', () => {
+  it('accepts and retains the internal __interpolable_inputs field on uses: steps', () => {
+    const steps = [
+      {
+        uses: 'eas/repack',
+        with: { source_app_path: '${{ steps.download_build.outputs.artifact_path }}' },
+        __interpolable_inputs: ['source_app_path'],
+      },
+      { uses: 'eas/run_agent', with: { prompt: 'Hello' }, __interpolable_inputs: [] },
+    ];
+    expect(validateSteps(steps)).toEqual(steps);
+  });
+
+  it('rejects an __interpolable_inputs value that is not a list of strings', () => {
+    expect(() => validateSteps([{ uses: 'eas/run_agent', __interpolable_inputs: false }])).toThrow(
+      'Invalid input'
+    );
+    expect(() => validateSteps([{ uses: 'eas/run_agent', __interpolable_inputs: [1] }])).toThrow(
+      'Invalid input'
+    );
+  });
+
+  it('strips __interpolable_inputs from shell steps', () => {
+    expect(validateSteps([{ run: 'echo x', __interpolable_inputs: [] }])).toEqual([
+      { run: 'echo x' },
+    ]);
+  });
+});
+
 describe(isStepShellStep, () => {
   it('returns true for shell step', () => {
     expect(isStepShellStep({ run: 'echo Hello, world!', shell: 'sh' })).toBe(true);

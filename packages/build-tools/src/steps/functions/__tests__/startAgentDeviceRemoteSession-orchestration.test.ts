@@ -252,6 +252,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     const warmServer = { port: 3200 } as never;
     jest.mocked(createWarmDeviceSessionServer).mockReturnValue(warmServer);
     const warm = {
+      claimedAtMs: 1234,
       agentDeviceStateDir: '/warm/agent',
       tools: { pid: 20, port: 4310, token: 'warm-token' },
     } as WarmIosSession;
@@ -281,7 +282,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       })
     );
     expect(startAgentDeviceEventCollectionAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ stateDir: '/warm/agent' })
+      expect.objectContaining({ stateDir: '/warm/agent', sessionStartedAtMs: warm.claimedAtMs })
     );
     expect(mockEventCollectionStopAsync).toHaveBeenCalledTimes(1);
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);

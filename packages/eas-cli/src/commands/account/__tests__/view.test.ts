@@ -152,7 +152,7 @@ it('writes only indeterminate JSON to stdout when the actor lookup loses its con
       [
         '-r',
         require.resolve('ts-node/register/transpile-only'),
-        path.join(__dirname, 'fixtures/whoami-network-error.cjs'),
+        path.join(__dirname, '../../../__tests__/fixtures/whoami-network-error.cjs'),
       ],
       {
         cwd: path.resolve(__dirname, '../../../..'),
