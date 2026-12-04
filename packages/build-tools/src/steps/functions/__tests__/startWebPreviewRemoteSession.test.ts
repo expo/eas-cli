@@ -248,6 +248,15 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     );
   });
 
+  it('gives the session host the job cancellation for its screenshot copies', async () => {
+    const job = new AbortController();
+    await runAsync(BuildRuntimePlatform.LINUX, {}, job.signal);
+    const [[, options]] = jest.mocked(startDeviceSessionHostAsync).mock.calls;
+    expect(options.jobSignal).toBe(job.signal);
+    // The startup signal is a separate signal.
+    expect(options.signal).not.toBe(job.signal);
+  });
+
   it('lets the session host use the experimental emulator capture', async () => {
     await runAsync(BuildRuntimePlatform.LINUX);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
