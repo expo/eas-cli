@@ -525,7 +525,7 @@ export function createStartArgentRemoteSessionBuildFunction(
       };
       try {
         if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
-          await selectXcodeDeveloperDirectoryAsync({ env, logger });
+          await selectXcodeDeveloperDirectoryAsync({ env, logger, signal: watchSignal });
         }
         watchSignal.throwIfAborted();
         if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {

@@ -3089,6 +3089,7 @@ describe(selectXcodeDeveloperDirectoryAsync, () => {
     '/Applications/Xcode.app/Contents/Developer/\n',
   ])('skips sudo xcode-select when active developer directory is already %j', async stdout => {
     const logger = createLoggerMock();
+    const controller = new AbortController();
     jest.mocked(spawnAsync).mockResolvedValueOnce({ stdout } as never);
 
     await selectXcodeDeveloperDirectoryAsync({
@@ -3097,12 +3098,15 @@ describe(selectXcodeDeveloperDirectoryAsync, () => {
         DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer',
       },
       logger,
+      signal: controller.signal,
     });
 
     expect(spawnAsync).toHaveBeenCalledTimes(1);
     expect(spawnAsync).toHaveBeenCalledWith('xcode-select', ['-p'], {
       env: { PATH: '/usr/bin' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5_000,
+      signal: controller.signal,
     });
   });
 
@@ -3122,6 +3126,7 @@ describe(selectXcodeDeveloperDirectoryAsync, () => {
     expect(spawnAsync).toHaveBeenNthCalledWith(1, 'xcode-select', ['-p'], {
       env: { PATH: '/usr/bin' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5_000,
     });
     expect(spawnAsync).toHaveBeenNthCalledWith(
       2,
@@ -3142,6 +3147,13 @@ describe(selectXcodeDeveloperDirectoryAsync, () => {
         jest
           .mocked(spawnAsync)
           .mockRejectedValueOnce(new Error('unable to get active developer directory')),
+    },
+    {
+      name: 'times out',
+      setup: () =>
+        jest
+          .mocked(spawnAsync)
+          .mockRejectedValueOnce(new Error('xcode-select -p exited with signal: SIGTERM')),
     },
     {
       name: 'throws synchronously',
@@ -3168,5 +3180,40 @@ describe(selectXcodeDeveloperDirectoryAsync, () => {
         stdio: ['ignore', 'pipe', 'pipe'],
       }
     );
+  });
+
+  it('propagates abort immediately without running sudo when signal is already aborted', async () => {
+    const logger = createLoggerMock();
+    const stopReason = new Error('session stopped');
+    const controller = new AbortController();
+    controller.abort(stopReason);
+
+    await expect(
+      selectXcodeDeveloperDirectoryAsync({
+        env: { PATH: '/usr/bin' },
+        logger,
+        signal: controller.signal,
+      })
+    ).rejects.toBe(stopReason);
+    expect(spawnAsync).not.toHaveBeenCalled();
+  });
+
+  it('propagates abort and skips sudo when signal aborts during xcode-select -p', async () => {
+    const logger = createLoggerMock();
+    const stopReason = new Error('session stopped during probe');
+    const controller = new AbortController();
+    jest.mocked(spawnAsync).mockImplementationOnce(() => {
+      controller.abort(stopReason);
+      return Promise.reject(new Error('The operation was aborted')) as never;
+    });
+
+    await expect(
+      selectXcodeDeveloperDirectoryAsync({
+        env: { PATH: '/usr/bin' },
+        logger,
+        signal: controller.signal,
+      })
+    ).rejects.toBe(stopReason);
+    expect(spawnAsync).toHaveBeenCalledTimes(1);
   });
 });

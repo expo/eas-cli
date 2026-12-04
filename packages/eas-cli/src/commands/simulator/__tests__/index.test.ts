@@ -3298,83 +3298,87 @@ describe(Simulator, () => {
   });
 
   it('polls quickly during startup, backs off while queued or slow to start, and keeps 5s live polling', async () => {
-    const timestamps = [
-      // Initial startup timestamp before entering the loop.
-      0,
-      // Queued polls: 0s, 15s (still fast), 30s (mid-ramp), 60s (max backoff).
-      0, 15_000, 30_000, 60_000,
-      // Transitions to InProgress at 70s -> resets to fast 1s polling.
-      70_000,
-      // Still starting at 130s (60s elapsed starting -> still fast 1s).
-      130_000,
-      // Still starting at 160s (90s elapsed starting -> mid-ramp 3s).
-      160_000,
-      // Still starting at 190s (120s elapsed starting -> max backoff 5s).
-      190_000,
-    ];
-    let timeIndex = 0;
-    jest
-      .spyOn(Date, 'now')
-      .mockImplementation(() => timestamps[Math.min(timeIndex++, timestamps.length - 1)]);
+    let now = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
     const sleepCalls: number[] = [];
     jest.spyOn(promiseUtils, 'sleepAsync').mockImplementation(async ms => {
       sleepCalls.push(ms);
     });
 
-    mockByIdAsync
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+    const polls: Array<{ at: number; session: DeviceRunSessionById }> = [
+      // Queued polls: 0s, 15s (still fast), 30s (mid-ramp), 60s (max backoff).
+      {
+        at: 0,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.New },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      {
+        at: 15_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      {
+        at: 30_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      {
+        at: 60_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      // Transitions to InProgress at 70s -> resets to fast 1s polling.
+      {
+        at: 70_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      // Still starting at 130s (60s elapsed starting -> still fast 1s).
+      {
+        at: 130_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      // Still starting at 160s (90s elapsed starting -> mid-ramp 3s).
+      {
+        at: 160_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
-        })
-      )
-      .mockResolvedValueOnce(
-        makeDeviceRunSession({
+        }),
+      },
+      // Still starting at 190s (120s elapsed starting -> max backoff 5s).
+      {
+        at: 190_000,
+        session: makeDeviceRunSession({
           remoteConfig: null,
           turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
-        })
-      )
+        }),
+      },
       // Ready!
-      .mockResolvedValueOnce(makeDeviceRunSession())
+      { at: 195_000, session: makeDeviceRunSession() },
       // Live session active, then stopped.
-      .mockResolvedValueOnce(makeDeviceRunSession())
-      .mockResolvedValueOnce(makeDeviceRunSession({ status: DeviceRunSessionStatus.Stopped }));
+      { at: 195_000, session: makeDeviceRunSession() },
+      { at: 200_000, session: makeDeviceRunSession({ status: DeviceRunSessionStatus.Stopped }) },
+    ];
+    let pollIndex = 0;
+    mockByIdAsync.mockImplementation(async () => {
+      const nextPoll = polls[pollIndex++];
+      now = nextPoll.at;
+      return nextPoll.session;
+    });
 
     const { command } = createCommand(['--platform', 'ios']);
     await command.runAsync();
