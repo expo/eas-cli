@@ -44,6 +44,7 @@ interface RawBuildFlags {
   'refresh-ad-hoc-provisioning-profile': boolean;
   'verbose-logs'?: boolean;
   'what-to-test'?: string;
+  'skip-on-matching-fingerprint': boolean;
 }
 
 export default class Build extends EasCommand {
@@ -131,6 +132,11 @@ export default class Build extends EasCommand {
     'verbose-logs': Flags.boolean({
       default: false,
       description: 'Use verbose logs for the build process',
+    }),
+    'skip-on-matching-fingerprint': Flags.boolean({
+      default: false,
+      description:
+        'For each platform, skip starting a new build if a build for the same build profile and project fingerprint is already finished (even if its artifacts have expired) or still running on EAS. The existing build is waited for (unless --no-wait), submitted only if this command started it, and reported in the output like a started build. With --json, each build has a "reusedExistingBuild" field.',
     }),
     ...EasNonInteractiveAndJsonFlags,
   };
@@ -223,6 +229,11 @@ export default class Build extends EasCommand {
     if (!flags.local && flags.output) {
       Errors.error('--output is allowed only for local builds', { exit: 1 });
     }
+    if (flags.local && flags['skip-on-matching-fingerprint']) {
+      Errors.error('--skip-on-matching-fingerprint is not supported for local builds', {
+        exit: 1,
+      });
+    }
     if (!flags.platform && nonInteractive) {
       Errors.error('--platform is required when building in non-interactive mode', { exit: 1 });
     }
@@ -284,6 +295,7 @@ export default class Build extends EasCommand {
       refreshAdHocProvisioningProfile: flags['refresh-ad-hoc-provisioning-profile'],
       isVerboseLoggingEnabled: flags['verbose-logs'],
       whatToTest: flags['what-to-test'],
+      skipOnMatchingFingerprint: flags['skip-on-matching-fingerprint'],
     };
   }
 
