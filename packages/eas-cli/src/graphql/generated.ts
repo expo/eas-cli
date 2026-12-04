@@ -19,22 +19,14 @@ export type Scalars = {
   Boolean: { input: boolean; output: boolean; }
   Int: { input: number; output: number; }
   Float: { input: number; output: number; }
-  /** A non-negative integer number of bytes. */
   ByteSize: { input: any; output: any; }
-  /** Date custom scalar type */
   DateTime: { input: any; output: any; }
-  /** A DevDomainName for a deployed serverless app */
   DevDomainName: { input: any; output: any; }
-  /** A name of an environment variable environment */
   EnvironmentVariableEnvironment: { input: any; output: any; }
-  /** The `JSON` scalar type represents JSON values as specified by [ECMA-404](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-404.pdf). */
   JSON: { input: any; output: any; }
-  /** The `JSONObject` scalar type represents JSON objects as specified by [ECMA-404](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-404.pdf). */
   JSONObject: { input: any; output: any; }
   SubmissionAndroidTrack: { input: any; output: any; }
-  /** A alias name for a serverless deployment */
   WorkerDeploymentIdentifier: { input: any; output: any; }
-  /** A Worker Deployment Request ID (also known as the CF Ray ID) */
   WorkerDeploymentRequestID: { input: any; output: any; }
 };
 
@@ -187,6 +179,12 @@ export type Account = {
   /** Billing information. Only visible to members with the ADMIN or OWNER role. */
   billing?: Maybe<Billing>;
   billingPeriod: BillingPeriod;
+  /**
+   * Billing usage for the billing period containing the date, as computed by the billing
+   * pipeline. Null when unavailable for this account or period.
+   */
+  billingPeriodUsage?: Maybe<AccountBillingPeriodUsage>;
+  /** Builds and job runs that currently hold a concurrency slot (in progress or in queue). */
   concurrencyConsumers: Array<ConcurrencyConsumer>;
   /** Convex team connections for this account */
   convexTeamConnections: Array<ConvexTeamConnection>;
@@ -252,6 +250,8 @@ export type Account = {
   owner?: Maybe<User>;
   /** Owning UserActor of this account if personal account */
   ownerUserActor?: Maybe<UserActor>;
+  /** Builds and job runs waiting for a concurrency slot (status NEW). They hold no slot yet. */
+  pendingConcurrencyConsumers: Array<ConcurrencyConsumer>;
   pendingSentryInstallation?: Maybe<PendingSentryInstallation>;
   /** PostHog organization connection for this account */
   posthogOrganizationConnection?: Maybe<PostHogOrganizationConnection>;
@@ -474,6 +474,15 @@ export type Account_BillingPeriodArgs = {
  * An account is a container owning projects, credentials, billing and other organization
  * data and settings. Actors may own and be members of accounts.
  */
+export type Account_BillingPeriodUsageArgs = {
+  date: Scalars['DateTime']['input'];
+};
+
+
+/**
+ * An account is a container owning projects, credentials, billing and other organization
+ * data and settings. Actors may own and be members of accounts.
+ */
 export type Account_ConcurrencyConsumersArgs = {
   limit?: Scalars['Int']['input'];
 };
@@ -556,6 +565,15 @@ export type Account_MembersPaginatedArgs = {
   first?: InputMaybe<Scalars['Int']['input']>;
   last?: InputMaybe<Scalars['Int']['input']>;
   memberType?: InputMaybe<AccountMemberType>;
+};
+
+
+/**
+ * An account is a container owning projects, credentials, billing and other organization
+ * data and settings. Actors may own and be members of accounts.
+ */
+export type Account_PendingConcurrencyConsumersArgs = {
+  limit?: Scalars['Int']['input'];
 };
 
 
@@ -690,6 +708,52 @@ export enum AccountAppsSortByField {
    */
   Name = 'NAME'
 }
+
+/**
+ * Limits from the priced plan or the account's usage caps. Null means no limit to show: the plan
+ * is unlimited, or nothing is free and every unit is charged.
+ */
+export type AccountBillingPeriodLimits = {
+  __typename?: 'AccountBillingPeriodLimits';
+  androidBuilds?: Maybe<Scalars['Int']['output']>;
+  buildCreditCents?: Maybe<Scalars['Int']['output']>;
+  iosBuilds?: Maybe<Scalars['Int']['output']>;
+  lowerPriorityBuilds?: Maybe<Scalars['Int']['output']>;
+  monthlyActiveUsers?: Maybe<Scalars['Float']['output']>;
+  observeEvents?: Maybe<Scalars['Float']['output']>;
+  updateBandwidthBytes?: Maybe<Scalars['Float']['output']>;
+  uploadedBuilds?: Maybe<Scalars['Int']['output']>;
+  workflowMinutes?: Maybe<Scalars['Float']['output']>;
+};
+
+export type AccountBillingPeriodMetricUsage = {
+  __typename?: 'AccountBillingPeriodMetricUsage';
+  costCents: Scalars['Int']['output'];
+  /**
+   * Whether the plan prices this metric, including units its free tier includes. Null when the
+   * plan is unknown.
+   */
+  isPriced?: Maybe<Scalars['Boolean']['output']>;
+  /** Pipeline metric key such as BUILD_IOS_LARGE. New keys can appear. */
+  metricKey: Scalars['String']['output'];
+  /** Units depend on the metric: a count, seconds or bytes. */
+  quantity: Scalars['Float']['output'];
+};
+
+export type AccountBillingPeriodUsage = {
+  __typename?: 'AccountBillingPeriodUsage';
+  billingPeriodEnd: Scalars['DateTime']['output'];
+  billingPeriodStart: Scalars['DateTime']['output'];
+  limits: AccountBillingPeriodLimits;
+  metrics: Array<AccountBillingPeriodMetricUsage>;
+  planCode: Scalars['String']['output'];
+  recurringCostCents: Scalars['Int']['output'];
+  totalCostCents: Scalars['Int']['output'];
+  /** When the pipeline last updated this usage. */
+  updatedAt: Scalars['DateTime']['output'];
+  usageCostAfterCreditCents: Scalars['Int']['output'];
+  usageCostCents: Scalars['Int']['output'];
+};
 
 export type AccountDataInput = {
   displayName?: InputMaybe<Scalars['String']['input']>;
@@ -1192,6 +1256,11 @@ export type AgentDeviceRunSessionRemoteConfig = {
   agentDeviceRemoteSessionToken: Scalars['String']['output'];
   agentDeviceRemoteSessionUrl: Scalars['String']['output'];
   /**
+   * Identifier of the app the worker installed and launched. Null when the session
+   * launched no app or its worker predates the field.
+   */
+  applicationIdentifier?: Maybe<Scalars['String']['output']>;
+  /**
    * Fingerprint of the reverse-tunnel server key for the client to pin. Null when
    * the session does not use local egress.
    */
@@ -1304,12 +1373,20 @@ export enum AgentProviderConnectionStatus {
 export type AgentRun = {
   __typename?: 'AgentRun';
   agentKind: AgentKind;
+  artifactByName?: Maybe<SandboxArtifact>;
+  artifacts: Array<SandboxArtifact>;
   createdAt: Scalars['DateTime']['output'];
   id: Scalars['ID']['output'];
   maxDurationSeconds: Scalars['Int']['output'];
   prompt?: Maybe<Scalars['String']['output']>;
+  sandboxes: Array<Sandbox>;
   turtleJobRun: JobRun;
   updatedAt: Scalars['DateTime']['output'];
+};
+
+
+export type AgentRun_ArtifactByNameArgs = {
+  name: Scalars['String']['input'];
 };
 
 export type AgentRunConnection = {
@@ -2279,6 +2356,46 @@ export type AppDataInput = {
   privacy?: InputMaybe<Scalars['String']['input']>;
 };
 
+export type AppDebugSymbol = {
+  __typename?: 'AppDebugSymbol';
+  arch: Scalars['String']['output'];
+  binaryName: Scalars['String']['output'];
+  createdAt: Scalars['DateTime']['output'];
+  debugId: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  sizeBytes: Scalars['ByteSize']['output'];
+};
+
+export type AppDebugSymbolsUpload = {
+  __typename?: 'AppDebugSymbolsUpload';
+  app: App;
+  build?: Maybe<Build>;
+  createdAt: Scalars['DateTime']['output'];
+  debugSymbols: Array<AppDebugSymbol>;
+  errorMessage?: Maybe<Scalars['String']['output']>;
+  filename: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  sizeBytes: Scalars['ByteSize']['output'];
+  source: AppDebugSymbolsUploadSource;
+  status: AppDebugSymbolsUploadStatus;
+  /** Null until processing finishes. */
+  symbolCount?: Maybe<Scalars['Int']['output']>;
+  updatedAt: Scalars['DateTime']['output'];
+  uploadedBy?: Maybe<Actor>;
+};
+
+export enum AppDebugSymbolsUploadSource {
+  Dashboard = 'DASHBOARD',
+  EasBuild = 'EAS_BUILD'
+}
+
+export enum AppDebugSymbolsUploadStatus {
+  Failed = 'FAILED',
+  Pending = 'PENDING',
+  Processed = 'PROCESSED',
+  Processing = 'PROCESSING'
+}
+
 export type AppDevDomainName = {
   __typename?: 'AppDevDomainName';
   app?: Maybe<App>;
@@ -2474,10 +2591,14 @@ export type AppNotificationPreferenceInput = {
 export type AppObserve = {
   __typename?: 'AppObserve';
   appVersions: Array<AppObserveAppVersion>;
+  /** SDKs that sent telemetry over the trailing 30 days, by the name each one reports. Null when the lookup fails. */
+  clients?: Maybe<Array<AppObserveClient>>;
   /** @deprecated Use userEvents.list (or errors.occurrences for exceptions) instead. */
   customEventList: AppObserveCustomEventListConnection;
   /** @deprecated Use userEvents.names instead. */
   customEventNames: AppObserveCustomEventNames;
+  /** Debug symbols that symbolicate native stack traces in errors. */
+  debugSymbols: AppObserveDebugSymbols;
   /** Namespaced successor API (ENG-26160). Prefer over the flat `updates` field. */
   easUpdates: AppObserveEasUpdates;
   environments: Array<Scalars['String']['output']>;
@@ -2495,6 +2616,10 @@ export type AppObserve = {
   errors: AppObserveErrors;
   /** @deprecated Use metrics.list instead. */
   events: AppObserveEventsConnection;
+  /** Feedback that app users send with `Observe.reportFeedback` (ENG-28846). */
+  feedback: AppObserveFeedback;
+  /** Whether the app sent Observe events in the last 3 months. */
+  hasEvents: Scalars['Boolean']['output'];
   /** Highest Expo SDK version seen in telemetry over the trailing 30 days; null when none was reported. */
   latestExpoSdkVersion?: Maybe<Scalars['String']['output']>;
   /** A single log (user-defined event or error) by `event_id`. Null when missing or aged out of retention. */
@@ -2521,6 +2646,7 @@ export type AppObserve = {
   session: AppObserveSession;
   /** @deprecated Use metrics.timeSeries instead. */
   timeSeries: AppObserveTimeSeries;
+  /** @deprecated Use hasEvents instead. */
   totalEventCount: Scalars['Int']['output'];
   /** Trace spans: today the HTTP request spans recorded with the SDK's networkTraces option (ENG-28448). */
   traces: AppObserveTraces;
@@ -2725,6 +2851,14 @@ export type AppObserveAppVersionMetric = {
   statistics: AppObserveVersionMarkerStatistics;
 };
 
+export type AppObserveClient = {
+  __typename?: 'AppObserveClient';
+  /** Highest telemetry.sdk.version seen for this name; null when none was reported. */
+  latestVersion?: Maybe<Scalars['String']['output']>;
+  /** The telemetry.sdk.name resource attribute, passed through as the SDK sent it. */
+  name: Scalars['String']['output'];
+};
+
 export type AppObserveCustomEvent = {
   __typename?: 'AppObserveCustomEvent';
   appBuildNumber: Scalars['String']['output'];
@@ -2844,6 +2978,34 @@ export type AppObserveCustomEventPropertyFilter = {
   value: Scalars['String']['input'];
 };
 
+/** Debug symbols that EAS Observe uses to symbolicate native stack traces. */
+export type AppObserveDebugSymbols = {
+  __typename?: 'AppObserveDebugSymbols';
+  /** Uploaded debug symbols archives, newest first. */
+  uploads: AppObserveDebugSymbolsUploadsConnection;
+};
+
+
+/** Debug symbols that EAS Observe uses to symbolicate native stack traces. */
+export type AppObserveDebugSymbols_UploadsArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  before?: InputMaybe<Scalars['String']['input']>;
+  first?: InputMaybe<Scalars['Int']['input']>;
+  last?: InputMaybe<Scalars['Int']['input']>;
+};
+
+export type AppObserveDebugSymbolsUploadEdge = {
+  __typename?: 'AppObserveDebugSymbolsUploadEdge';
+  cursor: Scalars['String']['output'];
+  node: AppDebugSymbolsUpload;
+};
+
+export type AppObserveDebugSymbolsUploadsConnection = {
+  __typename?: 'AppObserveDebugSymbolsUploadsConnection';
+  edges: Array<AppObserveDebugSymbolsUploadEdge>;
+  pageInfo: PageInfo;
+};
+
 /** EAS Update download activity (app_metrics download samples plus update metadata). */
 export type AppObserveEasUpdates = {
   __typename?: 'AppObserveEasUpdates';
@@ -2897,6 +3059,8 @@ export type AppObserveError = AppObserveLog & {
   appVersion: Scalars['String']['output'];
   body?: Maybe<Scalars['String']['output']>;
   clientVersion?: Maybe<Scalars['String']['output']>;
+  /** Error code reported with the error (the expo.error.code attribute), e.g. UpdateFailedToLoad. */
+  code?: Maybe<Scalars['String']['output']>;
   countryCode?: Maybe<Scalars['String']['output']>;
   deviceLanguageTag?: Maybe<Scalars['String']['output']>;
   deviceModel: Scalars['String']['output'];
@@ -2913,19 +3077,23 @@ export type AppObserveError = AppObserveLog & {
   isFatal?: Maybe<Scalars['Boolean']['output']>;
   kind: AppObserveErrorKind;
   message?: Maybe<Scalars['String']['output']>;
+  /** Whether the frames of a native crash were symbolicated from uploaded debug symbols. */
+  nativeSymbolication: AppObserveErrorNativeSymbolication;
   properties: Array<AppObserveEventProperty>;
   reactNativeVersion?: Maybe<Scalars['String']['output']>;
   sessionId?: Maybe<Scalars['String']['output']>;
   severityNumber?: Maybe<Scalars['Int']['output']>;
   severityText?: Maybe<Scalars['String']['output']>;
   source?: Maybe<Scalars['String']['output']>;
-  /** Symbolicated when a build or update with a matching source map exists; otherwise as reported. */
+  /** Symbolicated when a build or update with a matching source map exists, or when a native crash's binaries have uploaded debug symbols; otherwise as reported. */
   stacktrace?: Maybe<Scalars['String']['output']>;
   /** Build whose uploaded source map symbolicated stacktrace; null when the stack trace is shown as reported or was symbolicated from an update. */
   symbolicationBuild?: Maybe<Build>;
   /** Update whose uploaded source map symbolicated stacktrace; null when the stack trace is shown as reported or was symbolicated from a build. */
   symbolicationUpdate?: Maybe<Update>;
   timestamp: Scalars['DateTime']['output'];
+  /** Original workflow runs triggered by this exact error occurrence. */
+  triggeredWorkflowRuns: Array<WorkflowRun>;
   type?: Maybe<Scalars['String']['output']>;
 };
 
@@ -2959,6 +3127,8 @@ export type AppObserveErrorEdge = {
 export type AppObserveErrorGroup = {
   __typename?: 'AppObserveErrorGroup';
   affectedSessionCount: Scalars['Int']['output'];
+  /** Error code reported with the error (the expo.error.code attribute), from the most recent occurrence. Null when the error was reported without one. */
+  code?: Maybe<Scalars['String']['output']>;
   /** How the error was captured, from the most recent occurrence (e.g. global). */
   errorSource?: Maybe<Scalars['String']['output']>;
   eventCount: Scalars['Int']['output'];
@@ -3033,6 +3203,8 @@ export type AppObserveErrorGroupsInput = {
   appVersion?: InputMaybe<Scalars['String']['input']>;
   /** Bucket width in minutes for the per-group timeSeries field. Only used when timeSeries is selected. Defaults to 1440 (daily). */
   bucketIntervalMinutes?: InputMaybe<Scalars['Int']['input']>;
+  /** Restrict to errors reported with this error code (the expo.error.code attribute). */
+  code?: InputMaybe<Scalars['String']['input']>;
   endTime: Scalars['DateTime']['input'];
   environment?: InputMaybe<Scalars['String']['input']>;
   /** Restrict to a single group, e.g. to fetch one group's header on the detail page. */
@@ -3063,6 +3235,33 @@ export enum AppObserveErrorKind {
   Js = 'JS',
   Native = 'NATIVE',
   Other = 'OTHER'
+}
+
+export type AppObserveErrorNativeSymbolication = {
+  __typename?: 'AppObserveErrorNativeSymbolication';
+  /** Binaries in the trace that need debug symbols: those with a frame the device could not name, plus those with uploaded symbols. System libraries the device named are left out. */
+  binaries: Array<AppObserveErrorNativeSymbolicationBinary>;
+  status: AppObserveErrorNativeSymbolicationStatus;
+};
+
+export type AppObserveErrorNativeSymbolicationBinary = {
+  __typename?: 'AppObserveErrorNativeSymbolicationBinary';
+  /** Lowercase Mach-O UUID of the binary, which an uploaded dSYM must match. */
+  debugId: Scalars['String']['output'];
+  hasDebugSymbols: Scalars['Boolean']['output'];
+  /** The binary name as it appears in the frames: the app executable or a framework. */
+  name: Scalars['String']['output'];
+};
+
+export enum AppObserveErrorNativeSymbolicationStatus {
+  /** No binary in the trace has uploaded debug symbols. */
+  MissingSymbols = 'MISSING_SYMBOLS',
+  /** Not a native crash, the crash report carries no binary UUIDs to match debug symbols with, or no binary in the trace needs debug symbols. */
+  NotApplicable = 'NOT_APPLICABLE',
+  /** Some binaries in the trace have uploaded debug symbols. */
+  Partial = 'PARTIAL',
+  /** Every binary in the trace that needs debug symbols has them. */
+  Symbolicated = 'SYMBOLICATED'
 }
 
 export type AppObserveErrorOccurrencesFilter = {
@@ -3275,6 +3474,8 @@ export type AppObserveErrorsGroupsInput = {
   appVersion?: InputMaybe<Scalars['String']['input']>;
   /** Bucket size for each group's timeSeries. Defaults to daily. */
   bucketIntervalMinutes?: InputMaybe<Scalars['Int']['input']>;
+  /** Restrict to errors reported with this error code (the expo.error.code attribute). */
+  code?: InputMaybe<Scalars['String']['input']>;
   countryCode?: InputMaybe<Scalars['String']['input']>;
   deviceModel?: InputMaybe<Scalars['String']['input']>;
   endTime: Scalars['DateTime']['input'];
@@ -3417,6 +3618,302 @@ export enum AppObserveEventsOrderByDirection {
 export enum AppObserveEventsOrderByField {
   MetricValue = 'METRIC_VALUE',
   Timestamp = 'TIMESTAMP'
+}
+
+/**
+ * Feedback that app users send with `Observe.reportFeedback`: `expo.feedback` log rows. Every
+ * report is sent regardless of sampling, so counts here are raw totals. A rating comes with its
+ * scale, `min` to `max`, whole numbers with 0 ≤ min < max ≤ 10, such as 0 to 1 for thumbs or 1
+ * to 5 for stars: the SDK sends nothing else, and the ingest rejects anything else (ENG-29120). A
+ * rating stored without a scale reads as no rating.
+ */
+export type AppObserveFeedback = {
+  __typename?: 'AppObserveFeedback';
+  /**
+   * Report counts per value of one dimension, such as country or device, for the filter options of
+   * a report list. Same shape as the user event breakdown.
+   */
+  breakdown: AppObserveUserEventBreakdown;
+  /** Individual reports. Defaults to newest first. */
+  list: AppObserveFeedbackReportConnection;
+  /** A single report by id. Null when missing, aged out of retention, or not a feedback report. */
+  report?: Maybe<AppObserveFeedbackReport>;
+  /** One group per feedback id (where in the app the feedback was collected) over the time range. */
+  summary: AppObserveFeedbackSummary;
+};
+
+
+/**
+ * Feedback that app users send with `Observe.reportFeedback`: `expo.feedback` log rows. Every
+ * report is sent regardless of sampling, so counts here are raw totals. A rating comes with its
+ * scale, `min` to `max`, whole numbers with 0 ≤ min < max ≤ 10, such as 0 to 1 for thumbs or 1
+ * to 5 for stars: the SDK sends nothing else, and the ingest rejects anything else (ENG-29120). A
+ * rating stored without a scale reads as no rating.
+ */
+export type AppObserveFeedback_BreakdownArgs = {
+  input: AppObserveFeedbackBreakdownInput;
+};
+
+
+/**
+ * Feedback that app users send with `Observe.reportFeedback`: `expo.feedback` log rows. Every
+ * report is sent regardless of sampling, so counts here are raw totals. A rating comes with its
+ * scale, `min` to `max`, whole numbers with 0 ≤ min < max ≤ 10, such as 0 to 1 for thumbs or 1
+ * to 5 for stars: the SDK sends nothing else, and the ingest rejects anything else (ENG-29120). A
+ * rating stored without a scale reads as no rating.
+ */
+export type AppObserveFeedback_ListArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  before?: InputMaybe<Scalars['String']['input']>;
+  filter: AppObserveFeedbackListFilter;
+  first?: InputMaybe<Scalars['Int']['input']>;
+  last?: InputMaybe<Scalars['Int']['input']>;
+  orderBy?: InputMaybe<AppObserveFeedbackListOrderBy>;
+};
+
+
+/**
+ * Feedback that app users send with `Observe.reportFeedback`: `expo.feedback` log rows. Every
+ * report is sent regardless of sampling, so counts here are raw totals. A rating comes with its
+ * scale, `min` to `max`, whole numbers with 0 ≤ min < max ≤ 10, such as 0 to 1 for thumbs or 1
+ * to 5 for stars: the SDK sends nothing else, and the ingest rejects anything else (ENG-29120). A
+ * rating stored without a scale reads as no rating.
+ */
+export type AppObserveFeedback_ReportArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+/**
+ * Feedback that app users send with `Observe.reportFeedback`: `expo.feedback` log rows. Every
+ * report is sent regardless of sampling, so counts here are raw totals. A rating comes with its
+ * scale, `min` to `max`, whole numbers with 0 ≤ min < max ≤ 10, such as 0 to 1 for thumbs or 1
+ * to 5 for stars: the SDK sends nothing else, and the ingest rejects anything else (ENG-29120). A
+ * rating stored without a scale reads as no rating.
+ */
+export type AppObserveFeedback_SummaryArgs = {
+  input: AppObserveFeedbackSummaryInput;
+};
+
+export type AppObserveFeedbackBreakdownInput = {
+  appBuildNumber?: InputMaybe<Scalars['String']['input']>;
+  appEasBuildId?: InputMaybe<Scalars['String']['input']>;
+  appUpdateId?: InputMaybe<Scalars['String']['input']>;
+  appVersion?: InputMaybe<Scalars['String']['input']>;
+  countryCode?: InputMaybe<Scalars['String']['input']>;
+  deviceModel?: InputMaybe<Scalars['String']['input']>;
+  deviceOsVersion?: InputMaybe<Scalars['String']['input']>;
+  dimension: AppObserveUserEventBreakdownDimension;
+  endTime: Scalars['DateTime']['input'];
+  environment?: InputMaybe<Scalars['String']['input']>;
+  /** Only these feedback ids, at most 100. Every id when absent. */
+  feedbackIds?: InputMaybe<Array<Scalars['String']['input']>>;
+  isEmbeddedUpdate?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Maximum buckets to return, 1 to 100. Defaults to 100. */
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  /** Filter to these platforms. */
+  platforms?: InputMaybe<Array<AppObservePlatform>>;
+  startTime: Scalars['DateTime']['input'];
+};
+
+export type AppObserveFeedbackGroup = {
+  __typename?: 'AppObserveFeedbackGroup';
+  /**
+   * Mean of each rating's position on its own scale, (rating - min) / (max - min), from 0 to 1, so
+   * feedback ids and scales compare. Null when no report has a rating.
+   */
+  averageScore?: Maybe<Scalars['Float']['output']>;
+  /** The `expo.feedback.id` the app passed to `Observe.reportFeedback`. */
+  feedbackId: Scalars['String']['output'];
+  firstSeenAt: Scalars['DateTime']['output'];
+  lastSeenAt: Scalars['DateTime']['output'];
+  /** Reports with a non-empty message. */
+  messageCount: Scalars['Int']['output'];
+  /** Reports with a rating and its scale. */
+  ratingCount: Scalars['Int']['output'];
+  reportCount: Scalars['Int']['output'];
+  /**
+   * One entry per rating scale the reports used, newest first: an app that changes its scale keeps
+   * receiving the old one from older app versions. Empty when no report has a rating.
+   */
+  scales: Array<AppObserveFeedbackScaleSummary>;
+};
+
+export type AppObserveFeedbackListFilter = {
+  appBuildNumber?: InputMaybe<Scalars['String']['input']>;
+  appEasBuildId?: InputMaybe<Scalars['String']['input']>;
+  appUpdateId?: InputMaybe<Scalars['String']['input']>;
+  appVersion?: InputMaybe<Scalars['String']['input']>;
+  countryCode?: InputMaybe<Scalars['String']['input']>;
+  deviceModel?: InputMaybe<Scalars['String']['input']>;
+  deviceOsVersion?: InputMaybe<Scalars['String']['input']>;
+  easClientId?: InputMaybe<Scalars['String']['input']>;
+  endTime?: InputMaybe<Scalars['DateTime']['input']>;
+  environment?: InputMaybe<Scalars['String']['input']>;
+  /** Only reports collected under this feedback id. */
+  feedbackId?: InputMaybe<Scalars['String']['input']>;
+  /** true: only reports with a message; false: only reports with a rating alone. Both when absent. */
+  hasMessage?: InputMaybe<Scalars['Boolean']['input']>;
+  /** true: only reports with a rating and its scale; false: only reports without one. Both when absent. */
+  hasRating?: InputMaybe<Scalars['Boolean']['input']>;
+  isEmbeddedUpdate?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Filter to these platforms. */
+  platforms?: InputMaybe<Array<AppObservePlatform>>;
+  /** Attributes the app attached to the report, such as a route. At most 5, including feedbackId. */
+  propertyFilters?: InputMaybe<Array<AppObserveFeedbackPropertyFilter>>;
+  /**
+   * Only reports with this rating. On every scale unless ratingScale is set, so 4 matches both 4 on 1
+   * to 5 and 4 on 1 to 10.
+   */
+  rating?: InputMaybe<Scalars['Int']['input']>;
+  /** Only reports rated on this scale. */
+  ratingScale?: InputMaybe<AppObserveFeedbackRatingScaleInput>;
+  sessionId?: InputMaybe<Scalars['String']['input']>;
+  startTime?: InputMaybe<Scalars['DateTime']['input']>;
+};
+
+export type AppObserveFeedbackListOrderBy = {
+  direction: AppObserveOrderDirection;
+  field: AppObserveFeedbackListOrderByField;
+};
+
+export enum AppObserveFeedbackListOrderByField {
+  Timestamp = 'TIMESTAMP'
+}
+
+export type AppObserveFeedbackPropertyFilter = {
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
+export type AppObserveFeedbackRatingCount = {
+  __typename?: 'AppObserveFeedbackRatingCount';
+  count: Scalars['Int']['output'];
+  rating: Scalars['Float']['output'];
+};
+
+/** The scale a rating is on, from min to max. */
+export type AppObserveFeedbackRatingScale = {
+  __typename?: 'AppObserveFeedbackRatingScale';
+  max: Scalars['Int']['output'];
+  min: Scalars['Int']['output'];
+};
+
+export type AppObserveFeedbackRatingScaleInput = {
+  max: Scalars['Int']['input'];
+  min: Scalars['Int']['input'];
+};
+
+/** One feedback report (an `expo.feedback` app_events row). */
+export type AppObserveFeedbackReport = {
+  __typename?: 'AppObserveFeedbackReport';
+  appBuildNumber: Scalars['String']['output'];
+  appEasBuildId?: Maybe<Scalars['String']['output']>;
+  appIdentifier: Scalars['String']['output'];
+  appUpdateId?: Maybe<Scalars['String']['output']>;
+  appUpdateMessage?: Maybe<Scalars['String']['output']>;
+  appVersion: Scalars['String']['output'];
+  clientVersion?: Maybe<Scalars['String']['output']>;
+  countryCode?: Maybe<Scalars['String']['output']>;
+  deviceLanguageTag?: Maybe<Scalars['String']['output']>;
+  deviceModel: Scalars['String']['output'];
+  deviceOs: Scalars['String']['output'];
+  deviceOsVersion: Scalars['String']['output'];
+  easClientId: Scalars['String']['output'];
+  environment?: Maybe<Scalars['String']['output']>;
+  expoSdkVersion?: Maybe<Scalars['String']['output']>;
+  /** The `expo.feedback.id` the app passed to `Observe.reportFeedback`. */
+  feedbackId: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  ingestedAt?: Maybe<Scalars['DateTime']['output']>;
+  /** What the user wrote. Null when the report carries only a rating. */
+  message?: Maybe<Scalars['String']['output']>;
+  /** Attributes the app attached to the report, without the feedback id, rating and scale. */
+  properties: Array<AppObserveEventProperty>;
+  /** The rating, on the scale in ratingScale. Null when the report carries only a message. */
+  rating?: Maybe<Scalars['Float']['output']>;
+  /** The scale of the rating. Null when rating is null. */
+  ratingScale?: Maybe<AppObserveFeedbackRatingScale>;
+  reactNativeVersion?: Maybe<Scalars['String']['output']>;
+  sessionId?: Maybe<Scalars['String']['output']>;
+  timestamp: Scalars['DateTime']['output'];
+};
+
+export type AppObserveFeedbackReportConnection = {
+  __typename?: 'AppObserveFeedbackReportConnection';
+  edges: Array<AppObserveFeedbackReportEdge>;
+  pageInfo: PageInfo;
+};
+
+export type AppObserveFeedbackReportEdge = {
+  __typename?: 'AppObserveFeedbackReportEdge';
+  cursor: Scalars['String']['output'];
+  node: AppObserveFeedbackReport;
+};
+
+/** The ratings of one feedback id on one scale. */
+export type AppObserveFeedbackScaleSummary = {
+  __typename?: 'AppObserveFeedbackScaleSummary';
+  /** Mean of the ratings on this scale, in its own units, such as 4.1 on 1 to 5. */
+  averageRating: Scalars['Float']['output'];
+  /** The first report on this scale. */
+  firstSeenAt: Scalars['DateTime']['output'];
+  /** The last report on this scale. */
+  lastSeenAt: Scalars['DateTime']['output'];
+  /** The highest rating on the scale. */
+  max: Scalars['Int']['output'];
+  /** The lowest rating on the scale. */
+  min: Scalars['Int']['output'];
+  ratingCount: Scalars['Int']['output'];
+  /**
+   * Report count per rating value, ascending. A value no report used is absent, so a chart fills the
+   * buckets from min to max with 0.
+   */
+  ratingCounts: Array<AppObserveFeedbackRatingCount>;
+};
+
+export type AppObserveFeedbackSummary = {
+  __typename?: 'AppObserveFeedbackSummary';
+  groups: Array<AppObserveFeedbackGroup>;
+  /** True when more feedback ids exist than were returned (top-N truncation). */
+  isTruncated: Scalars['Boolean']['output'];
+  /** Feedback ids matching the input, including any truncated away. */
+  totalGroupCount: Scalars['Int']['output'];
+  /** Reports matching the input, over every feedback id, including any truncated away. */
+  totalReportCount: Scalars['Int']['output'];
+};
+
+export type AppObserveFeedbackSummaryInput = {
+  appBuildNumber?: InputMaybe<Scalars['String']['input']>;
+  appEasBuildId?: InputMaybe<Scalars['String']['input']>;
+  appUpdateId?: InputMaybe<Scalars['String']['input']>;
+  appVersion?: InputMaybe<Scalars['String']['input']>;
+  countryCode?: InputMaybe<Scalars['String']['input']>;
+  deviceModel?: InputMaybe<Scalars['String']['input']>;
+  deviceOsVersion?: InputMaybe<Scalars['String']['input']>;
+  endTime: Scalars['DateTime']['input'];
+  environment?: InputMaybe<Scalars['String']['input']>;
+  /** Only these feedback ids, at most 100. Every id when absent. */
+  feedbackIds?: InputMaybe<Array<Scalars['String']['input']>>;
+  isEmbeddedUpdate?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Maximum groups to return, 1 to 500. Defaults to 500. */
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  /** Defaults to the most reported id first. */
+  orderBy?: InputMaybe<AppObserveFeedbackSummaryOrderBy>;
+  /** Filter to these platforms. */
+  platforms?: InputMaybe<Array<AppObservePlatform>>;
+  startTime: Scalars['DateTime']['input'];
+};
+
+export type AppObserveFeedbackSummaryOrderBy = {
+  direction: AppObserveOrderDirection;
+  field: AppObserveFeedbackSummaryOrderByField;
+};
+
+export enum AppObserveFeedbackSummaryOrderByField {
+  Count = 'COUNT',
+  FeedbackId = 'FEEDBACK_ID',
+  LastSeen = 'LAST_SEEN'
 }
 
 /** Any app_events log row: a user-defined event or an error. */
@@ -4143,6 +4640,11 @@ export type AppObserveSpanName = {
   count: Scalars['Int']['output'];
   kind: AppObserveSpanKind;
   name: Scalars['String']['output'];
+  /**
+   * The instrumentation scope that produced these spans, such as expo-observe.network. A name used
+   * by two scopes comes back once per scope. Empty for spans sent without a scope.
+   */
+  scopeName: Scalars['String']['output'];
 };
 
 export type AppObserveSpanNames = {
@@ -4164,6 +4666,8 @@ export type AppObserveSpanNamesInput = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   /** Filter to these platforms. */
   platforms?: InputMaybe<Array<AppObservePlatform>>;
+  /** Spans produced by any of these instrumentation scopes, such as expo-observe.network. */
+  scopes?: InputMaybe<Array<Scalars['String']['input']>>;
   startTime: Scalars['DateTime']['input'];
 };
 
@@ -4251,7 +4755,7 @@ export type AppObserveTrace = {
  */
 export type AppObserveTraces = {
   __typename?: 'AppObserveTraces';
-  /** Distinct span names and kinds with counts over the time range, most frequent first. */
+  /** Distinct span names, kinds and scopes with counts over the time range, most frequent first. */
   names: AppObserveSpanNames;
   /** A single span by id. Null when missing or aged out of retention. */
   span?: Maybe<AppObserveSpan>;
@@ -4344,7 +4848,7 @@ export enum AppObserveUpdatesOrderByField {
   P90DownloadTime = 'P90_DOWNLOAD_TIME'
 }
 
-/** One user-defined event (an app_events row that is not an exception). */
+/** One user-defined event (an app_events row that is not an exception or feedback). */
 export type AppObserveUserEvent = AppObserveLog & {
   __typename?: 'AppObserveUserEvent';
   appBuildNumber: Scalars['String']['output'];
@@ -4417,7 +4921,7 @@ export type AppObserveUserEventBreakdownInput = {
   isEmbeddedUpdate?: InputMaybe<Scalars['Boolean']['input']>;
   /** Maximum buckets to return, 1 to 100. Defaults to 100. */
   limit?: InputMaybe<Scalars['Int']['input']>;
-  /** Event name. The reserved `exception` name is rejected. */
+  /** Event name. The reserved `exception` and `expo.feedback` names are rejected. */
   name: Scalars['String']['input'];
   /** Filter to these platforms. */
   platforms?: InputMaybe<Array<AppObservePlatform>>;
@@ -4464,7 +4968,7 @@ export type AppObserveUserEventCountsInput = {
   endTime: Scalars['DateTime']['input'];
   environment?: InputMaybe<Scalars['String']['input']>;
   isEmbeddedUpdate?: InputMaybe<Scalars['Boolean']['input']>;
-  /** Event names to count. At most 10; the reserved `exception` name is rejected. */
+  /** Event names to count. At most 10; the reserved `exception` and `expo.feedback` names are rejected. */
   names: Array<Scalars['String']['input']>;
   /** Filter to these platforms. */
   platforms?: InputMaybe<Array<AppObservePlatform>>;
@@ -4489,7 +4993,7 @@ export type AppObserveUserEventListFilter = {
   endTime?: InputMaybe<Scalars['DateTime']['input']>;
   environment?: InputMaybe<Scalars['String']['input']>;
   isEmbeddedUpdate?: InputMaybe<Scalars['Boolean']['input']>;
-  /** Event name. The reserved `exception` name is rejected; errors live in the errors namespace. */
+  /** Event name. The reserved `exception` and `expo.feedback` names are rejected; errors and feedback have their own namespaces. */
   name?: InputMaybe<Scalars['String']['input']>;
   /** Filter to these platforms. */
   platforms?: InputMaybe<Array<AppObservePlatform>>;
@@ -4892,6 +5396,7 @@ export type AppUpdatesConnection = {
 };
 
 export enum AppUploadSessionType {
+  ObserveDebugSymbols = 'OBSERVE_DEBUG_SYMBOLS',
   ProfileImageUpload = 'PROFILE_IMAGE_UPLOAD'
 }
 
@@ -5853,6 +6358,8 @@ export type Build = ActivityTimelineProjectActivity & BuildOrBuildJob & {
   artifacts?: Maybe<BuildArtifacts>;
   buildMode?: Maybe<BuildMode>;
   buildProfile?: Maybe<Scalars['String']['output']>;
+  /** The tool that built the project when the build job set a builder. A build re-signed from such a build keeps the value. Null otherwise. */
+  builder?: Maybe<BuildBuilder>;
   canRetry: Scalars['Boolean']['output'];
   cancelingActor?: Maybe<Actor>;
   /** @deprecated Use 'updateChannel' field instead. */
@@ -6047,6 +6554,11 @@ export type BuildArtifacts = {
   buildUrl?: Maybe<Scalars['String']['output']>;
   xcodeBuildLogsUrl?: Maybe<Scalars['String']['output']>;
 };
+
+export enum BuildBuilder {
+  Gradle = 'GRADLE',
+  Xcode = 'XCODE'
+}
 
 export type BuildCacheInput = {
   clear?: InputMaybe<Scalars['Boolean']['input']>;
@@ -6680,19 +7192,16 @@ export type CreateAccessTokenResponse = {
   token: Scalars['String']['output'];
 };
 
-export type CreateAndConfigureRepositoryInput = {
-  appId: Scalars['ID']['input'];
-  installationIdentifier: Scalars['Int']['input'];
-};
-
 export type CreateAndroidDeviceRunSessionInput = {
   /** AVD hardware profile id to use for the emulator (e.g. "pixel_9"). Defaults to "medium_phone". */
   deviceIdentifier?: InputMaybe<Scalars['String']['input']>;
+  /** Experimental. npm version or dist-tag of expo-emulator-capture that the Android emulator preloads (e.g. "0.1.0" or "canary"). */
+  experimentalEmulatorCaptureVersion?: InputMaybe<Scalars['String']['input']>;
   /**
    * Logs to record during the session and upload afterward: emulator-output and device-logcat. Defaults to
    * ["emulator-output"]. An empty list disables recording and uploading both sources. Device-wide logcat can contain
    * credentials and personal data; include device-logcat only when you want to retain it.
-   * Logs are not redacted and use the existing 90-day artifact retention policy.
+   * Logs are not redacted and follow the artifact retention policy.
    */
   logSources?: InputMaybe<Array<Scalars['String']['input']>>;
   /**
@@ -6814,8 +7323,7 @@ export type CreateDeviceRunSessionInput = {
   /**
    * Stop the session automatically after this many minutes without observed
    * session activity. Must be positive and no greater than the session's maximum
-   * duration (maxRunTimeMinutes when set). Only supported for
-   * agent-device, argent, and Appium sessions. If omitted, the session has no idle
+   * duration (maxRunTimeMinutes when set). If omitted, the session has no idle
    * timeout.
    */
   maxIdleTimeMinutes?: InputMaybe<Scalars['Int']['input']>;
@@ -6948,7 +7456,7 @@ export type CreateGitHubRepositorySettingsInput = {
 
 export type CreateIosDeviceRunSessionInput = {
   /**
-   * Simulator device name or UDID to use for the session (e.g. "iPhone 16 Pro"). Defaults to
+   * Simulator device name to use for the session (e.g. "iPhone 17 Pro"). Defaults to
    * "iPhone 17".
    */
   deviceIdentifier?: InputMaybe<Scalars['String']['input']>;
@@ -6972,18 +7480,6 @@ export type CreatePostHogDeepLinkInput = {
   posthogOrganizationConnectionId: Scalars['ID']['input'];
   /** Which EAS surface opened the link; omitted lets PostHog apply its own default. */
   purpose?: InputMaybe<PostHogDeepLinkPurpose>;
-};
-
-export type CreateSandboxArtifactUploadSessionInput = {
-  filename: Scalars['String']['input'];
-  name: Scalars['String']['input'];
-  size: Scalars['ByteSize']['input'];
-};
-
-export type CreateSandboxArtifactUploadSessionResult = {
-  __typename?: 'CreateSandboxArtifactUploadSessionResult';
-  artifact: SandboxArtifact;
-  uploadSession: SandboxArtifactUploadSession;
 };
 
 export type CreateSandboxInput = {
@@ -7258,6 +7754,11 @@ export type DeleteLogRocketProjectResult = {
   id: Scalars['ID']['output'];
 };
 
+export type DeleteObserveDebugSymbolsUploadResult = {
+  __typename?: 'DeleteObserveDebugSymbolsUploadResult';
+  uploadId: Scalars['ID']['output'];
+};
+
 export type DeleteRobotResult = {
   __typename?: 'DeleteRobotResult';
   id: Scalars['ID']['output'];
@@ -7460,8 +7961,9 @@ export type DeviceRunSession = ActivityTimelineProjectActivity & {
   createdAt: Scalars['DateTime']['output'];
   /**
    * The simulator or emulator the session starts: the requested simulator device
-   * name or UDID on iOS, or the AVD hardware profile id on Android, or the platform
-   * default when none is requested. Null on sessions created before it was saved.
+   * name on iOS, or the AVD hardware profile id on Android, or the platform default
+   * when none is requested. Older iOS sessions can hold a Simulator UDID. Null on
+   * sessions created before it was saved.
    */
   deviceIdentifier?: Maybe<Scalars['String']['output']>;
   finishedAt?: Maybe<Scalars['DateTime']['output']>;
@@ -7521,6 +8023,19 @@ export type DeviceRunSessionArtifactQuery = {
 export type DeviceRunSessionArtifactQuery_ByIdArgs = {
   deviceRunSessionArtifactId: Scalars['ID']['input'];
 };
+
+/**
+ * Why a client stopped a session, as reported by that client. Recorded for analytics only
+ * and never used for authorization.
+ */
+export enum DeviceRunSessionClientStopReason {
+  /** The client stopped the session after a local failure. */
+  ClientError = 'CLIENT_ERROR',
+  /** The client gave up waiting for the session to be ready. */
+  ClientStartupTimeout = 'CLIENT_STARTUP_TIMEOUT',
+  /** A person or an agent asked for the stop. */
+  UserStopped = 'USER_STOPPED'
+}
 
 /**
  * Where the virtual device's proxied network traffic exits to the internet. When
@@ -7583,6 +8098,7 @@ export type DeviceRunSessionMutation_DeleteDeviceRunSessionArgs = {
 
 export type DeviceRunSessionMutation_EnsureDeviceRunSessionStoppedArgs = {
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 };
 
 
@@ -8152,6 +8668,11 @@ export type ExitInterviewFeedbackResult = {
 
 export type ExitInterviewMessageInput = {
   content: Scalars['String']['input'];
+  /**
+   * English translation of content, for the Slack transcript. Omitted when
+   * content is already in English.
+   */
+  englishTranslation?: InputMaybe<Scalars['String']['input']>;
   role: ExitInterviewMessageRole;
 };
 
@@ -8285,6 +8806,34 @@ export type ExpoGoSdkVersion = {
   isLatest: Scalars['Boolean']['output'];
   sdkVersion: Scalars['String']['output'];
   sourceIpaUrl: Scalars['String']['output'];
+};
+
+export type ExpoServicesAppNotificationRegistration = {
+  __typename?: 'ExpoServicesAppNotificationRegistration';
+  createdAt: Scalars['DateTime']['output'];
+  id: Scalars['ID']['output'];
+  maskedExpoPushToken: Scalars['String']['output'];
+  updatedAt: Scalars['DateTime']['output'];
+};
+
+export type ExpoServicesAppNotificationRegistrationInput = {
+  expoPushToken: Scalars['String']['input'];
+};
+
+export type ExpoServicesAppNotificationRegistrationMutation = {
+  __typename?: 'ExpoServicesAppNotificationRegistrationMutation';
+  register: ExpoServicesAppNotificationRegistration;
+  unregister: ExpoServicesAppNotificationRegistration;
+};
+
+
+export type ExpoServicesAppNotificationRegistrationMutation_RegisterArgs = {
+  input: ExpoServicesAppNotificationRegistrationInput;
+};
+
+
+export type ExpoServicesAppNotificationRegistrationMutation_UnregisterArgs = {
+  id: Scalars['ID']['input'];
 };
 
 export type FcmSnippet = FcmSnippetLegacy | FcmSnippetV1;
@@ -8784,7 +9333,6 @@ export type GitHubRepositoryMutation = {
   __typename?: 'GitHubRepositoryMutation';
   /** Configure EAS by pushing a commit to the default branch which updates or creates app.json, eas.json, and installs necessary dependencies. */
   configureEAS: BackgroundJobReceipt;
-  createAndConfigureRepository: BackgroundJobReceipt;
   /** Create a GitHub repository for an App */
   createGitHubRepository: GitHubRepository;
   /** Delete a GitHub repository by ID in the background */
@@ -8794,11 +9342,6 @@ export type GitHubRepositoryMutation = {
 
 export type GitHubRepositoryMutation_ConfigureEasArgs = {
   githubRepositoryId: Scalars['ID']['input'];
-};
-
-
-export type GitHubRepositoryMutation_CreateAndConfigureRepositoryArgs = {
-  input: CreateAndConfigureRepositoryInput;
 };
 
 
@@ -9622,7 +10165,6 @@ export type MeMutation_DisableSecondFactorAuthenticationArgs = {
 
 export type MeMutation_InitiateSecondFactorAuthenticationArgs = {
   deviceConfigurations: Array<SecondFactorDeviceConfiguration>;
-  recaptchaResponseToken?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -9695,6 +10237,8 @@ export enum NotificationEvent {
   BuildErrored = 'BUILD_ERRORED',
   BuildLimitThresholdExceeded = 'BUILD_LIMIT_THRESHOLD_EXCEEDED',
   BuildPlanCreditThresholdExceeded = 'BUILD_PLAN_CREDIT_THRESHOLD_EXCEEDED',
+  MyWorkflowRunComplete = 'MY_WORKFLOW_RUN_COMPLETE',
+  MyWorkflowRunErrored = 'MY_WORKFLOW_RUN_ERRORED',
   SubmissionComplete = 'SUBMISSION_COMPLETE',
   SubmissionErrored = 'SUBMISSION_ERRORED',
   Test = 'TEST'
@@ -9738,6 +10282,7 @@ export type NotificationThresholdExceeded = {
 
 export enum NotificationType {
   Email = 'EMAIL',
+  ExpoServicesAppPush = 'EXPO_SERVICES_APP_PUSH',
   Web = 'WEB'
 }
 
@@ -9759,6 +10304,25 @@ export enum OAuthProvider {
   Github = 'github',
   Google = 'google'
 }
+
+export type ObserveDebugSymbolsMutation = {
+  __typename?: 'ObserveDebugSymbolsMutation';
+  deleteObserveDebugSymbolsUpload: DeleteObserveDebugSymbolsUploadResult;
+  /** Register a dSYM zip uploaded through an OBSERVE_DEBUG_SYMBOLS upload session. */
+  registerObserveDebugSymbolsUpload: AppDebugSymbolsUpload;
+};
+
+
+export type ObserveDebugSymbolsMutation_DeleteObserveDebugSymbolsUploadArgs = {
+  appId: Scalars['ID']['input'];
+  uploadId: Scalars['ID']['input'];
+};
+
+
+export type ObserveDebugSymbolsMutation_RegisterObserveDebugSymbolsUploadArgs = {
+  appId: Scalars['ID']['input'];
+  input: RegisterObserveDebugSymbolsUploadInput;
+};
 
 export type Offer = {
   __typename?: 'Offer';
@@ -10010,8 +10574,6 @@ export enum PostHogRegion {
 export type Project = {
   description: Scalars['String']['output'];
   fullName: Scalars['String']['output'];
-  /** @deprecated No longer supported */
-  iconUrl?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   name: Scalars['String']['output'];
   published: Scalars['Boolean']['output'];
@@ -10121,6 +10683,12 @@ export enum RealtimeLogsTargetType {
   Build = 'BUILD',
   JobRun = 'JOB_RUN'
 }
+
+export type RegisterObserveDebugSymbolsUploadInput = {
+  /** Key returned by an OBSERVE_DEBUG_SYMBOLS upload session. */
+  bucketKey: Scalars['String']['input'];
+  filename: Scalars['String']['input'];
+};
 
 export type RemoteAppStoreConnectApp = {
   __typename?: 'RemoteAppStoreConnectApp';
@@ -10357,6 +10925,7 @@ export type RootMutation = {
   environmentVariable: EnvironmentVariableMutation;
   /** Mutations for the exit-interview chat shown when a user cancels their plan. */
   exitInterview: ExitInterviewMutation;
+  expoServicesAppNotificationRegistration: ExpoServicesAppNotificationRegistrationMutation;
   /** Mutations that modify App fingerprints */
   fingerprint: FingerprintMutation;
   /** Mutations that utilize services facilitated by the GitHub App */
@@ -10390,6 +10959,8 @@ export type RootMutation = {
   me: MeMutation;
   /** Notification preference management */
   notificationPreference: NotificationPreferenceMutation;
+  /** Mutations that manage the debug symbols EAS Observe uses to symbolicate native stack traces. */
+  observeDebugSymbols: ObserveDebugSymbolsMutation;
   posthogOrganizationConnection: PostHogOrganizationConnectionMutation;
   posthogProject: PostHogProjectMutation;
   realtimeLogs: RealtimeLogsMutation;
@@ -10705,6 +11276,8 @@ export type SsoUser = Actor & UserActor & {
   displayName: Scalars['String']['output'];
   /** Experiments associated with this actor */
   experiments: Array<ActorExperiment>;
+  /** Expo Services App installations this user actor has registered for push notifications */
+  expoServicesAppNotificationRegistrations: Array<ExpoServicesAppNotificationRegistration>;
   /**
    * Server feature gate values for this actor, optionally filtering by desired gates.
    * Only resolves for the viewer.
@@ -10782,6 +11355,7 @@ export type SsoUserDataInput = {
 
 export type Sandbox = {
   __typename?: 'Sandbox';
+  agentRun?: Maybe<AgentRun>;
   app: App;
   artifacts: Array<SandboxArtifact>;
   createdAt: Scalars['DateTime']['output'];
@@ -10817,12 +11391,6 @@ export type SandboxArtifactQuery_ByIdArgs = {
   sandboxArtifactId: Scalars['ID']['input'];
 };
 
-export type SandboxArtifactUploadSession = {
-  __typename?: 'SandboxArtifactUploadSession';
-  headers: Scalars['JSONObject']['output'];
-  url: Scalars['String']['output'];
-};
-
 export type SandboxConnection = {
   __typename?: 'SandboxConnection';
   edges: Array<SandboxEdge>;
@@ -10841,33 +11409,14 @@ export type SandboxFilterInput = {
 
 export type SandboxMutation = {
   __typename?: 'SandboxMutation';
-  createArtifactUploadSession: CreateSandboxArtifactUploadSessionResult;
   createSandbox: Sandbox;
-  finalizeArtifact: SandboxArtifact;
-  markSandboxReady: Sandbox;
   stopSandbox: Sandbox;
   touchSandbox: Sandbox;
 };
 
 
-export type SandboxMutation_CreateArtifactUploadSessionArgs = {
-  input: CreateSandboxArtifactUploadSessionInput;
-  sandboxId: Scalars['ID']['input'];
-};
-
-
 export type SandboxMutation_CreateSandboxArgs = {
   input: CreateSandboxInput;
-};
-
-
-export type SandboxMutation_FinalizeArtifactArgs = {
-  artifactId: Scalars['ID']['input'];
-};
-
-
-export type SandboxMutation_MarkSandboxReadyArgs = {
-  sandboxId: Scalars['ID']['input'];
 };
 
 
@@ -11008,15 +11557,60 @@ export type SentryInstallationMutation_LinkSentryInstallationToExpoAccountArgs =
   input: LinkSentryInstallationToExpoAccountInput;
 };
 
+export type SentryIssue = {
+  __typename?: 'SentryIssue';
+  count?: Maybe<Scalars['Int']['output']>;
+  culprit?: Maybe<Scalars['String']['output']>;
+  firstSeen?: Maybe<Scalars['DateTime']['output']>;
+  id: Scalars['ID']['output'];
+  lastSeen?: Maybe<Scalars['DateTime']['output']>;
+  latestEvent?: Maybe<SentryIssueEvent>;
+  level?: Maybe<Scalars['String']['output']>;
+  permalink?: Maybe<Scalars['String']['output']>;
+  platform?: Maybe<Scalars['String']['output']>;
+  shortId: Scalars['String']['output'];
+  status?: Maybe<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  userCount?: Maybe<Scalars['Int']['output']>;
+};
+
+export type SentryIssueEvent = {
+  __typename?: 'SentryIssueEvent';
+  dist?: Maybe<Scalars['String']['output']>;
+  environment?: Maybe<Scalars['String']['output']>;
+  exceptionType?: Maybe<Scalars['String']['output']>;
+  exceptionValue?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  message?: Maybe<Scalars['String']['output']>;
+  platform?: Maybe<Scalars['String']['output']>;
+  release?: Maybe<Scalars['String']['output']>;
+  /** Every frame of the event, most recent call first. */
+  stacktrace?: Maybe<Scalars['String']['output']>;
+  tags: Array<SentryIssueEventTag>;
+  timestamp?: Maybe<Scalars['DateTime']['output']>;
+};
+
+export type SentryIssueEventTag = {
+  __typename?: 'SentryIssueEventTag';
+  key: Scalars['String']['output'];
+  value: Scalars['String']['output'];
+};
+
 export type SentryProject = {
   __typename?: 'SentryProject';
   app: App;
   createdAt: Scalars['DateTime']['output'];
   id: Scalars['ID']['output'];
+  issue?: Maybe<SentryIssue>;
   sentryInstallationId: Scalars['ID']['output'];
   sentryProjectId: Scalars['String']['output'];
   sentryProjectSlug: Scalars['String']['output'];
   updatedAt: Scalars['DateTime']['output'];
+};
+
+
+export type SentryProject_IssueArgs = {
+  id: Scalars['ID']['input'];
 };
 
 export type SentryProjectMutation = {
@@ -11111,8 +11705,6 @@ export type Snack = Project & {
   /** Has the Snack been run without errors */
   hasBeenRunSuccessfully?: Maybe<Scalars['Boolean']['output']>;
   hashId: Scalars['String']['output'];
-  /** @deprecated No longer supported */
-  iconUrl?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   /** Draft status, which is true when the Snack was not saved explicitly, but auto-saved */
   isDraft: Scalars['Boolean']['output'];
@@ -12533,6 +13125,7 @@ export type User = Actor & UserActor & {
   emailVerified: Scalars['Boolean']['output'];
   /** Experiments associated with this actor */
   experiments: Array<ActorExperiment>;
+  expoServicesAppNotificationRegistrations: Array<ExpoServicesAppNotificationRegistration>;
   /**
    * Server feature gate values for this actor, optionally filtering by desired gates.
    * Only resolves for the viewer.
@@ -12642,6 +13235,8 @@ export type UserActor = {
   displayName: Scalars['String']['output'];
   /** Experiments associated with this actor */
   experiments: Array<ActorExperiment>;
+  /** Expo Services App installations this user actor has registered for push notifications */
+  expoServicesAppNotificationRegistrations: Array<ExpoServicesAppNotificationRegistration>;
   /**
    * Server feature gate values for this user actor, optionally filtering by desired gates.
    * Only resolves for the viewer.
@@ -13042,6 +13637,8 @@ export type UserPasskeyCredential = {
   createdAt: Scalars['DateTime']['output'];
   credentialDeviceType: Scalars['String']['output'];
   id: Scalars['ID']['output'];
+  /** Whether the passkey's public key uses a post-quantum signature algorithm (ML-DSA) */
+  isPostQuantum: Scalars['Boolean']['output'];
   lastUsedAt?: Maybe<Scalars['DateTime']['output']>;
   name: Scalars['String']['output'];
 };
@@ -14407,6 +15004,7 @@ export enum WorkflowJobStatus {
 
 export enum WorkflowJobType {
   Agent = 'AGENT',
+  Appdrop = 'APPDROP',
   AppleDeviceRegistrationRequest = 'APPLE_DEVICE_REGISTRATION_REQUEST',
   BranchDelete = 'BRANCH_DELETE',
   Build = 'BUILD',
@@ -14417,6 +15015,7 @@ export enum WorkflowJobType {
   Fingerprint = 'FINGERPRINT',
   GetBuild = 'GET_BUILD',
   GithubComment = 'GITHUB_COMMENT',
+  GithubPullRequest = 'GITHUB_PULL_REQUEST',
   MaestroCloud = 'MAESTRO_CLOUD',
   MaestroTest = 'MAESTRO_TEST',
   Repack = 'REPACK',
@@ -14580,6 +15179,7 @@ export type WorkflowRun = ActivityTimelineProjectActivity & {
   status: WorkflowRunStatus;
   triggerEventType: WorkflowRunTriggerEventType;
   triggeringLabelName?: Maybe<Scalars['String']['output']>;
+  triggeringObserveError?: Maybe<WorkflowRunObserveError>;
   triggeringSchedule?: Maybe<Scalars['String']['output']>;
   updatedAt: Scalars['DateTime']['output'];
   workflow: Workflow;
@@ -14708,6 +15308,12 @@ export type WorkflowRunMutation_RetryWorkflowRunArgs = {
   workflowRunId: Scalars['ID']['input'];
 };
 
+export type WorkflowRunObserveError = {
+  __typename?: 'WorkflowRunObserveError';
+  environment?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+};
+
 export type WorkflowRunQuery = {
   __typename?: 'WorkflowRunQuery';
   byId: WorkflowRun;
@@ -14753,6 +15359,9 @@ export enum WorkflowRunTriggerEventType {
   AppStoreConnectExternalBetaStateChanged = 'APP_STORE_CONNECT_EXTERNAL_BETA_STATE_CHANGED',
   EasSubmit = 'EAS_SUBMIT',
   ExpoLaunch = 'EXPO_LAUNCH',
+  GithubIssueCommentCreated = 'GITHUB_ISSUE_COMMENT_CREATED',
+  GithubIssueCommentDeleted = 'GITHUB_ISSUE_COMMENT_DELETED',
+  GithubIssueCommentEdited = 'GITHUB_ISSUE_COMMENT_EDITED',
   GithubPullRequestBaseRefChanged = 'GITHUB_PULL_REQUEST_BASE_REF_CHANGED',
   GithubPullRequestCommentCreated = 'GITHUB_PULL_REQUEST_COMMENT_CREATED',
   GithubPullRequestCommentDeleted = 'GITHUB_PULL_REQUEST_COMMENT_DELETED',
