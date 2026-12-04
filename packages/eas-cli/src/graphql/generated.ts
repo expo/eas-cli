@@ -39,6 +39,8 @@ export type AcceptUserInvitationResult = {
 export type AccessToken = {
   __typename?: 'AccessToken';
   createdAt: Scalars['DateTime']['output'];
+  /** When the token stops authenticating. Null for a token that never expires. */
+  expiresAt?: Maybe<Scalars['DateTime']['output']>;
   id: Scalars['ID']['output'];
   lastUsedAt?: Maybe<Scalars['DateTime']['output']>;
   note?: Maybe<Scalars['String']['output']>;
@@ -59,6 +61,12 @@ export type AccessTokenMutation = {
   createAccessToken: CreateAccessTokenResponse;
   /** Delete an AccessToken */
   deleteAccessToken: DeleteAccessTokenResult;
+  /**
+   * Revoke the access token that authenticated this request. Requests authenticated with any other
+   * credential, such as a session or a short-lived scoped token, are refused. The token's owner can
+   * see it, reinstate it with setAccessTokenRevoked, or delete it.
+   */
+  revokeCurrentAccessToken: RevokeCurrentAccessTokenResult;
   /** Revoke an AccessToken */
   setAccessTokenRevoked: AccessToken;
 };
@@ -255,7 +263,10 @@ export type Account = {
   owner?: Maybe<User>;
   /** Owning UserActor of this account if personal account */
   ownerUserActor?: Maybe<UserActor>;
-  /** Builds and job runs waiting for a concurrency slot (status NEW). They hold no slot yet. */
+  /**
+   * Builds and job runs created in the last 24 hours that are waiting for a concurrency slot
+   * (status NEW). They hold no slot yet.
+   */
   pendingConcurrencyConsumers: Array<ConcurrencyConsumer>;
   pendingSentryInstallation?: Maybe<PendingSentryInstallation>;
   /** PostHog organization connection for this account */
@@ -1905,6 +1916,8 @@ export type App = Project & {
    */
   sdkVersion: Scalars['String']['output'];
   sentryProject?: Maybe<SentryProject>;
+  /** Connection status for this project's Sentry-triggered workflows. */
+  sentryWorkflowConnectionStatus: SentryWorkflowConnectionStatus;
   slug: Scalars['String']['output'];
   /** null until the app deployed on Snapback hosting at least once */
   snapbackHosting?: Maybe<SnapbackHosting>;
@@ -3018,8 +3031,16 @@ export type AppObserveCustomEventPropertyFilter = {
 /** Debug symbols that EAS Observe uses to symbolicate native stack traces. */
 export type AppObserveDebugSymbols = {
   __typename?: 'AppObserveDebugSymbols';
+  /** An uploaded debug symbols archive of this app, or null if the app has no upload with this ID. */
+  upload?: Maybe<AppDebugSymbolsUpload>;
   /** Uploaded debug symbols archives, newest first. */
   uploads: AppObserveDebugSymbolsUploadsConnection;
+};
+
+
+/** Debug symbols that EAS Observe uses to symbolicate native stack traces. */
+export type AppObserveDebugSymbols_UploadArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -3196,6 +3217,10 @@ export type AppObserveErrorGroup = {
   platformCounts: Array<AppObserveErrorGroupPlatformCount>;
   /** Distinct device OS values seen for this group (e.g. Android, iOS). */
   platforms: Array<Scalars['String']['output']>;
+  /** Occurrences in the equal-length window before startTime, with the same filters. Null when the window is longer than 45 days, when the previous period starts more than 3 months ago (past the data retention), or, on the Free plan, when the previous period starts before the Errors query window. */
+  previousPeriodEventCount?: Maybe<Scalars['Int']['output']>;
+  /** Distinct users in the equal-length window before startTime, with the same filters. Null in the same cases as previousPeriodEventCount. */
+  previousPeriodUniqueUserCount?: Maybe<Scalars['Int']['output']>;
   /** FATAL if any occurrence in the group was fatal, otherwise ERROR. */
   severity: AppObserveErrorSeverity;
   /** Occurrences over the query window, bucketed ascending. Sparse (empty buckets omitted); the client fills gaps. Renders as the list sparkline. Bucket width is set via AppObserveErrorGroupsInput.bucketIntervalMinutes. */
@@ -3392,6 +3417,21 @@ export type AppObserveErrorStats = {
   crashFreeUsers: Scalars['Float']['output'];
   fatalCount: Scalars['Int']['output'];
   nonFatalCount: Scalars['Int']['output'];
+  previousPeriodAffectedSessions?: Maybe<Scalars['Int']['output']>;
+  previousPeriodAffectedUsers?: Maybe<Scalars['Int']['output']>;
+  /** Also null when the previous period had no active sessions. */
+  previousPeriodCrashFreeSessions?: Maybe<Scalars['Float']['output']>;
+  /** Also null when the previous period had no active users. */
+  previousPeriodCrashFreeUsers?: Maybe<Scalars['Float']['output']>;
+  previousPeriodFatalCount?: Maybe<Scalars['Int']['output']>;
+  previousPeriodNonFatalCount?: Maybe<Scalars['Int']['output']>;
+  /**
+   * The previousPeriod fields hold the same stats for the equal-length window before startTime,
+   * with the same filters. They are null when the window is longer than 45 days, when the previous
+   * period starts more than 3 months ago (past the data retention), or, on the Free plan, when the
+   * previous period starts before the Errors query window.
+   */
+  previousPeriodTotalErrors?: Maybe<Scalars['Int']['output']>;
   /** Total exception events in range. */
   totalErrors: Scalars['Int']['output'];
 };
@@ -3416,6 +3456,18 @@ export type AppObserveErrorStatsInput = {
 export type AppObserveErrorTimeSeries = {
   __typename?: 'AppObserveErrorTimeSeries';
   buckets: Array<AppObserveErrorTimeSeriesBucket>;
+  /**
+   * Buckets for the equal-length window that ends at startTime, with the same filters and
+   * bucketIntervalMinutes. Sparse like buckets: buckets with no errors are omitted. Null when the
+   * window is longer than 45 days, when the earlier window starts more than 3 months ago (past the
+   * data retention), or when the Free plan limits the Errors query range and the earlier window starts
+   * before that limit. Queried only when a previousPeriod field is selected.
+   */
+  previousPeriodBuckets?: Maybe<Array<AppObserveErrorTimeSeriesBucket>>;
+  /** Sum of fatalCount across previousPeriodBuckets. Null when previousPeriodBuckets is null. */
+  previousPeriodTotalFatalCount?: Maybe<Scalars['Int']['output']>;
+  /** Sum of nonFatalCount across previousPeriodBuckets. Null when previousPeriodBuckets is null. */
+  previousPeriodTotalNonFatalCount?: Maybe<Scalars['Int']['output']>;
   /** Sum of fatalCount across all buckets. */
   totalFatalCount: Scalars['Int']['output'];
   /** Sum of nonFatalCount across all buckets. */
@@ -3570,6 +3622,8 @@ export type AppObserveErrorsStatsInput = {
   kind?: InputMaybe<AppObserveErrorKind>;
   /** Filter to these platforms. */
   platforms?: InputMaybe<Array<AppObservePlatform>>;
+  /** Count only users and sessions with errors of this severity in affectedUsers and affectedSessions. The other counts and the crash-free rates do not change. */
+  severity?: InputMaybe<AppObserveErrorSeverity>;
   startTime: Scalars['DateTime']['input'];
 };
 
@@ -7461,6 +7515,11 @@ export type CrashesFilters = {
 
 export type CreateAccessTokenInput = {
   actorID: Scalars['ID']['input'];
+  /**
+   * When given, the token stops authenticating this many seconds after it is created, from 1 to
+   * 31536000 (365 days). Omit it for a token that never expires.
+   */
+  expiresInSeconds?: InputMaybe<Scalars['Int']['input']>;
   note?: InputMaybe<Scalars['String']['input']>;
   /**
    * When given, requests authenticated with the new token are restricted to these scopes instead
@@ -7831,7 +7890,10 @@ export type CreateWorkflowDeviceTestCaseResultsInput = {
 
 /** How long the credential that authenticated a request lives */
 export enum CredentialLifetime {
-  /** A session or an access token, scoped or not. The actor holds it and can revoke it. */
+  /**
+   * A session or an access token, scoped or not, including an access token with an expiry. The
+   * actor holds it and can revoke it.
+   */
   LongLived = 'LONG_LIVED',
   /**
    * A token that is handed to a build or workflow job, such as its EXPO_TOKEN. It expires on its
@@ -9631,7 +9693,7 @@ export enum GitHubJobRunTriggerType {
 export type GitHubRepository = {
   __typename?: 'GitHubRepository';
   app: App;
-  branchesForViewer: Array<Scalars['String']['output']>;
+  branchesForViewer?: Maybe<Array<Scalars['String']['output']>>;
   createdAt: Scalars['DateTime']['output'];
   githubAppInstallation: GitHubAppInstallation;
   githubRepositoryIdentifier: Scalars['Int']['output'];
@@ -11184,6 +11246,11 @@ export enum ResponseType {
   Route = 'ROUTE'
 }
 
+export type RevokeCurrentAccessTokenResult = {
+  __typename?: 'RevokeCurrentAccessTokenResult';
+  id: Scalars['ID']['output'];
+};
+
 /** Represents a robot (not human) actor. */
 export type Robot = Actor & {
   __typename?: 'Robot';
@@ -12052,6 +12119,16 @@ export type SentryProjectMutation_CreateSentryProjectArgs = {
 export type SentryProjectMutation_DeleteSentryProjectArgs = {
   sentryProjectId: Scalars['ID']['input'];
 };
+
+/** Whether a project has a Sentry connection for its Sentry-triggered workflows. */
+export enum SentryWorkflowConnectionStatus {
+  /** A Sentry project is linked to this project. */
+  HasWorkflowsIsConnected = 'HAS_WORKFLOWS_IS_CONNECTED',
+  /** The project has Sentry-triggered workflows but no connection. */
+  HasWorkflowsMissingConnection = 'HAS_WORKFLOWS_MISSING_CONNECTION',
+  /** The project has no workflows with an on.sentry trigger. */
+  NoSentryWorkflows = 'NO_SENTRY_WORKFLOWS'
+}
 
 /**
  * Legacy remote config for SERVE_SIM sessions. Use WEB_PREVIEW_ONLY sessions and
