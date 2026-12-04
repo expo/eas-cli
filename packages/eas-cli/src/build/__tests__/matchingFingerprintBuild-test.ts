@@ -9,6 +9,7 @@ import {
   DistributionType,
 } from '../../graphql/generated';
 import { BuildQuery } from '../../graphql/queries/BuildQuery';
+import Log from '../../log';
 import { resolveWorkflowAsync } from '../../project/workflow';
 import { ProfileData } from '../../utils/profiles';
 import { Client } from '../../vcs/vcs';
@@ -124,7 +125,7 @@ describe(findBuildWithMatchingFingerprintAsync, () => {
     expect(filter).not.toHaveProperty('channel');
   });
 
-  it('reuses a finished build that has not expired, even if another build is running', async () => {
+  it('reuses a finished build, even if another build is running', async () => {
     const finished = makeBuild({ id: 'finished' });
     mockLookups({ finished, active: makeBuild({ id: 'active', status: BuildStatus.InQueue }) });
 
@@ -153,12 +154,13 @@ describe(findBuildWithMatchingFingerprintAsync, () => {
     }
   );
 
-  it('reuses a running build when the finished build has expired', async () => {
-    const active = makeBuild({ id: 'active', status: BuildStatus.InProgress });
-    mockLookups({
-      finished: makeBuild({ id: 'expired', expirationDate: '2026-11-01T00:00:00.000Z' }),
-      active,
+  it('reuses a finished build whose artifacts have expired', async () => {
+    const expired = makeBuild({
+      id: 'expired',
+      expirationDate: '2026-11-01T00:00:00.000Z',
+      artifacts: null,
     });
+    mockLookups({ finished: expired });
 
     await expect(
       findBuildWithMatchingFingerprintAsync(graphqlClient, {
@@ -166,12 +168,14 @@ describe(findBuildWithMatchingFingerprintAsync, () => {
         buildProfile: makeBuildProfile(),
         fingerprintHash,
       })
-    ).resolves.toBe(active);
+    ).resolves.toBe(expired);
   });
 
-  it('returns null when the only finished build has expired', async () => {
+  it('prefers a finished build with expired artifacts over a running build', async () => {
+    const expired = makeBuild({ id: 'expired', expirationDate: '2026-11-01T00:00:00.000Z' });
     mockLookups({
-      finished: makeBuild({ id: 'expired', expirationDate: '2026-11-01T00:00:00.000Z' }),
+      finished: expired,
+      active: makeBuild({ id: 'active', status: BuildStatus.InProgress }),
     });
 
     await expect(
@@ -180,7 +184,7 @@ describe(findBuildWithMatchingFingerprintAsync, () => {
         buildProfile: makeBuildProfile(),
         fingerprintHash,
       })
-    ).resolves.toBeNull();
+    ).resolves.toBe(expired);
   });
 
   it('returns null when no build matches', async () => {
@@ -256,6 +260,36 @@ describe(findBuildToReuseForFingerprintAsync, () => {
     expect(mockLatestBuildOnAppAsync.mock.calls[0][1].filter.fingerprintHash).toBe(
       fingerprintHash
     );
+  });
+
+  it('says when the reused build can no longer be downloaded', async () => {
+    jest.useFakeTimers({ now: NOW });
+    mockResolveRuntimeVersionAndFingerprintAsync.mockResolvedValue({
+      fingerprint: {
+        hash: fingerprintHash,
+        sources: { fingerprintSources: [], isDebugFingerprintSource: false },
+      },
+    });
+    mockLookups({
+      finished: makeBuild({ expirationDate: '2026-11-01T00:00:00.000Z', artifacts: null }),
+    });
+
+    try {
+      await findBuildToReuseForFingerprintAsync({
+        graphqlClient,
+        vcsClient,
+        projectDir: '/app',
+        projectId,
+        buildProfile: makeBuildProfile(),
+        exp,
+        env,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(Log.withTick).toHaveBeenCalledWith(expect.stringContaining('found a finished build'));
+    expect(Log.log).toHaveBeenCalledWith(expect.stringContaining('have expired'));
   });
 
   it('starts a new build when the fingerprint cannot be computed', async () => {

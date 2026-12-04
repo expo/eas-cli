@@ -136,7 +136,7 @@ export default class Build extends EasCommand {
     'skip-on-matching-fingerprint': Flags.boolean({
       default: false,
       description:
-        'For each platform, skip starting a new build if a build for the same build profile and project fingerprint is already finished (and its artifacts have not expired) or still running on EAS. The existing build is waited for (unless --no-wait), submitted only if this command started it, and reported in the output like a started build. With --json, each build has a "reusedExistingBuild" field.',
+        'For each platform, skip starting a new build if a build for the same build profile and project fingerprint is already finished (even if its artifacts have expired) or still running on EAS. The existing build is waited for (unless --no-wait), submitted only if this command started it, and reported in the output like a started build. With --json, each build has a "reusedExistingBuild" field.',
     }),
     ...EasNonInteractiveAndJsonFlags,
   };

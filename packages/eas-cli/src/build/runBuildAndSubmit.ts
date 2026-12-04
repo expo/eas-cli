@@ -113,9 +113,9 @@ export interface BuildFlags {
   whatToTest?: string;
   simulator?: SimulatorRunTarget;
   /**
-   * Reuse an existing finished (not expired) or still running build with the same fingerprint,
-   * build profile, distribution and channel instead of starting a new build. Each platform is
-   * checked separately.
+   * Reuse an existing finished (even with expired artifacts) or still running build with the same
+   * fingerprint, build profile, distribution and channel instead of starting a new build. Each
+   * platform is checked separately.
    */
   skipOnMatchingFingerprint?: boolean;
 }

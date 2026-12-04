@@ -80,7 +80,8 @@ export async function findBuildToReuseForFingerprintAsync({
  * A build matches if it was created for the same platform, build profile, distribution and
  * channel (when the profile sets one), and records the same fingerprint hash. Of the matching
  * builds:
- * - the latest finished build is reused, unless its artifacts have expired,
+ * - the latest finished build is reused, even if its artifacts have expired: a binary with this
+ *   fingerprint has already been built (and possibly shipped), so a new one would be identical,
  * - otherwise, the latest build that is waiting to enter the queue, queued or in progress is
  *   reused,
  * - otherwise, there is nothing to reuse: failed and canceled builds are never reused.
@@ -120,10 +121,7 @@ export async function findBuildWithMatchingFingerprintAsync(
     filter: { ...filter, statuses: [BuildStatus.Finished] },
   });
 
-  if (finishedBuild && !isBuildExpired(finishedBuild)) {
-    return finishedBuild;
-  }
-  return activeBuild ?? null;
+  return finishedBuild ?? activeBuild ?? null;
 }
 
 export function isBuildExpired(build: BuildFragment, now: Date = new Date()): boolean {
@@ -144,6 +142,11 @@ export function logReusedBuild(build: BuildFragment, fingerprintHash: string): v
       fingerprintHash
     )}. Skipping the new build and reusing ${link(getBuildLogsUrl(build))}`
   );
+  if (build.status === BuildStatus.Finished && isBuildExpired(build)) {
+    Log.log(
+      `  The artifacts of this build have expired and can no longer be downloaded. It is reused because its fingerprint matches.`
+    );
+  }
 }
 
 export function logNoBuildToReuse(platform: Platform, fingerprintHash: string): void {
