@@ -135,7 +135,7 @@ async function resolvePackageManagerInstallVersionIfNeeded(
   requestedVersion: string | undefined,
   reinstallForNode = false
 ): Promise<string | undefined> {
-  if (reinstallForNode && requestedVersion != null) {
+  if (reinstallForNode && requestedVersion) {
     return requestedVersion;
   }
   if (!reinstallForNode && !requestedVersion) {

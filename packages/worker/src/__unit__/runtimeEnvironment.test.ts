@@ -226,6 +226,12 @@ describe('prepareRuntimeEnvironment', () => {
       it.each([
         { pins: {}, probes: ['yarn', 'pnpm'], pnpmVersion: '9.0.0', yarnVersion: '1.22.0' },
         {
+          pins: { pnpm: '', yarn: '' },
+          probes: ['yarn', 'pnpm'],
+          pnpmVersion: '9.0.0',
+          yarnVersion: '1.22.0',
+        },
+        {
           pins: { pnpm: '10.0.0' },
           probes: ['yarn'],
           pnpmVersion: '10.0.0',
@@ -241,7 +247,11 @@ describe('prepareRuntimeEnvironment', () => {
         'resolves package-manager install targets before switching Node with pins $pins',
         async ({ pins, probes, pnpmVersion, yarnVersion }) => {
           mockProcessPlatform('linux');
-          const buildContext = { ...ctx, env: { ...ctx.env } };
+          const buildContext = {
+            ...ctx,
+            env: { ...ctx.env },
+            markBuildPhaseHasWarnings: jest.fn(),
+          };
           jest.mocked(spawn).mockImplementation(async (command, args, options) => {
             if (command === 'bash' && args[1].includes('nvm install')) {
               return { ...spawnResult, stdout: 'Now using node v16.20.1 (npm v8.19.4)' };
