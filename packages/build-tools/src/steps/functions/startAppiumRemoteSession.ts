@@ -19,6 +19,7 @@ import plist from 'plist';
 import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
+import { Sentry } from '../../sentry';
 import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
@@ -53,8 +54,6 @@ import { readPreparedSimulatorToolAsync } from '../../utils/warmSimulator';
 import { startAppiumEventCollectionAsync } from '../utils/appiumEvents';
 import {
   APPIUM_SERVER_LOG_FILENAME,
-  APPIUM_SERVER_LOG_FILTERS_FILENAME,
-  APPIUM_SERVER_LOG_FILTER_RULES,
   APPIUM_SERVER_LOG_LEVEL,
   sanitizeAppiumLogError,
   uploadAppiumServerLogAsync,
@@ -296,17 +295,29 @@ export function createStartAppiumRemoteSessionBuildFunction(
           startupSignal?.throwIfAborted();
           const useFdaHelper =
             runtimePlatform === BuildRuntimePlatform.DARWIN && fs.existsSync(FDA_HELPER);
-          appiumLogDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eas-appium-log-'));
-          startupSignal?.throwIfAborted();
-          const appiumLogFilePath = path.join(appiumLogDirectory, APPIUM_SERVER_LOG_FILENAME);
-          const appiumLogFiltersPath = path.join(
-            appiumLogDirectory,
-            APPIUM_SERVER_LOG_FILTERS_FILENAME
-          );
-          await fs.promises.writeFile(
-            appiumLogFiltersPath,
-            `${JSON.stringify(APPIUM_SERVER_LOG_FILTER_RULES)}\n`
-          );
+          let appiumLogFilePath: string | undefined;
+          try {
+            appiumLogDirectory = await fs.promises.mkdtemp(
+              path.join(os.tmpdir(), 'eas-appium-log-')
+            );
+            appiumLogFilePath = path.join(appiumLogDirectory, APPIUM_SERVER_LOG_FILENAME);
+          } catch (error) {
+            startupSignal?.throwIfAborted();
+            const dirToClean = appiumLogDirectory;
+            appiumLogDirectory = undefined;
+            appiumLogFilePath = undefined;
+            if (dirToClean) {
+              await fs.promises.rm(dirToClean, { recursive: true, force: true }).catch(() => {});
+            }
+            const sanitizedError = sanitizeAppiumLogError(error, dirToClean ?? os.tmpdir());
+            Sentry.capture('Could not prepare the Appium server log directory', sanitizedError, {
+              level: 'warning',
+            });
+            logger.warn(
+              { err: sanitizedError },
+              'Could not prepare the Appium server log directory; continuing without uploading Appium server logs.'
+            );
+          }
           startupSignal?.throwIfAborted();
           appiumProcess = spawnDetached({
             command: useFdaHelper ? FDA_HELPER : appiumBinPath,
@@ -318,12 +329,9 @@ export function createStartAppiumRemoteSessionBuildFunction(
               String(APPIUM_PORT),
               '--base-path',
               '/',
-              '--log',
-              appiumLogFilePath,
-              '--log-level',
-              APPIUM_SERVER_LOG_LEVEL,
-              '--log-filters',
-              appiumLogFiltersPath,
+              ...(appiumLogFilePath
+                ? ['--log', appiumLogFilePath, '--log-level', APPIUM_SERVER_LOG_LEVEL]
+                : ['--log-level', 'error']),
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
               // Appium Event Timings, so enable it for all drivers.

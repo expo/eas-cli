@@ -19,12 +19,7 @@ import * as processes from '../../../utils/processes';
 import { sleepAsync } from '../../../utils/retry';
 import { turtleFetch } from '../../../utils/turtleFetch';
 import { startAppiumEventCollectionAsync } from '../../utils/appiumEvents';
-import {
-  APPIUM_SERVER_LOG_FILENAME,
-  APPIUM_SERVER_LOG_FILTERS_FILENAME,
-  APPIUM_SERVER_LOG_FILTER_RULES,
-  APPIUM_SERVER_LOG_LEVEL,
-} from '../../utils/appiumServerLogs';
+import { APPIUM_SERVER_LOG_FILENAME, APPIUM_SERVER_LOG_LEVEL } from '../../utils/appiumServerLogs';
 import { uploadDeviceRunSessionArtifactAsync } from '../../utils/deviceRunSessionArtifacts';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import { preparePreinstalledWdaAsync } from '../../utils/preinstalledWda';
@@ -554,12 +549,7 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       .mockResolvedValue([{ serialId: 'emulator-5554', state: 'device' }] as never);
     // Stop at the launch boundary; no readiness requests or remote session are needed.
     const launched = new Error('launch captured');
-    let filtersFileContent: string | undefined;
-    jest.mocked(spawnDetached).mockImplementation(({ args }) => {
-      const filtersIndex = args.indexOf('--log-filters');
-      if (filtersIndex >= 0 && fs.existsSync(args[filtersIndex + 1])) {
-        filtersFileContent = fs.readFileSync(args[filtersIndex + 1], 'utf8');
-      }
+    jest.mocked(spawnDetached).mockImplementation(() => {
       throw launched;
     });
     const env = {
@@ -591,27 +581,10 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
     const logFilePath = launch.args[logFlagIndex + 1];
     expect(path.basename(logFilePath)).toBe(APPIUM_SERVER_LOG_FILENAME);
     const logDirectory = path.dirname(logFilePath);
-    const filtersFilePath = path.join(logDirectory, APPIUM_SERVER_LOG_FILTERS_FILENAME);
     expect(path.dirname(logDirectory)).toBe(os.tmpdir());
     expect(path.basename(logDirectory)).toMatch(/^eas-appium-log-/);
-    expect(filtersFileContent).toBeDefined();
-    expect(JSON.parse(filtersFileContent!)).toEqual(APPIUM_SERVER_LOG_FILTER_RULES);
     expect(fs.existsSync(logDirectory)).toBe(false);
-    // Appium splits array-valued CLI flags on commas before running their transformer (e.g. json),
-    // so passing inline JSON to `--log-filters` fails at startup. Ensure no array flag receives a comma.
-    const appiumArrayValuedFlags = [
-      '--allow-insecure',
-      '--deny-insecure',
-      '--log-filters',
-      '--use-drivers',
-      '--use-plugins',
-    ];
-    for (const flag of appiumArrayValuedFlags) {
-      const flagIndex = launch.args.indexOf(flag);
-      if (flagIndex >= 0) {
-        expect(launch.args[flagIndex + 1]).not.toContain(',');
-      }
-    }
+    expect(launch.args).not.toContain('--log-filters');
     expect(launch).toEqual({
       command: useHelper ? helper : appiumBinPath,
       args: [
@@ -626,8 +599,6 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
         logFilePath,
         '--log-level',
         APPIUM_SERVER_LOG_LEVEL,
-        '--log-filters',
-        filtersFilePath,
         '--allow-insecure',
         runtimePlatform === BuildRuntimePlatform.DARWIN
           ? '*:session_discovery'
@@ -2033,15 +2004,16 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     return args[index + 1];
   }
 
-  it('uploads the Appium server log after Appium stops on a successful session and removes the temp directory', async () => {
+  it('uploads the filtered Appium server log after Appium stops on a successful session and removes the temp directory', async () => {
     const logger = { info: jest.fn(), warn: jest.fn() };
-    const logContent = '2026-12-01 12:00:00:000 [HTTP] --> POST /session [REDACTED]\n';
+    const rawLogContent =
+      '2026-12-01 12:00:00:000 [HTTP] --> POST /session {"capabilities":{"appium:token":"SECRET_TOKEN_123"}}\n';
+    const expectedFilteredContent = '2026-12-01 12:00:00:000 [HTTP] --> POST /session\n';
     let appiumStopped = false;
     let sawDirectoryDuringUpload = false;
-    let sawFiltersFileDuringUpload = false;
     let uploadedText = '';
     stopAppium.mockImplementationOnce(async () => {
-      fs.writeFileSync(getSpawnedAppiumLogPath(), logContent);
+      fs.writeFileSync(getSpawnedAppiumLogPath(), rawLogContent);
       appiumStopped = true;
     });
     jest
@@ -2050,9 +2022,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
         expect(appiumStopped).toBe(true);
         const dir = path.dirname(getSpawnedAppiumLogPath());
         sawDirectoryDuringUpload = fs.existsSync(dir);
-        sawFiltersFileDuringUpload = fs.existsSync(
-          path.join(dir, APPIUM_SERVER_LOG_FILTERS_FILENAME)
-        );
         const chunks: Buffer[] = [];
         for await (const chunk of openStream()) {
           chunks.push(Buffer.from(chunk));
@@ -2065,8 +2034,8 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const logFilePath = getSpawnedAppiumLogPath();
     const logDirectory = path.dirname(logFilePath);
     expect(sawDirectoryDuringUpload).toBe(true);
-    expect(sawFiltersFileDuringUpload).toBe(true);
-    expect(uploadedText).toBe(logContent);
+    expect(uploadedText).toBe(expectedFilteredContent);
+    expect(uploadedText).not.toContain('SECRET_TOKEN_123');
     expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledTimes(1);
     expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledWith(
       expect.anything(),
@@ -2074,7 +2043,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
         deviceRunSessionId: 'device-run-session-id',
         filename: APPIUM_SERVER_LOG_FILENAME,
         kind: 'simulator-log',
-        size: Buffer.byteLength(logContent),
+        size: Buffer.byteLength(expectedFilteredContent),
         metadata: expect.objectContaining({
           __eas_type: 'simulator-log',
           platform: 'android',
@@ -2086,6 +2055,59 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(fs.existsSync(logDirectory)).toBe(false);
     expect(JSON.stringify(logger.info.mock.calls)).not.toContain(logDirectory);
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(logDirectory);
+  });
+
+  it('continues without the file log and does not fail the session when creating the Appium log directory fails', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    stopAppium.mockResolvedValueOnce(undefined);
+    const realMkdtemp = fs.promises.mkdtemp.bind(fs.promises);
+    const failedPrefix = path.join(os.tmpdir(), 'eas-appium-log-');
+    const mkdtempSpy = jest.spyOn(fs.promises, 'mkdtemp').mockImplementation(async prefix => {
+      if (String(prefix) === failedPrefix) {
+        throw Object.assign(
+          new Error(`EACCES: permission denied, mkdtemp '${failedPrefix}XXXXXX'`),
+          { code: 'EACCES', path: `${failedPrefix}XXXXXX` }
+        );
+      }
+      return await realMkdtemp(prefix);
+    });
+
+    try {
+      await expect(runSessionAsync(logger)).resolves.toBeUndefined();
+    } finally {
+      mkdtempSpy.mockRestore();
+    }
+
+    const launchArgs = jest.mocked(spawnDetached).mock.calls[0][0].args;
+    expect(launchArgs).not.toContain('--log');
+    expect(launchArgs).not.toContain('--log-filters');
+    const levelIndex = launchArgs.indexOf('--log-level');
+    expect(levelIndex).toBeGreaterThanOrEqual(0);
+    expect(launchArgs[levelIndex + 1]).toBe('error');
+    expect(uploadDeviceRunSessionArtifactAsync).not.toHaveBeenCalled();
+
+    const setupWarnCall = logger.warn.mock.calls.find(
+      ([, message]) =>
+        message ===
+        'Could not prepare the Appium server log directory; continuing without uploading Appium server logs.'
+    );
+    expect(setupWarnCall).toBeDefined();
+    expect(setupWarnCall![0].err).toBeInstanceOf(SystemError);
+    expect(setupWarnCall![0].err.code).toBe('EACCES');
+    expect(setupWarnCall![0].err).not.toHaveProperty('path');
+    expect(setupWarnCall![0].err.message).toBe(
+      "EACCES: permission denied, mkdtemp '<redacted>/eas-appium-log-XXXXXX'"
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(os.tmpdir());
+
+    expect(Sentry.capture).toHaveBeenCalledWith(
+      'Could not prepare the Appium server log directory',
+      expect.objectContaining({
+        message: "EACCES: permission denied, mkdtemp '<redacted>/eas-appium-log-XXXXXX'",
+        code: 'EACCES',
+      }),
+      { level: 'warning' }
+    );
   });
 
   it('uploads the Appium server log on a failed session and removes the temp directory', async () => {
@@ -2210,6 +2232,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     );
     expect(teardownWarnCall).toBeDefined();
     expect(teardownWarnCall![0].err).toBeInstanceOf(SystemError);
+    expect(teardownWarnCall![0].err.code).toBe('EACCES');
     expect(teardownWarnCall![0].err.message).toBe(
       "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
     );
@@ -2222,10 +2245,45 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     );
     expect(sentryCall).toBeDefined();
     expect(sentryCall[1]).toBeInstanceOf(SystemError);
+    expect((sentryCall[1] as NodeJS.ErrnoException).code).toBe('EACCES');
     expect((sentryCall[1] as Error).message).toBe(
       "EACCES: permission denied, unlink '<redacted>/appium-server.log'"
     );
     expect(sentryCall[1]).not.toHaveProperty('path');
     expect(JSON.stringify(sentryCalls)).not.toContain(logDirectory);
+  });
+
+  it('propagates startup cancellation instead of warning when creating the Appium log directory fails after abort', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    const stepController = new AbortController();
+    const abortReason = new Error('job cancelled during log dir setup');
+    const realMkdtemp = fs.promises.mkdtemp.bind(fs.promises);
+    const failedPrefix = path.join(os.tmpdir(), 'eas-appium-log-');
+    const mkdtempSpy = jest.spyOn(fs.promises, 'mkdtemp').mockImplementation(async prefix => {
+      if (String(prefix) === failedPrefix) {
+        stepController.abort(abortReason);
+        throw new Error('mkdtemp interrupted');
+      }
+      return await realMkdtemp(prefix);
+    });
+
+    try {
+      await expect(
+        runSessionAsync(
+          logger,
+          undefined,
+          BuildRuntimePlatform.LINUX,
+          {},
+          false,
+          stepController.signal
+        )
+      ).rejects.toBe(abortReason);
+    } finally {
+      mkdtempSpy.mockRestore();
+    }
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(Sentry.capture).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
