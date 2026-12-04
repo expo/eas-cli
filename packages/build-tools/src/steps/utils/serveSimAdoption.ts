@@ -294,10 +294,12 @@ function localOwnerRequestAsync(
       try {
         const result = JSON.parse(message.toString('utf8')) as Record<string, unknown>;
         if (result.ok !== true) {
-          const remoteError = typeof result.error === 'string' ? result.error : undefined;
+          // Only attach a fallback-eligible remote error when `ok` is explicitly boolean false.
+          const remoteError =
+            result.ok === false && typeof result.error === 'string' ? result.error : undefined;
           finish(
             new LocalOwnerProtocolError(
-              `Prepared serve-sim rejected adoption: ${remoteError ?? 'unknown'}.`,
+              `Prepared serve-sim rejected adoption: ${remoteError ?? 'invalid_response'}.`,
               remoteError
             )
           );

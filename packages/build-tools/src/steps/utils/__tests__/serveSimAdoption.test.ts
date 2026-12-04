@@ -499,6 +499,32 @@ describe('adoptWarmServeSimDirectAsync', () => {
     }
   });
 
+  it.each([
+    ['missing ok', { error: 'unknown_method' }],
+    ['non-boolean ok', { ok: 'false', error: 'unsupported_method' }],
+  ])(
+    'treats malformed identity reply (%s) as terminal without falling back',
+    async (_label, reply) => {
+      const mock = await startMockOwnerServerAsync({
+        onRequest: () => reply,
+      });
+      try {
+        await expect(
+          adoptWarmServeSimDirectAsync({
+            udid: STARTUP_UDID,
+            expectedServer: { pid: process.pid, port: 3200, token: TOKEN, version: '0.14.7' },
+            bootUuid: BOOT_UUID,
+            env: {},
+            adoption: baseAdoption(mock.stateDir, mock.tmpdir),
+            ownerRoot: mock.ownerRoot,
+          })
+        ).rejects.toThrow('invalid_response');
+      } finally {
+        await mock.closeAsync();
+      }
+    }
+  );
+
   it.each(['unsupported_method', 'unknown_method'])(
     'returns fallback only when identity probe explicitly reports %s',
     async remoteError => {

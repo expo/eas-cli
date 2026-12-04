@@ -5,6 +5,7 @@ jest.unmock('node:fs/promises');
 
 import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
@@ -65,10 +66,13 @@ const realSleep =
   jest.requireActual<typeof import('node:timers/promises')>('node:timers/promises').setTimeout;
 
 async function writeStateAsync(state: Record<string, unknown>): Promise<void> {
-  await nativeFs.writeFile(
-    path.join(root, 'control', path.basename(LAUNCHER_STATE_FILE)),
-    `${JSON.stringify(state)}\n`
+  const controlDir = path.join(root, 'control');
+  const tmpFile = path.join(
+    controlDir,
+    `${path.basename(LAUNCHER_STATE_FILE)}.${randomUUID()}.tmp`
   );
+  await nativeFs.writeFile(tmpFile, `${JSON.stringify(state)}\n`);
+  await nativeFs.rename(tmpFile, path.join(controlDir, path.basename(LAUNCHER_STATE_FILE)));
 }
 
 async function readStateAsync(): Promise<Record<string, unknown>> {
@@ -309,31 +313,34 @@ it('does not leak raw state.error secrets in claim failure errors', async () => 
   expect(String(error)).not.toContain('sentinel-token');
 });
 
-it('rejects with the abort reason when cancelled while a state read is in flight', async () => {
-  await writeStateAsync({ bootUuid: boot, status: 'ready', ...info });
-  const controller = new AbortController();
-  let releaseRead!: () => void;
-  const readBlocked = new Promise<void>(resolve => {
-    releaseRead = resolve;
-  });
-  jest.spyOn(fs, 'readFile').mockImplementationOnce((async (file: unknown, encoding: unknown) => {
-    await readBlocked;
-    return await nativeFs.readFile(remap(file) as string, encoding as BufferEncoding);
-  }) as typeof fs.readFile);
+it.each(['ready', 'disabled'] as const)(
+  'rejects with the abort reason when cancelled while a state read returning %s is in flight',
+  async status => {
+    await writeStateAsync({ bootUuid: boot, status, ...info });
+    const controller = new AbortController();
+    let releaseRead!: () => void;
+    const readBlocked = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    jest.spyOn(fs, 'readFile').mockImplementationOnce((async (file: unknown, encoding: unknown) => {
+      await readBlocked;
+      return await nativeFs.readFile(remap(file) as string, encoding as BufferEncoding);
+    }) as typeof fs.readFile);
 
-  const claiming = claimWarmSimulatorAsync({
-    engine: 'serve-sim',
-    env: { EAS_USE_WARM_SIMULATOR: '1' },
-    bootUuid: boot,
-    signal: controller.signal,
-  });
-  await realSleep(10);
-  controller.abort(new Error('in-flight cancel'));
-  releaseRead();
+    const claiming = claimWarmSimulatorAsync({
+      engine: 'serve-sim',
+      env: { EAS_USE_WARM_SIMULATOR: '1' },
+      bootUuid: boot,
+      signal: controller.signal,
+    });
+    await realSleep(10);
+    controller.abort(new Error('in-flight cancel'));
+    releaseRead();
 
-  await expect(claiming).rejects.toThrow('in-flight cancel');
-  expect((await readStateAsync()).status).toBe('ready');
-});
+    await expect(claiming).rejects.toThrow('in-flight cancel');
+    expect((await readStateAsync()).status).toBe(status);
+  }
+);
 
 it('wakes immediately via fs.watch on atomic state rename without relying on the fallback timer', async () => {
   const controlDir = path.join(root, 'control');

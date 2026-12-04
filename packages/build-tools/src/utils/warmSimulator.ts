@@ -279,6 +279,7 @@ async function waitForLauncherStateAsync(
     signal,
     async checkAsync() {
       const state = await readLauncherStateAsync(bootUuid);
+      signal?.throwIfAborted();
       return isComplete(state) ? { done: true, value: state } : { done: false };
     },
   });

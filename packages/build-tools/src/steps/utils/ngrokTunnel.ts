@@ -33,52 +33,79 @@ type ForwardQueueWaiter = {
 // @ngrok/ngrok holds a process-wide mutex through listener creation, so concurrent opens in one
 // worker serialize inside the SDK. Queue them in JS first so each tunnel's own open deadline only
 // starts once it can actually enter ngrok.forward(), and queued tunnels remain cancellable.
+let forwardQueueEpoch = 0;
 let forwardInFlight = false;
 const forwardWaiters: ForwardQueueWaiter[] = [];
 
-function releaseNgrokForwardSlot(): void {
-  while (forwardWaiters.length > 0) {
-    const next = forwardWaiters.shift()!;
-    if (!next.cancelled) {
-      next.grant();
+/** Test-only helper for tests that mock ngrok.forward() with a never-settling promise. */
+export function __resetNgrokForwardQueueForTesting(): void {
+  forwardQueueEpoch++;
+  forwardInFlight = false;
+  forwardWaiters.length = 0;
+}
+
+function createForwardSlotRelease(epoch: number): () => void {
+  let released = false;
+  return () => {
+    if (released || epoch !== forwardQueueEpoch) {
       return;
     }
-  }
-  forwardInFlight = false;
+    released = true;
+    while (forwardWaiters.length > 0) {
+      const next = forwardWaiters.shift()!;
+      if (!next.cancelled) {
+        next.grant();
+        return;
+      }
+    }
+    forwardInFlight = false;
+  };
 }
 
 async function acquireNgrokForwardSlotAsync(signal: AbortSignal): Promise<() => void> {
   signal.throwIfAborted();
+  const epoch = forwardQueueEpoch;
   if (!forwardInFlight) {
     forwardInFlight = true;
-    return releaseNgrokForwardSlot;
+    return createForwardSlotRelease(epoch);
   }
-  await withDeviceRunSessionTimeoutAsync(
-    { name: 'Ngrok tunnel queue wait', timeoutMs: FORWARD_QUEUE_TIMEOUT_MS, signal },
-    async waitSignal => {
-      waitSignal.throwIfAborted();
-      await new Promise<void>((resolve, reject) => {
-        const waiter: ForwardQueueWaiter = {
-          cancelled: false,
-          grant() {
-            waitSignal.removeEventListener('abort', onAbort);
-            resolve();
-          },
-        };
-        const onAbort = (): void => {
-          waiter.cancelled = true;
-          const index = forwardWaiters.indexOf(waiter);
-          if (index >= 0) {
-            forwardWaiters.splice(index, 1);
-          }
-          reject(waitSignal.reason);
-        };
-        waitSignal.addEventListener('abort', onAbort, { once: true });
-        forwardWaiters.push(waiter);
-      });
+  let granted = false;
+  const release = createForwardSlotRelease(epoch);
+  try {
+    await withDeviceRunSessionTimeoutAsync(
+      { name: 'Ngrok tunnel queue wait', timeoutMs: FORWARD_QUEUE_TIMEOUT_MS, signal },
+      async waitSignal => {
+        waitSignal.throwIfAborted();
+        await new Promise<void>((resolve, reject) => {
+          const waiter: ForwardQueueWaiter = {
+            cancelled: false,
+            grant() {
+              granted = true;
+              waitSignal.removeEventListener('abort', onAbort);
+              resolve();
+            },
+          };
+          const onAbort = (): void => {
+            waiter.cancelled = true;
+            const index = forwardWaiters.indexOf(waiter);
+            if (index >= 0) {
+              forwardWaiters.splice(index, 1);
+            }
+            reject(waitSignal.reason);
+          };
+          waitSignal.addEventListener('abort', onAbort, { once: true });
+          forwardWaiters.push(waiter);
+        });
+      }
+    );
+    signal.throwIfAborted();
+    return release;
+  } catch (err) {
+    if (granted) {
+      release();
     }
-  );
-  return releaseNgrokForwardSlot;
+    throw err;
+  }
 }
 /** ngrok error codes for failed control-plane requests that can succeed on a retry. */
 const RETRYABLE_NGROK_ERROR_CODES = new Set(['ERR_NGROK_802']);
@@ -273,15 +300,18 @@ export async function startNgrokTunnelAsync({
     kind,
     forceNewSession = false,
     timeoutMs = OPEN_TIMEOUT_MS,
+    queueSignal = signal,
   }: {
     kind: OpenKind;
     forceNewSession?: boolean;
     timeoutMs?: number;
+    queueSignal?: AbortSignal;
   }): Promise<ngrok.Listener> {
     if (pendingOpen) {
       throw new SystemError(`A previous ngrok tunnel open for ${domain} is still pending.`);
     }
-    const releaseForwardSlot = await acquireNgrokForwardSlotAsync(signal);
+    const releaseForwardSlot = await acquireNgrokForwardSlotAsync(queueSignal);
+    let slotOwnedBySdk = false;
     const startedAt = Date.now();
     let forwarding = false;
     // One `open` metric for each call to ngrok, with the time until it settled, timed out, or was
@@ -303,10 +333,12 @@ export async function startNgrokTunnelAsync({
       }
     };
     try {
+      queueSignal.throwIfAborted();
       const listener = await withDeviceRunSessionTimeoutAsync(
         { name: 'Ngrok tunnel open', timeoutMs, signal },
         async openSignal => {
           openSignal.throwIfAborted();
+          queueSignal.throwIfAborted();
           forwarding = true;
           forwardCalls++;
           const opening = ngrok
@@ -321,7 +353,10 @@ export async function startNgrokTunnelAsync({
             })
             .finally(() => {
               pendingOpen = undefined;
+              // Release only once ngrok.forward() settles, matching the SDK's process-wide mutex.
+              releaseForwardSlot();
             });
+          slotOwnedBySdk = true;
           pendingOpen = opening;
           // Records how long a timed-out or cancelled open takes to settle, to tune the time-out.
           const reportLateSettlement = (outcome: 'opened' | 'failed', err?: unknown) => {
@@ -370,7 +405,9 @@ export async function startNgrokTunnelAsync({
       retireAcquired();
       throw err;
     } finally {
-      releaseForwardSlot();
+      if (!slotOwnedBySdk) {
+        releaseForwardSlot();
+      }
     }
   }
 
@@ -378,6 +415,7 @@ export async function startNgrokTunnelAsync({
   // ERR_NGROK_802), so a rejected first open is retried before the session fails. A timed-out
   // open is not retried: it still holds the ngrok lock, so a retry would only wait behind it.
   async function openInitialAsync(): Promise<ngrok.Listener> {
+    let lastRetryableError: unknown;
     for (let attempt = 1; ; attempt++) {
       try {
         return await openAsync({
@@ -388,10 +426,15 @@ export async function startNgrokTunnelAsync({
           // session and its listeners stay connected until the process exits.
           forceNewSession: attempt > 1,
           timeoutMs: attempt === 1 ? FIRST_OPEN_TIMEOUT_MS : OPEN_TIMEOUT_MS,
+          // Retries observe retrySignal while queued so preview retirement never starts a late retry.
+          queueSignal: attempt > 1 && retrySignal ? AbortSignal.any([signal, retrySignal]) : signal,
         });
       } catch (err) {
         // A cancelled startup fails with the caller's reason, so the caller can tell it from an error.
         signal.throwIfAborted();
+        if (attempt > 1 && retrySignal?.aborted && lastRetryableError !== undefined) {
+          throw lastRetryableError;
+        }
         if (
           attempt >= INITIAL_OPEN_ATTEMPTS ||
           !isRetryableNgrokError(err) ||
@@ -399,6 +442,7 @@ export async function startNgrokTunnelAsync({
         ) {
           throw err;
         }
+        lastRetryableError = err;
         logger.warn(
           { err, attempt },
           `Could not open ngrok tunnel ${domain} (attempt ${attempt} of ${INITIAL_OPEN_ATTEMPTS}); retrying.`

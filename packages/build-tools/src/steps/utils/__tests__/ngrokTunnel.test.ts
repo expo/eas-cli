@@ -7,7 +7,7 @@ import { type AddressInfo, createConnection, createServer as createTcpServer } f
 
 import { Datadog } from '../../../datadog';
 import { turtleFetch } from '../../../utils/turtleFetch';
-import { startNgrokTunnelAsync } from '../ngrokTunnel';
+import { __resetNgrokForwardQueueForTesting, startNgrokTunnelAsync } from '../ngrokTunnel';
 
 jest.mock('@ngrok/ngrok');
 jest.mock('node:timers', () => ({
@@ -55,6 +55,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __resetNgrokForwardQueueForTesting();
   jest.useRealTimers();
 });
 
@@ -1447,5 +1448,142 @@ describe('metrics', () => {
     expect(ngrok.forward).toHaveBeenCalledTimes(2);
     expect(thirdHandle.url).toBe('https://agent-device-third.example.test');
     await Promise.all([firstHandle.stopAsync(), thirdHandle.stopAsync()]);
+  });
+
+  it('releases a granted slot when cancellation arrives during queue handoff so a third tunnel proceeds', async () => {
+    const firstListener = listener('https://web-preview-first.example.test');
+    const thirdListener = listener('https://agent-device-third.example.test');
+    let resolveFirst!: (value: ReturnType<typeof listener>) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)) as never)
+      .mockResolvedValueOnce(thirdListener as never);
+
+    const first = startNgrokTunnelAsync({
+      ...options,
+      subdomainId: 'first',
+      healthCheck: undefined,
+    });
+    await jest.advanceTimersByTimeAsync(0);
+
+    const cancelSecond = new AbortController();
+    const second = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'second',
+      signal: cancelSecond.signal,
+      healthCheck: undefined,
+    });
+    const third = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'third',
+      healthCheck: undefined,
+    });
+    await jest.advanceTimersByTimeAsync(0);
+
+    const secondRejected = expect(second).rejects.toThrow('cancelled at handoff');
+    // Resolve first, then abort second right after grant() transfers the slot (microtask 2) and
+    // before acquireNgrokForwardSlotAsync finishes returning (microtask 4).
+    resolveFirst(firstListener);
+    void Promise.resolve()
+      .then(() => Promise.resolve())
+      .then(() => {
+        cancelSecond.abort(new Error('cancelled at handoff'));
+      });
+
+    const [firstHandle, , thirdHandle] = await Promise.all([first, secondRejected, third]);
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+    expect(thirdHandle.url).toBe('https://agent-device-third.example.test');
+    await Promise.all([firstHandle.stopAsync(), thirdHandle.stopAsync()]);
+  });
+
+  it('holds the forward slot until a cancelled or timed-out SDK promise settles before starting the next tunnel', async () => {
+    const firstListener = listener('https://web-preview-first.example.test');
+    const secondListener = listener('https://agent-device-second.example.test');
+    let resolveFirst!: (value: ReturnType<typeof listener>) => void;
+    let resolveSecond!: (value: ReturnType<typeof listener>) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)) as never)
+      .mockImplementationOnce(() => new Promise(resolve => (resolveSecond = resolve)) as never);
+
+    const cancelFirst = new AbortController();
+    const first = startNgrokTunnelAsync({
+      ...options,
+      subdomainId: 'first',
+      signal: cancelFirst.signal,
+      healthCheck: undefined,
+    });
+    const second = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'second',
+      healthCheck: undefined,
+    });
+    await jest.advanceTimersByTimeAsync(0);
+
+    const firstRejected = expect(first).rejects.toThrow('first cancelled');
+    await jest.advanceTimersByTimeAsync(2_000);
+    cancelFirst.abort(new Error('first cancelled'));
+    await firstRejected;
+
+    // The first SDK call is still pending, so the second tunnel must stay queued.
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(ngrok.forward).toHaveBeenCalledTimes(1);
+
+    // Once the first SDK promise settles, the second acquires the slot with a fresh 19s deadline.
+    resolveFirst(firstListener);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+
+    await jest.advanceTimersByTimeAsync(15_000);
+    resolveSecond(secondListener);
+    const secondHandle = await second;
+    expect(secondHandle.url).toBe('https://agent-device-second.example.test');
+    await secondHandle.stopAsync();
+  });
+
+  it('cancels a queued preview retry when retrySignal aborts without calling ngrok.forward', async () => {
+    const toolListener = listener('https://agent-device-tool.example.test');
+    let resolveTool!: (value: ReturnType<typeof listener>) => void;
+    jest
+      .mocked(ngrok.forward)
+      .mockReset()
+      .mockRejectedValueOnce(new Error(ERR_802))
+      .mockImplementationOnce(() => new Promise(resolve => (resolveTool = resolve)) as never);
+
+    const retryController = new AbortController();
+    const preview = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'web-preview',
+      subdomainId: 'preview',
+      retrySignal: retryController.signal,
+      healthCheck: undefined,
+    });
+    const previewRejected = expect(preview).rejects.toThrow(ERR_802);
+
+    // Let preview fail attempt 1 and enter its 1s backoff; start tool tunnel so it holds the slot.
+    await jest.advanceTimersByTimeAsync(0);
+    const tool = startNgrokTunnelAsync({
+      ...options,
+      subdomainPrefix: 'agent-device',
+      subdomainId: 'tool',
+      healthCheck: undefined,
+    });
+    // Advance past preview's 1s backoff so preview attempt 2 is queued behind the tool tunnel.
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+
+    // Retire preview retries while attempt 2 is queued.
+    retryController.abort(new Error('retiring'));
+    await previewRejected;
+
+    resolveTool(toolListener);
+    const toolHandle = await tool;
+    expect(ngrok.forward).toHaveBeenCalledTimes(2);
+    await toolHandle.stopAsync();
   });
 });
