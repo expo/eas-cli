@@ -9,6 +9,7 @@ import {
   resetCachedEasCliVersionsForTest,
   resolveEasCommandPrefixAndEnvAsync,
   runEasCliCommand,
+  setBundledEasCliPath,
 } from '../easCli';
 import { isAtLeastNpm7Async } from '../packageManager';
 import { Sentry } from '../../sentry';
@@ -31,13 +32,16 @@ jest.mock('../../sentry', () => ({
 
 const STAGING_VERSION = 'staging-version';
 const PRODUCTION_VERSION = 'production-version';
+const BUNDLED_EAS_CLI_PATH = '/worker/node_modules/eas-cli/bin/run';
 
 describe(resolveEasCommandPrefixAndEnvAsync, () => {
   const originalEnvironment = process.env.ENVIRONMENT;
 
   beforeEach(() => {
     resetCachedEasCliVersionsForTest();
+    setBundledEasCliPath(undefined);
     jest.mocked(spawn).mockReset();
+    jest.mocked(isAtLeastNpm7Async).mockClear();
     jest.mocked(Sentry.capture).mockReset();
     jest.mocked(fetchEasCliVersionsAsync).mockReset();
     jest.mocked(fetchEasCliVersionsAsync).mockResolvedValue({
@@ -184,6 +188,62 @@ describe(resolveEasCommandPrefixAndEnvAsync, () => {
 
     expect(result.extraEnv).toEqual({ NPM_CONFIG_MIN_RELEASE_AGE: '0' });
   });
+
+  describe('with a bundled eas-cli', () => {
+    beforeEach(() => {
+      setBundledEasCliPath(BUNDLED_EAS_CLI_PATH);
+    });
+
+    it('runs the bundled eas-cli with node in production without resolving an npm version', async () => {
+      process.env.ENVIRONMENT = 'production';
+
+      const result = await resolveEasCommandPrefixAndEnvAsync();
+
+      expect(result).toEqual({
+        cmd: process.execPath,
+        args: [BUNDLED_EAS_CLI_PATH],
+        extraEnv: {},
+      });
+      expect(fetchEasCliVersionsAsync).not.toHaveBeenCalled();
+      expect(isAtLeastNpm7Async).not.toHaveBeenCalled();
+    });
+
+    it('sets EXPO_STAGING for the bundled eas-cli in staging environment', async () => {
+      process.env.ENVIRONMENT = 'staging';
+
+      const result = await resolveEasCommandPrefixAndEnvAsync();
+
+      expect(result).toEqual({
+        cmd: process.execPath,
+        args: [BUNDLED_EAS_CLI_PATH],
+        extraEnv: { EXPO_STAGING: '1' },
+      });
+      expect(fetchEasCliVersionsAsync).not.toHaveBeenCalled();
+    });
+
+    it('prefers easd in development when easd --help succeeds', async () => {
+      process.env.ENVIRONMENT = 'development';
+      jest.mocked(spawn).mockResolvedValueOnce({ status: 0 } as any);
+
+      const result = await resolveEasCommandPrefixAndEnvAsync();
+
+      expect(result).toEqual({ cmd: 'easd', args: [], extraEnv: {} });
+    });
+
+    it('runs the bundled eas-cli in development when easd --help fails', async () => {
+      process.env.ENVIRONMENT = 'development';
+      jest.mocked(spawn).mockResolvedValueOnce({ status: 1 } as any);
+
+      const result = await resolveEasCommandPrefixAndEnvAsync();
+
+      expect(result).toEqual({
+        cmd: process.execPath,
+        args: [BUNDLED_EAS_CLI_PATH],
+        extraEnv: {},
+      });
+      expect(fetchEasCliVersionsAsync).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe(runEasCliCommand, () => {
@@ -191,6 +251,7 @@ describe(runEasCliCommand, () => {
 
   beforeEach(() => {
     resetCachedEasCliVersionsForTest();
+    setBundledEasCliPath(undefined);
     jest.mocked(spawn).mockReset();
     jest.mocked(fetchEasCliVersionsAsync).mockReset();
     jest.mocked(fetchEasCliVersionsAsync).mockResolvedValue({
@@ -246,5 +307,27 @@ describe(runEasCliCommand, () => {
       FOO: 'bar',
       NPM_CONFIG_MIN_RELEASE_AGE: '0',
     });
+  });
+
+  it('runs the bundled eas-cli with node and keeps a user-provided minimum release age', async () => {
+    process.env.ENVIRONMENT = 'staging';
+    setBundledEasCliPath(BUNDLED_EAS_CLI_PATH);
+
+    await runEasCliCommand({
+      args: ['deploy', '--json'],
+      options: {
+        cwd: '/tmp/project',
+        env: { FOO: 'bar', NPM_CONFIG_MIN_RELEASE_AGE: '365' },
+      },
+    });
+
+    expect(spawn).toHaveBeenCalledWith(
+      process.execPath,
+      [BUNDLED_EAS_CLI_PATH, 'deploy', '--json'],
+      expect.objectContaining({
+        cwd: '/tmp/project',
+        env: { FOO: 'bar', NPM_CONFIG_MIN_RELEASE_AGE: '365', EXPO_STAGING: '1' },
+      })
+    );
   });
 });

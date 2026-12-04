@@ -27,6 +27,7 @@ export {
 } from './context';
 
 export { PackageManager } from './utils/packageManager';
+export { setBundledEasCliPath } from './utils/easCli';
 
 export * as TurtleSshSession from './utils/turtleSshSession';
 export { formatSecondsForLog } from './utils/formatDuration';

@@ -11,8 +11,14 @@ import { isAtLeastNpm7Async } from './packageManager';
 import { Sentry } from '../sentry';
 
 let cachedEasCliVersionsPromise: Promise<EasCliVersions> | undefined;
+let bundledEasCliPath: string | undefined;
 
 const NPX_ENV = { NPM_CONFIG_MIN_RELEASE_AGE: '0' };
+
+/** Runs eas-cli commands as `node <easCliPath>` instead of `npx eas-cli@<version>`. */
+export function setBundledEasCliPath(easCliPath: string | undefined): void {
+  bundledEasCliPath = easCliPath;
+}
 
 /**
  * Resolves the `eas-cli` versions to install for staging/production. Prefers the
@@ -67,11 +73,18 @@ export async function resolveEasCommandPrefixAndEnvAsync(): Promise<{
   args: string[];
   extraEnv: Env;
 }> {
+  if (process.env.ENVIRONMENT === 'development' && (await probeEasdAsync())) {
+    return { cmd: 'easd', args: [], extraEnv: {} };
+  }
+  if (bundledEasCliPath) {
+    return {
+      cmd: process.execPath,
+      args: [bundledEasCliPath],
+      extraEnv: process.env.ENVIRONMENT === 'staging' ? { EXPO_STAGING: '1' } : {},
+    };
+  }
   const npxArgsPrefix = (await isAtLeastNpm7Async()) ? ['-y'] : [];
   if (process.env.ENVIRONMENT === 'development') {
-    if (await probeEasdAsync()) {
-      return { cmd: 'easd', args: [], extraEnv: {} };
-    }
     const versions = await resolveEasCliVersionsAsync();
     return {
       cmd: 'npx',

@@ -4,6 +4,7 @@ import {
   LogBuffer,
   RuntimeSettings,
   getDeviceRunSessionTokenFromEnvironmentSecrets,
+  setBundledEasCliPath,
 } from '@expo/build-tools';
 import { Job, ManagedArtifactType, Metadata, Platform } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
@@ -49,6 +50,7 @@ export async function createBuildContext<TJob extends Job>({
     environment: config.env,
     env: job.builderEnvironment?.env,
   });
+  setBundledEasCliPath(require.resolve('eas-cli/bin/run'));
   // Build-tools waits for the launcher's own cleanup record before it changes a Simulator.
   void maybeStopWarmSimulatorAsync(job).catch(err => {
     childLogger.warn({ err }, 'Could not stop warm Simulator services.');
