@@ -115,6 +115,43 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     ).resolves.toBe(`${APP}.MainActivity`);
   });
 
+  it('prefers a launcher without a permission over a permission-protected launcher', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: TV_FEATURES,
+        activities: [
+          { ...tvActivity, permission: 'com.example.app.PROTECTED' },
+          {
+            name: `${APP}.ProtectedAlias`,
+            categories: [LAUNCHER],
+            enabled: true,
+            permission: 'com.example.app.PROTECTED',
+          },
+          phoneActivity,
+        ],
+      })
+    ).resolves.toBe(`${APP}.MainActivity`);
+  });
+
+  it('uses a permission-protected launcher with a warning when no other launcher exists', async () => {
+    const logger = createMockLogger();
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [
+        { ...phoneActivity, exported: false },
+        { ...tvActivity, permission: 'com.example.app.PROTECTED' },
+      ],
+    });
+
+    await expect(
+      resolveAndroidLauncherActivityAsync({ applicationIdentifier: APP, env: {}, logger })
+    ).resolves.toBe(`${APP}.TvActivity`);
+    expect(logger.warn).toHaveBeenCalledWith(
+      `Using ${LEANBACK_LAUNCHER} activity ${APP}.TvActivity for ${APP}. It requires the com.example.app.PROTECTED permission, so Android may refuse to start it from adb.`
+    );
+  });
+
   it('uses the first enabled launcher when the app has multiple launchers', async () => {
     const logger = createMockLogger();
     mockAndroidEmulator(mockedSpawn, {
@@ -174,6 +211,44 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     expect(error.message).toBe(
       'Android package manager failed to list the Android Emulator features.'
     );
+  });
+
+  it.each(['+0', '-2', 'current'])('accepts the Android user %s', async user => {
+    await expect(
+      resolveOnEmulatorAsync({ features: PHONE_FEATURES, activities: [phoneActivity], user })
+    ).resolves.toBe(`${APP}.MainActivity`);
+  });
+
+  it.each([
+    ['banana', 'Bad user number: banana'],
+    ['all', 'Call does not support special user #-1'],
+  ])('throws a UserError when Android rejects the user %s', async (user, detail) => {
+    const error = await resolveOnEmulatorAsync({
+      features: PHONE_FEATURES,
+      activities: [phoneActivity],
+      user,
+    }).catch(err => err);
+
+    expect(error).toBeInstanceOf(UserError);
+    expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
+    expect(error.message).toBe(
+      `Android rejected the "--user" value from "launch_args" (IllegalArgumentException: ${detail}). Use a user ID or "current".`
+    );
+  });
+
+  it('keeps the UserError for an application identifier that cannot be passed to the shell', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [],
+    });
+
+    const error = await resolveAndroidLauncherActivityAsync({
+      applicationIdentifier: `${APP}\u0000`,
+      env: {},
+      logger: createMockLogger(),
+    }).catch(err => err);
+    expect(error).toBeInstanceOf(UserError);
   });
 
   it('throws a UserError when the Android Emulator has no cmd command', async () => {
@@ -257,8 +332,10 @@ describe(parseQueryActivitiesOutput, () => {
       '    ActivityInfo:',
       `      name=${name}`,
       `      packageName=${packageName}`,
-      '      labelRes=0x0 nonLocalizedLabel=null icon=0x0 banner=0x0',
+      // An app label cannot change the exported state.
+      '      labelRes=0x0 nonLocalizedLabel=Demo exported=true icon=0x0 banner=0x0',
       `      enabled=true exported=${exported} directBootAware=false`,
+      ...(name.endsWith('Protected') ? ['      permission=com.example.app.PROTECTED'] : []),
       '      ApplicationInfo:',
       `        name=${packageName}.MainApplication`,
       `        packageName=${packageName}`,
@@ -267,11 +344,12 @@ describe(parseQueryActivitiesOutput, () => {
     expect(
       parseQueryActivitiesOutput(
         [
-          '4 activities found:',
+          '5 activities found:',
           ...activityBlock(0, `${APP}.PrivateLauncher`, APP, false),
           ...activityBlock(1, `${APP}.Écran`, APP, true),
           ...activityBlock(2, 'com.example.shared.Launcher$Alias', APP, true),
-          ...activityBlock(3, 'com.android.internal.app.ResolverActivity', 'android', true),
+          ...activityBlock(3, `${APP}.Protected`, APP, true),
+          ...activityBlock(4, 'com.android.internal.app.ResolverActivity', 'android', true),
         ].join('\r\n'),
         APP
       )
@@ -279,6 +357,7 @@ describe(parseQueryActivitiesOutput, () => {
       { name: `${APP}.PrivateLauncher`, exported: false },
       { name: `${APP}.Écran`, exported: true },
       { name: 'com.example.shared.Launcher$Alias', exported: true },
+      { name: `${APP}.Protected`, exported: true, permission: 'com.example.app.PROTECTED' },
     ]);
   });
 

@@ -291,7 +291,9 @@ describe(installBuildAsync, () => {
       env: {},
       logger,
     });
-    expect(logger.warn).toHaveBeenCalledWith('com.example.app has no enabled launcher activity.');
+    expect(logger.warn).toHaveBeenCalledWith(
+      'com.example.app has no enabled, exported launcher activity.'
+    );
   });
 
   it.each([

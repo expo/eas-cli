@@ -145,7 +145,7 @@ export async function installBuildAsync({
     return { applicationIdentifier };
   }
   if (!activityName) {
-    logger.warn(`${applicationIdentifier} has no enabled launcher activity.`);
+    logger.warn(`${applicationIdentifier} has no enabled, exported launcher activity.`);
   }
   return { applicationIdentifier, activityName };
 }

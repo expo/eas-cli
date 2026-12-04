@@ -23,8 +23,6 @@ import { classifySimctlOpenUrlError, getSpawnOutputDetail } from '../utils/simct
 const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval';
 const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
 const ANDROID_MAIN_ACTION = 'android.intent.action.MAIN';
-// `--user` values that both `am start` and `cmd package query-activities` accept.
-const ANDROID_USER_PATTERN = /^(?:\d+|current|cur)$/;
 // Match recognizable diagnostic/exception lines only so echoed `Starting: Intent { ... }` output
 // containing exception-like action names or extra values cannot trigger misclassification.
 const ANDROID_AM_START_INTENT_ECHO_PATTERN = /^\s*Starting: Intent \{/m;
@@ -140,21 +138,15 @@ export async function launchApplicationAsync({
 
   validateAndroidLaunchOptions({ launchArgs, openUrl });
   const user = getAndroidLaunchOptionValue(launchArgs, '--user');
-  if (!activityName && user !== undefined && !ANDROID_USER_PATTERN.test(user)) {
-    // The launcher lookup must succeed, so reject a user that the package manager rejects. With
-    // an explicit `activity_name`, `am start` reports an invalid user instead.
-    throw createAndroidInvalidLaunchInputError(
-      applicationIdentifier,
-      launchArgs,
-      `"--user" must be a user ID or "current", got "${user}"`
-    );
-  }
-  const setsActionOrData =
-    hasAndroidLaunchOption(launchArgs, '-a') || hasAndroidLaunchOption(launchArgs, '-d');
+  // The MAIN action matches the launcher intent filter only when `launch_args` does not set its own
+  // action, data URI, MIME type, or category. Otherwise, the intent from `launch_args` is kept.
+  const setsIntentFilterFields = ['-a', '-d', '-t', '-c'].some(option =>
+    hasAndroidLaunchOption(launchArgs, option)
+  );
 
   let launchActivityName = activityName;
   let launchesLauncherActivity = isLauncherActivity;
-  if (launchActivityName && !launchesLauncherActivity && !setsActionOrData) {
+  if (launchActivityName && !launchesLauncherActivity && !setsIntentFilterFields) {
     // `activity_name` may come from the `activity_name` output of `eas/install_build`. A launcher
     // activity gets the MAIN action like a resolved one. Any other activity is launched without an
     // action, because it may have no MAIN intent filter.
@@ -183,19 +175,20 @@ export async function launchApplicationAsync({
   if (!launchActivityName) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
-      `${applicationIdentifier} has no enabled launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity in AndroidManifest.xml, or set "activity_name".`
+      `${applicationIdentifier} has no enabled, exported launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" in AndroidManifest.xml, or set "activity_name".`
     );
   }
 
   logApplicationLaunch(logger, applicationIdentifier, launchArgs);
   // Android does not support process arguments like iOS. Pass raw `am start` Intent
   // arguments instead, such as `--es key value` or `--ez key true`.
-  // Launcher activities get the MAIN action unless `launch_args` sets an action or data URI.
+  // Launcher activities get the MAIN action unless `launch_args` sets an action, data URI, MIME
+  // type, or category.
   // Apps that opt in to `enforceIntentFilter` (Android 16) reject intents without an action.
-  // An explicit `activity_name` keeps the intent without an action, because that activity may
-  // not have a MAIN intent filter.
+  // An explicit `activity_name` that is not a launcher keeps the intent without an action, because
+  // that activity may not have a MAIN intent filter.
   const defaultActionArgs =
-    launchesLauncherActivity && !setsActionOrData ? ['-a', ANDROID_MAIN_ACTION] : [];
+    launchesLauncherActivity && !setsIntentFilterFields ? ['-a', ANDROID_MAIN_ACTION] : [];
   let launchResult: SpawnResult;
   try {
     launchResult = await spawnAndroidShellCommandAsync(

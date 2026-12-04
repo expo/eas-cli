@@ -21,6 +21,8 @@ export interface FakeActivity {
   enabled: boolean;
   /** Defaults to true. */
   exported?: boolean;
+  /** `android:permission` of the activity, if any. */
+  permission?: string;
 }
 
 export interface FakeAndroidEmulator {
@@ -94,10 +96,27 @@ export function mockAndroidEmulator(
 }
 
 function queryActivities(emulator: FakeAndroidEmulator, args: string[]): string {
-  const action = args[args.indexOf('-a') + 1];
-  const category = args[args.indexOf('-c') + 1];
-  const packageName = args[args.indexOf('-p') + 1];
-  if (args.includes('--brief') || action !== 'android.intent.action.MAIN') {
+  const options = new Map<string, string>();
+  for (let index = 0; index < args.length; index += 2) {
+    // Rejects other options, such as `--brief` or `--query-flags` with MATCH_DISABLED_COMPONENTS.
+    if (!['--user', '-a', '-c', '-p'].includes(args[index]) || index + 1 >= args.length) {
+      throw new Error(`Unexpected query-activities arguments: ${args.join(' ')}`);
+    }
+    options.set(args[index], args[index + 1]);
+  }
+  const user = options.get('--user');
+  if (user !== undefined) {
+    // Matches UserHandle.parseUserArg and the package manager on Android 17.
+    if (user === 'all' || Number(user) === -1) {
+      throwShellException('Call does not support special user #-1');
+    }
+    if (!['current', 'cur'].includes(user) && !/^[+-]?\d+$/.test(user)) {
+      throwShellException(`Bad user number: ${user}`);
+    }
+  }
+  const category = options.get('-c');
+  const packageName = options.get('-p');
+  if (options.get('-a') !== 'android.intent.action.MAIN' || !category || !packageName) {
     throw new Error(`Unexpected query-activities arguments: ${args.join(' ')}`);
   }
   const matches =
@@ -120,6 +139,7 @@ function queryActivities(emulator: FakeAndroidEmulator, args: string[]): string 
       `      packageName=${packageName}`,
       '      labelRes=0x0 nonLocalizedLabel=null icon=0x0 banner=0x0',
       `      enabled=true exported=${activity.exported ?? true} directBootAware=false`,
+      ...(activity.permission ? [`      permission=${activity.permission}`] : []),
       `      taskAffinity=${packageName} targetActivity=null persistableMode=PERSIST_ROOT_ONLY`,
       '      ApplicationInfo:',
       `        name=${packageName}.MainApplication`,
@@ -129,6 +149,13 @@ function queryActivities(emulator: FakeAndroidEmulator, args: string[]): string 
     ]),
     '',
   ].join('\n');
+}
+
+function throwShellException(message: string): never {
+  throw Object.assign(new Error('adb shell cmd package exited with non-zero code: 255'), {
+    stdout: '',
+    stderr: `\nException occurred while executing 'query-activities':\njava.lang.IllegalArgumentException: ${message}\n\tat android.os.UserHandle.parseUserArg(UserHandle.java:607)\n`,
+  });
 }
 
 /** Returns the `adb shell` commands that the mocked `spawn` received, joined with spaces. */

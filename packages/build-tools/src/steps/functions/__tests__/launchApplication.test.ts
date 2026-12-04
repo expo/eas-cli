@@ -397,7 +397,7 @@ describe(launchApplicationAsync, () => {
       expect(error).toBeInstanceOf(UserError);
       expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY' });
       expect(error.message).toBe(
-        'com.example.app has no enabled launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity in AndroidManifest.xml, or set "activity_name".'
+        'com.example.app has no enabled, exported launcher activity on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" in AndroidManifest.xml, or set "activity_name".'
       );
       expect(getAdbShellCommands(mockedSpawn).some(command => command.startsWith('am'))).toBe(
         false
@@ -619,23 +619,57 @@ describe(launchApplicationAsync, () => {
     ]);
   });
 
-  it.each(['banana', 'all', '-1'])(
-    'rejects --user %s in launch_args before it resolves the launcher',
-    async user => {
-      const error = await launchApplicationAsync({
-        applicationIdentifier: 'com.example.app',
-        launchArgs: ['--user', user],
-        runtimePlatform: BuildRuntimePlatform.LINUX,
-        env: {},
-        logger: createMockLogger(),
-      }).catch(err => err);
+  it('fails with EAS_LAUNCH_APPLICATION_INVALID_INPUT when Android rejects the --user value', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
+    });
 
-      expect(error).toBeInstanceOf(UserError);
-      expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
-      expect(error.message).toContain(`"--user" must be a user ID or "current", got "${user}"`);
-      expect(mockedSpawn).not.toHaveBeenCalled();
-    }
-  );
+    const error = await launchApplicationAsync({
+      applicationIdentifier: 'com.example.app',
+      launchArgs: ['--user', 'banana'],
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env: {},
+      logger: createMockLogger(),
+    }).catch(err => err);
+
+    expect(error).toBeInstanceOf(UserError);
+    expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
+    expect(getAdbShellCommands(mockedSpawn).some(command => command.startsWith('am'))).toBe(false);
+  });
+
+  it.each([
+    ['a MIME type', ['-t', 'text/plain']],
+    ['a category', ['-c', 'com.example.category.TEST']],
+  ])('keeps the intent from launch_args without MAIN when it sets %s', async (_, launchArgs) => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: 'com.example.app',
+      activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
+    });
+
+    await launchApplicationAsync({
+      applicationIdentifier: 'com.example.app',
+      activityName: 'com.example.app.MainActivity',
+      launchArgs,
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env: {},
+      logger: createMockLogger(),
+    });
+    await launchApplicationAsync({
+      applicationIdentifier: 'com.example.app',
+      launchArgs,
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env: {},
+      logger: createMockLogger(),
+    });
+
+    expect(getAdbShellCommands(mockedSpawn).filter(command => command.startsWith('am'))).toEqual([
+      `am start ${launchArgs.join(' ')} -n com.example.app/com.example.app.MainActivity`,
+      `am start ${launchArgs.join(' ')} -n com.example.app/com.example.app.MainActivity`,
+    ]);
+  });
 
   it('quotes Android launch arguments and URLs for the device shell', async () => {
     const logger = createMockLogger();

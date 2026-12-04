@@ -10,11 +10,16 @@ const LEANBACK_LAUNCHER_CATEGORY = 'android.intent.category.LEANBACK_LAUNCHER';
 const LEANBACK_FEATURE = 'android.software.leanback';
 // Android 6 and older have no `cmd` command, and their `adb shell` exits with status 0.
 const CMD_NOT_FOUND_PATTERN = /\bcmd: (?:inaccessible or )?not found\b/;
+// `UserHandle.parseUserArg` and the package manager reject the `--user` value with these messages.
+const INVALID_USER_PATTERN =
+  /IllegalArgumentException: (?:Bad user number: .*|Call does not support special user #-?\d+)/;
 
 export interface AndroidLauncherActivity {
   name: string;
   /** Whether other apps (and `adb shell am start`) can start the activity. */
   exported: boolean;
+  /** Permission that the caller must hold to start the activity, if any. */
+  permission?: string;
 }
 
 /**
@@ -22,6 +27,8 @@ export interface AndroidLauncherActivity {
  * booted emulator. The package manager returns only enabled activities and aliases, so a launcher
  * that the app disabled at runtime (for example, an alternate app icon) is never selected.
  * Launchers that are not exported are skipped, because `adb shell am start` cannot start them.
+ * Launchers that require a permission are used only when no other launcher exists, because the
+ * shell usually does not hold that permission.
  *
  * Android TV devices prefer `LEANBACK_LAUNCHER` and fall back to `LAUNCHER`. Other devices prefer
  * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one usable
@@ -44,6 +51,9 @@ export async function resolveAndroidLauncherActivityAsync({
   const categories = isTv
     ? [LEANBACK_LAUNCHER_CATEGORY, LAUNCHER_CATEGORY]
     : [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY];
+  let permissionProtectedLauncher:
+    | { category: string; activity: AndroidLauncherActivity }
+    | undefined;
   for (const category of categories) {
     const activities = await queryEnabledActivitiesAsync({
       applicationIdentifier,
@@ -59,8 +69,9 @@ export async function resolveAndroidLauncherActivityAsync({
         `Skipping ${category} activities of ${applicationIdentifier} that are not exported: ${privateActivityNames.join(', ')}.`
       );
     }
-    const activityNames = activities
-      .filter(activity => activity.exported)
+    const exportedActivities = activities.filter(activity => activity.exported);
+    const activityNames = exportedActivities
+      .filter(activity => activity.permission === undefined)
       .map(activity => activity.name);
     const [activityName] = activityNames;
     if (activityName) {
@@ -71,6 +82,17 @@ export async function resolveAndroidLauncherActivityAsync({
       );
       return activityName;
     }
+    const firstProtectedActivity = exportedActivities[0];
+    if (!permissionProtectedLauncher && firstProtectedActivity) {
+      permissionProtectedLauncher = { category, activity: firstProtectedActivity };
+    }
+  }
+  if (permissionProtectedLauncher) {
+    const { category, activity } = permissionProtectedLauncher;
+    logger.warn(
+      `Using ${category} activity ${activity.name} for ${applicationIdentifier}. It requires the ${activity.permission} permission, so Android may refuse to start it from adb.`
+    );
+    return activity.name;
   }
   return undefined;
 }
@@ -151,18 +173,27 @@ async function runPackageManagerCommandAsync(
   args: string[],
   { env, description }: { env: BuildStepEnv; description: string }
 ): Promise<string> {
+  const shellCommand = quoteAndroidShellCommand(['cmd', 'package', ...args]);
   let stdout: string;
   let stderr: string;
   try {
-    ({ stdout, stderr } = await spawn(
-      'adb',
-      ['shell', ...quoteAndroidShellCommand(['cmd', 'package', ...args])],
-      { stdio: 'pipe', env }
-    ));
+    ({ stdout, stderr } = await spawn('adb', ['shell', ...shellCommand], { stdio: 'pipe', env }));
   } catch (err) {
     const output = err as { stdout?: unknown; stderr?: unknown };
     if (isCmdNotFound(output.stdout, output.stderr)) {
       throw createUnsupportedAndroidVersionError(err);
+    }
+    const invalidUserDetail = [output.stderr, output.stdout]
+      .map(stream =>
+        typeof stream === 'string' ? stream.match(INVALID_USER_PATTERN)?.[0] : undefined
+      )
+      .find(detail => detail !== undefined);
+    if (invalidUserDetail) {
+      throw new UserError(
+        'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
+        `Android rejected the "--user" value from "launch_args" (${invalidUserDetail}). Use a user ID or "current".`,
+        { cause: err }
+      );
     }
     throw new SystemError(`Android package manager failed to ${description}.`, { cause: err });
   }
@@ -201,17 +232,20 @@ export function parseAndroidFeatures(stdout: string): Set<string> {
 /**
  * Parses the full output of `cmd package query-activities`, in the order that the package manager
  * returns the activities. Each `Activity #<n>:` block has an `ActivityInfo:` section with
- * `name=<class>`, `packageName=<package>` and `enabled=<bool> exported=<bool> ...` lines. A nested
- * `ApplicationInfo:` section follows with its own `name=` and `packageName=` lines, so only the
- * first value of each field in a block is used. Keeps only activities of `applicationIdentifier`.
- * An activity counts as exported unless the output says `exported=false`.
+ * `name=<class>`, `packageName=<package>`, `enabled=<bool> exported=<bool> ...` and, when set,
+ * `permission=<permission>` lines. A nested `ApplicationInfo:` section follows with its own
+ * `name=` and `packageName=` lines, so only the first value of each field in a block is used.
+ * Keeps only activities of `applicationIdentifier`. An activity counts as exported unless the
+ * output says `exported=false`.
  */
 export function parseQueryActivitiesOutput(
   stdout: string,
   applicationIdentifier: string
 ): AndroidLauncherActivity[] {
   const activities: AndroidLauncherActivity[] = [];
-  let current: { name?: string; packageName?: string; exported?: boolean } | undefined;
+  let current:
+    | { name?: string; packageName?: string; exported?: boolean; permission?: string }
+    | undefined;
   let isInActivityInfo = false;
   const flush = (): void => {
     if (
@@ -219,7 +253,11 @@ export function parseQueryActivitiesOutput(
       current.packageName === applicationIdentifier &&
       !activities.some(activity => activity.name === current?.name)
     ) {
-      activities.push({ name: current.name, exported: current.exported !== false });
+      activities.push({
+        name: current.name,
+        exported: current.exported !== false,
+        ...(current.permission !== undefined ? { permission: current.permission } : {}),
+      });
     }
   };
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -235,13 +273,16 @@ export function parseQueryActivitiesOutput(
     } else if (isInActivityInfo) {
       const nameMatch = line.match(/^name=(.+)$/);
       const packageNameMatch = line.match(/^packageName=(.+)$/);
-      const exportedMatch = line.match(/(?:^|\s)exported=(true|false)(?:\s|$)/);
+      const exportedMatch = line.match(/^enabled=(?:true|false) exported=(true|false)(?:\s|$)/);
+      const permissionMatch = line.match(/^permission=(.+)$/);
       if (nameMatch && current.name === undefined) {
         current.name = nameMatch[1];
       } else if (packageNameMatch && current.packageName === undefined) {
         current.packageName = packageNameMatch[1];
       } else if (exportedMatch && current.exported === undefined) {
         current.exported = exportedMatch[1] === 'true';
+      } else if (permissionMatch && current.permission === undefined) {
+        current.permission = permissionMatch[1];
       }
     }
   }
