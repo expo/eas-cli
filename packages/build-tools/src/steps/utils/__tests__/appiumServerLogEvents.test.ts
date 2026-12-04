@@ -67,34 +67,33 @@ function rec(
   });
 }
 
+function expectedEvent(
+  seq: number,
+  secMs: string,
+  type: string,
+  summary: string,
+  extra: Partial<DeviceRunSessionEvent> = {}
+): DeviceRunSessionEvent {
+  return {
+    v: 1,
+    eventId: `appium:session-test:appium-server:${seq}`,
+    ts: `2026-12-03T23:54:${secMs.replace(':', '.')}Z`,
+    producer: 'appium',
+    type,
+    summary,
+    ...extra,
+  };
+}
+
 function createContext(): CustomBuildContext {
   return {
-    env: {
-      [DEVICE_RUN_SESSION_TOKEN_ENV]: 'device-run-session-token-value',
-    },
+    env: { [DEVICE_RUN_SESSION_TOKEN_ENV]: 'device-run-session-token-value' },
     expoApiV2BaseUrl: 'https://api.expo.test/v2/',
     job: { secrets: {} },
   } as unknown as CustomBuildContext;
 }
 
-function eventLogUploadSessionResponse(): InstanceType<typeof Response> {
-  return new Response(
-    JSON.stringify({
-      data: {
-        uploadSession: {
-          url: 'https://uploads.expo.test/events',
-          headers: { 'content-disposition': 'attachment; filename="events.ndjson"' },
-        },
-      },
-    }),
-    { headers: { 'content-type': 'application/json' } }
-  );
-}
-
-function parseLines(
-  lines: string[],
-  { maxEvents }: { maxEvents?: number } = {}
-): { events: DeviceRunSessionEvent[]; failures: unknown[] } {
+function parseLines(lines: string[], { maxEvents }: { maxEvents?: number } = {}) {
   const source = createAppiumServerLogEventSource(filePath, { maxEvents });
   const sourceKey = source.sourceKeyForFile(filePath);
   const events: DeviceRunSessionEvent[] = [];
@@ -118,7 +117,20 @@ function parseLines(
 
 beforeEach(async () => {
   jest.clearAllMocks();
-  jest.mocked(turtleFetch).mockImplementation(async () => eventLogUploadSessionResponse());
+  jest.mocked(turtleFetch).mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            uploadSession: {
+              url: 'https://uploads.expo.test/events',
+              headers: { 'content-disposition': 'attachment; filename="events.ndjson"' },
+            },
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } }
+      )
+  );
   logger = { info: jest.fn(), warn: jest.fn() };
   directory = await mkdtemp(path.join(os.tmpdir(), 'appium-server-log-events-test-'));
   filePath = path.join(directory, APPIUM_SERVER_LOG_FILENAME);
@@ -141,7 +153,7 @@ describe('Appium server log configuration', () => {
 });
 
 describe(formatAppiumConsoleLine, () => {
-  it('drops context (including requestId) from JSON console records, omits non-Appium JSON objects, keeps plain-text lines, and preserves secrets redaction', () => {
+  it('drops context from JSON console records, omits malformed/partial/non-Appium JSON, keeps plain text, and redacts secrets', () => {
     const requestIdMarker = 'REQ_ID_SECRET_MARKER_98765';
     const secretDir = '/tmp/eas-appium-log-secretdir';
     const output = createProcessOutput(
@@ -151,19 +163,27 @@ describe(formatAppiumConsoleLine, () => {
     );
 
     output.stderr.append(
-      JSON.stringify({
+      `${JSON.stringify({
         context: { isSensitive: false, requestId: requestIdMarker },
         level: 'error',
         message: `[HTTP] Uncaught error: cannot read ${secretDir}/appium-server.log`,
-      }) + '\n'
+      })}\n`
     );
     output.stdout.append(`Plain console warning in ${secretDir}/appium-server.log\n`);
     output.stderr.append('{"notALogRecord":true,"requestId":"REVIEW_MARKER"}\n');
+    output.stderr.append('  {"context":{"requestId":"REVIEW_MARKER"}, broken\n');
+    output.stderr.append('\x1b[31m{"level":"error","context":{"requestId":"REVIEW_MARKER"}}\n');
+    output.stderr.append('{"context":{"requestId":"REVIEW_MARKER"},');
+
+    expect(output.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
     output.finish();
 
     expect(logger.info.mock.calls).toEqual([
       [{ source: 'stderr' }, '[HTTP] Uncaught error: cannot read [REDACTED]/appium-server.log'],
       [{ source: 'stdout' }, 'Plain console warning in [REDACTED]/appium-server.log'],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
       [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
     ]);
     for (const text of [JSON.stringify(logger.info.mock.calls), output.getOutput()]) {
@@ -173,106 +193,57 @@ describe(formatAppiumConsoleLine, () => {
     }
   });
 
-  it('omits partial JSON at end of stream and malformed JSON lines without leaking markers, while keeping plain-text lines unchanged', () => {
+  it('splits multi-line JSON console errors per line, redacts newline secrets, and enforces line and raw-record bounds', () => {
     const secretDir = '/tmp/eas-appium-log-secretdir';
     const output = createProcessOutput(
       logger as unknown as bunyan,
-      [secretDir],
+      [secretDir, 'first\nsecond'],
       APPIUM_CONSOLE_OUTPUT_OPTIONS
     );
-
-    output.stderr.append('  {"context":{"requestId":"REVIEW_MARKER"}, broken\n');
-    output.stderr.append('\x1b[31m{"level":"error","context":{"requestId":"REVIEW_MARKER"}}\n');
-    output.stdout.append(`Plain error in ${secretDir}/app.log\n`);
-    output.stderr.append('{"context":{"requestId":"REVIEW_MARKER"},');
-
-    expect(output.stderr.getPending()).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
-    expect(output.getOutput()).not.toContain('REVIEW_MARKER');
-    expect(output.getOutput()).toBe(
-      [
-        APPIUM_CONSOLE_RECORD_OMITTED,
-        APPIUM_CONSOLE_RECORD_OMITTED,
-        'Plain error in [REDACTED]/app.log',
-        APPIUM_CONSOLE_RECORD_OMITTED,
-      ].join('\n')
-    );
-
-    output.finish();
-
-    expect(logger.info.mock.calls).toEqual([
-      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
-      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
-      [{ source: 'stdout' }, 'Plain error in [REDACTED]/app.log'],
-      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
-    ]);
-  });
-
-  it('splits multi-line JSON console errors into one job-log entry per line, including two 9,000-character lines', () => {
-    const output = createProcessOutput(
-      logger as unknown as bunyan,
-      ['/tmp/eas-appium-log-secretdir'],
-      APPIUM_CONSOLE_OUTPUT_OPTIONS
-    );
-
-    const line1 = 'a'.repeat(9_000);
-    const line2 = 'b'.repeat(9_000);
-    output.stderr.append(
-      JSON.stringify({
-        context: { isSensitive: false, requestId: 'REVIEW_MARKER' },
-        level: 'error',
-        message: `${line1}\n${line2}`,
-      }) + '\n'
-    );
-    output.finish();
-
-    expect(logger.info.mock.calls).toEqual([
-      [{ source: 'stderr' }, line1],
-      [{ source: 'stderr' }, line2],
-    ]);
-    expect(output.getOutput()).toBe(`${line1}\n${line2}\n`);
-  });
-
-  it('splits short multi-line errors, redacts secrets per line, omits overlong decoded lines, and omits raw JSON records above 262,144 characters', () => {
-    const secretDir = '/tmp/eas-appium-log-secretdir';
-    const output = createProcessOutput(
-      logger as unknown as bunyan,
-      [secretDir],
-      APPIUM_CONSOLE_OUTPUT_OPTIONS
-    );
+    const longLine1 = 'a'.repeat(9_000);
+    const longLine2 = 'b'.repeat(9_000);
 
     output.stderr.append(
-      JSON.stringify({
+      `${JSON.stringify({
         context: { requestId: 'REVIEW_MARKER' },
         level: 'error',
         message: `[HTTP] Error: boom\r\n    at ${secretDir}/driver.js:42`,
-      }) + '\n'
+      })}\n`
     );
     output.stderr.append(
-      JSON.stringify({
-        context: { requestId: 'REVIEW_MARKER' },
-        level: 'error',
-        message: `kept line\n${'x'.repeat(20_000)}`,
-      }) + '\n'
+      `${JSON.stringify({ level: 'error', message: `${longLine1}\n${longLine2}` })}\n`
     );
     output.stderr.append(
-      JSON.stringify({
-        context: { requestId: 'REVIEW_MARKER' },
-        level: 'error',
-        message: 'z'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1),
-      }) + '\n'
+      `${JSON.stringify({ level: 'error', message: `kept line\n${'x'.repeat(20_000)}` })}\n`
     );
+    output.stderr.append(
+      `${JSON.stringify({ level: 'error', message: 'No password:\nDriver failed' })}\n`
+    );
+    output.stderr.append(`${JSON.stringify({ level: 'error', message: 'first\nsecond' })}\n`);
+    output.stdout.append(`[HTTP] ${'p'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}\n`);
+    output.stderr.append(
+      `{"context":{"tag":"sample"},"message":"${'z'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}\n`
+    );
+    output.stderr.append(`[1, ${'2,'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS)}\n`);
     output.finish();
 
     expect(logger.info.mock.calls).toEqual([
       [{ source: 'stderr' }, '[HTTP] Error: boom'],
       [{ source: 'stderr' }, '    at [REDACTED]/driver.js:42'],
+      [{ source: 'stderr' }, longLine1],
+      [{ source: 'stderr' }, longLine2],
       [{ source: 'stderr' }, 'kept line'],
       [{ source: 'stderr' }, '[Overlong output line omitted.]'],
+      [{ source: 'stderr' }, 'No password:'],
+      [{ source: 'stderr' }, 'Driver failed'],
+      [{ source: 'stderr' }, '[REDACTED]'],
+      [{ source: 'stdout' }, '[Overlong output line omitted.]'],
+      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
       [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
     ]);
   });
 
-  it('omits complete, pending, and single-scalar JSON arrays while keeping plain bracket-prefixed lines unchanged', () => {
+  it('omits JSON arrays (complete or pending) while keeping plain bracket-prefixed lines unchanged', () => {
     const chunkedOutput = createProcessOutput(
       logger as unknown as bunyan,
       [],
@@ -298,7 +269,6 @@ describe(formatAppiumConsoleLine, () => {
     ]) {
       expect(formatAppiumConsoleLine(line)).toBe(APPIUM_CONSOLE_RECORD_OMITTED);
     }
-
     for (const line of [
       '[ 1.2s ] building',
       '[HTTP] warning',
@@ -312,525 +282,393 @@ describe(formatAppiumConsoleLine, () => {
       expect(formatAppiumConsoleLine(line)).toBe(line);
     }
   });
-
-  it('does not redact across newlines in decoded JSON messages and redacts newline-containing secrets', () => {
-    const output = createProcessOutput(
-      logger as unknown as bunyan,
-      ['first\nsecond'],
-      APPIUM_CONSOLE_OUTPUT_OPTIONS
-    );
-    output.stderr.append(
-      JSON.stringify({
-        context: { tag: 'sample' },
-        level: 'error',
-        message: 'No password:\nDriver failed',
-      }) + '\n'
-    );
-    output.stderr.append(
-      JSON.stringify({
-        context: { tag: 'sample' },
-        level: 'error',
-        message: 'first\nsecond',
-      }) + '\n'
-    );
-    output.finish();
-
-    expect(logger.info.mock.calls).toEqual([
-      [{ source: 'stderr' }, 'No password:'],
-      [{ source: 'stderr' }, 'Driver failed'],
-      [{ source: 'stderr' }, '[REDACTED]'],
-    ]);
-  });
-
-  it('uses the plain-text overlong label for non-JSON lines and the Appium record label for JSON-prefixed lines above 262,144 characters', () => {
-    const mixedOutput = createProcessOutput(
-      logger as unknown as bunyan,
-      [],
-      APPIUM_CONSOLE_OUTPUT_OPTIONS
-    );
-    mixedOutput.stdout.append(`[HTTP] ${'p'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}\n`);
-    mixedOutput.stderr.append(
-      `{"context":{"tag":"sample"},"message":"${'z'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS + 1)}\n`
-    );
-    mixedOutput.stderr.append(`[1, ${'2,'.repeat(MAX_APPIUM_CONSOLE_RECORD_CHARS)}\n`);
-    mixedOutput.finish();
-
-    expect(logger.info.mock.calls).toEqual([
-      [{ source: 'stdout' }, '[Overlong output line omitted.]'],
-      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
-      [{ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED],
-    ]);
-  });
 });
 
 describe(createAppiumServerLogEventSource, () => {
-  it('emits correlated POST /session lifecycle events, driver milestones, and server lifecycle events with fixed summaries', () => {
-    const reqId = 'REQ_ID_PRIVATE_999';
+  type MilestoneCase = [
+    message: string,
+    summary: string,
+    opts?: {
+      level?: string;
+      type?: string;
+      durationMs?: number;
+      data?: Record<string, unknown>;
+      forbidden?: string[];
+    },
+  ];
+
+  it.each<MilestoneCase>([
+    [
+      '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723',
+      'Appium server started',
+      { type: 'server.lifecycle', forbidden: ['127.0.0.1'] },
+    ],
+    [
+      '[Appium] Received SIGTERM - shutting down',
+      'Appium server received shutdown signal',
+      { type: 'server.lifecycle' },
+    ],
+    [
+      "[AppiumDriver@96f7] Ending session, cause was 'SECRET_CAUSE'",
+      'Appium ended the session unexpectedly',
+      { level: 'warn', type: 'server.lifecycle', forbidden: ['SECRET_CAUSE'] },
+    ],
+    [
+      '[BaseDriver] Shutting down because we waited 60 seconds for a command',
+      'Appium ended the session after waiting for a command',
+      { level: 'warn', type: 'server.lifecycle' },
+    ],
+    [
+      '[AppiumDriver@a1b2] Appium v3.9.1 creating new XCUITestDriver (v12.22.8) session',
+      'Starting the iOS driver',
+      { forbidden: ['XCUITestDriver', '12.22.8', '3.9.1'] },
+    ],
+    [
+      '[AppiumDriver@a1b2] Appium v3.9.1 creating new XCUITestDriver session',
+      'Starting the iOS driver',
+      { forbidden: ['XCUITestDriver', '3.9.1'] },
+    ],
+    [
+      '[AppiumDriver@a1b2] Appium v3.9.1 creating new AndroidUiautomator2Driver (v8.7.3) session',
+      'Starting the Android driver',
+      { forbidden: ['AndroidUiautomator2Driver', '8.7.3', '3.9.1'] },
+    ],
+    ['[XCUITestDriver@a1b2] Setting up simulator', 'Setting up the iOS simulator'],
+    [
+      '[XCUITestDriver@a1b2] The app has been successfully installed in 180ms',
+      'Installed the app on the simulator',
+      { durationMs: 180 },
+    ],
+    [
+      "[XCUITestDriver@a1b2] Installing prebuilt WDA at '/tmp/secret/Runner.app'. Bundle identifier: com.example.wda.",
+      'Installing prebuilt WebDriverAgent',
+      { forbidden: ['/tmp/secret', 'com.example.wda'] },
+    ],
+    [
+      "[XCUITestDriver@a1b2] Selected 'simulator' WebDriverAgent startup strategy",
+      'Selected WebDriverAgent startup strategy: simulator',
+      { data: { strategy: 'simulator' } },
+    ],
+    [
+      "[WebDriverAgent] Using provided WebdriverAgent at 'http://wda-secret.internal:8100/token'",
+      'Using an existing WebDriverAgent server',
+      { forbidden: ['wda-secret.internal'] },
+    ],
+    [
+      "[WebDriverAgent] Will reuse previously cached WDA instance at 'http://127.0.0.1:8100/' with 'com.example.wda'. Set the wdaLocalPort capability to a value different from 8100 if this is an undesired behavior.",
+      'Reusing a cached WebDriverAgent instance',
+      { forbidden: ['com.example.wda'] },
+    ],
+    ['[XCUITestDriver@a1b2] Launching WebDriverAgent on the device', 'Launching WebDriverAgent'],
+    ['[XCUITestDriver@a1b2] Retrying WDA startup (2 of 4)', 'Retrying WebDriverAgent launch'],
+    [
+      '[XCUITestDriver@a1b2] WDA session startup took 460ms',
+      'WebDriverAgent session created',
+      { durationMs: 460 },
+    ],
+    [
+      "[XCUITestDriver@a1b2] WebDriverAgent version: '9.0.0'",
+      'WebDriverAgent is ready',
+      { forbidden: ['9.0.0'] },
+    ],
+    [
+      '[XCUITestDriver@a1b2] WebDriverAgent does not provide any version information. This might indicate either a custom or an outdated build.',
+      'WebDriverAgent is ready',
+      { level: 'warn' },
+    ],
+    ['[XCUITestDriver@a1b2] Quitting WebDriverAgent', 'Stopping WebDriverAgent'],
+    [
+      '[AndroidUiautomator2Driver@1234] Server packages are going to be (re)installed',
+      'Installing UiAutomator2 server packages',
+    ],
+    [
+      '[AndroidUiautomator2Driver@1234] Starting UIAutomator2 server 7.0.0',
+      'Starting the UiAutomator2 server',
+      { forbidden: ['7.0.0'] },
+    ],
+    [
+      '[AndroidUiautomator2Driver@1234] Waiting up to 30000ms for UiAutomator2 to be online...',
+      'Waiting for the UiAutomator2 server to come online',
+    ],
+    [
+      '[AndroidUiautomator2Driver@1234] The instrumentation process has been unexpectedly terminated. Retrying UiAutomator2 startup (#1 of 2)',
+      'UiAutomator2 instrumentation stopped unexpectedly; retrying',
+      { level: 'warn' },
+    ],
+    [
+      '[AndroidUiautomator2Driver@1234] The instrumentation process cannot be initialized within 30000ms timeout. Check logcat for secret details.',
+      'UiAutomator2 instrumentation failed to start',
+      { level: 'error', forbidden: ['secret details'] },
+    ],
+    [
+      '[HTTP] Rerouting its response to the current request',
+      'Replayed the cached response for a repeated request',
+      { type: 'server.response' },
+    ],
+    [
+      '[HTTP] Waiting for the response to be rerouted to the current request',
+      'A repeated request is waiting for the original request',
+      { type: 'server.request' },
+    ],
+  ])('emits fixed milestone: %s -> %s', (message, summary, opts = {}) => {
+    const { level = 'info', type = 'driver.milestone', durationMs, data, forbidden = [] } = opts;
+    const { events, failures } = parseLines([rec('01:000', message, { level })]);
+
+    expect(failures).toEqual([]);
+    expect(events).toEqual([
+      expectedEvent(1, '01:000', type, summary, {
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(data ? { data } : {}),
+      }),
+    ]);
+    expect(events[0]).not.toHaveProperty('operationId');
+    const serialized = JSON.stringify(events);
+    for (const secret of forbidden) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('emits independent POST /session request/response events without operationId, including overlapping requests and idempotent retries', () => {
     const lines = [
       rec(
-        '25:930',
-        '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723'
-      ),
-      rec(
-        '26:000',
+        '01:000',
         '[HTTP] \x1b[37m-->\x1b[39m POST /session?token=SECRET_Q {"capabilities":{"alwaysMatch":{"appium:token":"SECRET_TOKEN_123"}}}',
-        { context: { requestId: reqId } }
+        { context: { requestId: 'REQ_ID_A' } }
       ),
-      rec('26:005', '[XCUITestDriver@a1b2] Setting up simulator'),
+      rec('01:050', '[HTTP] --> POST /session {}', { context: { requestId: 'REQ_ID_B' } }),
+      rec('01:100', '[HTTP] <-- POST /session 200 50 ms - 812'),
+      rec('01:150', '[HTTP] <-- POST /session 500 4 ms - 2517'),
       rec(
-        '26:010',
-        "[XCUITestDriver@a1b2] Installing prebuilt WDA at '/tmp/secret/Runner.app'. Bundle identifier: com.example.wda."
+        '01:200',
+        "[HTTP] The same request with the idempotency key 'SECRET_IDEMPOTENCY_KEY' has been already processed"
       ),
-      rec('26:020', '[XCUITestDriver@a1b2] The app has been successfully installed in 180ms'),
-      rec('26:022', "[XCUITestDriver@a1b2] Selected 'simulator' WebDriverAgent startup strategy"),
+      rec('01:201', '[HTTP] Rerouting its response to the current request'),
+      rec('01:202', '[HTTP] <-- POST /session - - ms - -'),
       rec(
-        '26:023',
-        "[WebDriverAgent] Using provided WebdriverAgent at 'http://wda-secret.internal:8100/token'"
+        '01:300',
+        "[HTTP] The same request with the idempotency key 'SECRET_IDEMPOTENCY_KEY_2' is being processed"
       ),
-      rec(
-        '26:024',
-        "[WebDriverAgent] Will reuse previously cached WDA instance at 'http://127.0.0.1:8100/' with 'com.example.wda'. Set the wdaLocalPort capability to a value different from 8100 if this is an undesired behavior."
-      ),
-      rec('26:025', '[XCUITestDriver@a1b2] Launching WebDriverAgent on the device'),
-      rec('26:027', '[XCUITestDriver@a1b2] Retrying WDA startup (2 of 4)'),
-      rec('26:490', '[XCUITestDriver@a1b2] WDA session startup took 460ms'),
-      rec('26:500', "[XCUITestDriver@a1b2] WebDriverAgent version: '9.0.0'"),
-      rec('26:512', '[HTTP] <-- POST /session?token=SECRET_Q 200 512 ms - 812', {
-        context: { requestId: reqId },
-      }),
-      rec('26:600', '[XCUITestDriver@a1b2] Quitting WebDriverAgent'),
-      rec('26:900', '[Appium] Received SIGTERM - shutting down'),
+      rec('01:301', '[HTTP] Waiting for the response to be rerouted to the current request'),
     ];
 
     const { events, failures } = parseLines(lines);
 
     expect(failures).toEqual([]);
     expect(events).toEqual([
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:1',
-        ts: '2026-12-03T23:54:25.930Z',
-        producer: 'appium',
-        type: 'server.lifecycle',
-        summary: 'Appium server started',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:2',
-        ts: '2026-12-03T23:54:26.000Z',
-        producer: 'appium',
-        type: 'operation.started',
-        operationId: 'appium-server:session:1',
-        summary: 'Creating the session',
+      expectedEvent(1, '01:000', 'server.request', 'Received a request to create a session', {
         data: { method: 'POST', route: '/session' },
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:3',
-        ts: '2026-12-03T23:54:26.005Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Setting up the iOS simulator',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:4',
-        ts: '2026-12-03T23:54:26.010Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Installing prebuilt WebDriverAgent',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:5',
-        ts: '2026-12-03T23:54:26.020Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        durationMs: 180,
-        summary: 'Installed the app on the simulator',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:6',
-        ts: '2026-12-03T23:54:26.022Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Selected WebDriverAgent startup strategy: simulator',
-        data: { strategy: 'simulator' },
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:7',
-        ts: '2026-12-03T23:54:26.023Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Using an existing WebDriverAgent server',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:8',
-        ts: '2026-12-03T23:54:26.024Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Reusing a cached WebDriverAgent instance',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:9',
-        ts: '2026-12-03T23:54:26.025Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Launching WebDriverAgent',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:10',
-        ts: '2026-12-03T23:54:26.027Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Retrying WebDriverAgent launch',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:11',
-        ts: '2026-12-03T23:54:26.490Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        durationMs: 460,
-        summary: 'WebDriverAgent session created',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:12',
-        ts: '2026-12-03T23:54:26.500Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'WebDriverAgent is ready',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:13',
-        ts: '2026-12-03T23:54:26.512Z',
-        producer: 'appium',
-        type: 'operation.completed',
-        operationId: 'appium-server:session:1',
+      }),
+      expectedEvent(2, '01:050', 'server.request', 'Received a request to create a session', {
+        data: { method: 'POST', route: '/session' },
+      }),
+      expectedEvent(3, '01:100', 'server.response', 'Session creation succeeded (HTTP 200)', {
         outcome: 'success',
-        durationMs: 512,
-        summary: 'Created the session',
+        durationMs: 50,
         data: { method: 'POST', route: '/session', status: 200 },
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:14',
-        ts: '2026-12-03T23:54:26.600Z',
-        producer: 'appium',
-        type: 'driver.milestone',
-        summary: 'Stopping WebDriverAgent',
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:15',
-        ts: '2026-12-03T23:54:26.900Z',
-        producer: 'appium',
-        type: 'server.lifecycle',
-        summary: 'Appium server received shutdown signal',
-      },
+      }),
+      expectedEvent(4, '01:150', 'server.response', 'Session creation failed (HTTP 500)', {
+        outcome: 'failure',
+        durationMs: 4,
+        data: { method: 'POST', route: '/session', status: 500 },
+      }),
+      expectedEvent(
+        6,
+        '01:201',
+        'server.response',
+        'Replayed the cached response for a repeated request'
+      ),
+      expectedEvent(
+        7,
+        '01:202',
+        'server.response',
+        'No response status recorded for POST /session',
+        { data: { method: 'POST', route: '/session' } }
+      ),
+      expectedEvent(
+        9,
+        '01:301',
+        'server.request',
+        'A repeated request is waiting for the original request'
+      ),
     ]);
+    for (const event of events) {
+      expect(event).not.toHaveProperty('operationId');
+    }
+    expect(events[5]).not.toHaveProperty('outcome');
+    expect(events[5]).not.toHaveProperty('durationMs');
+    expect(events[5].data).not.toHaveProperty('status');
 
     const serialized = JSON.stringify(events);
     for (const secret of [
-      reqId,
+      'REQ_ID_A',
+      'REQ_ID_B',
       'SECRET_Q',
       'SECRET_TOKEN_123',
-      '/tmp/secret',
-      'com.example.wda',
-      'wda-secret.internal',
+      'SECRET_IDEMPOTENCY_KEY',
     ]) {
       expect(serialized).not.toContain(secret);
     }
   });
 
-  it('emits UiAutomator2 and session shutdown milestones with customer-facing wording', () => {
-    const lines = [
-      rec(
-        '01:000',
-        '[AndroidUiautomator2Driver@1234] Server packages are going to be (re)installed'
-      ),
-      rec('01:100', '[AndroidUiautomator2Driver@1234] Starting UIAutomator2 server 7.0.0'),
-      rec(
-        '01:200',
-        '[AndroidUiautomator2Driver@1234] Waiting up to 30000ms for UiAutomator2 to be online...'
-      ),
-      rec(
-        '01:300',
-        '[AndroidUiautomator2Driver@1234] The instrumentation process has been unexpectedly terminated. Retrying UiAutomator2 startup (#1 of 2)',
-        { level: 'warn' }
-      ),
-      rec(
-        '01:400',
-        '[AndroidUiautomator2Driver@1234] The instrumentation process cannot be initialized within 30000ms timeout. Check logcat for secret details.',
-        { level: 'error' }
-      ),
-      rec('01:500', "[AppiumDriver@96f7] Ending session, cause was 'SECRET_CAUSE'", {
-        level: 'warn',
-      }),
-      rec('01:600', '[BaseDriver] Shutting down because we waited 60 seconds for a command', {
-        level: 'warn',
-      }),
-    ];
+  const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const elementId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-    const { events, failures } = parseLines(lines);
-
-    expect(failures).toEqual([]);
-    expect(events.map(event => [event.type, event.summary])).toEqual([
-      ['driver.milestone', 'Installing UiAutomator2 server packages'],
-      ['driver.milestone', 'Starting the UiAutomator2 server'],
-      ['driver.milestone', 'Waiting for the UiAutomator2 server to come online'],
-      ['driver.milestone', 'UiAutomator2 instrumentation stopped unexpectedly; retrying'],
-      ['driver.milestone', 'UiAutomator2 instrumentation failed to start'],
-      ['server.lifecycle', 'Appium ended the session unexpectedly'],
-      ['server.lifecycle', 'Appium ended the session after waiting for a command'],
+  it.each<[string, string, string, number | '-', string | null]>([
+    [
+      'literal precedence (/element/active)',
+      'GET',
+      `/session/${sessionId}/element/active`,
+      500,
+      '/session/:sessionId/element/active',
+    ],
+    [
+      'parameter position (/element/:elementId)',
+      'GET',
+      `/session/${sessionId}/element/SECRET_ELEM`,
+      500,
+      '/session/:sessionId/element/:elementId',
+    ],
+    [
+      'nested parameter positions (attribute/:name)',
+      'GET',
+      `/session/${sessionId}/element/${elementId}/attribute/SECRET_ATTR`,
+      503,
+      '/session/:sessionId/element/:elementId/attribute/:name',
+    ],
+    [
+      'cookie parameter position',
+      'DELETE',
+      `/session/${sessionId}/cookie/SECRET_COOKIE`,
+      500,
+      '/session/:sessionId/cookie/:name',
+    ],
+    ['unknown route', 'GET', `/session/${sessionId}/SECRET_SEG`, 502, '<unknown route>'],
+    ['empty segment as unknown route', 'GET', '//session', 500, '<unknown route>'],
+    [
+      'status "-" has no outcome',
+      'POST',
+      `/session/${sessionId}/screenshot`,
+      '-',
+      '/session/:sessionId/screenshot',
+    ],
+    [
+      '200 command response dropped',
+      'POST',
+      `/session/${sessionId}/element/${elementId}/click`,
+      200,
+      null,
+    ],
+    ['404 unknown route dropped', 'GET', `/session/${sessionId}/SECRET_SEG`, 404, null],
+    ['GET /status 500 dropped', 'GET', '/status', 500, null],
+    ['GET /status "-" dropped', 'GET', '/status', '-', null],
+    ['GET /appium/sessions 500 dropped', 'GET', '/appium/sessions', 500, null],
+    [
+      'POST /session/:id/appium/events 503 dropped',
+      'POST',
+      `/session/${sessionId}/appium/events`,
+      503,
+      null,
+    ],
+  ])('route handling: %s', (_label, method, rawPath, status, expectedRoute) => {
+    const line =
+      status === '-'
+        ? `[aaaaaaaa][HTTP] <-- ${method} ${rawPath} - - ms - -`
+        : `[aaaaaaaa][HTTP] <-- ${method} ${rawPath} ${status} 11 ms - 40`;
+    const { events, failures } = parseLines([
+      rec('01:000', line, { context: { sessionSignature: 'aaaaaaaa' } }),
     ]);
-    expect(JSON.stringify(events)).not.toContain('SECRET_CAUSE');
-    expect(JSON.stringify(events)).not.toContain('secret details');
-  });
-
-  it('handles POST /session failures, unavailable status "-", and concurrent requests without stealing operationIds', () => {
-    const lines = [
-      // Request 1 starts and hangs.
-      rec('01:000', '[HTTP] --> POST /session {}', { context: { requestId: 'req-hang' } }),
-      // Unrelated invalid-JSON POST /session logs only the 400 response with a different requestId.
-      rec('01:050', '[HTTP] <-- POST /session 400 7 ms - 1703', {
-        context: { requestId: 'req-bad-json' },
-      }),
-      // Request 2 starts and closes before response headers (status '-').
-      rec('01:100', '[HTTP] --> POST /session {}', { context: { requestId: 'req-drop' } }),
-      rec('01:200', '[HTTP] <-- POST /session - - ms - -', {
-        context: { requestId: 'req-drop' },
-      }),
-      // Request 3 without requestId correlates via FIFO with its 500 response.
-      rec('01:300', '[HTTP] --> POST /session {}'),
-      rec('01:304', '[HTTP] <-- POST /session 500 4 ms - 2517'),
-    ];
-
-    const { events, failures } = parseLines(lines);
-
     expect(failures).toEqual([]);
+    if (!expectedRoute) {
+      expect(events).toEqual([]);
+      return;
+    }
     expect(events).toEqual([
-      expect.objectContaining({
-        type: 'operation.started',
-        operationId: 'appium-server:session:1',
-        summary: 'Creating the session',
-      }),
-      expect.objectContaining({
-        type: 'operation.completed',
-        operationId: 'appium-server:session:2',
-        outcome: 'failure',
-        durationMs: 7,
-        summary: 'Session creation failed (HTTP 400)',
-        data: { method: 'POST', route: '/session', status: 400 },
-      }),
-      expect.objectContaining({
-        type: 'operation.started',
-        operationId: 'appium-server:session:3',
-        summary: 'Creating the session',
-      }),
-      expect.objectContaining({
-        type: 'operation.completed',
-        operationId: 'appium-server:session:3',
-        outcome: 'failure',
-        summary: 'No response status recorded for POST /session',
-        data: { method: 'POST', route: '/session' },
-      }),
-      expect.objectContaining({
-        type: 'operation.started',
-        operationId: 'appium-server:session:4',
-        summary: 'Creating the session',
-      }),
-      // Without requestId on response, FIFO shifts the oldest open unnamed session (session:4),
-      // leaving the in-flight requestId-tracked session:1 open.
-      expect.objectContaining({
-        type: 'operation.completed',
-        operationId: 'appium-server:session:4',
-        outcome: 'failure',
-        durationMs: 4,
-        summary: 'Session creation failed (HTTP 500)',
-        data: { method: 'POST', route: '/session', status: 500 },
-      }),
+      status === '-'
+        ? expectedEvent(
+            1,
+            '01:000',
+            'server.response',
+            `No response status recorded for ${method} ${expectedRoute}`,
+            { data: { method, route: expectedRoute } }
+          )
+        : expectedEvent(
+            1,
+            '01:000',
+            'server.response',
+            `${method} ${expectedRoute} failed (HTTP ${status})`,
+            {
+              outcome: 'failure',
+              durationMs: 11,
+              data: { method, route: expectedRoute, status },
+            }
+          ),
     ]);
-    // Status '-' has no `status` field and no `durationMs`.
-    expect(events[3].data).not.toHaveProperty('status');
-    expect(events[3]).not.toHaveProperty('durationMs');
-    expect(JSON.stringify(events)).not.toContain('req-hang');
-    expect(JSON.stringify(events)).not.toContain('req-bad-json');
-    expect(JSON.stringify(events)).not.toContain('req-drop');
-  });
-
-  it('for non-session routes emits only status >= 500 or "-", drops poller and /status routes, and uses route templates', () => {
-    const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const elemId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    const lines = [
-      // Always dropped, even on 500 or '-'
-      rec('01:000', '[HTTP] --> GET /status '),
-      rec('01:001', '[HTTP] <-- GET /status 200 1 ms - 110'),
-      rec('01:002', '[HTTP] <-- GET /status 500 1 ms - 110'),
-      rec('01:003', '[HTTP] <-- GET /status - - ms - -'),
-      rec('01:004', '[HTTP] --> GET /appium/sessions '),
-      rec('01:005', '[HTTP] <-- GET /appium/sessions 200 2 ms - 12'),
-      rec('01:006', '[HTTP] <-- GET /appium/sessions 500 2 ms - 12'),
-      rec('01:007', `[HTTP] --> POST /session/${uuid}/appium/events {}`),
-      rec('01:008', `[HTTP] <-- POST /session/${uuid}/appium/events 200 3 ms - 50`),
-      rec('01:009', `[HTTP] <-- POST /session/${uuid}/appium/events 503 3 ms - 50`),
-      // Normal command routes (< 500) are skipped to avoid duplicating appiumEvents.ts
-      rec('01:010', `[aaaaaaaa][HTTP] --> POST /session/${uuid}/element/${elemId}/click {}`, {
-        context: { sessionSignature: 'aaaaaaaa' },
-      }),
-      rec(
-        '01:011',
-        `[aaaaaaaa][HTTP] <-- POST /session/${uuid}/element/${elemId}/click 200 15 ms - 14`,
-        {
-          context: { sessionSignature: 'aaaaaaaa' },
-        }
-      ),
-      rec('01:012', `[HTTP] <-- GET /session/${uuid}/SECRET_SEG 404 2 ms - 1858`),
-      // Server errors (>= 500) and status '-' on known and unknown routes ARE emitted
-      rec(
-        '01:020',
-        `[aaaaaaaa][HTTP] <-- POST /session/${uuid}/element/${elemId}/value 500 20 ms - 128`,
-        {
-          context: { sessionSignature: 'aaaaaaaa' },
-        }
-      ),
-      rec('01:030', `[HTTP] <-- GET /session/${uuid}/SECRET_SEG 502 12 ms - 64`),
-      rec('01:040', `[HTTP] <-- POST /session/${uuid}/screenshot - - ms - -`),
-    ];
-
-    const { events, failures } = parseLines(lines);
-
-    expect(failures).toEqual([]);
-    expect(events).toEqual([
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:14',
-        ts: '2026-12-03T23:54:01.020Z',
-        producer: 'appium',
-        type: 'operation.completed',
-        operationId: 'appium-server:http:14',
-        outcome: 'failure',
-        durationMs: 20,
-        summary: 'POST /session/:sessionId/element/:elementId/value failed (HTTP 500)',
-        data: {
-          method: 'POST',
-          route: '/session/:sessionId/element/:elementId/value',
-          status: 500,
-        },
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:15',
-        ts: '2026-12-03T23:54:01.030Z',
-        producer: 'appium',
-        type: 'operation.completed',
-        operationId: 'appium-server:http:15',
-        outcome: 'failure',
-        durationMs: 12,
-        summary: 'GET <unknown route> failed (HTTP 502)',
-        data: {
-          method: 'GET',
-          route: '<unknown route>',
-          status: 502,
-        },
-      },
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:16',
-        ts: '2026-12-03T23:54:01.040Z',
-        producer: 'appium',
-        type: 'operation.completed',
-        operationId: 'appium-server:http:16',
-        outcome: 'failure',
-        summary: 'No response status recorded for POST /session/:sessionId/screenshot',
-        data: {
-          method: 'POST',
-          route: '/session/:sessionId/screenshot',
-        },
-      },
-    ]);
+    expect(events[0]).not.toHaveProperty('operationId');
+    if (status === '-') {
+      expect(events[0]).not.toHaveProperty('outcome');
+    }
     const serialized = JSON.stringify(events);
-    expect(serialized).not.toContain('aaaaaaaa');
-    expect(serialized).not.toContain('bbbbbbbb');
-    expect(serialized).not.toContain('SECRET_SEG');
+    for (const secret of [
+      sessionId,
+      elementId,
+      'SECRET_ELEM',
+      'SECRET_ATTR',
+      'SECRET_COOKIE',
+      'SECRET_SEG',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 
-  it('silently skips malformed, unknown, debug, invalid-timestamp, and wrong-emitter/level records without parse failures', () => {
+  it('silently skips malformed, forged, unknown-driver, debug, invalid-timestamp, wrong-emitter/level, and newline-injected records', () => {
     const lines = [
       '',
       'not json at all',
       '[]',
       '{"level":"info","message":"[Appium] Appium REST http interface listener started on http://127.0.0.1:4723"}',
-      // Invalid calendar date
       JSON.stringify({
         level: 'info',
         message: '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723',
         timestamp: '2026-02-31 23:54:01:000',
       }),
-      // Debug level skipped
       rec('01:000', '[XCUITestDriver@a1b2] WDA session startup took 43210ms', { level: 'debug' }),
-      // Untrusted subprocess emitter rejected
-      rec('01:001', '[Xcode] WDA session startup took 43210ms'),
-      // Wrong level for warn-only rule
-      rec('01:002', '[BaseDriver] Shutting down because we waited 60 seconds for a command', {
+      rec('01:001', '[HTTP] Rerouting its response to the current request', { level: 'debug' }),
+      rec('01:002', '[Xcode] WDA session startup took 43210ms'),
+      rec('01:003', '[Xcode] Appium v3.9.1 creating new XCUITestDriver (v12.22.8) session'),
+      rec('01:004', '[Xcode] Rerouting its response to the current request'),
+      rec(
+        '01:005',
+        '[AppiumDriver@a1b2] Appium v3.9.1 creating new EspressoDriver (v4.0.0) session'
+      ),
+      rec('01:006', '[BaseDriver] Shutting down because we waited 60 seconds for a command', {
         level: 'info',
       }),
-      // Newline-injected capability cannot forge another rule
       rec(
-        '01:003',
+        '01:007',
         '[XCUITestDriver@a1b2] Capabilities: {"secret":"x"}\n[Appium] Received SIGTERM - shutting down'
       ),
     ];
-
-    const { events, failures } = parseLines(lines);
-
-    expect(failures).toEqual([]);
-    expect(events).toEqual([]);
+    expect(parseLines(lines)).toEqual({ events: [], failures: [] });
   });
 
   it('caps emitted server-log events, emits one omitted notice on overflow, and stops', () => {
     const lines = [
       rec('01:000', '[XCUITestDriver@a1b2] Setting up simulator'),
-      // Skipped debug line should not count toward cap
       rec('01:001', '[XCUITestDriver@a1b2] Debug noise', { level: 'debug' }),
       rec('01:002', '[XCUITestDriver@a1b2] Launching WebDriverAgent on the device'),
-      // Skipped line right at the cap should not trigger the omitted event
       rec('01:003', '[HTTP] <-- GET /status 200 1 ms - 10'),
-      // 3rd matched event exceeds maxEvents=2 -> triggers the single omitted notice
       rec('01:004', '[XCUITestDriver@a1b2] Retrying WDA startup (1 of 2)'),
-      // Further matched events are silently dropped
       rec('01:005', '[XCUITestDriver@a1b2] Retrying WDA startup (2 of 2)'),
       rec('01:006', '[Appium] Received SIGTERM - shutting down'),
     ];
-
-    const { events, failures } = parseLines(lines, { maxEvents: 2 });
-
-    expect(failures).toEqual([]);
-    expect(events).toEqual([
-      expect.objectContaining({
-        eventId: 'appium:session-test:appium-server:1',
-        summary: 'Setting up the iOS simulator',
-      }),
-      expect.objectContaining({
-        eventId: 'appium:session-test:appium-server:3',
-        summary: 'Launching WebDriverAgent',
-      }),
-      {
-        v: 1,
-        eventId: 'appium:session-test:appium-server:5',
-        ts: '2026-12-03T23:54:01.004Z',
-        producer: 'appium',
-        type: 'server.lifecycle',
-        summary: 'Further Appium server events omitted',
-      },
-    ]);
+    expect(parseLines(lines, { maxEvents: 2 })).toEqual({
+      failures: [],
+      events: [
+        expectedEvent(1, '01:000', 'driver.milestone', 'Setting up the iOS simulator'),
+        expectedEvent(3, '01:002', 'driver.milestone', 'Launching WebDriverAgent'),
+        expectedEvent(5, '01:004', 'server.lifecycle', 'Further Appium server events omitted'),
+      ],
+    });
   });
 });
 
@@ -848,36 +686,31 @@ describe('deviceRunSessionEvents integration for Appium server log source', () =
       producer: 'appium',
       findEventFilesAsync: async () => [commandsFile],
       sourceKeyForFile: () => 'commands',
-      parseLine: ({ line, sourceKey, sequenceNumber, deviceRunSessionId }) => {
-        if (!line.trim()) {
-          return {};
-        }
-        return {
-          event: {
-            v: 1,
-            eventId: `appium:${deviceRunSessionId}:${sourceKey}:${sequenceNumber}`,
-            ts: '2026-12-03T23:54:02.000Z',
-            producer: 'appium',
-            type: 'operation.completed',
-            operationId: `${sourceKey}:${sequenceNumber}`,
-            summary: 'Read the screen orientation',
-          },
-        };
-      },
+      parseLine: ({ line, sourceKey, sequenceNumber, deviceRunSessionId }) =>
+        line.trim()
+          ? {
+              event: {
+                v: 1,
+                eventId: `appium:${deviceRunSessionId}:${sourceKey}:${sequenceNumber}`,
+                ts: '2026-12-03T23:54:02.000Z',
+                producer: 'appium',
+                type: 'operation.completed',
+                operationId: `${sourceKey}:${sequenceNumber}`,
+                summary: 'Read the screen orientation',
+              },
+            }
+          : {},
     };
-    const serverLogSource = createAppiumServerLogEventSource(filePath);
-
     const collection = await startDeviceRunSessionEventCollectionAsync({
       ctx: createContext(),
       deviceRunSessionId: 'session-idle-test',
-      sources: [commandSource, serverLogSource],
+      sources: [commandSource, createAppiumServerLogEventSource(filePath)],
       logger: logger as unknown as bunyan,
       pollIntervalMs: 10,
     });
 
     try {
       await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(2));
-      // Server-log events alone must never advance the idle timer.
       expect(collection.getLastEventObservedAt()).toBeUndefined();
 
       await appendFile(commandsFile, '{"cmd":"getOrientation"}\n');
@@ -885,7 +718,6 @@ describe('deviceRunSessionEvents integration for Appium server log source', () =
       const observedAfterCommand = collection.getLastEventObservedAt();
       expect(observedAfterCommand).toBeInstanceOf(Date);
 
-      // More server-log events must not advance the timestamp recorded by the command event.
       await appendFile(
         filePath,
         `${rec('01:010', '[XCUITestDriver@a1b2] Launching WebDriverAgent on the device')}\n`
@@ -896,14 +728,14 @@ describe('deviceRunSessionEvents integration for Appium server log source', () =
       await collection.stopAsync();
     }
 
-    // Both sources share one RemoteLoggerStream upload session and produce distinct event IDs.
     expect(RemoteLoggerStream).toHaveBeenCalledTimes(1);
-    const writtenIds = mockEventLogStream.write.mock.calls.map(([event]) => event.eventId);
-    expect(new Set(writtenIds).size).toBe(4);
+    expect(new Set(mockEventLogStream.write.mock.calls.map(([event]) => event.eventId)).size).toBe(
+      4
+    );
     expect(Sentry.capture).not.toHaveBeenCalled();
   });
 
-  it('skips a 1 MB record without newline across polls and parses a normal record after it without parse failures', async () => {
+  it('skips 1 MB records (split across polls and single-write) followed by normal records without parse failures', async () => {
     const oversizedPayload = 'x'.repeat(1024 * 1024);
     await writeFile(filePath, oversizedPayload.slice(0, 512 * 1024));
 
@@ -916,8 +748,7 @@ describe('deviceRunSessionEvents integration for Appium server log source', () =
     });
     source.findEventFilesAsync = async () => {
       const files = await realFind();
-      pollCount += 1;
-      if (pollCount >= 2) {
+      if (++pollCount >= 2) {
         firstPollDone();
       }
       return files;
@@ -932,73 +763,99 @@ describe('deviceRunSessionEvents integration for Appium server log source', () =
     });
 
     try {
-      // Wait until at least one full poll cycle has consumed the first 512 KiB without newline.
       await waitedForFirstPoll;
       expect(mockEventLogStream.write).not.toHaveBeenCalled();
 
-      // Append the remainder of the 1 MB line, newline, and a valid record after it.
       await appendFile(
         filePath,
-        `${oversizedPayload.slice(512 * 1024)}\n${rec(
-          '02:000',
-          '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723'
-        )}\n`
+        `${oversizedPayload.slice(512 * 1024)}\n` +
+          `${rec('02:000', '[Appium] Appium REST http interface listener started on http://127.0.0.1:4723')}\n` +
+          `${'y'.repeat(1024 * 1024)}\n` +
+          `${rec('03:000', '[Appium] Received SIGTERM - shutting down')}\n`
       );
-      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(2));
     } finally {
       await collection.stopAsync();
     }
 
-    expect(mockEventLogStream.write).toHaveBeenCalledWith({
-      v: 1,
-      eventId: 'appium:session-bounded-test:appium-server:2',
-      ts: '2026-12-03T23:54:02.000Z',
-      producer: 'appium',
-      type: 'server.lifecycle',
-      summary: 'Appium server started',
-    });
+    expect(mockEventLogStream.write.mock.calls.map(([event]) => event)).toEqual([
+      {
+        v: 1,
+        eventId: 'appium:session-bounded-test:appium-server:2',
+        ts: '2026-12-03T23:54:02.000Z',
+        producer: 'appium',
+        type: 'server.lifecycle',
+        summary: 'Appium server started',
+      },
+      {
+        v: 1,
+        eventId: 'appium:session-bounded-test:appium-server:4',
+        ts: '2026-12-03T23:54:03.000Z',
+        producer: 'appium',
+        type: 'server.lifecycle',
+        summary: 'Appium server received shutdown signal',
+      },
+    ]);
     expect(logger.warn).not.toHaveBeenCalled();
     expect(Sentry.capture).not.toHaveBeenCalled();
   });
 
-  it('skips a single-write 1 MB record with a normal record right after it', async () => {
-    const oversizedLine = `${'y'.repeat(1024 * 1024)}\n`;
-    const normalLine = `${rec('03:000', '[Appium] Received SIGTERM - shutting down')}\n`;
-    await writeFile(filePath, `${oversizedLine}${normalLine}`);
+  it('sanitizes real ENOTDIR collector errors so temp paths never reach the logger or Sentry', async () => {
+    const blockerFile = path.join(directory, 'not-a-directory');
+    await writeFile(blockerFile, 'blocker');
+    const invalidLogPath = path.join(blockerFile, APPIUM_SERVER_LOG_FILENAME);
 
     const collection = await startDeviceRunSessionEventCollectionAsync({
       ctx: createContext(),
-      deviceRunSessionId: 'session-bounded-single-write',
-      source: createAppiumServerLogEventSource(filePath),
+      deviceRunSessionId: 'session-enotdir-test',
+      source: createAppiumServerLogEventSource(invalidLogPath),
       logger: logger as unknown as bunyan,
       pollIntervalMs: 10,
     });
 
     try {
-      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+      await waitForAsync(() => expect(logger.warn).toHaveBeenCalledTimes(1));
     } finally {
       await collection.stopAsync();
     }
 
-    expect(mockEventLogStream.write).toHaveBeenCalledWith({
-      v: 1,
-      eventId: 'appium:session-bounded-single-write:appium-server:2',
-      ts: '2026-12-03T23:54:03.000Z',
-      producer: 'appium',
-      type: 'server.lifecycle',
-      summary: 'Appium server received shutdown signal',
-    });
-    expect(logger.warn).not.toHaveBeenCalled();
-    expect(Sentry.capture).not.toHaveBeenCalled();
+    const [warnPayload, warnMessage] = logger.warn.mock.calls[0];
+    expect(warnMessage).toBe('Could not collect appium events.');
+    expect(warnPayload.err).toBeInstanceOf(SystemError);
+    expect(warnPayload.err.message).toBe('Failed to read the Appium server log (ENOTDIR).');
+    expect((warnPayload.err as NodeJS.ErrnoException).code).toBe('ENOTDIR');
+
+    expect(Sentry.capture).toHaveBeenCalledWith(
+      'Could not collect appium events',
+      expect.any(SystemError),
+      {
+        level: 'warning',
+        tags: { phase: 'appium-event-collection' },
+        extras: { deviceRunSessionId: 'session-enotdir-test' },
+      }
+    );
+    const sentryError = (jest.mocked(Sentry.capture).mock.calls[0] as unknown[])[1] as Error;
+    expect(sentryError.message).toBe('Failed to read the Appium server log (ENOTDIR).');
+
+    const inspectText = [
+      JSON.stringify(logger.warn.mock.calls),
+      JSON.stringify(jest.mocked(Sentry.capture).mock.calls),
+      warnPayload.err.message,
+      warnPayload.err.stack ?? '',
+      sentryError.message,
+      sentryError.stack ?? '',
+    ].join('\n');
+    expect(inspectText).not.toContain(directory);
+    expect(inspectText).not.toContain('not-a-directory');
   });
 });
 
 describe(sanitizeAppiumLogError, () => {
-  it.each([
+  it.each<[string, () => unknown, string]>([
     [
       'direct fs code',
       () =>
-        Object.assign(new Error(`ENOSPC: no space left, write '${filePath}'`), {
+        Object.assign(new Error(`ENOSPC: '${filePath}'`), {
           code: 'ENOSPC',
           path: filePath,
           dest: filePath,
@@ -1019,7 +876,7 @@ describe(sanitizeAppiumLogError, () => {
       'ETIMEDOUT',
     ],
     [
-      'unlisted uppercase code (PRIVATE_MARKER)',
+      'unlisted uppercase code',
       () => Object.assign(new Error(`secret ${filePath}`), { code: 'PRIVATE_MARKER' }),
       'UNKNOWN',
     ],

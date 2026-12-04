@@ -88,6 +88,12 @@ export type DeviceRunSessionEventSource = {
    * until the next newline. Defaults to unbounded.
    */
   maxLineChars?: number;
+  /**
+   * Optional formatter applied to errors thrown while discovering, statting,
+   * opening, or reading this source's files before logging or reporting to
+   * Sentry.
+   */
+  describeError?: (err: unknown) => Error;
 };
 
 type EventFileState = {
@@ -271,7 +277,11 @@ export async function startDeviceRunSessionEventCollectionAsync({
         return;
       }
       runner.didReportCollectionFailure = true;
-      const error = err instanceof Error ? err : new Error(String(err));
+      const error = runner.source.describeError
+        ? runner.source.describeError(err)
+        : err instanceof Error
+          ? err
+          : new Error(String(err));
       logger.warn({ err: error }, `Could not collect ${producer} events.`);
       Sentry.capture(`Could not collect ${producer} events`, error, {
         level: 'warning',
