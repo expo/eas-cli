@@ -18,6 +18,11 @@ import {
   resolvePackageAdd,
   resolvePackageInstall,
 } from '../../utils/packageManager';
+import { startDaemonDiagnosticsAsync } from '../utils/agentDeviceDaemonDiagnostics';
+import {
+  getDeviceRunSessionMetricPlatform,
+  reportHealthEventMetric,
+} from '../utils/commandMetrics';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../utils/agentDeviceArtifacts';
 import { type parseNetworkCaptureInputs } from '../utils/networkCaptureFields';
 import { startAgentDeviceEventCollectionAsync } from '../utils/agentDeviceEvents';
@@ -49,6 +54,7 @@ const STARTUP_TIMEOUT_MS = 60_000;
 const AGENT_DEVICE_DAEMON_ENV = {
   AGENT_DEVICE_DAEMON_SERVER_MODE: 'http',
   AGENT_DEVICE_RETAIN_ARTIFACTS: '1',
+  AGENT_DEVICE_EVENT_LOG_MAX_BYTES: '52428800',
   // The session lifetime is owned by max_idle_time_minutes / max_duration_seconds
   // and the device run session stop, so disable agent-device's own idle timers.
   // Without this the daemon exits after 5 minutes with no open session, and the
@@ -153,6 +159,21 @@ export async function runAgentDeviceRemoteSessionAsync(
   // Session health events. The agent-device tunnel opens before its collector: its observation
   // starts when it opens, and the channel keeps its records until the collector starts.
   const healthEvents = createDeviceRunSessionHealthEventChannel();
+  let diagnostics: Awaited<ReturnType<typeof startDaemonDiagnosticsAsync>> | undefined;
+  const startDiagnosticsAsync = async () => {
+    diagnostics ??= await startDaemonDiagnosticsAsync({
+      stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
+      claimedAtMs: warm?.claimedAtMs,
+      writeHealthEvent: healthEvents.writeHealthEvent,
+      reportMetric: (type, count) =>
+        reportHealthEventMetric({
+          type,
+          count,
+          platform: getDeviceRunSessionMetricPlatform(ctx),
+          logger,
+        }),
+    });
+  };
   let artifactUploads: Promise<void> | undefined;
   // Ends periodic polling; the poller then runs one bounded final inventory and upload drain.
   const stopArtifactPolling = new AbortController();
@@ -204,6 +225,7 @@ export async function runAgentDeviceRemoteSessionAsync(
   const agentDeviceStartup = tasks.run('agent-device daemon', async taskLogger => {
     let daemonInfo: { port: number; token: string };
     if (warm) {
+      await startDiagnosticsAsync();
       // Adoption prepares the launcher's daemon for the claimed device.
       await tasks.untilAborted(sessionHostStartup);
       if (!warm.tools) {
@@ -237,6 +259,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       logger: taskLogger,
       signal: tasks.signal,
       secrets: daemonSecrets,
+      beforeSpawnAsync: startDiagnosticsAsync,
     });
 
     taskLogger.info(`Waiting for daemon credentials at ${DAEMON_JSON_PATH}.`);
@@ -309,6 +332,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       logger,
     });
     healthEvents.attach(eventCollection);
+    diagnostics?.startLivePolling();
 
     await waitForDeviceRunSessionStoppedAsync({
       ctx,
@@ -345,6 +369,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     ]);
     const startedDaemon = daemonProcess;
     // Final aggregates go to the writer before it closes; the tunnel stop runs on without it.
+    await diagnostics?.stopPollingAsync();
     healthEvents.stopObserving();
     const toolTeardown = (async () => {
       try {
@@ -361,7 +386,13 @@ export async function runAgentDeviceRemoteSessionAsync(
           stopArtifactPolling.abort();
           await artifactUploads;
         } finally {
-          await startedDaemon?.stopAsync();
+          try {
+            await startedDaemon?.stopAsync();
+          } finally {
+            if (!warm) {
+              await diagnostics?.drainAsync();
+            }
+          }
         }
       }
     })();
@@ -384,7 +415,13 @@ export async function runAgentDeviceRemoteSessionAsync(
               // The warm host owns the daemon too; keep it alive through the final downloads.
               await Promise.allSettled([toolTeardown]);
             }
-            await sessionHost?.finishAsync();
+            try {
+              await sessionHost?.finishAsync();
+            } finally {
+              if (warm) {
+                await diagnostics?.drainAsync();
+              }
+            }
           })(),
         ],
       ],
@@ -398,6 +435,7 @@ export async function startAgentDeviceDaemonAsync({
   logger,
   signal,
   secrets,
+  beforeSpawnAsync,
 }: {
   packageVersion: string | undefined;
   env: BuildStepEnv;
@@ -405,6 +443,7 @@ export async function startAgentDeviceDaemonAsync({
   /** Kills the install and stops before the daemon starts, when aborted. No git fallback then. */
   signal?: AbortSignal;
   secrets?: string[];
+  beforeSpawnAsync?: () => Promise<void>;
 }): Promise<DetachedProcessHandle> {
   signal?.throwIfAborted();
   const packageSpec = createAgentDevicePackageSpec(packageVersion);
@@ -428,10 +467,15 @@ export async function startAgentDeviceDaemonAsync({
 
     signal?.throwIfAborted();
     logger.info(`Launching daemon from ${daemonPath} after ${add.command} install.`);
+    await beforeSpawnAsync?.();
+    signal?.throwIfAborted();
     const daemonProcess = spawnDetached({
       command: 'node',
       args: [daemonPath],
-      env: { ...env, ...AGENT_DEVICE_DAEMON_ENV },
+      env: {
+        ...env,
+        ...AGENT_DEVICE_DAEMON_ENV,
+      },
       logger,
       secrets,
     });
@@ -479,6 +523,7 @@ export async function startAgentDeviceDaemonAsync({
       logger,
       signal,
       secrets,
+      beforeSpawnAsync,
     });
   }
 }
@@ -511,12 +556,14 @@ async function startAgentDeviceDaemonFromGitAsync({
   logger,
   signal,
   secrets,
+  beforeSpawnAsync,
 }: {
   packageVersion: string | undefined;
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
   secrets?: string[];
+  beforeSpawnAsync?: () => Promise<void>;
 }): Promise<DetachedProcessHandle> {
   logger.info(
     packageVersion
@@ -538,11 +585,16 @@ async function startAgentDeviceDaemonFromGitAsync({
   signal?.throwIfAborted();
   logger.info('Launching daemon from cloned agent-device source.');
   // Git fallback is TypeScript source. The published path runs node on dist JS.
+  await beforeSpawnAsync?.();
+  signal?.throwIfAborted();
   return spawnDetached({
     command: 'bun',
     args: ['run', 'src/daemon.ts'],
     cwd: SRC_DIR,
-    env: { ...env, ...AGENT_DEVICE_DAEMON_ENV },
+    env: {
+      ...env,
+      ...AGENT_DEVICE_DAEMON_ENV,
+    },
     logger,
     secrets,
   });

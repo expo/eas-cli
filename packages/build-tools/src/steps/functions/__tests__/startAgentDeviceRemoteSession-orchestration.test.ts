@@ -6,6 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
+import { Datadog } from '../../../datadog';
+import RemoteLoggerStream from '../../../logging/RemoteLoggerStream';
+import * as tail from '../../utils/ndjsonTail';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../../utils/agentDeviceArtifacts';
 import { startAgentDeviceEventCollectionAsync } from '../../utils/agentDeviceEvents';
@@ -42,6 +45,11 @@ jest.mock('node:os', () => {
 });
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../../sentry');
+jest.mock('../../../logging/RemoteLoggerStream');
+jest.mock('../../utils/deviceRunSessionWorkerApi', () => ({
+  ...jest.requireActual('../../utils/deviceRunSessionWorkerApi'),
+  requireDeviceRunSessionWorkerApi: () => ({ createEventLogUploadSessionAsync: async () => ({}) }),
+}));
 jest.mock('../../utils/agentDeviceArtifacts', () => ({
   pollAgentDeviceArtifactsForUploadAsync: jest.fn(),
 }));
@@ -110,7 +118,58 @@ async function runAsync(
   });
 }
 
+function deferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (e: Error) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  promise.catch(() => {});
+  return { promise, resolve, reject };
+}
+
 describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
+  it.each(['failed', 'stopped'])('counts a daemon fatal once when startup is %s', async outcome => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const samples = jest.spyOn(Datadog, 'distribution').mockImplementation(() => {});
+    const error = new Error('Config upload failed');
+    jest.mocked(uploadRemoteSessionConfigAsync).mockImplementationOnce(async () => {
+      const dir = path.join(TEST_HOME, '.agent-device');
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, 'daemon.log'), '{"phase":"daemon_fatal"}\n');
+      // Keep startup open for a diagnostic polling interval before the collector can attach.
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      if (outcome === 'failed') {
+        throw error;
+      }
+      return 'stopped';
+    });
+    try {
+      const session = runAsync(logger, BuildRuntimePlatform.LINUX);
+      if (outcome === 'failed') {
+        await expect(session).rejects.toThrow(error);
+      } else {
+        await session;
+      }
+      expect(startAgentDeviceEventCollectionAsync).not.toHaveBeenCalled();
+      expect(
+        samples.mock.calls
+          .filter(
+            ([name, , tags]) =>
+              name.endsWith('health_event.count') && tags?.type === 'agent_device.daemon_fatal'
+          )
+          .map(([, value]) => value)
+      ).toEqual([1]);
+    } finally {
+      samples.mockRestore();
+    }
+  });
+
   it('cleans up a stopped startup without starting live-session polling', async () => {
     const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
     jest.mocked(uploadRemoteSessionConfigAsync).mockResolvedValueOnce('stopped');
@@ -203,6 +262,144 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     expect(mockEventCollectionStopAsync).toHaveBeenCalledTimes(1);
     expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
   });
+
+  it.each([false, true])(
+    'hands an in-flight live read to the awaited daemon drain (warm=%s)',
+    async warm => {
+      const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+      const stateDir = path.join(TEST_HOME, warm ? 'warm-state' : '.agent-device');
+      await fs.promises.mkdir(stateDir, { recursive: true });
+      const log = path.join(stateDir, 'daemon.log');
+      const ts = new Date().toISOString();
+      const line = (phase: string) => JSON.stringify({ ts, phase });
+      const split = line('daemon_metadata_lost');
+      await fs.promises.writeFile(log, line('daemon_fatal') + '\n' + split.slice(0, 12));
+      const pollStarted = deferred();
+      const releasePoll = deferred();
+      const stopStarted = deferred();
+      const releaseStop = deferred();
+      const drainStarted = deferred();
+      const releaseDrain = deferred();
+      const actualRead = tail.readNdjsonTailAsync;
+      let reads = 0;
+      const reader = jest.spyOn(tail, 'readNdjsonTailAsync').mockImplementation(async options => {
+        const result = await actualRead(options);
+        if (options.filePath === log) {
+          reads++;
+          if (reads === 1) {
+            pollStarted.resolve();
+            await releasePoll.promise;
+          }
+          if (reads === 2) {
+            drainStarted.resolve();
+            await releaseDrain.promise;
+          }
+        }
+        return result;
+      });
+      const samples = jest.spyOn(Datadog, 'distribution').mockImplementation(() => {});
+      const timeline = jest.spyOn(RemoteLoggerStream.prototype, 'write');
+      const actualCollector = jest.requireActual<typeof import('../../utils/agentDeviceEvents')>(
+        '../../utils/agentDeviceEvents'
+      );
+      jest
+        .mocked(startAgentDeviceEventCollectionAsync)
+        .mockImplementationOnce(actualCollector.startAgentDeviceEventCollectionAsync);
+      const owner = warm ? mockPreviewStopAsync : mockDaemonStopAsync;
+      owner.mockImplementationOnce(async () => {
+        stopStarted.resolve();
+        await releaseStop.promise;
+        await fs.promises.appendFile(
+          log,
+          split.slice(12) + '\n' + line('png_worker_unavailable') + '\n'
+        );
+        await fs.promises.writeFile(
+          path.join(stateDir, 'daemon-shutdown.json'),
+          JSON.stringify({
+            claims: { orphaned: [{}], unattributable: [] },
+            providerReleases: { pending: [] },
+          })
+        );
+      });
+      jest
+        .mocked(waitForDeviceRunSessionStoppedAsync)
+        .mockImplementationOnce(async () => await pollStarted.promise);
+      let settled = false;
+      const running = runAsync(
+        logger,
+        warm ? BuildRuntimePlatform.DARWIN : BuildRuntimePlatform.LINUX,
+        {
+          env: { AGENT_DEVICE_EVENT_LOG_MAX_BYTES: '123' },
+          maxIdleTimeMinutes: 1,
+          warm: warm
+            ? ({
+                agentDeviceStateDir: stateDir,
+                claimedAtMs: Date.parse(ts),
+                tools: { port: 4310, token: 'warm-token' },
+              } as WarmIosSession)
+            : undefined,
+        }
+      ).finally(() => {
+        settled = true;
+      });
+      try {
+        await pollStarted.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        expect(owner).not.toHaveBeenCalled();
+        releasePoll.resolve();
+        await stopStarted.promise;
+        expect(timeline.mock.calls.map(([event]) => event.type)).toEqual([
+          'agent_device.daemon_fatal',
+        ]);
+        expect(
+          jest
+            .mocked(waitForDeviceRunSessionStoppedAsync)
+            .mock.lastCall?.[0].idleTimeout?.getLastEventObservedAt()
+        ).toBeUndefined();
+        await new Promise(resolve => setTimeout(resolve, 1050));
+        expect(reads).toBe(1);
+        releaseStop.resolve();
+        await drainStarted.promise;
+        expect(settled).toBe(false);
+        releaseDrain.resolve();
+        await running;
+        expect(timeline.mock.calls.map(([event]) => event.type)).toEqual([
+          'agent_device.daemon_fatal',
+        ]);
+        expect(
+          samples.mock.calls
+            .filter(([name]) => name.endsWith('health_event.count'))
+            .map(([, value, tags]) => [tags?.type, value])
+        ).toEqual([
+          ['agent_device.daemon_fatal', 1],
+          ['agent_device.metadata_lost', 1],
+          ['agent_device.png_worker_unavailable', 1],
+          ['agent_device.shutdown_orphaned_claims', 1],
+        ]);
+        expect(timeline.mock.calls.map(([event]) => event.type)).not.toContain('tool.exited');
+        expect(
+          samples.mock.calls
+            .filter(([name]) => name.endsWith('health_event.count'))
+            .map(([, , tags]) => tags?.type)
+        ).not.toContain('tool.exited');
+        if (!warm) {
+          expect(spawnDetached).toHaveBeenCalledWith(
+            expect.objectContaining({
+              env: expect.objectContaining({ AGENT_DEVICE_EVENT_LOG_MAX_BYTES: '52428800' }),
+            })
+          );
+        }
+      } finally {
+        releasePoll.resolve();
+        releaseStop.resolve();
+        releaseDrain.resolve();
+        await running;
+        reader.mockRestore();
+        samples.mockRestore();
+        timeline.mockRestore();
+      }
+    }
+  );
 
   it('wires the tunnel to the session writer: early records reach the collector, and the final aggregate comes before it stops', async () => {
     const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
@@ -627,21 +824,6 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
   });
 
   describe('runAgentDeviceRemoteSessionAsync with a device that is still starting', () => {
-    function deferred<T = void>(): {
-      promise: Promise<T>;
-      resolve: (value: T) => void;
-      reject: (e: Error) => void;
-    } {
-      let resolve!: (value: T) => void;
-      let reject!: (e: Error) => void;
-      const promise = new Promise<T>((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
-      promise.catch(() => {});
-      return { promise, resolve, reject };
-    }
-
     type Device = Parameters<typeof runAgentDeviceRemoteSessionAsync>[1]['device'];
     function startSession(
       device: Device | ((tasks: StartupTasks) => Device),
