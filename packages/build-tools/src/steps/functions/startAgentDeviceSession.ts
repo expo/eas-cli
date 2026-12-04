@@ -236,7 +236,7 @@ export function createStartAgentDeviceSessionBuildFunction(
         try {
           if (isIos) {
             // Select Xcode before serve-sim boots the device or any Simulator tools run.
-            await selectXcodeDeveloperDirectoryAsync({ env, logger });
+            await selectXcodeDeveloperDirectoryAsync({ env, logger, signal: tasks.signal });
           }
           tasks.signal.throwIfAborted();
           const { launch, iosStartup } = isIos

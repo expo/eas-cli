@@ -40,6 +40,7 @@ import {
 import { WorkerApiError } from './workerApi';
 
 const XCODE_DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
+const XCODE_SELECT_PROBE_TIMEOUT_MS = 5_000;
 
 const DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS = 5_000;
 // A request to the device run session worker API that hangs counts as a failed poll or stop.
@@ -105,14 +106,18 @@ export type TurnIceServers = z.infer<typeof TurnIceServersSchema>;
 export async function selectXcodeDeveloperDirectoryAsync({
   env,
   logger,
+  signal,
 }: {
   env: BuildStepEnv;
   logger: bunyan;
+  signal?: AbortSignal;
 }): Promise<void> {
   if (process.env.ENVIRONMENT === 'development') {
     logger.info('Job running outside of EAS, not selecting Xcode developer directory.');
     return;
   }
+
+  signal?.throwIfAborted();
 
   // Omit DEVELOPER_DIR so `xcode-select -p` reports the system-wide active path rather than an
   // env override that system services outside this step environment would not see.
@@ -121,6 +126,8 @@ export async function selectXcodeDeveloperDirectoryAsync({
     const { stdout } = await spawnAsync('xcode-select', ['-p'], {
       env: xcodeSelectEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: XCODE_SELECT_PROBE_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
     });
     const currentDeveloperDir = stdout.trim();
     if (currentDeveloperDir && path.posix.resolve(currentDeveloperDir) === XCODE_DEVELOPER_DIR) {
@@ -128,9 +135,11 @@ export async function selectXcodeDeveloperDirectoryAsync({
       return;
     }
   } catch {
-    // Fall through to `sudo xcode-select -s` if querying the active path fails.
+    signal?.throwIfAborted();
+    // Fall through to `sudo xcode-select -s` if querying the active path fails or times out.
   }
 
+  signal?.throwIfAborted();
   logger.info(`Selecting Xcode developer directory: ${XCODE_DEVELOPER_DIR}.`);
   await spawnAsync('sudo', ['xcode-select', '-s', XCODE_DEVELOPER_DIR], {
     env,
