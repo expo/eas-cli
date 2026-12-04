@@ -91,12 +91,16 @@ export async function prepareRuntimeEnvironment(
     return;
   }
 
-  const [currentYarnVersion, currentPnpmVersion, currentBunVersion] = await Promise.all(
-    ['yarn', 'pnpm', 'bun'].map(async command => {
-      const result = await spawn(command, ['--version'], { stdio: 'pipe', cwd: os.tmpdir() });
-      return result.stdout.trim();
-    })
-  );
+  const getPackageManagerVersion = async (command: 'yarn' | 'pnpm' | 'bun'): Promise<string> => {
+    const result = await spawn(command, ['--version'], { stdio: 'pipe', cwd: os.tmpdir() });
+    return result.stdout.trim();
+  };
+
+  const [currentYarnVersion, currentPnpmVersion, currentBunVersion] = await Promise.all([
+    builderConfig.yarn || builderConfig.node ? getPackageManagerVersion('yarn') : undefined,
+    builderConfig.pnpm || builderConfig.node ? getPackageManagerVersion('pnpm') : undefined,
+    builderConfig.bun ? getPackageManagerVersion('bun') : undefined,
+  ]);
 
   if (builderConfig.node) {
     const installedNodeVersion = await installNode(ctx, builderConfig.node);
@@ -107,8 +111,8 @@ export async function prepareRuntimeEnvironment(
     await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env });
   }
   if (
-    Boolean(builderConfig.pnpm && currentPnpmVersion !== builderConfig.pnpm) ||
-    builderConfig.node
+    currentPnpmVersion !== undefined &&
+    (Boolean(builderConfig.pnpm && currentPnpmVersion !== builderConfig.pnpm) || builderConfig.node)
   ) {
     await installPnpm({
       ctx,
@@ -117,8 +121,8 @@ export async function prepareRuntimeEnvironment(
     });
   }
   if (
-    Boolean(builderConfig.yarn && currentYarnVersion !== builderConfig.yarn) ||
-    builderConfig.node
+    currentYarnVersion !== undefined &&
+    (Boolean(builderConfig.yarn && currentYarnVersion !== builderConfig.yarn) || builderConfig.node)
   ) {
     await installYarn({
       ctx,
@@ -126,7 +130,11 @@ export async function prepareRuntimeEnvironment(
       currentVersion: currentYarnVersion,
     });
   }
-  if (builderConfig.bun && currentBunVersion !== builderConfig.bun) {
+  if (
+    builderConfig.bun &&
+    currentBunVersion !== undefined &&
+    currentBunVersion !== builderConfig.bun
+  ) {
     await installBun({
       ctx,
       userSpecifiedVersion: builderConfig.bun,

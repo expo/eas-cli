@@ -120,6 +120,7 @@ describe('prepareRuntimeEnvironment', () => {
       mockProcessPlatform('darwin');
       jest.mocked(spawn).mockResolvedValue(spawnResult);
       const builderEnvironment = {
+        corepack: true,
         env: {
           ...(flag !== undefined ? { EAS_BUILD_DISABLE_COCOAPODS_CACHE_PLUGIN: flag } : {}),
           ...(sessionId ? { DEVICE_RUN_SESSION_ID: sessionId } : {}),
@@ -140,7 +141,10 @@ describe('prepareRuntimeEnvironment', () => {
             args.some(argument => argument.endsWith('expo-cocoapods-proxy.gem'))
         );
       expect(proxyInstalls).toHaveLength(skip ? 0 : 1);
-      expect(spawn).toHaveBeenCalledWith('bun', ['--version'], expect.anything());
+      expect(spawn).toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
+      expect(spawn).not.toHaveBeenCalledWith('yarn', ['--version'], expect.anything());
+      expect(spawn).not.toHaveBeenCalledWith('pnpm', ['--version'], expect.anything());
+      expect(spawn).not.toHaveBeenCalledWith('bun', ['--version'], expect.anything());
     }
   );
 
@@ -154,7 +158,11 @@ describe('prepareRuntimeEnvironment', () => {
       return Promise.resolve(spawnResult);
     });
 
-    const preparing = prepareRuntimeEnvironment(ctx, { corepack: true }, false /* skipIfTest */);
+    const preparing = prepareRuntimeEnvironment(
+      ctx,
+      { yarn: '1.22.0', pnpm: '9.0.0', bun: '1.0.0', corepack: true },
+      false /* skipIfTest */
+    );
     expect([...resolveVersion.keys()]).toEqual(['yarn', 'pnpm', 'bun']);
     expect(spawn).not.toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
 
@@ -166,6 +174,52 @@ describe('prepareRuntimeEnvironment', () => {
     await preparing;
     expect(spawn).toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
   });
+
+  it.each([
+    { name: 'empty config', configOverride: {}, expectedProbes: [] },
+    { name: 'env only', configOverride: { env: { FOO: 'bar' } }, expectedProbes: [] },
+    { name: 'corepack only', configOverride: { corepack: true }, expectedProbes: [] },
+    { name: 'yarn only', configOverride: { yarn: '1.22.0' }, expectedProbes: ['yarn'] },
+    { name: 'pnpm only', configOverride: { pnpm: '9.0.0' }, expectedProbes: ['pnpm'] },
+    { name: 'bun only', configOverride: { bun: '1.0.0' }, expectedProbes: ['bun'] },
+    { name: 'node only', configOverride: { node: '20.18.0' }, expectedProbes: ['yarn', 'pnpm'] },
+    {
+      name: 'node and bun',
+      configOverride: { node: '20.18.0', bun: '1.0.0' },
+      expectedProbes: ['yarn', 'pnpm', 'bun'],
+    },
+  ])(
+    'only probes needed package-manager versions: $name',
+    async ({ configOverride, expectedProbes }) => {
+      mockProcessPlatform('linux');
+      jest.mocked(pathExists).mockResolvedValue(true);
+      const probedCommands: string[] = [];
+      jest.mocked(spawn).mockImplementation((command, args) => {
+        if (['yarn', 'pnpm', 'bun'].includes(command) && args[0] === '--version') {
+          probedCommands.push(command);
+          const versions: Record<string, string> = {
+            yarn: '1.22.0',
+            pnpm: '9.0.0',
+            bun: '1.0.0',
+          };
+          return Promise.resolve({ ...spawnResult, stdout: versions[command] });
+        }
+        if (command === 'bash' && args[1]?.includes('nvm install')) {
+          return Promise.resolve({
+            ...spawnResult,
+            stdout: 'Now using node v20.18.0 (npm v10.8.2)\n',
+          });
+        }
+        return Promise.resolve(spawnResult);
+      });
+
+      await prepareRuntimeEnvironment(ctx, configOverride, false /* skipIfTest */);
+
+      // Filter out post-install verification probes when node triggers yarn/pnpm reinstalls.
+      const uniqueProbes = [...new Set(probedCommands)];
+      expect(uniqueProbes).toEqual(expectedProbes);
+    }
+  );
 
   describe('installNode', () => {
     describe('prepareRuntimeEnvironment', () => {
@@ -322,16 +376,8 @@ describe('prepareRuntimeEnvironment', () => {
 
         await prepareRuntimeEnvironment(ctx, { bun: '2.0.0' }, false);
 
-        expect(spawn).toHaveBeenCalledWith(
-          'yarn',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
-        expect(spawn).toHaveBeenCalledWith(
-          'pnpm',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
+        expect(spawn).not.toHaveBeenCalledWith('yarn', ['--version'], expect.anything());
+        expect(spawn).not.toHaveBeenCalledWith('pnpm', ['--version'], expect.anything());
         expect(spawn).toHaveBeenCalledWith(
           'bun',
           ['--version'],
@@ -368,16 +414,8 @@ describe('prepareRuntimeEnvironment', () => {
 
         await prepareRuntimeEnvironment(ctx, { bun: '2.0.0' }, false);
 
-        expect(spawn).toHaveBeenCalledWith(
-          'yarn',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
-        expect(spawn).toHaveBeenCalledWith(
-          'pnpm',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
+        expect(spawn).not.toHaveBeenCalledWith('yarn', ['--version'], expect.anything());
+        expect(spawn).not.toHaveBeenCalledWith('pnpm', ['--version'], expect.anything());
         expect(spawn).toHaveBeenCalledWith(
           'bun',
           ['--version'],
