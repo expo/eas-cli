@@ -109,16 +109,13 @@ export async function tryClaimWarmIosSessionAsync({
               logger: previewLogger,
               secrets: logSecrets,
             });
-            return;
           } catch (err) {
-            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-              previewLogger.warn(
-                { err },
-                'Warm serve-sim logs are unavailable. The log file could not be opened.'
-              );
-              return;
-            }
+            previewLogger.warn(
+              { err },
+              'Warm serve-sim logs are unavailable. The log file could not be opened.'
+            );
           }
+          return;
         }
         try {
           logReader = followWarmLog({

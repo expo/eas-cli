@@ -77,7 +77,9 @@ export function createProcessOutput(
         }
       },
       getPending: () =>
-        redact(formatLine(omitted ? '[Overlong output line omitted.]' : pending) ?? ''),
+        pending || omitted
+          ? redact(formatLine(omitted ? '[Overlong output line omitted.]' : pending) ?? '')
+          : '',
     };
   });
   return {

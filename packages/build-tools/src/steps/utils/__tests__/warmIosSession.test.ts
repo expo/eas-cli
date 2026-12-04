@@ -346,20 +346,30 @@ it('forwards the shared VM startup log when an older launcher omits the log path
   expect(stopReader).toHaveBeenCalledTimes(1);
 });
 
-it('falls back when the dedicated log is missing and warns if the shared log is also missing', async () => {
+it.each([
+  {
+    source: 'dedicated',
+    serveSimLogPath: '/logs/serve-sim.log',
+    file: '/logs/serve-sim.log',
+    warning: 'Warm serve-sim logs are unavailable. The log file could not be opened.',
+  },
+  {
+    source: 'shared',
+    serveSimLogPath: undefined,
+    file: path.join(os.homedir(), 'Library', 'Logs', 'vm-tools.log'),
+    warning: 'Warm serve-sim logs are unavailable. The shared VM startup log could not be opened.',
+  },
+])('warns when the selected $source log is missing', async ({ serveSimLogPath, file, warning }) => {
+  jest
+    .mocked(runSimulatorLauncherAsync)
+    .mockResolvedValue(JSON.stringify({ ...claim, serveSimLogPath }));
   const missingLog = Object.assign(new Error('file missing'), { code: 'ENOENT' });
   jest.mocked(followWarmLog).mockImplementation(() => {
     throw missingLog;
   });
   const session = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
   session!.forwardServerLogs!(previewLogger);
-  expect(jest.mocked(followWarmLog).mock.calls.map(([{ file }]) => file)).toEqual([
-    '/logs/serve-sim.log',
-    path.join(os.homedir(), 'Library', 'Logs', 'vm-tools.log'),
-  ]);
-  expect(previewLogger.warn).toHaveBeenCalledWith(
-    { err: missingLog },
-    'Warm serve-sim logs are unavailable. The shared VM startup log could not be opened.'
-  );
+  expect(jest.mocked(followWarmLog).mock.calls.map(([{ file }]) => file)).toEqual([file]);
+  expect(previewLogger.warn).toHaveBeenCalledWith({ err: missingLog }, warning);
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
 });
