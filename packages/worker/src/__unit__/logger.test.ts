@@ -61,6 +61,8 @@ jest.mock('@expo/build-tools', () => {
   };
 });
 
+jest.mock('../sentry', () => ({ __esModule: true, default: { capture: jest.fn() } }));
+
 type BuildToolsMock = {
   HttpLogStream: { instances: Array<{ config: Record<string, unknown>; writes: any[] }> };
 };
@@ -69,6 +71,8 @@ let config: typeof import('../config').default;
 let defaultLogger: typeof import('../logger').default;
 let createBuildLoggerWithSecretsFilter: typeof import('../logger').createBuildLoggerWithSecretsFilter;
 let HttpLogStream: BuildToolsMock['HttpLogStream'];
+let RemoteLoggerStream: typeof import('@expo/build-tools').RemoteLoggerStream;
+let sentry: typeof import('../sentry').default;
 
 async function waitForStreamFlush(): Promise<void> {
   await new Promise(resolve => setImmediate(resolve));
@@ -82,7 +86,8 @@ describe('logger', () => {
     jest.resetModules();
     config = require('../config').default;
     ({ default: defaultLogger, createBuildLoggerWithSecretsFilter } = require('../logger'));
-    ({ HttpLogStream } = jest.requireMock('@expo/build-tools'));
+    ({ HttpLogStream, RemoteLoggerStream } = jest.requireMock('@expo/build-tools'));
+    sentry = require('../sentry').default;
     stdoutRecords = [];
     stdoutWrite = jest.spyOn(process.stdout, 'write').mockImplementation(chunk => {
       stdoutRecords.push(JSON.parse(String(chunk)));
@@ -93,6 +98,61 @@ describe('logger', () => {
   afterEach(() => {
     stdoutWrite.mockRestore();
   });
+
+  it.each(['recovered', 'failed', 'healthy'] as const)(
+    'reports an initial upload issue only when needed (%s)',
+    async outcome => {
+      config.loggers.gcs.signedUploadUrlForLogs = {
+        url: 'https://storage.example.com/logs?signature=fixture',
+        headers: {},
+      };
+      const failedAttempt = { attempt: 1, failure: { reason: 'http', status: 503 } } as const;
+      const init = jest
+        .spyOn(RemoteLoggerStream.prototype, 'init')
+        .mockImplementation(async opts => {
+          if (outcome !== 'healthy') {
+            opts?.onAttempt?.(failedAttempt);
+          }
+          if (outcome === 'recovered') {
+            opts?.onAttempt?.({ attempt: 2 });
+          }
+          opts?.onSettled?.({
+            succeeded: outcome !== 'failed',
+            budgetExpired: outcome === 'failed',
+            elapsedMs: 300,
+          });
+        });
+
+      const { cleanUp } = await createBuildLoggerWithSecretsFilter({});
+      await cleanUp();
+
+      expect(init).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutMs: 5000,
+          retries: 1,
+          retryIntervalMs: 250,
+          stallTimeoutMs: 2000,
+        })
+      );
+      if (outcome === 'healthy') {
+        expect(sentry.capture).not.toHaveBeenCalled();
+      } else {
+        expect(sentry.capture).toHaveBeenCalledTimes(1);
+        expect(sentry.capture).toHaveBeenCalledWith('Initial worker log upload issue', {
+          level: 'warning',
+          includeBreadcrumbs: false,
+          tags: { phase: 'worker-log-initial-upload', outcome },
+          extras: {
+            buildId: config.buildId,
+            elapsedMs: 300,
+            budgetExpired: outcome === 'failed',
+            attemptCount: outcome === 'failed' ? 1 : 2,
+            failedAttempts: [failedAttempt],
+          },
+        });
+      }
+    }
+  );
 
   it('obfuscates secrets in logs', async () => {
     const { logger, outputStream } = await createBuildLoggerWithSecretsFilter({

@@ -56,6 +56,7 @@ afterEach(async () => {
 describe(uploadWithSignedUrl, () => {
   it('sends the full body on every attempt', async () => {
     const bodies: string[] = [];
+    const onAttempt = jest.fn();
     handle = async (request, response) => {
       bodies.push(await readBodyAsync(request));
       response.statusCode = bodies.length === 1 ? 503 : 200;
@@ -65,10 +66,29 @@ describe(uploadWithSignedUrl, () => {
 
     await uploadWithSignedUrl(
       { signedUrl, srcGeneratorAsync: async () => Readable.from([Buffer.from(payload)]) },
-      { retryIntervalMs: 0 }
+      { retryIntervalMs: 0, onAttempt }
     );
 
     expect(bodies).toEqual([payload, payload]);
+    expect(onAttempt.mock.calls).toEqual([
+      [{ attempt: 1, failure: { reason: 'http', status: 503 } }],
+      [{ attempt: 2 }],
+    ]);
+  });
+
+  it('retries and succeeds if the attempt observer throws', async () => {
+    respondWithStatuses([503, 200]);
+    const onAttempt = jest.fn(() => {
+      throw new Error('Attempt observer failed');
+    });
+
+    await uploadWithSignedUrl(
+      { signedUrl, srcGeneratorAsync: async () => Readable.from(['body']) },
+      { retryIntervalMs: 0, onAttempt }
+    );
+
+    expect(requests).toBe(2);
+    expect(onAttempt).toHaveBeenCalledTimes(2);
   });
 
   it('waits longer after each failed attempt', async () => {
@@ -85,6 +105,7 @@ describe(uploadWithSignedUrl, () => {
   });
 
   it('does not retry a client error', async () => {
+    const onAttempt = jest.fn();
     handle = async (request, response) => {
       await readBodyAsync(request);
       response.statusCode = 403;
@@ -93,7 +114,7 @@ describe(uploadWithSignedUrl, () => {
 
     const error = await uploadWithSignedUrl(
       { signedUrl, srcGeneratorAsync: async () => Readable.from(['body']) },
-      { retryIntervalMs: 0 }
+      { retryIntervalMs: 0, onAttempt }
     ).catch(err => err);
 
     expect(error).toBeInstanceOf(SignedUrlUploadApiError);
@@ -103,6 +124,9 @@ describe(uploadWithSignedUrl, () => {
       message: 'Signed URL upload failed: HTTP 403 Forbidden.',
     });
     expect(requests).toBe(1);
+    expect(onAttempt.mock.calls).toEqual([
+      [{ attempt: 1, failure: { reason: 'http', status: 403 } }],
+    ]);
   });
 
   it('retries a dropped connection', async () => {
@@ -167,6 +191,7 @@ describe(uploadWithSignedUrl, () => {
   });
 
   it('retries an attempt that stalls past the stall timeout', async () => {
+    const onAttempt = jest.fn();
     handle = async (request, response) => {
       await readBodyAsync(request);
       if (requests > 1) {
@@ -182,15 +207,20 @@ describe(uploadWithSignedUrl, () => {
 
     await uploadWithSignedUrl(
       { signedUrl, srcGeneratorAsync },
-      { retryIntervalMs: 0, stallTimeoutMs: 100 }
+      { retryIntervalMs: 0, stallTimeoutMs: 100, onAttempt }
     );
 
     expect(requests).toBe(2);
     expect(streams.every(stream => stream.destroyed)).toBe(true);
+    expect(onAttempt.mock.calls).toEqual([
+      [{ attempt: 1, failure: { reason: 'stall' } }],
+      [{ attempt: 2 }],
+    ]);
   });
 
   it('stops waiting for the next attempt when aborted', async () => {
     const controller = new AbortController();
+    const onAttempt = jest.fn();
     handle = async (request, response) => {
       await readBodyAsync(request);
       response.statusCode = 503;
@@ -201,10 +231,31 @@ describe(uploadWithSignedUrl, () => {
     await expect(
       uploadWithSignedUrl(
         { signedUrl, srcGeneratorAsync: async () => Readable.from(['body']) },
-        { signal: controller.signal, retryIntervalMs: 60_000 }
+        { signal: controller.signal, retryIntervalMs: 60_000, onAttempt }
       )
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(requests).toBe(1);
+    expect(onAttempt.mock.calls).toEqual([
+      [{ attempt: 1, failure: { reason: 'http', status: 503 } }],
+    ]);
+  });
+
+  it('reports a deadline during a request without retrying', async () => {
+    const controller = new AbortController();
+    const onAttempt = jest.fn();
+    handle = async request => {
+      await readBodyAsync(request);
+      controller.abort(new DOMException('Upload deadline elapsed', 'TimeoutError'));
+    };
+
+    await expect(
+      uploadWithSignedUrl(
+        { signedUrl, srcGeneratorAsync: async () => Readable.from(['body']) },
+        { signal: controller.signal, retryIntervalMs: 0, onAttempt }
+      )
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(requests).toBe(1);
+    expect(onAttempt.mock.calls).toEqual([[{ attempt: 1, failure: { reason: 'deadline' } }]]);
   });
 });
 

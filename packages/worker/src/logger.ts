@@ -1,9 +1,15 @@
-import { HttpLogStream, LogBuffer, RemoteLoggerStream } from '@expo/build-tools';
+import {
+  HttpLogStream,
+  LogBuffer,
+  RemoteLoggerStream,
+  type SignedUrlUploadAttempt,
+} from '@expo/build-tools';
 import { BuildPhase, Job } from '@expo/eas-build-job';
 import { LoggerLevel, bunyan, createLogger } from '@expo/logger';
 import { Readable, Transform, TransformCallback, Writable } from 'stream';
 
 import config from './config';
+import sentry from './sentry';
 import { maybeStringBase64Decode, simpleSecretsWhitelist } from './secrets';
 import { uuidv7 } from 'uuidv7';
 
@@ -212,7 +218,39 @@ export async function createBuildLoggerWithSecretsFilter(secrets: Job['secrets']
       logger: defaultLogger,
     });
     transformStream.pipe(remoteLoggerStream);
-    await remoteLoggerStream.init();
+    const attempts: SignedUrlUploadAttempt[] = [];
+    await remoteLoggerStream.init({
+      timeoutMs: 5_000,
+      retries: 1,
+      retryIntervalMs: 250,
+      stallTimeoutMs: 2_000,
+      onAttempt: attempt => attempts.push(attempt),
+      onSettled: ({ succeeded, budgetExpired, elapsedMs }) => {
+        const failedAttempts = attempts.filter(attempt => attempt.failure);
+        if (succeeded && failedAttempts.length === 0) {
+          return;
+        }
+        try {
+          sentry.capture('Initial worker log upload issue', {
+            level: 'warning',
+            includeBreadcrumbs: false,
+            tags: {
+              phase: 'worker-log-initial-upload',
+              outcome: succeeded ? 'recovered' : 'failed',
+            },
+            extras: {
+              buildId: config.buildId,
+              elapsedMs,
+              budgetExpired,
+              attemptCount: attempts.length,
+              failedAttempts,
+            },
+          });
+        } catch {
+          defaultLogger.warn('Could not report the initial log upload issue to Sentry');
+        }
+      },
+    });
   }
 
   const logBuffer = new WorkerLogBuffer(MAX_LINES_IN_BUFFER, secretPatterns);

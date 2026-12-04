@@ -8,7 +8,11 @@ import { Readable, Writable, pipeline } from 'stream';
 import { promisify } from 'util';
 import zlib from 'zlib';
 
-import { type SignedUrl, uploadWithSignedUrl } from '../storage/uploadWithSignedUrl';
+import {
+  type SignedUrl,
+  type UploadWithSignedUrlOptions,
+  uploadWithSignedUrl,
+} from '../storage/uploadWithSignedUrl';
 
 type PromiseResolveFn = (value?: void | PromiseLike<void> | undefined) => void;
 
@@ -56,10 +60,19 @@ class RemoteLoggerStream extends Writable {
     return null;
   }
 
-  public async init(): Promise<void> {
+  public async init(initialUpload?: RemoteLoggerStream.InitialUploadOptions): Promise<void> {
     this.fileHandle = await fs.open(this.temporaryLogsPath, 'w+', 0o660);
     this.flushInterval = setInterval(() => this.flush(), this.options.uploadIntervalMs);
-    await this.flush(true);
+
+    const { timeoutMs, onSettled, ...uploadOptions } = initialUpload ?? {};
+    const startedAt = performance.now();
+    const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+    const succeeded = await this.flush(true, { ...uploadOptions, signal });
+    onSettled?.({
+      succeeded,
+      budgetExpired: !succeeded && signal?.aborted === true,
+      elapsedMs: Math.round(performance.now() - startedAt),
+    });
   }
 
   public async cleanUp(): Promise<void> {
@@ -121,36 +134,38 @@ class RemoteLoggerStream extends Writable {
     }
   }
 
-  private async flush(force = false): Promise<void> {
-    if (force || this.hasChangesToUpload) {
-      if (this.uploadingPromise) {
-        await this.uploadingPromise;
-        await this.flush(force);
-        return;
-      }
-      await this.flushInternal();
+  private async flush(force = false, uploadOptions?: UploadWithSignedUrlOptions): Promise<boolean> {
+    if (!force && !this.hasChangesToUpload) {
+      return true;
     }
+    if (this.uploadingPromise) {
+      await this.uploadingPromise;
+      return await this.flush(force, uploadOptions);
+    }
+    return await this.flushInternal(uploadOptions);
   }
 
-  private async flushInternal(): Promise<void> {
+  private async flushInternal(uploadOptions?: UploadWithSignedUrlOptions): Promise<boolean> {
     await this.safeWriteToFile();
 
-    let resolveFn: PromiseResolveFn;
+    let resolveFn!: PromiseResolveFn;
     this.hasChangesToUpload = false;
     this.uploadingPromise = new Promise(res => {
       resolveFn = res;
     });
-    await this.upload()
-      .catch(err => {
-        this.logger.error({ err }, 'Failed to upload logs file');
-      })
-      .then(() => {
-        this.uploadingPromise = undefined;
-        resolveFn();
-      });
+    try {
+      await this.upload(uploadOptions);
+      return true;
+    } catch (err) {
+      this.logger.error({ err }, 'Failed to upload logs file');
+      return false;
+    } finally {
+      this.uploadingPromise = undefined;
+      resolveFn();
+    }
   }
 
-  private async upload(): Promise<void> {
+  private async upload(uploadOptions?: UploadWithSignedUrlOptions): Promise<void> {
     if (!this.uploadMethod) {
       return;
     }
@@ -162,10 +177,13 @@ class RemoteLoggerStream extends Writable {
       );
     };
 
-    await uploadWithSignedUrl({
-      signedUrl: this.uploadMethod.signedUrl,
-      srcGeneratorAsync,
-    });
+    await uploadWithSignedUrl(
+      {
+        signedUrl: this.uploadMethod.signedUrl,
+        srcGeneratorAsync,
+      },
+      uploadOptions
+    );
   }
 
   private async createCompressedStream(src: Readable): Promise<Readable> {
@@ -195,6 +213,11 @@ class RemoteLoggerStream extends Writable {
 }
 
 namespace RemoteLoggerStream {
+  export type InitialUploadOptions = Omit<UploadWithSignedUrlOptions, 'signal'> & {
+    timeoutMs: number;
+    onSettled?: (result: { succeeded: boolean; budgetExpired: boolean; elapsedMs: number }) => void;
+  };
+
   export enum CompressionMethod {
     GZIP = 'gzip',
     BR = 'br',
