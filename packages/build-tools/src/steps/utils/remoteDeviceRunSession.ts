@@ -6,7 +6,6 @@ import {
   BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
-  spawnAsync,
 } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { z } from 'zod';
@@ -38,9 +37,6 @@ import {
   requireDeviceRunSessionWorkerApi,
 } from './deviceRunSessionWorkerApi';
 import { WorkerApiError } from './workerApi';
-
-const XCODE_DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
-const XCODE_SELECT_PROBE_TIMEOUT_MS = 5_000;
 
 const DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS = 5_000;
 // A request to the device run session worker API that hangs counts as a failed poll or stop.
@@ -102,51 +98,6 @@ const TurnIceServersSchema = z.array(
 );
 
 export type TurnIceServers = z.infer<typeof TurnIceServersSchema>;
-
-export async function selectXcodeDeveloperDirectoryAsync({
-  env,
-  logger,
-  signal,
-}: {
-  env: BuildStepEnv;
-  logger: bunyan;
-  signal?: AbortSignal;
-}): Promise<void> {
-  if (process.env.ENVIRONMENT === 'development') {
-    logger.info('Job running outside of EAS, not selecting Xcode developer directory.');
-    return;
-  }
-
-  signal?.throwIfAborted();
-
-  // Omit DEVELOPER_DIR so `xcode-select -p` reports the system-wide active path rather than an
-  // env override that system services outside this step environment would not see.
-  const { DEVELOPER_DIR: _developerDir, ...xcodeSelectEnv } = env;
-  try {
-    const { stdout } = await spawnAsync('xcode-select', ['-p'], {
-      env: xcodeSelectEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: XCODE_SELECT_PROBE_TIMEOUT_MS,
-      ...(signal ? { signal } : {}),
-    });
-    const currentDeveloperDir = stdout.trim();
-    if (currentDeveloperDir && path.posix.resolve(currentDeveloperDir) === XCODE_DEVELOPER_DIR) {
-      logger.info(`Xcode developer directory is already ${XCODE_DEVELOPER_DIR}.`);
-      return;
-    }
-  } catch {
-    signal?.throwIfAborted();
-    // Fall through to `sudo xcode-select -s` if querying the active path fails or times out.
-  }
-
-  signal?.throwIfAborted();
-  logger.info(`Selecting Xcode developer directory: ${XCODE_DEVELOPER_DIR}.`);
-  await spawnAsync('sudo', ['xcode-select', '-s', XCODE_DEVELOPER_DIR], {
-    env,
-    logger,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-}
 
 export type DeviceRunSessionIdleTimeout = {
   /** Stop the session after this many minutes without observed activity. */
