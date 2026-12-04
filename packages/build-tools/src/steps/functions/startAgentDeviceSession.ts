@@ -20,7 +20,10 @@ import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
 import { readIosApplicationIdentifierAsync } from '../utils/iosAppArtifact';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import { runOnWarmIosSimulatorAsync } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
 import { withLocalEgressSession } from '../utils/localEgressSession';
@@ -79,7 +82,7 @@ export function createStartAgentDeviceSessionBuildFunction(
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
-      // Device. On iOS a Simulator name or UDID, on Android an AVD hardware profile.
+      // Device. On iOS a Simulator name, on Android an AVD hardware profile.
       BuildStepInput.createProvider({
         id: 'device_identifier',
         required: false,
@@ -200,7 +203,9 @@ export function createStartAgentDeviceSessionBuildFunction(
         runtimePlatform,
         fallback: isIos ? [] : ['emulator-output'],
       });
-      const deviceIdentifier = inputs.device_identifier.value as string | undefined;
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier.value, {
+        runtimePlatform,
+      });
       const capture = parseNetworkCaptureInputs(
         {
           networkCapture: inputs.network_capture.value,
@@ -226,6 +231,7 @@ export function createStartAgentDeviceSessionBuildFunction(
         let sessionOwnsTeardown = false;
         let downloaded: Promise<string> | undefined;
         let applicationReady: Promise<ServeSimApplicationOptions | void> | undefined;
+        let installedAndroidApplication: Promise<string> | undefined;
 
         try {
           if (isIos) {
@@ -321,7 +327,7 @@ export function createStartAgentDeviceSessionBuildFunction(
               installAppPath,
             });
           } else if (!isIos && (installAppPath || downloadedApp)) {
-            applicationReady = tasks.run('app install and launch', async taskLogger => {
+            installedAndroidApplication = tasks.run('app install and launch', async taskLogger => {
               await tasks.untilAborted(booted!);
               const artifactPath = installAppPath ?? (await downloadedApp);
               if (!artifactPath) {
@@ -344,6 +350,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                 env,
                 logger: taskLogger,
               });
+              return applicationIdentifier;
             });
           }
 
@@ -374,7 +381,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                 }
               : {
                   booted,
-                  ready: applicationReady ?? tasks.untilAborted(booted),
+                  ready: installedAndroidApplication ?? tasks.untilAborted(booted),
                 },
           });
         } catch (error) {
@@ -388,7 +395,12 @@ export function createStartAgentDeviceSessionBuildFunction(
           throw error;
         } finally {
           tasks.abort(new Error('Agent-device session ended.'));
-          await Promise.allSettled([booted, downloaded, applicationReady]);
+          await Promise.allSettled([
+            booted,
+            downloaded,
+            applicationReady,
+            installedAndroidApplication,
+          ]);
         }
       };
       try {

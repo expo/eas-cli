@@ -1,5 +1,6 @@
-import { SystemError } from '@expo/eas-build-job';
+import { SystemError, formatBytes } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
+import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import fetch from 'node-fetch';
@@ -11,8 +12,11 @@ import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
-import { formatBytes } from '../../utils/artifacts';
-import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts';
+import {
+  type ArtifactUploadRequest,
+  DeviceRunSessionArtifactRejectedError,
+  uploadDeviceRunSessionArtifactAsync,
+} from './deviceRunSessionArtifacts';
 import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
 import {
   type ScreenshotThumbnailEncoder,
@@ -67,7 +71,8 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
   }
 ): Promise<void> {
   logger.info('Started polling agent-device daemon for artifacts.');
-  const uploadedArtifactIds = new Set<string>();
+  const finishedArtifactIds = new Set<string>();
+  const uploadRequests = new Map<string, ArtifactUploadRequest>();
   const thumbnails = thumbnailEncoder
     ? createScreenshotThumbnails(ctx, { ...thumbnailEncoder, logger })
     : undefined;
@@ -104,23 +109,31 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
         });
         listArtifactsErrorCount = 0;
         for (const artifact of artifacts) {
-          if (uploadedArtifactIds.has(artifact.id)) {
+          if (finishedArtifactIds.has(artifact.id)) {
             continue;
           }
+          const request = uploadRequests.get(artifact.id) ?? { idempotencyKey: randomUUID() };
+          uploadRequests.set(artifact.id, request);
           try {
             await uploadAgentDeviceArtifactAsync(ctx, {
               deviceRunSessionId,
               daemonUrl,
               daemonToken,
               artifact,
+              request,
               logger,
-              ...(transferSignal ? { signal: transferSignal } : {}),
+              signal: transferSignal,
               ...(thumbnails ? { thumbnails } : {}),
             });
-            uploadedArtifactIds.add(artifact.id);
+            finishedArtifactIds.add(artifact.id);
+            uploadRequests.delete(artifact.id);
           } catch (err) {
             if (transferSignal?.aborted) {
               return;
+            }
+            if (err instanceof DeviceRunSessionArtifactRejectedError) {
+              finishedArtifactIds.add(artifact.id);
+              uploadRequests.delete(artifact.id);
             }
             const error = err instanceof Error ? err : new Error(String(err));
             Sentry.capture('Could not upload agent-device remote session artifact', error);
@@ -207,6 +220,7 @@ export async function uploadAgentDeviceArtifactAsync(
     daemonUrl,
     daemonToken,
     artifact,
+    request,
     logger,
     signal,
     thumbnails,
@@ -215,6 +229,7 @@ export async function uploadAgentDeviceArtifactAsync(
     daemonUrl: string;
     daemonToken: string;
     artifact: AgentDeviceArtifact;
+    request: ArtifactUploadRequest;
     logger: bunyan;
     signal?: AbortSignal;
     thumbnails?: ScreenshotThumbnails;
@@ -246,25 +261,28 @@ export async function uploadAgentDeviceArtifactAsync(
       ...(signal ? { signal } : {}),
     };
     if (artifact.artifactType === 'screenshot') {
-      const metadata = await createScreenshotMetadataAsync(temporaryArtifactPath, {
-        source: 'agent-device',
-        ...display,
-        logger,
-      });
       logger.info(`Uploading artifact ${artifact.filename} (${formatBytes(size)}).`);
       await uploadDeviceRunSessionScreenshotAsync(ctx, {
         ...upload,
         file: temporaryArtifactPath,
-        metadata,
+        createMetadataAsync: () =>
+          createScreenshotMetadataAsync(temporaryArtifactPath, {
+            source: 'agent-device',
+            ...display,
+            logger,
+          }),
+        request,
         ...(thumbnails ? { thumbnails } : {}),
       });
       return;
     }
+    request.metadata ??= display;
     logger.info(`Uploading artifact ${artifact.filename} (${formatBytes(size)}).`);
     await uploadDeviceRunSessionArtifactAsync(ctx, {
       ...upload,
-      ...(display ? { metadata: display } : {}),
+      ...(request.metadata ? { metadata: request.metadata } : {}),
       openStream: () => createReadStream(temporaryArtifactPath),
+      idempotencyKey: request.idempotencyKey,
     });
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });

@@ -1,5 +1,64 @@
 # eas-cli
 
+## 28.0.0
+
+### Major Changes
+
+- Add `--json` to `eas whoami` and `eas account:view`. Both commands now reject unknown flags and extra arguments. ([#4958](https://github.com/expo/eas-cli/pull/4958) by [@vonovak](https://github.com/vonovak))
+
+### Minor Changes
+
+- Add `--network-capture-recording` to keep captured traffic as HAR session artifacts. ([#4597](https://github.com/expo/eas-cli/pull/4597) by [@gwdp](https://github.com/gwdp))
+
+### Patch Changes
+
+- Read build submissions from the `Build.submissionsPaginated` GraphQL field instead of the deprecated `Build.submissions` field. ([#4989](https://github.com/expo/eas-cli/pull/4989) by [@szdziedzic](https://github.com/szdziedzic))
+- Stop exiting with `GetEnv.NoBoolean` when `CI` is set to a value other than `true`, `false`, `1` or `0`, such as `TRUE` on Xcode Cloud. `CI` now counts as CI unless it is empty, `false`, `0`, `no` or `off`, in any case; `true`, `false`, `1` and `0` behave as before. ([#4983](https://github.com/expo/eas-cli/pull/4983) by [@harpreetkbadhan](https://github.com/harpreetkbadhan))
+- Stop selecting the deprecated `Build.logFiles`, `Build.queuePosition`, `Build.initialQueuePosition`, `Build.estimatedWaitTimeLeftSeconds` and `AndroidSubmissionConfig.applicationIdentifier` GraphQL fields. ([#4926](https://github.com/expo/eas-cli/pull/4926) by [@tchayen](https://github.com/tchayen))
+- Stop writing `core.ignorecase` to `.git/config` when checking for inconsistent filename casing on macOS. ([#4946](https://github.com/expo/eas-cli/pull/4946) by [@sswrk](https://github.com/sswrk))
+- Reject iOS Simulator UDIDs in `--device` of `eas simulator:start`. Pass a Simulator name instead, because the UDIDs change when the Simulator images are updated. ([#5003](https://github.com/expo/eas-cli/pull/5003) by [@krystofwoldrich](https://github.com/krystofwoldrich))
+- Speed up `eas simulator:exec` by disabling telemetry, update checks, and oclif startup overhead. ([#4995](https://github.com/expo/eas-cli/pull/4995) by [@szdziedzic](https://github.com/szdziedzic))
+- Have `eas whoami` resolve the current actor once, including when a session has expired. ([#4957](https://github.com/expo/eas-cli/pull/4957) by [@vonovak](https://github.com/vonovak))
+
+## 27.11.0
+
+### Patch Changes
+
+- Detect Factory Droid, Grok Bot, Claude Cowork, and Muse in EAS CLI telemetry. ([#4912](https://github.com/expo/eas-cli/pull/4912) by [@davidmokos](https://github.com/davidmokos))
+- Mark the default device for each platform in `eas simulator:devices` and include `isDefault` in JSON output. ([#4895](https://github.com/expo/eas-cli/pull/4895) by [@gwdp](https://github.com/gwdp))
+
+## 27.10.0
+
+### Minor Changes
+
+- Add `eas simulator:devices` to list the devices Expo suggests for a simulator session. ([#4879](https://github.com/expo/eas-cli/pull/4879) by [@brentvatne](https://github.com/brentvatne))
+
+### Patch Changes
+
+- Include the parent CLI command in telemetry to distinguish nested commands from direct usage. ([#4876](https://github.com/expo/eas-cli/pull/4876) by [@davidmokos](https://github.com/davidmokos))
+
+## 27.9.0
+
+### Minor Changes
+
+- Warn about Expo Simulators and EAS Workflows outages from status.expo.dev before `eas simulator:start` creates a session, and describe degraded performance and maintenance correctly in all outage warnings. ([#4873](https://github.com/expo/eas-cli/pull/4873) by [@szdziedzic](https://github.com/szdziedzic))
+
+## 27.8.0
+
+### Minor Changes
+
+- Tell accounts without EAS Simulator access that it is available on the Starter, Production, and Enterprise plans and link to the billing page, instead of pointing at the waitlist. `simulator:availability --json` now returns `billingUrl` instead of `waitlistUrl`. ([#4866](https://github.com/expo/eas-cli/pull/4866) by [@szdziedzic](https://github.com/szdziedzic))
+
+### Patch Changes
+
+- Remove the "Android emulator support is still in development" warning from `eas simulator`. ([#4870](https://github.com/expo/eas-cli/pull/4870) by [@szdziedzic](https://github.com/szdziedzic))
+- Fix sizes of 102.4 GB and larger being printed with a value about a million times too large, and share one `formatBytes` helper between `eas-cli` and `build-tools`. ([#4854](https://github.com/expo/eas-cli/pull/4854) by [@vonovak](https://github.com/vonovak))
+- Package local Simulator app bundles for upload when the host supports gzip tar archives, and reject unsupported IPA and ZIP installs before uploading. ([#4684](https://github.com/expo/eas-cli/pull/4684) by [@gwdp](https://github.com/gwdp))
+
+  Fix packaging stalls for app bundles containing hard links and clean temporary archives when interrupted. Local app directories and `.tar.gz`/`.tgz` files require a host advertising archive support.
+
+- Remove the `[EXPERIMENTAL]` label from `eas simulator` commands, except `eas simulator:egress` and the `--egress` flag. ([#4869](https://github.com/expo/eas-cli/pull/4869) by [@szdziedzic](https://github.com/szdziedzic))
+
 ## 27.7.2
 
 ### Patch Changes

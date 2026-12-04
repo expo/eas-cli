@@ -29,6 +29,7 @@ import { createStartAgentDeviceSessionBuildFunction } from '../startAgentDeviceS
 import { startAndroidEmulatorAsync } from '../startAndroidEmulator';
 import { bootIosSimulatorAsync } from '../startIosSimulator';
 
+jest.mock('../../utils/endDeviceApps');
 jest.mock('../../utils/localEgress', () => ({
   stopLocalEgressResourcesAsync: jest.fn().mockResolvedValue(undefined),
 }));
@@ -517,6 +518,10 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(launchApplicationAsync).toHaveBeenCalledWith(
       expect.objectContaining({ applicationIdentifier: 'dev.example.app', activityName: '.Main' })
     );
+    // The remote session reports it so clients can attach to an archive session's app.
+    await expect((sessionDevice() as { ready: Promise<unknown> }).ready).resolves.toBe(
+      'dev.example.app'
+    );
   });
 
   it('stops the download and waits for it when Android boot fails', async () => {
@@ -766,6 +771,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   it.each([
     ['NUL argument', { launch_args: ['a\u0000b'] }],
     ['command length', { launch_args: ['--es', 'quotes', "'".repeat(20_000)] }],
+    ['invalid am start option', { launch_args: ['-EXDevMenuIsOnboardingFinished', 'YES'] }],
     ['NUL URL', { open_url: 'example:\u0000screen' }],
   ])('rejects Android launch %s before startup work', async (_name, inputs) => {
     const step = runStep(BuildRuntimePlatform.LINUX, {
@@ -779,7 +785,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   });
 
   it('keeps Android launch inputs on its existing direct path', async () => {
-    const launchArgs = ['a'.repeat(9000)];
+    const launchArgs = ['--es', 'payload', 'a'.repeat(9000)];
     await runStep(BuildRuntimePlatform.LINUX, {
       install_app_path: '/tmp/App.app',
       launch_args: launchArgs,
@@ -869,6 +875,23 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect.objectContaining({ artifactPath: '/tmp/Downloaded.apk' })
     );
     expect(launchApplicationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an iOS Simulator UDID before it claims or boots a Simulator', async () => {
+    const step = runStep(
+      BuildRuntimePlatform.DARWIN,
+      {
+        install_app_path: '/tmp/App.app',
+        device_identifier: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822',
+      },
+      undefined,
+      ctx,
+      true
+    );
+    await expect(step).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+    expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
+    expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
 
   it('runs the warm step on the warm Simulator for a local app only', async () => {

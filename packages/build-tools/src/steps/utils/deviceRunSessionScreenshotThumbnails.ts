@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { CustomBuildContext } from '../../customBuildContext';
 import {
   type ArtifactMetadata,
+  type ArtifactUploadRequest,
   uploadDeviceRunSessionArtifactAsync,
 } from './deviceRunSessionArtifacts';
 import { ensureMacosPreviewEncoderInstalledAsync } from './deviceRunSessionPreview';
@@ -36,6 +37,11 @@ export type ScreenshotThumbnailEncoder = {
 };
 
 type ThumbnailArtifact = Omit<ArtifactMetadata, 'metadata'>;
+
+/** The upload state of one screenshot, kept between its attempts. */
+export type ScreenshotUploadRequest = ArtifactUploadRequest & {
+  screenshot?: ScreenshotMetadata & Record<string, unknown>;
+};
 
 type ThumbnailJob = {
   source: string;
@@ -253,43 +259,47 @@ export function createScreenshotThumbnails(
  * then makes and uploads a small WebP copy for the website lists. The copy is a separate
  * `screenshot-thumbnail` artifact. The screenshot and its copy have the same random
  * `metadata.thumbnailKey`, which links them. Only a failed screenshot upload rejects.
+ *
+ * Give each attempt of one screenshot the same `request`. The first attempt creates the metadata,
+ * with the `thumbnailKey`, and keeps it in the request. Each retry then sends the same metadata
+ * with the same Idempotency-Key.
  */
 export async function uploadDeviceRunSessionScreenshotAsync(
   ctx: CustomBuildContext,
   {
     file,
-    metadata,
+    createMetadataAsync,
+    request = { idempotencyKey: randomUUID() },
     thumbnails,
     attempts,
     signal,
     ...artifact
   }: Omit<ArtifactMetadata, 'metadata'> & {
     file: string;
-    metadata: ScreenshotMetadata & Record<string, unknown>;
+    createMetadataAsync: () => Promise<ScreenshotMetadata & Record<string, unknown>>;
+    request?: ScreenshotUploadRequest;
     thumbnails?: ScreenshotThumbnails;
     attempts?: number;
     signal?: AbortSignal;
   }
 ): Promise<void> {
-  const upload = {
+  const screenshot = (request.screenshot ??= await createMetadataAsync());
+  // A key without a matching copy is safe: the website then shows the full screenshot.
+  const metadata = (request.metadata ??=
+    thumbnails && screenshot.width && screenshot.width > THUMBNAIL_MAX_WIDTH
+      ? { ...screenshot, thumbnailKey: randomUUID() }
+      : screenshot);
+  await uploadDeviceRunSessionArtifactAsync(ctx, {
     ...artifact,
     ...(attempts ? { attempts } : {}),
     ...(signal ? { signal } : {}),
+    metadata,
+    idempotencyKey: request.idempotencyKey,
     openStream: () => createReadStream(file),
-  };
-  if (!thumbnails || !metadata.width || metadata.width <= THUMBNAIL_MAX_WIDTH) {
-    await uploadDeviceRunSessionArtifactAsync(ctx, { ...upload, metadata });
-    return;
-  }
-
-  // A key without a matching copy is safe: the website then shows the full screenshot.
-  const thumbnailKey = randomUUID();
-  await uploadDeviceRunSessionArtifactAsync(ctx, {
-    ...upload,
-    metadata: { ...metadata, thumbnailKey },
   });
-  if (!signal?.aborted) {
-    await thumbnails.addAsync({ file, thumbnailKey, artifact, metadata });
+  const { thumbnailKey } = metadata;
+  if (thumbnails && typeof thumbnailKey === 'string' && !signal?.aborted) {
+    await thumbnails.addAsync({ file, thumbnailKey, artifact, metadata: screenshot });
   }
 }
 

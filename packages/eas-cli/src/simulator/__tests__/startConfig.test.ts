@@ -65,12 +65,18 @@ describe('simulator start configuration', () => {
 
   it('lets the CLI disable saved public links and network capture with its saved fields', async () => {
     const { parsed } = await resolve(
-      { 'public-link': true, 'network-capture': true, 'network-capture-field': ['header'] },
+      {
+        'public-link': true,
+        'network-capture': true,
+        'network-capture-field': ['header'],
+        'network-capture-recording': true,
+      },
       ['--no-public-link', '--no-network-capture']
     );
     expect(parsed.flags['public-link']).toBe(false);
     expect(parsed.flags['network-capture']).toBe(false);
     expect(parsed.flags['network-capture-field']).toBeUndefined();
+    expect(parsed.flags['network-capture-recording']).toBeUndefined();
   });
 
   it('validates dependencies after merging and replaces array flags instead of appending', async () => {
@@ -133,6 +139,24 @@ describe('simulator start configuration', () => {
       resolve({ platform: 'ios' }, [], [{ action: 'app.install', file: './missing.ipa' }])
     ).rejects.toThrow('does not exist on this computer');
   });
+
+  it('accepts a local app bundle during startup preflight without a live catalog', async () => {
+    await fs.ensureDir(path.join(folder, 'Startup.app'));
+    await fs.writeFile(path.join(folder, 'Startup.app', 'Info.plist'), 'app plist');
+    await expect(
+      resolve({ platform: 'ios' }, [], [{ action: 'app.install', file: './Startup.app' }])
+    ).resolves.toBeDefined();
+  });
+
+  it.each(['Device.ipa', 'Device.zip'])(
+    'rejects unsupported installs before creating a session: %s',
+    async name => {
+      await fs.writeFile(path.join(folder, name), 'device archive');
+      await expect(
+        resolve({ platform: 'ios' }, [], [{ action: 'app.install', file: `./${name}` }])
+      ).rejects.toThrow('Simulator installs require');
+    }
+  );
 
   it('rejects invalid output parents and device overrides during local preflight', async () => {
     await expect(

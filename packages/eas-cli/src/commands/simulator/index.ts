@@ -23,6 +23,7 @@ import {
   DeviceRunSessionStatus,
   DeviceRunSessionType,
   JobRunStatus,
+  StatuspageServiceName,
 } from '../../graphql/generated';
 import { DeviceRunSessionMutation } from '../../graphql/mutations/DeviceRunSessionMutation';
 import { DeviceRunSessionAvailabilityQuery } from '../../graphql/queries/DeviceRunSessionAvailabilityQuery';
@@ -46,8 +47,12 @@ import { parseEgressAllowList, runLocalEgressAsync } from '../../simulator/egres
 import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/frameAncestors';
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
+  EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_SESSION_ID,
+  EAS_SIMULATOR_SESSION_STATUS,
+  EAS_SIMULATOR_SESSION_STATUS_STARTING,
   SIMULATOR_DOTENV_FILE_NAME,
+  getSimulatorEnvFilePath,
   loadSimulatorEnvAsync,
   resetSimulatorEnvAsync,
   writeSimulatorEnvAsync,
@@ -62,11 +67,14 @@ import {
   simulatorRequestProperties,
 } from '../../simulator/requestAnalytics';
 import {
+  DEVICE_RUN_SESSION_PLATFORM_BY_FLAG_VALUE,
+  DEVICE_RUN_SESSION_PLATFORM_FLAG_VALUES,
   DEVICE_RUN_SESSION_RESOURCE_CLASS_BY_FLAG_VALUE,
   DEVICE_RUN_SESSION_RESOURCE_CLASS_FLAG_VALUES,
   DEVICE_RUN_SESSION_TYPE_BY_FLAG_VALUE,
   DEVICE_RUN_SESSION_TYPE_FLAG_OPTIONS,
   DEVICE_RUN_SESSION_TYPE_FLAG_VALUES,
+  DeviceRunSessionPlatformFlagValue,
   DeviceRunSessionRemoteConfig,
   formatRemoteSessionInstructions,
   formatSimulatorUnavailableMessage,
@@ -77,6 +85,7 @@ import {
 } from '../../simulator/utils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import { sleepAsync } from '../../utils/promise';
+import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 
 // Allow the cold-cache client download (up to 60s) and a further minute to connect.
 const EGRESS_SETUP_TIMEOUT_MS = 120_000;
@@ -86,13 +95,9 @@ const OUT_CONFIG_TYPE_VALUES = {
   Env: 'env',
   Dotenv: 'dotenv',
 } as const;
-const PLATFORM_FLAG_VALUES = ['android', 'ios'] as const;
-type PlatformFlagValue = (typeof PLATFORM_FLAG_VALUES)[number];
 const EGRESS_FLAG_VALUES = ['local'] as const;
-const APP_PLATFORM_BY_FLAG_VALUE: Record<PlatformFlagValue, AppPlatform> = {
-  android: AppPlatform.Android,
-  ios: AppPlatform.Ios,
-};
+const IOS_SIMULATOR_UDID_PATTERN =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
 export default class Simulator extends EasCommand {
   static override aliases = ['simulator:start', ...getSimulatorCommandAliases('start')];
@@ -101,7 +106,7 @@ export default class Simulator extends EasCommand {
     ...SIMULATOR_HIDDEN_TOPIC_ALIASES,
     ...getSimulatorCommandHiddenAliases('start'),
   ];
-  static override description = `[EXPERIMENTAL] start a remote simulator session on EAS
+  static override description = `start a remote simulator session on EAS
 
 Preview links require sign-in by default.
 
@@ -129,7 +134,7 @@ With local egress, actions wait for the connection and require interactive mode.
     platform: Flags.option({
       char: 'p',
       description: 'Device platform',
-      options: PLATFORM_FLAG_VALUES,
+      options: DEVICE_RUN_SESSION_PLATFORM_FLAG_VALUES,
     })(),
     name: Flags.string({
       description:
@@ -142,7 +147,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }),
     device: Flags.string({
       description:
-        'Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 16 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_7"). Defaults to a device chosen by the runner.',
+        'Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the devices Expo suggests.',
     }),
     'system-image': Flags.string({
       description:
@@ -199,7 +204,11 @@ With local egress, actions wait for the connection and require interactive mode.
     'network-capture': Flags.boolean({
       allowNo: true,
       description:
-        'Record HTTP(S) traffic from apps on the device (iOS only). HTTPS is decrypted, so recordings contain credentials in cleartext and certificate-pinned apps fail to connect.',
+        'Capture HTTP(S) traffic from apps on the device for live inspection (iOS only). HTTPS is decrypted, so captured traffic can contain credentials in cleartext and certificate-pinned apps fail to connect.',
+    }),
+    'network-capture-recording': Flags.boolean({
+      description: 'Save network capture as HAR artifacts for access after the session ends.',
+      dependsOn: ['network-capture'],
     }),
     'network-capture-field': Flags.string({
       description:
@@ -224,7 +233,7 @@ With local egress, actions wait for the connection and require interactive mode.
     })(),
     egress: Flags.option({
       description:
-        'With "local", the simulator\'s network traffic exits from this machine and fails while the egress client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of the session.',
+        '[EXPERIMENTAL] With "local", the simulator\'s network traffic exits from this machine and fails while the egress client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of the session.',
       options: EGRESS_FLAG_VALUES,
     })(),
     'egress-allow': Flags.string({
@@ -288,7 +297,7 @@ With local egress, actions wait for the connection and require interactive mode.
     });
 
     // The server would reject the session anyway, but check the gate first so gated
-    // accounts get the waitlist link instead of a generic permission error. Expo admins
+    // accounts get the upgrade link instead of a generic permission error. Expo admins
     // skip the check so they can work on any account and let the server decide.
     if (!actor.isExpoAdmin) {
       const { accountName, available } = await DeviceRunSessionAvailabilityQuery.byAppIdAsync(
@@ -350,6 +359,9 @@ With local egress, actions wait for the connection and require interactive mode.
     if (networkCaptureFields.length && !flags['network-capture']) {
       throw new EasCommandError('--network-capture-field requires --network-capture.');
     }
+    if (flags['network-capture-recording'] && !flags['network-capture']) {
+      throw new EasCommandError('--network-capture-recording requires --network-capture.');
+    }
 
     const platform = await resolvePlatformAsync(flags.platform, nonInteractive);
     const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
@@ -360,6 +372,16 @@ With local egress, actions wait for the connection and require interactive mode.
     }
     if (systemImagePackage && platform !== AppPlatform.Android) {
       throw new EasCommandError('--system-image is only supported with --platform android.');
+    }
+    // Session images get new Simulator UDIDs each time they are updated, so only a name is stable.
+    if (
+      platform === AppPlatform.Ios &&
+      deviceIdentifier &&
+      IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier)
+    ) {
+      throw new EasCommandError(
+        'iOS Simulator UDIDs are not supported. Pass a Simulator name to --device, such as "iPhone 17 Pro". Run eas simulator:devices to list the devices.'
+      );
     }
     let egressAllow: string[] = [];
     try {
@@ -397,12 +419,6 @@ With local egress, actions wait for the connection and require interactive mode.
       );
     }
 
-    if (platform === AppPlatform.Android) {
-      Log.warn(
-        'Android emulator support in EAS Simulator is still in development. Some features available on iOS may not work on Android yet. Full parity with iOS is coming soon.'
-      );
-      Log.newLine();
-    }
     const expoGoSdkVersion = flags['expo-go']
       ? await resolveExpoGoSdkVersionAsync({ projectDir, sdkVersion: sdkVersionFromFlag })
       : undefined;
@@ -415,6 +431,12 @@ With local egress, actions wait for the connection and require interactive mode.
       );
       Log.newLine();
     }
+
+    // Same services as the outage banner on the simulator pages of the website.
+    await maybeWarnAboutEasOutagesAsync(graphqlClient, [
+      StatuspageServiceName.EasSimulator,
+      StatuspageServiceName.EasWorkflows,
+    ]);
 
     const createSpinner = ora('🚀 Creating simulator session').start();
     let deviceRunSessionId: string;
@@ -460,6 +482,7 @@ With local egress, actions wait for the connection and require interactive mode.
             publicPreview: flags['public-link'] ?? false,
             packageVersion: flags['package-version'],
             networkCapture: flags['network-capture'],
+            ...(flags['network-capture-recording'] ? { networkCaptureRecording: true } : {}),
             ...(networkCaptureFields.length ? { networkCaptureFields } : {}),
             ...platformInput,
             ...(buildId ? { buildId } : {}),
@@ -500,17 +523,19 @@ With local egress, actions wait for the connection and require interactive mode.
         !imported.config?.actions?.length &&
         flags['out-config-type'] === OUT_CONFIG_TYPE_VALUES.Dotenv
           ? await writeSimulatorEnvSafelyAsync(projectDir, {
+              // Before the session ID; see EAS_SIMULATOR_SESSION_STATUS.
+              [EAS_SIMULATOR_SESSION_STATUS]: EAS_SIMULATOR_SESSION_STATUS_STARTING,
               [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
             })
           : false;
       createSpinner.succeed(
         `Simulator session created (id: ${deviceRunSessionId}${
-          simulatorEnvWritten ? `, saved to ${SIMULATOR_DOTENV_FILE_NAME}` : ''
+          simulatorEnvWritten ? `, saved to ${getSimulatorEnvFilePath(projectDir)}` : ''
         }) ${link(deviceRunSessionUrl)}`
       );
       if (flags['network-capture']) {
         Log.warn(
-          'Network capture was requested. HTTPS is decrypted, so recordings contain credentials in cleartext. Relaunch an installed app to record its traffic.'
+          'Network capture was requested. HTTPS is decrypted, so captured traffic can contain credentials in cleartext. Relaunch an installed app to capture its traffic.'
         );
       }
     } catch (err) {
@@ -575,7 +600,9 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
-      await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+      if (await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId)) {
+        await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
+      }
       sessionInterrupt.dispose();
       throw err;
     }
@@ -593,7 +620,9 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (!remoteConfig) {
       pollSpinner.fail(`Timed out waiting for ${flags.type} session to start`);
-      await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+      if (await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId)) {
+        await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
+      }
       sessionInterrupt.dispose();
       throw new Error(
         `Timed out after ${Math.round(STARTUP_TIMEOUT_MS / 1000)}s waiting for ${flags.type} session to start (excluding time in the queue). ${link(deviceRunSessionUrl)}`
@@ -635,17 +664,33 @@ With local egress, actions wait for the connection and require interactive mode.
         });
       }
     };
-    const writeReadySimulatorEnvAsync = async (): Promise<void> => {
-      if (flags['out-config-type'] === OUT_CONFIG_TYPE_VALUES.Dotenv) {
-        await writeSimulatorEnvSafelyAsync(projectDir, {
-          ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
-          [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
-        });
+    const writeReadySimulatorEnvAsync = async (): Promise<boolean> => {
+      if (flags['out-config-type'] !== OUT_CONFIG_TYPE_VALUES.Dotenv) {
+        return false;
       }
+      const written = await writeSimulatorEnvSafelyAsync(projectDir, {
+        ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
+        [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
+      });
+      if (!written) {
+        // Do not print the connection variables here: they hold the session's credentials, and
+        // the user did not ask for them in the output.
+        Log.warn(
+          `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${getSimulatorEnvFilePath(projectDir)}. ` +
+            `To see how to connect to this session, run \`eas simulator:get --id ${deviceRunSessionId}\`.` +
+            // The destinations come from this command's flags. The server does not have them.
+            (nonInteractive && localEgress?.allow.length
+              ? ` That command does not know the \`--egress-allow\` destinations. Before you run the egress client, also set ${EAS_SIMULATOR_EGRESS_ALLOW}='${localEgress.allow.join(',')}'.`
+              : '')
+        );
+      }
+      return written;
     };
     try {
+      // With imported actions, the session is saved after the import.
+      let sessionFileWritten = true;
       if (!jsonFlag && !imported.config?.actions?.length) {
-        await writeReadySimulatorEnvAsync();
+        sessionFileWritten = await writeReadySimulatorEnvAsync();
       }
 
       if (sessionInterrupt.signal.aborted && !egressError) {
@@ -671,6 +716,7 @@ With local egress, actions wait for the connection and require interactive mode.
             frameAncestors,
             corsOrigins,
             platform,
+            sessionFileWritten,
           })
         );
         Log.newLine();
@@ -823,9 +869,10 @@ With local egress, actions wait for the connection and require interactive mode.
         }
       }
 
+      let simulatorEnvWritten = false;
       if (jsonFlag || imported.config?.actions?.length) {
         // Keep the previous session's saved credentials until setup succeeds.
-        await writeReadySimulatorEnvAsync();
+        simulatorEnvWritten = await writeReadySimulatorEnvAsync();
         if (sessionInterrupt.signal.aborted) {
           await stopDeviceRunSessionAfterInterruptAsync({
             graphqlClient,
@@ -836,6 +883,9 @@ With local egress, actions wait for the connection and require interactive mode.
           });
           return;
         }
+        if (simulatorEnvWritten && !jsonFlag) {
+          Log.log(`Saved the session configuration to ${getSimulatorEnvFilePath(projectDir)}`);
+        }
       }
       if (jsonFlag) {
         sessionInterrupt.dispose();
@@ -844,6 +894,9 @@ With local egress, actions wait for the connection and require interactive mode.
           name,
           type: flags.type,
           deviceRunSessionUrl,
+          ...(simulatorEnvWritten
+            ? { simulatorEnvFilePath: getSimulatorEnvFilePath(projectDir) }
+            : {}),
           ...(setup ? { setup } : {}),
           remoteConfig: sanitizeRemoteConfigForJson(
             remoteConfig,
@@ -895,11 +948,11 @@ async function formatJobRunErrorsAsync(
 }
 
 async function resolvePlatformAsync(
-  platform: PlatformFlagValue | undefined,
+  platform: DeviceRunSessionPlatformFlagValue | undefined,
   nonInteractive: boolean
 ): Promise<AppPlatform> {
   if (platform) {
-    return APP_PLATFORM_BY_FLAG_VALUE[platform];
+    return DEVICE_RUN_SESSION_PLATFORM_BY_FLAG_VALUE[platform];
   }
 
   if (nonInteractive) {
@@ -927,7 +980,7 @@ async function writeSimulatorEnvSafelyAsync(
     return true;
   } catch (err) {
     Log.warn(
-      `Failed to write simulator environment variables to ${SIMULATOR_DOTENV_FILE_NAME}: ${
+      `Failed to write simulator environment variables to ${getSimulatorEnvFilePath(projectDir)}: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
@@ -1099,6 +1152,26 @@ async function stopDeviceRunSessionCreatedAfterCancelAsync(
   } else {
     spinner.fail(
       `Could not confirm the simulator session was stopped. Run \`eas simulator:stop --id ${deviceRunSessionId}\` to terminate it and avoid unexpected charges.`
+    );
+  }
+}
+
+/**
+ * Clears the dotenv file of a session that stopped before it was ready, so that
+ * `eas simulator:exec` does not report the session as still starting. A failure only warns, so
+ * that the caller can still throw the error that stopped the session.
+ */
+async function resetUnreadySimulatorEnvAsync(
+  projectDir: string,
+  deviceRunSessionId: string
+): Promise<void> {
+  try {
+    await resetSimulatorEnvAsync(projectDir, deviceRunSessionId);
+  } catch (error) {
+    Log.warn(
+      `The session stopped, but ${getSimulatorEnvFilePath(projectDir)} could not be cleaned up: ${
+        error instanceof Error ? error.message : String(error)
+      }`
     );
   }
 }

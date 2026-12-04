@@ -38,12 +38,14 @@ type AgentDeviceEvent = z.infer<typeof AgentDeviceEventSchema>;
 export async function startAgentDeviceEventCollectionAsync({
   ctx,
   deviceRunSessionId,
+  sessionStartedAtMs,
   stateDir,
   logger,
   pollIntervalMs,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
+  sessionStartedAtMs?: number;
   stateDir: string;
   logger: bunyan;
   pollIntervalMs?: number;
@@ -51,6 +53,7 @@ export async function startAgentDeviceEventCollectionAsync({
   return startDeviceRunSessionEventCollectionAsync({
     ctx,
     deviceRunSessionId,
+    sessionStartedAtMs,
     logger,
     pollIntervalMs,
     source: {

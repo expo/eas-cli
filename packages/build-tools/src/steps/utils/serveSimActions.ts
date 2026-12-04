@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 
+import { classifySimctlInstallError, classifySimctlOpenUrlError } from './simctlErrors';
+
 export async function stageServeSimAppAsync(
   appPath: string,
   tmpdir = os.tmpdir()
@@ -104,8 +106,11 @@ export async function runServeSimActionWithResultAsync({
         finish(
           reply.exitCode === 0
             ? undefined
-            : new SystemError(
-                `serve-sim ${action} failed: ${(typeof reply.error === 'string' && reply.error) || (typeof reply.stderr === 'string' && reply.stderr) || 'invalid response'}`
+            : createServeSimActionError(
+                action,
+                (typeof reply.error === 'string' && reply.error) ||
+                  (typeof reply.stderr === 'string' && reply.stderr) ||
+                  'invalid response'
               ),
           typeof reply.stdout === 'string' ? reply.stdout : ''
         );
@@ -115,4 +120,20 @@ export async function runServeSimActionWithResultAsync({
       aborted();
     }
   });
+}
+
+function createServeSimActionError(action: string, detail: string): Error {
+  const message = `serve-sim ${action} failed: ${detail}`;
+  if (action === 'app.install') {
+    const userError = classifySimctlInstallError(detail, new Error(message));
+    if (userError) {
+      return userError;
+    }
+  } else if (action === 'app.launch') {
+    const userError = classifySimctlOpenUrlError(detail, new Error(message));
+    if (userError) {
+      return userError;
+    }
+  }
+  return new SystemError(message);
 }

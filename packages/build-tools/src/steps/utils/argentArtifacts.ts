@@ -1,4 +1,4 @@
-import { SystemError } from '@expo/eas-build-job';
+import { SystemError, formatBytes } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
@@ -11,7 +11,6 @@ import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
-import { formatBytes } from '../../utils/artifacts';
 import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts';
 import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
 import {
@@ -240,15 +239,12 @@ export async function uploadArgentArtifactAsync(
       size,
     };
     if ((kind === 'screenshot' || kind === 'screenshot-diff') && !artifact.isDirectory) {
-      const metadata = await createScreenshotMetadataAsync(temporaryArtifactPath, {
-        source: 'argent',
-        logger,
-      });
       logger.info(`Uploading artifact ${filename} (${formatBytes(size)}).`);
       await uploadDeviceRunSessionScreenshotAsync(ctx, {
         ...upload,
         file: temporaryArtifactPath,
-        metadata,
+        createMetadataAsync: () =>
+          createScreenshotMetadataAsync(temporaryArtifactPath, { source: 'argent', logger }),
         ...(thumbnails ? { thumbnails } : {}),
       });
       return;

@@ -1,4 +1,3 @@
-import { UserError } from '@expo/eas-build-job';
 import {
   BuildFunction,
   BuildRuntimePlatform,
@@ -14,7 +13,10 @@ import {
   runOnWarmIosSimulatorAsync,
 } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import {
   createNetworkCaptureInputProviders,
   parseNetworkCaptureInputs,
@@ -87,16 +89,9 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
       const maxDurationSeconds = inputs.max_duration_seconds?.value as number | undefined;
       const packageVersion = inputs.package_version?.value as string | undefined;
       const { runtimePlatform } = global;
-      if (
-        maxIdleTimeMinutes !== undefined &&
-        maxIdleTimeMinutes > 0 &&
-        runtimePlatform !== BuildRuntimePlatform.DARWIN
-      ) {
-        throw new UserError(
-          'UNSUPPORTED_WEB_PREVIEW_IDLE_TIMEOUT',
-          'Web preview idle timeouts require iOS preview activity reporting. Omit max_idle_time_minutes for Android sessions.'
-        );
-      }
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
+        runtimePlatform,
+      });
       const startupStop = new AbortController();
       const watchSignal = signal
         ? AbortSignal.any([signal, startupStop.signal])
@@ -107,7 +102,6 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
         logger,
         startup: { signal: watchSignal, abort: reason => startupStop.abort(reason) },
       });
-      const deviceIdentifier = inputs.device_identifier?.value as string | undefined;
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
         resolvedPackageVersion = packageVersion
@@ -152,6 +146,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             signal: startupSignal,
             onStartupError: error => startupAbortController.abort(error),
             packageVersion: resolvedPackageVersion,
+            emulatorCapture: true,
             disableShare: inputs.public_preview?.value === false,
             privatePreviewUrl: inputs.private_preview_url?.value as string | undefined,
             frameAncestors: parseFrameAncestorsInput(inputs.frame_ancestors?.value),

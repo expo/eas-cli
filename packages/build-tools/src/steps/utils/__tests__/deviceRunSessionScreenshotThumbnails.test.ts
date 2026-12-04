@@ -48,7 +48,12 @@ async function screenshotOptions(index = 1, width = 1179) {
     filename: `screenshot-${index}.png`,
     kind: 'screenshot',
     size: 13,
-    metadata: { __eas_type: 'screenshot', source: 'manual' as const, width, height: 2556 },
+    createMetadataAsync: async () => ({
+      __eas_type: 'screenshot',
+      source: 'manual' as const,
+      width,
+      height: 2556,
+    }),
     attempts: 3,
   };
 }
@@ -103,6 +108,7 @@ it('uploads only the screenshot when no queue is given', async () => {
       size: 13,
       metadata: { __eas_type: 'screenshot', source: 'manual', width: 1179, height: 2556 },
       attempts: 3,
+      idempotencyKey: expect.any(String),
       openStream: expect.any(Function),
     },
   ]);
@@ -182,6 +188,39 @@ it('uploads a WebP copy made with cwebp on macOS and links it with a shared key'
     signal: expect.any(AbortSignal),
     openStream: expect.any(Function),
   });
+});
+
+it('sends the same metadata and key again when it retries a screenshot', async () => {
+  const thumbnails = createQueue();
+  const options = await screenshotOptions();
+  const createMetadataAsync = jest.fn(options.createMetadataAsync);
+  const request = { idempotencyKey: 'idempotency-key' };
+  jest
+    .mocked(uploadDeviceRunSessionArtifactAsync)
+    .mockRejectedValueOnce(new Error('upload failed'));
+
+  await expect(
+    uploadDeviceRunSessionScreenshotAsync(ctx, {
+      ...options,
+      createMetadataAsync,
+      request,
+      thumbnails,
+    })
+  ).rejects.toThrow('upload failed');
+  await uploadDeviceRunSessionScreenshotAsync(ctx, {
+    ...options,
+    createMetadataAsync,
+    request,
+    thumbnails,
+  });
+  await thumbnails.closeAsync();
+
+  expect(createMetadataAsync).toHaveBeenCalledTimes(1);
+  const [failed, retried, thumbnail] = uploadCalls();
+  expect(failed.idempotencyKey).toBe('idempotency-key');
+  expect(retried.idempotencyKey).toBe('idempotency-key');
+  expect(retried.metadata).toEqual(failed.metadata);
+  expect(thumbnail.metadata?.thumbnailKey).toBe(failed.metadata?.thumbnailKey);
 });
 
 it('encodes the WebP copy with FFmpeg on Linux', async () => {
@@ -348,12 +387,12 @@ it('keeps the display rotation in the metadata of the copy', async () => {
   const thumbnails = createQueue();
   await uploadDeviceRunSessionScreenshotAsync(ctx, {
     ...(await screenshotOptions()),
-    metadata: {
-      source: 'agent-device',
+    createMetadataAsync: async () => ({
+      source: 'agent-device' as const,
       width: 2556,
       height: 1179,
       displayRotation: 'landscape-left',
-    },
+    }),
     thumbnails,
   });
   await thumbnails.closeAsync();

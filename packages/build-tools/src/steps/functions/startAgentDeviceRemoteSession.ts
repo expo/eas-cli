@@ -26,6 +26,7 @@ import { type StartupTasks } from '../utils/startupTasks';
 import {
   type DetachedProcessHandle,
   DeviceRunSessionStoppedError,
+  TOOL_TUNNEL_TEARDOWN_OPTIONS,
   finishRemoteSessionAsync,
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
@@ -125,7 +126,8 @@ export async function runAgentDeviceRemoteSessionAsync(
     device:
       | {
           booted: Promise<unknown>;
-          ready: Promise<unknown>;
+          /** Resolves with the identifier of the app it installed, if any. */
+          ready: Promise<string | void>;
         }
       | {
           iosSimulatorUdid: string;
@@ -213,6 +215,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       authtoken: ngrokAuthtoken,
       healthCheck: { path: '/health' },
       logger: taskLogger,
+      signal: tasks.signal,
     });
     tasks.signal.throwIfAborted();
     taskLogger.info(`Tunnel is ready at ${agentDeviceTunnel.url}.`);
@@ -242,6 +245,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     const [
       { port: daemonPort, token: daemonToken, remoteSessionUrl: agentDeviceRemoteSessionUrl },
       webPreview,
+      installedApplicationIdentifier,
     ] = await Promise.all([agentDeviceStartup, sessionHostStartup, deviceReady]).catch(
       (err: unknown) => {
         // Also aborts for a `device.ready` that does not come from `tasks.run`.
@@ -251,6 +255,11 @@ export async function runAgentDeviceRemoteSessionAsync(
     );
     tasks.signal.throwIfAborted();
     logger.info(tasks.summary());
+    // Reported so clients can attach to the app of a session with no build record, like an
+    // `application_archive_url` one. The session host already launched the iOS app.
+    const applicationIdentifier = hostBootedDevice?.application
+      ? (await tasks.untilAborted(hostBootedDevice.application))?.launchAppIdentifier
+      : installedApplicationIdentifier;
 
     const sessionStart = await uploadRemoteSessionConfigWithLocalEgressAsync({
       env,
@@ -263,6 +272,7 @@ export async function runAgentDeviceRemoteSessionAsync(
         webPreviewUrl: webPreview.previewPageUrl,
         previewApiUrl: webPreview.apiUrl,
         ...(webPreview.previewToken ? { webPreviewToken: webPreview.previewToken } : {}),
+        ...(applicationIdentifier ? { applicationIdentifier } : {}),
       },
       logger,
     });
@@ -286,6 +296,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     eventCollection = await startAgentDeviceEventCollectionAsync({
       ctx,
       deviceRunSessionId,
+      sessionStartedAtMs: warm?.claimedAtMs,
       stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
       logger,
     });
@@ -345,6 +356,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     })();
     await finishRemoteSessionAsync({
       logger,
+      device: { runtimePlatform, env },
       sessionFailed,
       teardown: [
         ...startupResults.flatMap((result): [string, Promise<unknown>][] =>
@@ -352,7 +364,7 @@ export async function runAgentDeviceRemoteSessionAsync(
             ? [['startup cleanup', Promise.reject(result.reason)]]
             : []
         ),
-        ['agent-device tunnel', agentDeviceTunnel?.stopAsync()],
+        ['agent-device tunnel', agentDeviceTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
         ['agent-device daemon', toolTeardown],
         [
           'session host',
