@@ -1,5 +1,16 @@
 # @expo/eas-build-job
 
+## 28.1.0
+
+### Minor Changes
+
+- Add the `deploy` hook anchor so that workflow deploy jobs can run `before_deploy` and `after_deploy` hooks. ([#5016](https://github.com/expo/eas-cli/pull/5016) by [@hSATAC](https://github.com/hSATAC))
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+
+### Patch Changes
+
+- Validate Android `launch_args` against supported `am start` Intent options and argument arities before launching (options and values must be passed as separate tokens, such as `["-R", "2"]` instead of `["-R2"]`), and classify Android `am start` invalid argument and unregistered `open_url` scheme failures as `UserError`s (`EAS_LAUNCH_APPLICATION_INVALID_INPUT` and `EAS_LAUNCH_APPLICATION_UNREGISTERED_URL_SCHEME`). ([#4991](https://github.com/expo/eas-cli/pull/4991) by [@szdziedzic](https://github.com/szdziedzic))
+
 ## 28.0.0
 
 ### Minor Changes
