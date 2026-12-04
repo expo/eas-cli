@@ -13,6 +13,8 @@ import {
   loadSimulatorEnvAsync,
   resetSimulatorEnvAsync,
 } from '../../simulator/env';
+import { findLocalSimulatorSessionAsync } from '../../simulator/local/session';
+import { stopLocalSimulatorSessionAsync } from '../../simulator/local/stop';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import {
   getSimulatorCommandAliases,
@@ -23,7 +25,7 @@ export default class SimulatorStop extends EasCommand {
   static override aliases = getSimulatorCommandAliases('stop');
   static override hiddenAliases = getSimulatorCommandHiddenAliases('stop');
   static override description =
-    'stop a remote simulator session on EAS by its simulator session ID';
+    'stop a remote simulator session on EAS by its simulator session ID, or the local session that `eas simulator:start --local` started';
 
   static override flags = {
     id: Flags.string({
@@ -51,6 +53,21 @@ export default class SimulatorStop extends EasCommand {
     } = await this.getContextAsync(SimulatorStop, {
       nonInteractive,
     });
+    const localSession = await findLocalSimulatorSessionAsync(projectDir, flags.id);
+    if (localSession) {
+      const localSpinner = ora(`🛑 Stopping local simulator session ${localSession.id}`).start();
+      try {
+        await stopLocalSimulatorSessionAsync(projectDir, localSession);
+        localSpinner.succeed(`🎉 Local simulator session ${localSession.id} is stopped`);
+      } catch (err) {
+        localSpinner.fail(`Failed to stop local simulator session ${localSession.id}`);
+        throw err;
+      }
+      if (jsonFlag) {
+        printJsonOnlyOutput({ id: localSession.id, status: 'STOPPED', local: true });
+      }
+      return;
+    }
 
     await loadSimulatorEnvAsync(projectDir);
     const flagId = flags.id || process.env[EAS_SIMULATOR_SESSION_ID];
