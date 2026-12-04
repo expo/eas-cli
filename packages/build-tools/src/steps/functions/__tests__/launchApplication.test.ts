@@ -709,6 +709,110 @@ describe(launchApplicationAsync, () => {
     });
   });
 
+  it('fails with EAS_LAUNCH_APPLICATION_FAILED and skips open_url when -W -R 2 fails on the first attempt and succeeds on the second', async () => {
+    mockedSpawn.mockResolvedValueOnce({
+      stdout: [
+        'Starting: Intent { cmp=com.example.app/.MissingActivity }',
+        'Error type 3',
+        'Error: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.',
+        'Starting: Intent { cmp=com.example.app/.MissingActivity }',
+        'Status: ok',
+        'LaunchState: COLD',
+        'Activity: com.example.app/.MissingActivity',
+        'TotalTime: 120',
+        'WaitTime: 130',
+        'Complete',
+      ].join('\n'),
+      stderr: '',
+      status: 0,
+    } as any);
+
+    await expect(
+      launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MissingActivity',
+        launchArgs: ['-W', '-R', '2'],
+        openUrl: 'exp+example-app://home',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toMatchObject({
+      errorCode: 'EAS_LAUNCH_APPLICATION_FAILED',
+      message: expect.stringContaining('Activity class'),
+    });
+    expect(mockedSpawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('succeeds when -S -W -R 2 completes all requested attempts', async () => {
+    mockedSpawn.mockResolvedValueOnce({
+      stdout: [
+        'Stopping: com.example.app',
+        'Starting: Intent { cmp=com.example.app/.MainActivity }',
+        'Status: ok',
+        'LaunchState: COLD',
+        'Activity: com.example.app/.MainActivity',
+        'TotalTime: 412',
+        'WaitTime: 420',
+        'Complete',
+        'Stopping: com.example.app',
+        'Starting: Intent { cmp=com.example.app/.MainActivity }',
+        'Status: ok',
+        'LaunchState: COLD',
+        'Activity: com.example.app/.MainActivity',
+        'TotalTime: 310',
+        'WaitTime: 320',
+        'Complete',
+      ].join('\n'),
+      stderr: '',
+      status: 0,
+    } as any);
+
+    await expect(
+      launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MainActivity',
+        launchArgs: ['-S', '-W', '-R', '2'],
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('prefers the terminal Error type 3 Activity class message over an echoed Error line inside Starting', async () => {
+    mockedSpawn.mockResolvedValueOnce({
+      stdout: [
+        'Starting: Intent { dat=example://open?msg=hi',
+        'Error: Activity not started, echoed input cmp=com.example.app/.MissingActivity }',
+        'Error type 3',
+        'Error: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.',
+      ].join('\n'),
+      stderr: '',
+      status: 0,
+    } as any);
+
+    await expect(
+      launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MissingActivity',
+        launchArgs: [
+          '-W',
+          '-d',
+          'example://open?msg=hi%0AError:%20Activity%20not%20started,%20echoed%20input',
+        ],
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toMatchObject({
+      errorCode: 'EAS_LAUNCH_APPLICATION_FAILED',
+      message: expect.stringContaining(
+        'Error: Activity class {com.example.app/com.example.app.MissingActivity} does not exist.'
+      ),
+    });
+  });
+
   it('fails with EAS_LAUNCH_APPLICATION_FAILED and skips open_url when -W stdout echoes Status: ok inside Starting before Error type 3', async () => {
     mockedSpawn.mockResolvedValueOnce({
       stdout:

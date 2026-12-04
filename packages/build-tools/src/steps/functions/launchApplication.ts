@@ -27,11 +27,21 @@ const ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN =
   /^(?:Error:\s*|[\w.$]+Exception:\s*)(?:Activity not started,\s*)?(?:unable to resolve Intent|No Activity found to handle Intent)\b/i;
 const ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN =
   /^Error:\s*(?:Activity class\b|Activity not started,\s*|Not allowed to start background user activity\b)/i;
+const ANDROID_AM_START_ACTIVITY_CLASS_ERROR_PAIR_PATTERN =
+  /(?:^|\r?\n)\s*Error type 3\r?\n\s*(Error:\s*Activity class\b[^\r\n]*)/gi;
 // `am start -W` prints a trailing WaitResult block ending in `Complete` when the activity launches.
-// Matching the complete trailing block avoids letting a decoded multiline URI line like
-// `Status: ok` inside Android 11's `Starting: Intent` echo mask a real launch failure.
-const ANDROID_AM_START_WAIT_COMPLETE_BLOCK_PATTERN =
-  /(?:^|\r?\n)Status:\s*(?:ok|timeout)(?:\r?\nLaunchState:\s*[^\r\n]+)?(?:\r?\nActivity:\s*[^\r\n]+)?(?:\r?\nThisTime:\s*\d+)?(?:\r?\nTotalTime:\s*\d+)?\r?\nWaitTime:\s*\d+\r?\nComplete$/;
+// Matching the complete trailing block (and one per `-R` attempt) avoids letting a decoded
+// multiline URI line like `Status: ok` inside Android 11's `Starting: Intent` echo (or a failed
+// earlier `-R` attempt) mask a real launch failure.
+const ANDROID_AM_START_WAIT_COMPLETE_BLOCK_SOURCE =
+  '(?:^|\\r?\\n)Status:\\s*(?:ok|timeout)(?:\\r?\\nLaunchState:\\s*[^\\r\\n]+)?(?:\\r?\\nActivity:\\s*[^\\r\\n]+)?(?:\\r?\\nThisTime:\\s*\\d+)?(?:\\r?\\nTotalTime:\\s*\\d+)?\\r?\\nWaitTime:\\s*\\d+\\r?\\nComplete';
+const ANDROID_AM_START_WAIT_COMPLETE_BLOCK_END_PATTERN = new RegExp(
+  `${ANDROID_AM_START_WAIT_COMPLETE_BLOCK_SOURCE}$`
+);
+const ANDROID_AM_START_WAIT_COMPLETE_BLOCK_GLOBAL_PATTERN = new RegExp(
+  `${ANDROID_AM_START_WAIT_COMPLETE_BLOCK_SOURCE}(?=\\r?\\n|$)`,
+  'g'
+);
 
 export function createLaunchApplicationFunction(): BuildFunction {
   return new BuildFunction({
@@ -146,9 +156,11 @@ export async function launchApplicationAsync({
     const streams = getSpawnStreams(err);
     const detail =
       findMatchingOutputLine(streams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
-      (streams.stderr.trim().length === 0 &&
-      !ANDROID_AM_START_INTENT_ECHO_PATTERN.test(streams.stdout)
-        ? findMatchingOutputLine(streams.stdout, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN)
+      (streams.stderr.trim().length === 0
+        ? findMatchingOutputLine(
+            getStdoutBeforeIntentEcho(streams.stdout),
+            ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN
+          )
         : undefined);
     if (detail) {
       throw createAndroidInvalidLaunchInputError(applicationIdentifier, launchArgs, detail, err);
@@ -161,11 +173,14 @@ export async function launchApplicationAsync({
   const launchStreams = getSpawnStreams(launchResult);
   const checkMainStdout =
     hasAndroidLaunchOption(launchArgs, '-W') &&
-    !ANDROID_AM_START_WAIT_COMPLETE_BLOCK_PATTERN.test(launchStreams.stdout.trimEnd());
+    !hasCompletedAndroidWaitResult(launchStreams.stdout, getAndroidLaunchRepeatCount(launchArgs));
   const launchInvalidInputDetail =
     findMatchingOutputLine(launchStreams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
-    (checkMainStdout && !ANDROID_AM_START_INTENT_ECHO_PATTERN.test(launchStreams.stdout)
-      ? findMatchingOutputLine(launchStreams.stdout, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN)
+    (checkMainStdout && launchStreams.stderr.trim().length === 0
+      ? findMatchingOutputLine(
+          getStdoutBeforeIntentEcho(launchStreams.stdout),
+          ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN
+        )
       : undefined);
   if (launchInvalidInputDetail) {
     throw createAndroidInvalidLaunchInputError(
@@ -175,10 +190,8 @@ export async function launchApplicationAsync({
     );
   }
   const launchFailureDetail =
-    findMatchingOutputLine(launchStreams.stderr, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN) ??
-    (checkMainStdout
-      ? findMatchingOutputLine(launchStreams.stdout, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN)
-      : undefined);
+    findAndroidLaunchFailureLine(launchStreams.stderr) ??
+    (checkMainStdout ? findAndroidLaunchFailureLine(launchStreams.stdout) : undefined);
   if (launchFailureDetail) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_FAILED',
@@ -268,14 +281,81 @@ function getSpawnStreams(source: unknown): { stdout: string; stderr: string } {
   };
 }
 
+function truncateDiagnosticLine(line: string): string {
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
 function findMatchingOutputLine(stream: string, pattern: RegExp): string | undefined {
   for (const rawLine of stream.split(/\r?\n/)) {
     const entry = rawLine.trim();
     if (pattern.test(entry)) {
-      return entry.length > 200 ? `${entry.slice(0, 197)}...` : entry;
+      return truncateDiagnosticLine(entry);
     }
   }
   return undefined;
+}
+
+function findLastMatchingOutputLine(stream: string, pattern: RegExp): string | undefined {
+  let match: string | undefined;
+  for (const rawLine of stream.split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (pattern.test(entry)) {
+      match = truncateDiagnosticLine(entry);
+    }
+  }
+  return match;
+}
+
+function findAndroidLaunchFailureLine(stream: string): string | undefined {
+  const activityClassMatches = [
+    ...stream.matchAll(ANDROID_AM_START_ACTIVITY_CLASS_ERROR_PAIR_PATTERN),
+  ];
+  const lastActivityClassMatch = activityClassMatches.at(-1)?.[1]?.trim();
+  if (lastActivityClassMatch) {
+    return truncateDiagnosticLine(lastActivityClassMatch);
+  }
+  return findLastMatchingOutputLine(stream, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN);
+}
+
+function getStdoutBeforeIntentEcho(stdout: string): string {
+  const match = ANDROID_AM_START_INTENT_ECHO_PATTERN.exec(stdout);
+  if (!match) {
+    return stdout;
+  }
+  return stdout.slice(0, match.index);
+}
+
+function hasCompletedAndroidWaitResult(stdout: string, expectedCompletions: number): boolean {
+  const trimmedStdout = stdout.trimEnd();
+  if (!ANDROID_AM_START_WAIT_COMPLETE_BLOCK_END_PATTERN.test(trimmedStdout)) {
+    return false;
+  }
+  if (expectedCompletions <= 1) {
+    return true;
+  }
+  const completedCount = [
+    ...trimmedStdout.matchAll(ANDROID_AM_START_WAIT_COMPLETE_BLOCK_GLOBAL_PATTERN),
+  ].length;
+  return completedCount >= expectedCompletions;
+}
+
+function getAndroidLaunchRepeatCount(launchArgs: readonly string[]): number {
+  let repeatCount = 1;
+  let index = 0;
+  while (index < launchArgs.length) {
+    const token = launchArgs[index];
+    const arity = ANDROID_AM_START_OPTION_ARITIES.get(token);
+    if (arity === undefined) {
+      break;
+    }
+    if (token === '-R' && index + 1 < launchArgs.length) {
+      const value = launchArgs[index + 1];
+      const parsed = Number.parseInt(value, 10);
+      repeatCount = /^[+-]?\d+$/.test(value) && parsed >= 1 ? parsed : 1;
+    }
+    index += 1 + arity;
+  }
+  return repeatCount;
 }
 
 function hasAndroidLaunchOption(launchArgs: readonly string[], option: string): boolean {
