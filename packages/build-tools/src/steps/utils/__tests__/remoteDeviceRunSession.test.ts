@@ -1,11 +1,6 @@
 import { SystemError, UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
-import {
-  BuildRuntimePlatform,
-  BuildStepEnv,
-  BuildStepInputValueTypeName,
-  spawnAsync,
-} from '@expo/steps';
+import { BuildRuntimePlatform, BuildStepEnv, BuildStepInputValueTypeName } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import * as ngrok from '@ngrok/ngrok';
 import crypto from 'node:crypto';
@@ -55,7 +50,6 @@ import {
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
   parseServeSimLaunchInputs,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   turnIceServersToWebPreviewArgs,
@@ -77,10 +71,6 @@ import {
 } from '../deviceSessionHost';
 import { parseNetworkCaptureFieldsInput, parseNetworkCaptureInputs } from '../networkCaptureFields';
 
-jest.mock('@expo/steps', () => ({
-  ...jest.requireActual('@expo/steps'),
-  spawnAsync: jest.fn(),
-}));
 jest.mock('@ngrok/ngrok');
 jest.mock('../endDeviceApps');
 jest.mock('../localEgress', () => ({
@@ -3056,164 +3046,5 @@ describe(findAvailablePortAsync, () => {
       code: 'EADDRNOTAVAIL',
     });
     expect(attemptedPorts).toHaveLength(1);
-  });
-});
-
-describe(selectXcodeDeveloperDirectoryAsync, () => {
-  const originalEnvironment = process.env.ENVIRONMENT;
-
-  beforeEach(() => {
-    delete process.env.ENVIRONMENT;
-    jest.mocked(spawnAsync).mockReset();
-  });
-
-  afterEach(() => {
-    if (originalEnvironment === undefined) {
-      delete process.env.ENVIRONMENT;
-    } else {
-      process.env.ENVIRONMENT = originalEnvironment;
-    }
-  });
-
-  it('skips checking and selecting Xcode in development', async () => {
-    process.env.ENVIRONMENT = 'development';
-    const logger = createLoggerMock();
-
-    await selectXcodeDeveloperDirectoryAsync({ env: { PATH: '/usr/bin' }, logger });
-
-    expect(spawnAsync).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    '/Applications/Xcode.app/Contents/Developer\n',
-    '/Applications/Xcode.app/Contents/Developer/\n',
-  ])('skips sudo xcode-select when active developer directory is already %j', async stdout => {
-    const logger = createLoggerMock();
-    const controller = new AbortController();
-    jest.mocked(spawnAsync).mockResolvedValueOnce({ stdout } as never);
-
-    await selectXcodeDeveloperDirectoryAsync({
-      env: {
-        PATH: '/usr/bin',
-        DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer',
-      },
-      logger,
-      signal: controller.signal,
-    });
-
-    expect(spawnAsync).toHaveBeenCalledTimes(1);
-    expect(spawnAsync).toHaveBeenCalledWith('xcode-select', ['-p'], {
-      env: { PATH: '/usr/bin' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5_000,
-      signal: controller.signal,
-    });
-  });
-
-  it('runs sudo xcode-select when active developer directory differs', async () => {
-    const logger = createLoggerMock();
-    const env = {
-      PATH: '/usr/bin',
-      DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer',
-    };
-    jest
-      .mocked(spawnAsync)
-      .mockResolvedValueOnce({ stdout: '/Library/Developer/CommandLineTools\n' } as never)
-      .mockResolvedValueOnce({ stdout: '' } as never);
-
-    await selectXcodeDeveloperDirectoryAsync({ env, logger });
-
-    expect(spawnAsync).toHaveBeenNthCalledWith(1, 'xcode-select', ['-p'], {
-      env: { PATH: '/usr/bin' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5_000,
-    });
-    expect(spawnAsync).toHaveBeenNthCalledWith(
-      2,
-      'sudo',
-      ['xcode-select', '-s', '/Applications/Xcode.app/Contents/Developer'],
-      {
-        env,
-        logger,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
-  });
-
-  it.each([
-    {
-      name: 'rejects asynchronously',
-      setup: () =>
-        jest
-          .mocked(spawnAsync)
-          .mockRejectedValueOnce(new Error('unable to get active developer directory')),
-    },
-    {
-      name: 'times out',
-      setup: () =>
-        jest
-          .mocked(spawnAsync)
-          .mockRejectedValueOnce(new Error('xcode-select -p exited with signal: SIGTERM')),
-    },
-    {
-      name: 'throws synchronously',
-      setup: () =>
-        jest.mocked(spawnAsync).mockImplementationOnce(() => {
-          throw new Error('spawn ENOENT');
-        }),
-    },
-  ])('falls back to sudo xcode-select when xcode-select -p $name', async ({ setup }) => {
-    const logger = createLoggerMock();
-    const env = { PATH: '/usr/bin' };
-    setup().mockResolvedValueOnce({ stdout: '' } as never);
-
-    await selectXcodeDeveloperDirectoryAsync({ env, logger });
-
-    expect(spawnAsync).toHaveBeenCalledTimes(2);
-    expect(spawnAsync).toHaveBeenNthCalledWith(
-      2,
-      'sudo',
-      ['xcode-select', '-s', '/Applications/Xcode.app/Contents/Developer'],
-      {
-        env,
-        logger,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
-  });
-
-  it('propagates abort immediately without running sudo when signal is already aborted', async () => {
-    const logger = createLoggerMock();
-    const stopReason = new Error('session stopped');
-    const controller = new AbortController();
-    controller.abort(stopReason);
-
-    await expect(
-      selectXcodeDeveloperDirectoryAsync({
-        env: { PATH: '/usr/bin' },
-        logger,
-        signal: controller.signal,
-      })
-    ).rejects.toBe(stopReason);
-    expect(spawnAsync).not.toHaveBeenCalled();
-  });
-
-  it('propagates abort and skips sudo when signal aborts during xcode-select -p', async () => {
-    const logger = createLoggerMock();
-    const stopReason = new Error('session stopped during probe');
-    const controller = new AbortController();
-    jest.mocked(spawnAsync).mockImplementationOnce(() => {
-      controller.abort(stopReason);
-      return Promise.reject(new Error('The operation was aborted')) as never;
-    });
-
-    await expect(
-      selectXcodeDeveloperDirectoryAsync({
-        env: { PATH: '/usr/bin' },
-        logger,
-        signal: controller.signal,
-      })
-    ).rejects.toBe(stopReason);
-    expect(spawnAsync).toHaveBeenCalledTimes(1);
   });
 });

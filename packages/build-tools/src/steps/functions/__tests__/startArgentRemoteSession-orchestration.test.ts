@@ -19,7 +19,6 @@ import {
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
   getNgrokTunnelDomainOrThrow,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   uploadRemoteSessionConfigAsync,
@@ -91,7 +90,6 @@ jest.mock('../../utils/remoteDeviceRunSession', () => ({
   getDeviceRunSessionIdOrThrow: jest.fn(),
   getNgrokAuthtokenOrThrow: jest.fn(),
   getNgrokTunnelDomainOrThrow: jest.fn(),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   spawnDetached: jest.fn(),
   startNgrokTunnelAsync: jest.fn(),
   uploadRemoteSessionConfigAsync: jest.fn(),
@@ -127,7 +125,6 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     jest.mocked(getDeviceRunSessionIdOrThrow).mockReturnValue('device-run-session-id');
     jest.mocked(getNgrokTunnelDomainOrThrow).mockReturnValue('tunnel.example.com');
     jest.mocked(getNgrokAuthtokenOrThrow).mockReturnValue('ngrok-token');
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockResolvedValue(undefined);
     jest.mocked(spawnDetached).mockReturnValue({
       pid: 4242,
       getOutput: () => '',
@@ -231,13 +228,11 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     }
   );
 
-  it('does not allocate Argent or a host after parent cancellation during Xcode selection', async () => {
+  it('does not allocate Argent or a host after parent cancellation before startup', async () => {
     const logger = { info: jest.fn(), warn: jest.fn() };
     const controller = new AbortController();
     const failure = new Error('parent step cancelled');
-    jest
-      .mocked(selectXcodeDeveloperDirectoryAsync)
-      .mockImplementationOnce(async () => controller.abort(failure));
+    controller.abort(failure);
     await expect(
       createStartArgentRemoteSessionBuildFunction({} as CustomBuildContext).fn!(
         {
@@ -1167,9 +1162,6 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       } as never
     );
     await installEntered;
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(jest.mocked(IosSimulatorUtils.resolveUdidAsync).mock.invocationCallOrder[0]);
     expect(readIosApplicationIdentifierAsync).toHaveBeenCalledWith({
       artifactPath: '/tmp/App.app',
       env: {},
