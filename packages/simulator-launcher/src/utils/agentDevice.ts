@@ -15,6 +15,9 @@ export function createAgentDeviceTool(): WarmTool {
   process.env.AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS ||= '0';
   process.env.AGENT_DEVICE_IOS_RUNNER_IDLE_STOP_MS ||= '0';
   process.env.AGENT_DEVICE_IOS_RUNNER_DETACH ||= '0';
+  // 50 MiB instead of the 5 MiB default, so the session event log rotates rarely. agent-device
+  // accepts base-10 digits only.
+  process.env.AGENT_DEVICE_EVENT_LOG_MAX_BYTES ||= '52428800';
   let prepareProcess: ChildProcessHandle | undefined;
   return {
     name: 'agent-device',
