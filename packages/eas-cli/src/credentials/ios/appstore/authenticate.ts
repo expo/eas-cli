@@ -191,7 +191,10 @@ async function authenticateWithApiKeyAsync(options: Options = {}): Promise<ApiKe
   // Resolve the user credentials, optimizing for password-less login.
   const ascApiKey = await resolveAscApiKeyAsync(options.ascApiKey);
   const team = await resolveAppleTeamAsync(options);
-  const jwtDurationSeconds = 1200; // 20 minutes
+  // Apple rejects tokens whose expiry is 20 minutes or more ahead of its own clock, so a token
+  // minted for exactly 20 minutes fails whenever the local clock is in sync or slightly ahead.
+  // Keep a minute of margin for clock skew.
+  const jwtDurationSeconds = 19 * 60;
   return {
     team,
     authState: {
