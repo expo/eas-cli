@@ -27,7 +27,8 @@ export interface AndroidLauncherActivity {
  * booted emulator. The package manager returns only enabled activities and aliases, so a launcher
  * that the app disabled at runtime (for example, an alternate app icon) is never selected.
  * Launchers that `adb shell am start` cannot start are skipped: activities that are not exported,
- * and activities that require a permission (`android:permission`), which the shell does not hold.
+ * and activities that require a permission (`android:permission`) that the adb shell does not
+ * hold. The shell permissions are read only when a launcher requires a permission.
  *
  * Android TV devices prefer `LEANBACK_LAUNCHER` and fall back to `LAUNCHER`. Other devices prefer
  * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one usable
@@ -50,6 +51,7 @@ export async function resolveAndroidLauncherActivityAsync({
   const categories = isTv
     ? [LEANBACK_LAUNCHER_CATEGORY, LAUNCHER_CATEGORY]
     : [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY];
+  let shellPermissions: Set<string> | undefined;
   for (const category of categories) {
     const activities = await queryEnabledActivitiesAsync({
       applicationIdentifier,
@@ -57,19 +59,27 @@ export async function resolveAndroidLauncherActivityAsync({
       user,
       env,
     });
-    const skippedActivityDescriptions = activities
-      .filter(activity => !isStartableFromShell(activity))
-      .map(activity =>
-        activity.exported
-          ? `${activity.name} (requires ${activity.permission})`
-          : `${activity.name} (not exported)`
-      );
+    const activityNames: string[] = [];
+    const skippedActivityDescriptions: string[] = [];
+    for (const activity of activities) {
+      if (!activity.exported) {
+        skippedActivityDescriptions.push(`${activity.name} (not exported)`);
+        continue;
+      }
+      if (activity.permission !== undefined) {
+        shellPermissions ??= await listShellPermissionsAsync({ env });
+        if (!shellPermissions.has(activity.permission)) {
+          skippedActivityDescriptions.push(`${activity.name} (requires ${activity.permission})`);
+          continue;
+        }
+      }
+      activityNames.push(activity.name);
+    }
     if (skippedActivityDescriptions.length > 0) {
       logger.info(
         `Skipping ${category} activities of ${applicationIdentifier} that adb cannot start: ${skippedActivityDescriptions.join(', ')}.`
       );
     }
-    const activityNames = activities.filter(isStartableFromShell).map(activity => activity.name);
     const [activityName] = activityNames;
     if (activityName) {
       logger.info(
@@ -83,8 +93,35 @@ export async function resolveAndroidLauncherActivityAsync({
   return undefined;
 }
 
-function isStartableFromShell(activity: AndroidLauncherActivity): boolean {
-  return activity.exported && activity.permission === undefined;
+/**
+ * Returns the permissions granted to the adb shell (`com.android.shell`), from the
+ * `<permission>: granted=true` lines of `dumpsys package com.android.shell`.
+ */
+async function listShellPermissionsAsync({ env }: { env: BuildStepEnv }): Promise<Set<string>> {
+  const shellCommand = quoteAndroidShellCommand(['dumpsys', 'package', 'com.android.shell']);
+  let stdout: string;
+  try {
+    ({ stdout } = await spawn('adb', ['shell', ...shellCommand], { stdio: 'pipe', env }));
+  } catch (err) {
+    throw new SystemError(
+      'Android package manager failed to list the permissions of the adb shell.',
+      {
+        cause: err,
+      }
+    );
+  }
+  return parseGrantedPermissions(stdout);
+}
+
+export function parseGrantedPermissions(stdout: string): Set<string> {
+  const permissions = new Set<string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = rawLine.trim().match(/^([^\s:]+): granted=true\b/);
+    if (match) {
+      permissions.add(match[1]);
+    }
+  }
+  return permissions;
 }
 
 /**

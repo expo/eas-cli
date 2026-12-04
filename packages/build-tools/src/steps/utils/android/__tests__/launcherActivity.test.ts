@@ -5,6 +5,7 @@ import { createMockLogger } from '../../../../__tests__/utils/logger';
 import {
   isAndroidLauncherActivityAsync,
   parseAndroidFeatures,
+  parseGrantedPermissions,
   parseQueryActivitiesOutput,
   resolveAndroidLauncherActivityAsync,
 } from '../launcherActivity';
@@ -153,6 +154,29 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     expect(logger.info).toHaveBeenCalledWith(
       `Skipping ${LEANBACK_LAUNCHER} activities of ${APP} that adb cannot start: ${APP}.TvActivity (requires com.example.app.PROTECTED).`
     );
+  });
+
+  it('uses a permission-protected launcher when the adb shell holds the permission', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: PHONE_FEATURES,
+        activities: [
+          { ...phoneActivity, permission: 'com.example.app.DENIED' },
+          {
+            name: `${APP}.ShellAlias`,
+            categories: [LAUNCHER],
+            enabled: true,
+            permission: 'android.permission.DUMP',
+          },
+          { name: `${APP}.PublicAlias`, categories: [LAUNCHER], enabled: true },
+        ],
+      })
+    ).resolves.toBe(`${APP}.ShellAlias`);
+    expect(getAdbShellCommands(mockedSpawn)).toEqual([
+      'cmd package list features',
+      `cmd package query-activities -a android.intent.action.MAIN -c ${LAUNCHER} -p ${APP}`,
+      'dumpsys package com.android.shell',
+    ]);
   });
 
   it('uses the first enabled launcher when the app has multiple launchers', async () => {
@@ -326,6 +350,23 @@ describe(parseAndroidFeatures, () => {
     ).toEqual(
       new Set(['reqGlEsVersion', 'android.software.leanback', 'android.hardware.vulkan.level'])
     );
+  });
+});
+
+describe(parseGrantedPermissions, () => {
+  it('keeps only granted permissions', () => {
+    expect(
+      parseGrantedPermissions(
+        [
+          '    requested permissions:',
+          '      android.permission.INTERNET',
+          '    install permissions:',
+          '      android.permission.INTERNET: granted=true',
+          '      android.permission.DUMP: granted=true, flags=[ ]',
+          '      android.permission.CAMERA: granted=false',
+        ].join('\r\n')
+      )
+    ).toEqual(new Set(['android.permission.INTERNET', 'android.permission.DUMP']));
   });
 });
 

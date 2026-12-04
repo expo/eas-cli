@@ -37,7 +37,11 @@ export interface FakeAndroidEmulator {
   packageManagerFails?: boolean;
   /** Makes `adb shell cmd` print `cmd: not found` and exit with status 0, like Android 6. */
   cmdNotFound?: boolean;
+  /** Permissions granted to the adb shell. Defaults to a subset of the real ones. */
+  shellPermissions?: string[];
 }
+
+const DEFAULT_SHELL_PERMISSIONS = ['android.permission.INTERNET', 'android.permission.DUMP'];
 
 /**
  * Makes the mocked `spawn` behave like `aapt2` and `adb` against a booted Android Emulator.
@@ -87,6 +91,25 @@ export function mockAndroidEmulator(
       if (args[3] === 'query-activities') {
         return { stdout: queryActivities(emulator, args.slice(4)), stderr: '' };
       }
+    }
+    if (args.join(' ') === 'shell dumpsys package com.android.shell') {
+      // Shortened copy of the output of an Android 17 emulator.
+      return {
+        stdout: [
+          'Packages:',
+          '  Package [com.android.shell] (2a4c3f1):',
+          '    requested permissions:',
+          '      android.permission.INTERNET',
+          '      com.example.app.REQUESTED_ONLY',
+          '    install permissions:',
+          ...(emulator.shellPermissions ?? DEFAULT_SHELL_PERMISSIONS).map(
+            permission => `      ${permission}: granted=true`
+          ),
+          '      com.example.app.DENIED: granted=false',
+          '',
+        ].join('\n'),
+        stderr: '',
+      };
     }
     if (args[0] === 'shell' && args[1] === 'am' && args[2] === 'start') {
       return { stdout: 'Starting: Intent { cmp=example }\n', stderr: '' };
