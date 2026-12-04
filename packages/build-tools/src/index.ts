@@ -10,7 +10,6 @@ export {
 } from './storage/uploadWithSignedUrl';
 export type {
   SignedUrl,
-  SignedUrlUploadAttempt,
   UploadWithSignedUrlOptions,
   UploadWithSignedUrlParams,
 } from './storage/uploadWithSignedUrl';

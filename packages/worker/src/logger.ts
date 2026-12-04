@@ -2,7 +2,8 @@ import {
   HttpLogStream,
   LogBuffer,
   RemoteLoggerStream,
-  type SignedUrlUploadAttempt,
+  SignedUrlUploadApiError,
+  SignedUrlUploadNetworkError,
 } from '@expo/build-tools';
 import { BuildPhase, Job } from '@expo/eas-build-job';
 import { LoggerLevel, bunyan, createLogger } from '@expo/logger';
@@ -218,42 +219,12 @@ export async function createBuildLoggerWithSecretsFilter(secrets: Job['secrets']
       logger: defaultLogger,
     });
     transformStream.pipe(remoteLoggerStream);
-    const attempts: SignedUrlUploadAttempt[] = [];
-    await remoteLoggerStream.init({
-      timeoutMs: 5_000,
-      retries: 1,
-      retryIntervalMs: 250,
-      stallTimeoutMs: 2_000,
-      onAttempt: attempt => attempts.push(attempt),
-      onSettled: ({ succeeded, budgetExpired, elapsedMs }) => {
-        // Sentry truncates deeper fields when it normalizes event extras.
-        const failedAttempts = attempts.flatMap(({ attempt, failure }) =>
-          failure ? [{ attempt, ...failure }] : []
-        );
-        if (succeeded && failedAttempts.length === 0) {
-          return;
-        }
-        try {
-          sentry.capture('Initial worker log upload issue', {
-            level: 'warning',
-            includeBreadcrumbs: false,
-            tags: {
-              phase: 'worker-log-initial-upload',
-              outcome: succeeded ? 'recovered' : 'failed',
-            },
-            extras: {
-              buildId: config.buildId,
-              elapsedMs,
-              budgetExpired,
-              attemptCount: attempts.length,
-              failedAttempts,
-            },
-          });
-        } catch {
-          defaultLogger.warn('Could not report the initial log upload issue to Sentry');
-        }
-      },
-    });
+    const createOnlySignedUrl = config.loggers.gcs.signedUploadUrlForInitialLogs;
+    await remoteLoggerStream.init(
+      createOnlySignedUrl
+        ? { createOnlySignedUrl, timeoutMs: 5_000, onFailure: reportInitialLogUploadFailure }
+        : undefined
+    );
   }
 
   const logBuffer = new WorkerLogBuffer(MAX_LINES_IN_BUFFER, secretPatterns);
@@ -288,6 +259,33 @@ export async function createBuildLoggerWithSecretsFilter(secrets: Job['secrets']
     outputStream: transformStream,
     logBuffer,
   };
+}
+
+function reportInitialLogUploadFailure({
+  error,
+  timedOut,
+  elapsedMs,
+}: RemoteLoggerStream.InitialUploadFailure): void {
+  const httpStatus = error instanceof SignedUrlUploadApiError ? error.status : undefined;
+  const isNetworkError = error instanceof SignedUrlUploadNetworkError;
+  const reason = timedOut
+    ? 'deadline'
+    : httpStatus
+      ? 'http'
+      : isNetworkError
+        ? 'network'
+        : 'unknown';
+  sentry.capture('Initial worker log upload failed', {
+    level: 'warning',
+    includeBreadcrumbs: false,
+    tags: { phase: 'worker-log-initial-upload', reason },
+    extras: {
+      buildId: config.buildId,
+      elapsedMs,
+      httpStatus,
+      networkCode: isNetworkError ? error.code : undefined,
+    },
+  });
 }
 
 export default defaultLogger;

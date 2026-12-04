@@ -22,15 +22,6 @@ export type UploadWithSignedUrlOptions = {
   retries?: number;
   retryIntervalMs?: number;
   stallTimeoutMs?: number;
-  onAttempt?: (attempt: SignedUrlUploadAttempt) => void;
-};
-
-export type SignedUrlUploadAttempt = {
-  attempt: number;
-  failure?:
-    | { reason: 'http'; status: number }
-    | { reason: 'network'; code?: string }
-    | { reason: 'stall' | 'deadline' | 'unknown' };
 };
 
 export async function uploadWithSignedUrl(
@@ -40,7 +31,6 @@ export async function uploadWithSignedUrl(
     retries = 2,
     retryIntervalMs = 30_000,
     stallTimeoutMs = 90_000,
-    onAttempt,
   }: UploadWithSignedUrlOptions = {}
 ): Promise<void> {
   for (let attempt = 0; ; attempt++) {
@@ -55,56 +45,18 @@ export async function uploadWithSignedUrl(
         signal: signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
         onProgress: timeout.resetDeadline,
       });
+      return;
     } catch (error) {
-      if (onAttempt) {
-        observeAttempt(onAttempt, {
-          attempt: attempt + 1,
-          failure: describeAttemptFailure(error, signal?.aborted === true, timeout.signal.aborted),
-        });
-      }
       signal?.throwIfAborted();
       if (attempt >= retries || (!timeout.signal.aborted && !isRetryableError(error))) {
         throw error;
       }
       await delay(retryIntervalMs * (attempt + 1), undefined, { signal });
-      continue;
     } finally {
       stream.destroy();
       await finished(stream).catch(() => {});
     }
-    if (onAttempt) {
-      observeAttempt(onAttempt, { attempt: attempt + 1 });
-    }
-    return;
   }
-}
-
-function observeAttempt(
-  onAttempt: NonNullable<UploadWithSignedUrlOptions['onAttempt']>,
-  attempt: SignedUrlUploadAttempt
-): void {
-  try {
-    void Promise.resolve(onAttempt(attempt)).catch(() => {});
-  } catch {
-    // An upload must complete even if its diagnostic observer fails.
-  }
-}
-
-function describeAttemptFailure(
-  error: unknown,
-  deadlineExpired: boolean,
-  stalled: boolean
-): NonNullable<SignedUrlUploadAttempt['failure']> {
-  if (deadlineExpired || stalled) {
-    return { reason: deadlineExpired ? 'deadline' : 'stall' };
-  }
-  if (error instanceof SignedUrlUploadApiError) {
-    return { reason: 'http', status: error.status };
-  }
-  if (error instanceof SignedUrlUploadNetworkError) {
-    return { reason: 'network', code: error.code };
-  }
-  return { reason: 'unknown' };
 }
 
 export async function uploadContentWithSignedUrl(
