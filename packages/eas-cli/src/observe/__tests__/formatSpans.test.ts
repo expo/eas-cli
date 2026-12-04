@@ -72,7 +72,7 @@ function makeSpan(overrides: Partial<AppObserveSpan> = {}): AppObserveSpan {
 }
 
 function makeSpanName(name: string, kind: AppObserveSpanKind, count: number): AppObserveSpanName {
-  return { __typename: 'AppObserveSpanName' as const, name, kind, count };
+  return { __typename: 'AppObserveSpanName' as const, name, kind, count, scopeName: '' };
 }
 
 const noNextPage: PageInfo = { hasNextPage: false, hasPreviousPage: false };

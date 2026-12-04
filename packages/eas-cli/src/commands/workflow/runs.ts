@@ -87,6 +87,8 @@ export default class WorkflowRunList extends EasCommand {
           { label: 'Finished At', value: run.finishedAt ?? 'null' },
           { label: 'Trigger Type', value: run.triggerType },
           { label: 'Trigger', value: run.trigger ?? 'null' },
+          { label: 'Git Ref', value: run.gitRef ?? 'null' },
+          { label: 'Git Commit Hash', value: run.gitCommitHash ?? 'null' },
           { label: 'Git Commit Message', value: run.gitCommitMessage ?? 'null' },
         ])
       );
