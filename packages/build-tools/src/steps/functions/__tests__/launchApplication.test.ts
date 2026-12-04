@@ -168,8 +168,8 @@ describe(launchApplicationAsync, () => {
     });
   });
 
-  it('rethrows unrelated iOS simctl openurl failures unchanged', async () => {
-    const openUrl = 'myapp://home';
+  it('preserves a code 114 failure when the echoed URL contains a code 115 marker', async () => {
+    const openUrl = 'myapp://home?message=domain=LSApplicationWorkspaceErrorDomain, code=115';
     const openUrlError = Object.assign(
       new Error(`xcrun simctl openurl booted ${openUrl} exited with non-zero code: 114`),
       {

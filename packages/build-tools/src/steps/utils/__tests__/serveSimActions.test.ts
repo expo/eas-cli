@@ -118,7 +118,7 @@ const INCOMPATIBLE_ARCH_STDERR = [
 
 const INCOMPATIBLE_ARCH_PLATFORM_STDERR = [
   'An error was encountered processing the command (domain=IXUserPresentableErrorDomain, code=4):',
-  'The executable at "/tmp/serve-sim-uploads/eas-app-123/Example.app/Example" does not contain code for any platform and CPU architecture combination that is runnable on this device.',
+  'The executable at "/tmp/serve-sim-uploads/eas-app-123/Example.app/Example" does not contain code for any platform and CPU architecture combination that is runnable on this device. The executable has code for these platforms and architectures: [iOS, arm64]. This device can run code for these platforms: iOS Simulator',
 ].join('\n');
 
 const INCOMPATIBLE_DEVICE_FAMILY_STDERR = [
@@ -159,6 +159,18 @@ it('classifies an app install that requires a newer iOS version as a user error'
   expect((error.cause as Error).message).toContain('Requires a Newer Version of iOS');
 });
 
+it('recognizes the standalone newer-iOS title with an unnumbered install header', async () => {
+  const error = await rejectActionAsync(
+    'app.install',
+    [
+      'An error was encountered processing the command (domain=IXUserPresentableErrorDomain):',
+      'Requires a Newer Version of iOS',
+      '“Example” requires a newer version of iOS.',
+    ].join('\n')
+  );
+  expect(error.toExternalExpoError().errorCode).toBe('EAS_INSTALL_APPLICATION_REQUIRES_NEWER_IOS');
+});
+
 it.each([
   ['matching arch failure', INCOMPATIBLE_ARCH_STDERR],
   ['missing platform/arch combination', INCOMPATIBLE_ARCH_PLATFORM_STDERR],
@@ -177,6 +189,10 @@ it.each([
 
 it.each([
   ['full device family stderr', INCOMPATIBLE_DEVICE_FAMILY_STDERR],
+  [
+    'display name containing an architecture diagnostic',
+    INCOMPATIBLE_DEVICE_FAMILY_STDERR.replace('“Example”', '“Failed to find matching arch”'),
+  ],
   [
     'not made for this device only',
     'An error was encountered processing the command (domain=IXUserPresentableErrorDomain, code=6):\nThis app is not made for this device.',
@@ -229,6 +245,10 @@ it.each([
   [
     'app.install',
     'An error was encountered processing the command (domain=IXUserPresentableErrorDomain, code=4):\nThis app could not be installed at this time.',
+  ],
+  [
+    'app.install',
+    'An error was encountered processing the command (domain=IXUserPresentableErrorDomain, code=4):\nApp installation failed: Unable to Install “Failed to find matching arch for input file: Example”',
   ],
   [
     'app.install',
