@@ -10,9 +10,13 @@ const LEANBACK_LAUNCHER_CATEGORY = 'android.intent.category.LEANBACK_LAUNCHER';
 const LEANBACK_FEATURE = 'android.software.leanback';
 // Android 6 and older have no `cmd` command, and their `adb shell` exits with status 0.
 const CMD_NOT_FOUND_PATTERN = /\bcmd: (?:inaccessible or )?not found\b/;
+// Android prints one of these lines when a shell command throws. Android 7.0 and 7.1 print
+// `Security exception:` or `Exception occurred while dumping:`.
+const SHELL_COMMAND_EXCEPTION_PATTERN =
+  /^(?:Exception occurred while (?:executing|dumping)\b|Security exception:)/m;
+// `dumpsys` prints this line and exits with status 0 when a service dump times out.
+const DUMPSYS_TIMEOUT_PATTERN = /^\*\*\* SERVICE '[^']*' DUMP TIMEOUT\b/m;
 // `UserHandle.parseUserArg` and the package manager reject the `--user` value with these messages.
-// Android prints this line to stderr when a shell command throws.
-const SHELL_COMMAND_EXCEPTION_PATTERN = /^Exception occurred while executing\b/m;
 const INVALID_USER_PATTERN =
   /IllegalArgumentException: (?:Bad user number: .*|Call does not support special user #-?\d+)/;
 
@@ -28,13 +32,13 @@ export interface AndroidLauncherActivity {
  * Resolves the launcher activity of an installed Android package with the package manager of the
  * booted emulator. The package manager returns only enabled activities and aliases, so a launcher
  * that the app disabled at runtime (for example, an alternate app icon) is never selected.
- * Launchers that `adb shell am start` cannot start are skipped: activities that are not exported,
- * and activities that require a permission (`android:permission`) that the adb shell does not
- * hold. The shell permissions are read only when a launcher requires a permission.
+ * Launchers that are not exported are skipped, because `adb shell am start` cannot start them.
  *
  * Android TV devices prefer `LEANBACK_LAUNCHER` and fall back to `LAUNCHER`. Other devices prefer
- * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. When a category has more than one usable
- * activity, the first one that the package manager returns is used.
+ * `LAUNCHER` and fall back to `LEANBACK_LAUNCHER`. Launchers without a required permission
+ * (`android:permission`) are preferred in both categories. When a category has more than one
+ * such launcher, the first one that the package manager returns is used. Only when no such
+ * launcher exists, the first launcher whose permission the adb shell holds is used.
  *
  * Returns `undefined` when the package has no launcher activity that the shell can start.
  */
@@ -53,7 +57,10 @@ export async function resolveAndroidLauncherActivityAsync({
   const categories = isTv
     ? [LEANBACK_LAUNCHER_CATEGORY, LAUNCHER_CATEGORY]
     : [LAUNCHER_CATEGORY, LEANBACK_LAUNCHER_CATEGORY];
-  let shellPermissions: Set<string> | undefined;
+  const permissionProtectedLaunchers: {
+    category: string;
+    activity: AndroidLauncherActivity & { permission: string };
+  }[] = [];
   for (const category of categories) {
     const activities = await queryEnabledActivitiesAsync({
       applicationIdentifier,
@@ -61,26 +68,27 @@ export async function resolveAndroidLauncherActivityAsync({
       user,
       env,
     });
+    const privateActivityNames = activities
+      .filter(activity => !activity.exported)
+      .map(activity => activity.name);
+    if (privateActivityNames.length > 0) {
+      logger.info(
+        `Skipping ${category} activities of ${applicationIdentifier} that are not exported: ${privateActivityNames.join(', ')}.`
+      );
+    }
     const activityNames: string[] = [];
-    const skippedActivityDescriptions: string[] = [];
     for (const activity of activities) {
       if (!activity.exported) {
-        skippedActivityDescriptions.push(`${activity.name} (not exported)`);
         continue;
       }
-      if (activity.permission !== undefined) {
-        shellPermissions ??= await listShellPermissionsAsync({ env });
-        if (!shellPermissions.has(activity.permission)) {
-          skippedActivityDescriptions.push(`${activity.name} (requires ${activity.permission})`);
-          continue;
-        }
+      if (activity.permission === undefined) {
+        activityNames.push(activity.name);
+      } else {
+        permissionProtectedLaunchers.push({
+          category,
+          activity: { ...activity, permission: activity.permission },
+        });
       }
-      activityNames.push(activity.name);
-    }
-    if (skippedActivityDescriptions.length > 0) {
-      logger.info(
-        `Skipping ${category} activities of ${applicationIdentifier} that adb cannot start: ${skippedActivityDescriptions.join(', ')}.`
-      );
     }
     const [activityName] = activityNames;
     if (activityName) {
@@ -92,11 +100,26 @@ export async function resolveAndroidLauncherActivityAsync({
       return activityName;
     }
   }
+  if (permissionProtectedLaunchers.length === 0) {
+    return undefined;
+  }
+  const shellPermissions = await listShellPermissionsAsync({ env });
+  for (const { category, activity } of permissionProtectedLaunchers) {
+    if (shellPermissions.has(activity.permission)) {
+      logger.info(
+        `Using ${category} activity ${activity.name} for ${applicationIdentifier}. It requires ${activity.permission}, which the adb shell holds.`
+      );
+      return activity.name;
+    }
+  }
+  logger.info(
+    `Skipping launcher activities of ${applicationIdentifier} that require a permission the adb shell does not hold: ${permissionProtectedLaunchers.map(({ activity }) => `${activity.name} (${activity.permission})`).join(', ')}.`
+  );
   return undefined;
 }
 
 /**
- * Returns the permissions granted to the adb shell (`com.android.shell`), from the
+ * Returns the permissions granted to the adb shell (`com.android.shell`, user 0), from the
  * `<permission>: granted=true` lines of `dumpsys package com.android.shell`.
  */
 async function listShellPermissionsAsync({ env }: { env: BuildStepEnv }): Promise<Set<string>> {
@@ -112,15 +135,46 @@ async function listShellPermissionsAsync({ env }: { env: BuildStepEnv }): Promis
       }
     );
   }
+  if (DUMPSYS_TIMEOUT_PATTERN.test(stdout)) {
+    throw new SystemError(
+      'Android package manager timed out while it listed the permissions of the adb shell.'
+    );
+  }
   return parseGrantedPermissions(stdout);
 }
 
+/**
+ * Parses the grants of `dumpsys package <package>` for user 0, which the adb shell (UID 2000)
+ * runs as: the `install permissions:` sections, and the `runtime permissions:` section of
+ * `User 0:`. Grants of other users are ignored.
+ */
 export function parseGrantedPermissions(stdout: string): Set<string> {
   const permissions = new Set<string>();
+  let userId: number | undefined;
+  let isInGrantSection = false;
   for (const rawLine of stdout.split(/\r?\n/)) {
-    const match = rawLine.trim().match(/^([^\s:]+): granted=true\b/);
-    if (match) {
-      permissions.add(match[1]);
+    const line = rawLine.trim();
+    const userMatch = line.match(/^User (\d+):/);
+    if (userMatch) {
+      userId = Number(userMatch[1]);
+      isInGrantSection = false;
+      continue;
+    }
+    if (line === 'install permissions:') {
+      isInGrantSection = true;
+      continue;
+    }
+    if (line === 'runtime permissions:') {
+      isInGrantSection = userId === 0;
+      continue;
+    }
+    const grantMatch = line.match(/^([^\s:]+): granted=(true|false)\b/);
+    if (!grantMatch) {
+      isInGrantSection = false;
+      continue;
+    }
+    if (isInGrantSection && grantMatch[2] === 'true') {
+      permissions.add(grantMatch[1]);
     }
   }
   return permissions;
@@ -229,8 +283,13 @@ async function runPackageManagerCommandAsync(
       causeOptions
     );
   }
-  if (failed || SHELL_COMMAND_EXCEPTION_PATTERN.test(stderr)) {
+  if (failed) {
     throw new SystemError(`Android package manager failed to ${description}.`, causeOptions);
+  }
+  const exceptionLine = stderr.match(SHELL_COMMAND_EXCEPTION_PATTERN)?.[0];
+  if (exceptionLine) {
+    const detail = stderr.trim().split(/\r?\n/).slice(0, 2).join(' ').slice(0, 300);
+    throw new SystemError(`Android package manager failed to ${description} (${detail}).`);
   }
   return stdout;
 }

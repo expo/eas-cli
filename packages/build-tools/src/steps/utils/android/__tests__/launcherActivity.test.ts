@@ -80,7 +80,13 @@ describe(resolveAndroidLauncherActivityAsync, () => {
         features: PHONE_FEATURES,
         activities: [
           { ...phoneActivity, enabled: false },
-          { name: `${APP}.AlternateIconAlias`, categories: [LAUNCHER], enabled: true },
+          // Disabled in the manifest and enabled at runtime, so Android prints `enabled=false`.
+          {
+            name: `${APP}.AlternateIconAlias`,
+            categories: [LAUNCHER],
+            enabled: true,
+            manifestEnabled: false,
+          },
         ],
       })
     ).resolves.toBe(`${APP}.AlternateIconAlias`);
@@ -149,14 +155,24 @@ describe(resolveAndroidLauncherActivityAsync, () => {
       resolveAndroidLauncherActivityAsync({ applicationIdentifier: APP, env: {}, logger })
     ).resolves.toBeUndefined();
     expect(logger.info).toHaveBeenCalledWith(
-      `Skipping ${LAUNCHER} activities of ${APP} that adb cannot start: ${APP}.MainActivity (not exported).`
+      `Skipping ${LAUNCHER} activities of ${APP} that are not exported: ${APP}.MainActivity.`
     );
     expect(logger.info).toHaveBeenCalledWith(
-      `Skipping ${LEANBACK_LAUNCHER} activities of ${APP} that adb cannot start: ${APP}.TvActivity (requires com.example.app.PROTECTED).`
+      `Skipping launcher activities of ${APP} that require a permission the adb shell does not hold: ${APP}.TvActivity (com.example.app.PROTECTED).`
     );
   });
 
-  it('uses a permission-protected launcher when the adb shell holds the permission', async () => {
+  it('prefers a launcher without a permission to a launcher whose permission the adb shell holds', async () => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: PHONE_FEATURES,
+        activities: [{ ...phoneActivity, permission: 'android.permission.DUMP' }, tvActivity],
+      })
+    ).resolves.toBe(`${APP}.TvActivity`);
+    expect(getAdbShellCommands(mockedSpawn)).not.toContain('dumpsys package com.android.shell');
+  });
+
+  it('uses a launcher whose permission the adb shell holds when no other launcher exists', async () => {
     await expect(
       resolveOnEmulatorAsync({
         features: PHONE_FEATURES,
@@ -168,15 +184,49 @@ describe(resolveAndroidLauncherActivityAsync, () => {
             enabled: true,
             permission: 'android.permission.DUMP',
           },
-          { name: `${APP}.PublicAlias`, categories: [LAUNCHER], enabled: true },
         ],
       })
     ).resolves.toBe(`${APP}.ShellAlias`);
     expect(getAdbShellCommands(mockedSpawn)).toEqual([
       'cmd package list features',
       `cmd package query-activities -a android.intent.action.MAIN -c ${LAUNCHER} -p ${APP}`,
+      `cmd package query-activities -a android.intent.action.MAIN -c ${LEANBACK_LAUNCHER} -p ${APP}`,
       'dumpsys package com.android.shell',
     ]);
+  });
+
+  it.each([
+    [
+      'a runtime permission of user 0',
+      'android.permission.READ_PHONE_STATE',
+      `${APP}.MainActivity`,
+    ],
+    ['a runtime permission of another user only', 'android.permission.CAMERA', undefined],
+    ['a requested permission that is not granted', 'com.example.app.REQUESTED_ONLY', undefined],
+  ])('checks %s of the adb shell', async (_, permission, expectedActivityName) => {
+    await expect(
+      resolveOnEmulatorAsync({
+        features: PHONE_FEATURES,
+        activities: [{ ...phoneActivity, permission }],
+      })
+    ).resolves.toBe(expectedActivityName);
+  });
+
+  it('throws a SystemError when the permission dump of the adb shell times out', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [{ ...phoneActivity, permission: 'android.permission.DUMP' }],
+      dumpsysTimesOut: true,
+    });
+
+    await expect(
+      resolveAndroidLauncherActivityAsync({
+        applicationIdentifier: APP,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toBeInstanceOf(SystemError);
   });
 
   it('uses the first enabled launcher when the app has multiple launchers', async () => {
@@ -286,6 +336,30 @@ describe(resolveAndroidLauncherActivityAsync, () => {
         logger: createMockLogger(),
       })
     ).rejects.toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
+  });
+
+  it.each([
+    [
+      'a security exception',
+      'Security exception: Shell does not have permission to access user 10\n',
+    ],
+    [
+      'an exception',
+      'Exception occurred while dumping:\njava.lang.IllegalStateException: Package manager is busy\n',
+    ],
+  ])('throws a SystemError when Android 7 prints %s and exits with status 0', async (_, stderr) => {
+    mockedSpawn.mockImplementation((async (_command: string, args: string[]) =>
+      args.includes('features')
+        ? { stdout: 'feature:android.hardware.touchscreen\n', stderr: '' }
+        : { stdout: '', stderr }) as any);
+
+    const error = await resolveAndroidLauncherActivityAsync({
+      applicationIdentifier: APP,
+      env: {},
+      logger: createMockLogger(),
+    }).catch(err => err);
+    expect(error).toBeInstanceOf(SystemError);
+    expect(error.message).toContain(stderr.split('\n')[0]);
   });
 
   it('throws a SystemError when the package manager throws and exits with status 0', async () => {

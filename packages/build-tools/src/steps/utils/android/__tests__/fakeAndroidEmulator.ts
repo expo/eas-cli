@@ -21,6 +21,11 @@ export interface FakeActivity {
   enabled: boolean;
   /** Defaults to true. */
   exported?: boolean;
+  /**
+   * `enabled=` that the package manager prints. It comes from the manifest, so an alias that is
+   * disabled in the manifest and enabled at runtime prints `enabled=false`. Defaults to `enabled`.
+   */
+  manifestEnabled?: boolean;
   /** `android:permission` of the activity, if any. */
   permission?: string;
 }
@@ -39,8 +44,10 @@ export interface FakeAndroidEmulator {
   cmdNotFound?: boolean;
   /** Makes `adb shell cmd` exit with status 0 when the command throws, like Android 7.0 and 7.1. */
   cmdExitsZeroOnException?: boolean;
-  /** Permissions granted to the adb shell. Defaults to a subset of the real ones. */
+  /** Install permissions granted to the adb shell. Defaults to a subset of the real ones. */
   shellPermissions?: string[];
+  /** Makes `dumpsys` time out and print partial output. */
+  dumpsysTimesOut?: boolean;
 }
 
 const DEFAULT_SHELL_PERMISSIONS = ['android.permission.INTERNET', 'android.permission.DUMP'];
@@ -101,6 +108,13 @@ export function mockAndroidEmulator(
         }
       }
     }
+    if (args.join(' ') === 'shell dumpsys package com.android.shell' && emulator.dumpsysTimesOut) {
+      return {
+        stdout:
+          "Packages:\n  Package [com.android.shell] (2a4c3f1):\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n",
+        stderr: '',
+      };
+    }
     if (args.join(' ') === 'shell dumpsys package com.android.shell') {
       // Shortened copy of the output of an Android 17 emulator.
       return {
@@ -115,6 +129,14 @@ export function mockAndroidEmulator(
             permission => `      ${permission}: granted=true`
           ),
           '      com.example.app.DENIED: granted=false',
+          '    User 0: ceDataInode=557208 installed=true hidden=false suspended=false',
+          '      gids=[3003]',
+          '      runtime permissions:',
+          '        android.permission.READ_PHONE_STATE: granted=true, flags=[ GRANTED_BY_DEFAULT ]',
+          '        android.permission.CAMERA: granted=false, flags=[ USER_SET ]',
+          '    User 10: ceDataInode=0 installed=true hidden=false suspended=false',
+          '      runtime permissions:',
+          '        android.permission.CAMERA: granted=true, flags=[ USER_SET ]',
           '',
         ].join('\n'),
         stderr: '',
@@ -170,7 +192,7 @@ function queryActivities(emulator: FakeAndroidEmulator, args: string[]): string 
       `      name=${activity.name}`,
       `      packageName=${packageName}`,
       '      labelRes=0x0 nonLocalizedLabel=null icon=0x0 banner=0x0',
-      `      enabled=true exported=${activity.exported ?? true} directBootAware=false`,
+      `      enabled=${activity.manifestEnabled ?? activity.enabled} exported=${activity.exported ?? true} directBootAware=false`,
       ...(activity.permission ? [`      permission=${activity.permission}`] : []),
       `      taskAffinity=${packageName} targetActivity=null persistableMode=PERSIST_ROOT_ONLY`,
       '      ApplicationInfo:',
