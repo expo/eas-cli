@@ -3,7 +3,7 @@ import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdtemp, rm, stat } from 'node:fs/promises';
+import { link, mkdtemp, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -27,7 +27,7 @@ const THUMBNAIL_ENCODE_TIMEOUT_MS = 10_000;
 const THUMBNAIL_DEADLINE_MS = 30_000;
 // At shutdown, the queue gets this long to finish. Then it cancels the copies that remain.
 const THUMBNAIL_CLOSE_TIMEOUT_MS = 10_000;
-// Each queued copy keeps a copy of its screenshot on disk until it is processed.
+// Each queued copy keeps a hard link to its screenshot on disk until it is processed.
 const MAX_QUEUED_THUMBNAILS = 50;
 
 /** The runtime that encodes thumbnails: `cwebp` on macOS, FFmpeg with libwebp on Linux. */
@@ -56,30 +56,53 @@ type ThumbnailJob = {
  * time. A copy that cannot be made is skipped, and the website then shows the full screenshot.
  */
 export type ScreenshotThumbnails = {
-  /** Copies the screenshot file into the queue and returns. The file can be removed after this. */
+  /**
+   * Hard-links the screenshot file into the queue and returns. The file can be removed after this.
+   * When `signal` aborts, it stops waiting for the link and the copy is usually skipped.
+   */
   addAsync(job: {
     file: string;
     thumbnailKey: string;
     artifact: ThumbnailArtifact;
     metadata: ScreenshotMetadata;
+    signal?: AbortSignal;
   }): Promise<void>;
   /** Waits up to `timeoutMs` for the queue, then cancels the copies that remain. Never rejects. */
   closeAsync(timeoutMs?: number): Promise<void>;
 };
 
+/**
+ * Creates the copy queue of one session. Create one per session: its producers share it, and its
+ * owner closes it after their screenshot uploads finish. When `signal` (the job cancellation)
+ * aborts, the queue cancels its copies at once, also during the wait in `closeAsync`.
+ */
 export function createScreenshotThumbnails(
   ctx: CustomBuildContext,
-  { runtimePlatform, env, logger }: ScreenshotThumbnailEncoder & { logger: bunyan }
+  {
+    runtimePlatform,
+    env,
+    logger,
+    signal: jobSignal,
+  }: ScreenshotThumbnailEncoder & { logger: bunyan; signal?: AbortSignal }
 ): ScreenshotThumbnails {
   const controller = new AbortController();
   const queue: ThumbnailJob[] = [];
+  // Adds that are linking their file. They count against MAX_QUEUED_THUMBNAILS.
+  const staging = new Set<Promise<void>>();
   let directory: Promise<string> | undefined;
   let encoderReady: Promise<void> | undefined;
   let running: Promise<void> | undefined;
   let accepting = true;
   let disabled = false;
+  let stagingWarned = false;
   let skippedAsFull = 0;
   let closeTask: Promise<void> | undefined;
+
+  const onJobAbort = (): void => controller.abort();
+  jobSignal?.addEventListener('abort', onJobAbort, { once: true });
+  if (jobSignal?.aborted) {
+    controller.abort();
+  }
 
   const removeQueuedFilesAsync = async (): Promise<void> => {
     await Promise.all(queue.splice(0).map(job => rm(job.source, { force: true })));
@@ -91,6 +114,43 @@ export function createScreenshotThumbnails(
       logger.warn({ err }, message);
     }
     await removeQueuedFilesAsync();
+  };
+
+  const stageAsync = async (
+    { file, thumbnailKey, artifact, metadata }: Omit<ThumbnailJob, 'source'> & { file: string },
+    signal: AbortSignal | undefined
+  ): Promise<void> => {
+    let source: string | undefined;
+    try {
+      // A failed mkdtemp is not kept, so the next add tries again.
+      directory ??= mkdtemp(path.join(os.tmpdir(), 'screenshot-thumbnails-')).catch(err => {
+        directory = undefined;
+        throw err;
+      });
+      const target = path.join(await directory, `${thumbnailKey}${path.extname(file)}`);
+      // A hard link takes the same short time for any file size, so it does not hold up the next
+      // screenshot. The screenshot files and this directory are all under os.tmpdir().
+      await link(file, target);
+      source = target;
+      if (!accepting || disabled || controller.signal.aborted) {
+        await rm(source, { force: true });
+        return;
+      }
+      queue.push({ source, thumbnailKey, artifact, metadata });
+      startRunning();
+    } catch (err) {
+      if (source) {
+        await rm(source, { force: true }).catch(() => {});
+      }
+      // A caller that stopped waiting may already have removed its file.
+      if (!stagingWarned && !signal?.aborted) {
+        stagingWarned = true;
+        logger.warn(
+          { err, file },
+          'Could not queue a small copy of a screenshot. The website shows the full screenshot.'
+        );
+      }
+    }
   };
 
   const processAsync = async (job: ThumbnailJob): Promise<void> => {
@@ -189,47 +249,55 @@ export function createScreenshotThumbnails(
   };
 
   return {
-    async addAsync({ file, thumbnailKey, artifact, metadata }) {
-      if (!accepting || disabled) {
+    async addAsync({ signal, ...job }) {
+      if (!accepting || disabled || controller.signal.aborted) {
         return;
       }
-      if (queue.length >= MAX_QUEUED_THUMBNAILS) {
+      // Reserve the slot before the first await, so adds at the same time cannot pass the limit.
+      if (queue.length + staging.size >= MAX_QUEUED_THUMBNAILS) {
         skippedAsFull++;
         return;
       }
-      try {
-        directory ??= mkdtemp(path.join(os.tmpdir(), 'screenshot-thumbnails-'));
-        const source = path.join(await directory, `${thumbnailKey}${path.extname(file)}`);
-        await copyFile(file, source);
-        if (!accepting || disabled) {
-          await rm(source, { force: true });
-          return;
-        }
-        queue.push({ source, thumbnailKey, artifact, metadata });
-        startRunning();
-      } catch (err) {
-        logger.warn(
-          { err, file },
-          'Could not queue a small copy of a screenshot. The website shows the full screenshot.'
-        );
+      const task: Promise<void> = stageAsync(job, signal).finally(() => staging.delete(task));
+      staging.add(task);
+      if (!signal) {
+        await task;
+        return;
       }
+      let onAbort = (): void => {};
+      await new Promise<void>(resolve => {
+        onAbort = resolve;
+        signal.addEventListener('abort', onAbort, { once: true });
+        void task.then(resolve);
+        if (signal.aborted) {
+          resolve();
+        }
+      });
+      signal.removeEventListener('abort', onAbort);
     },
     closeAsync(timeoutMs = THUMBNAIL_CLOSE_TIMEOUT_MS) {
       closeTask ??= (async () => {
         accepting = false;
-        if (running && timeoutMs > 0) {
+        if (running && timeoutMs > 0 && !controller.signal.aborted) {
+          const queueDone = running;
           let timer: NodeJS.Timeout | undefined;
-          await Promise.race([
-            running,
-            new Promise<void>(resolve => {
-              timer = setTimeout(resolve, timeoutMs);
-            }),
-          ]);
+          let onAbort = (): void => {};
+          // A job cancellation ends this wait at once.
+          await new Promise<void>(resolve => {
+            timer = setTimeout(resolve, timeoutMs);
+            onAbort = resolve;
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            void queueDone.then(resolve);
+          });
           clearTimeout(timer);
+          controller.signal.removeEventListener('abort', onAbort);
         }
         const cancelled = queue.length + (running ? 1 : 0);
         controller.abort();
+        jobSignal?.removeEventListener('abort', onJobAbort);
         await running;
+        // A hard link is fast. An add that finishes now removes its own file.
+        await Promise.all(staging);
         await removeQueuedFilesAsync();
         if (cancelled > 0) {
           logger.info(
@@ -299,7 +367,13 @@ export async function uploadDeviceRunSessionScreenshotAsync(
   });
   const { thumbnailKey } = metadata;
   if (thumbnails && typeof thumbnailKey === 'string' && !signal?.aborted) {
-    await thumbnails.addAsync({ file, thumbnailKey, artifact, metadata: screenshot });
+    await thumbnails.addAsync({
+      file,
+      thumbnailKey,
+      artifact,
+      metadata: screenshot,
+      ...(signal ? { signal } : {}),
+    });
   }
 }
 

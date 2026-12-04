@@ -2,7 +2,7 @@ import type { bunyan } from '@expo/logger';
 import { BuildRuntimePlatform } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -21,6 +21,8 @@ jest.mock('../deviceRunSessionArtifacts');
 jest.mock('../deviceRunSessionPreview');
 jest.mock('../deviceRunSessionScreenshotMetadata');
 
+// The tests run on memfs, which supports hard links.
+const actualLink = fsPromises.link;
 const ctx = {} as CustomBuildContext;
 const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
 const env = { PATH: '/opt/homebrew/bin:/usr/bin' };
@@ -30,9 +32,19 @@ let directory: string;
 let uploaded: { filename: string; content: string }[];
 let encodedSources: string[];
 let queues: ScreenshotThumbnails[];
+let link: jest.SpiedFunction<typeof fsPromises.link>;
+let makeTemporaryDirectory: jest.SpiedFunction<typeof fsPromises.mkdtemp>;
 
-function createQueue(runtimePlatform = BuildRuntimePlatform.DARWIN): ScreenshotThumbnails {
-  const queue = createScreenshotThumbnails(ctx, { runtimePlatform, env, logger });
+function createQueue(
+  runtimePlatform = BuildRuntimePlatform.DARWIN,
+  signal?: AbortSignal
+): ScreenshotThumbnails {
+  const queue = createScreenshotThumbnails(ctx, {
+    runtimePlatform,
+    env,
+    logger,
+    ...(signal ? { signal } : {}),
+  });
   queues.push(queue);
   return queue;
 }
@@ -64,6 +76,8 @@ function uploadCalls() {
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  link = jest.spyOn(fsPromises, 'link');
+  makeTemporaryDirectory = jest.spyOn(fsPromises, 'mkdtemp');
   directory = await mkdtemp(path.join(os.tmpdir(), 'screenshot-thumbnails-test-'));
   uploaded = [];
   encodedSources = [];
@@ -92,6 +106,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await Promise.all(queues.map(queue => queue.closeAsync(0)));
+  link.mockRestore();
+  makeTemporaryDirectory.mockRestore();
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -452,4 +468,265 @@ it('makes no copy after the screenshot upload is aborted', async () => {
 
   expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledTimes(1);
   expect(spawn).not.toHaveBeenCalled();
+});
+
+/** Makes `link` wait until the returned function is called. */
+function stallLinks(): { links: [string, string][]; release: () => void } {
+  const links: [string, string][] = [];
+  let release!: () => void;
+  const released = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  link.mockImplementation(async (existingPath, newPath) => {
+    links.push([String(existingPath), String(newPath)]);
+    await released;
+    await actualLink(existingPath, newPath);
+  });
+  return { links, release };
+}
+
+function queueJob(file: string, index: number) {
+  return {
+    file,
+    thumbnailKey: `key-${index}`,
+    artifact: {
+      deviceRunSessionId: 'session-id',
+      artifactId: `artifact-${index}`,
+      name: `Screenshot ${index}`,
+      filename: `screenshot-${index}.png`,
+      kind: 'screenshot',
+      size: 13,
+    },
+    metadata: { source: 'manual' as const, width: 1179, height: 2556 },
+  };
+}
+
+it('hard-links the screenshot into the queue instead of copying it', async () => {
+  const thumbnails = createQueue();
+  const options = await screenshotOptions();
+  const { ino } = await stat(options.file);
+  const encodedInodes: number[] = [];
+  const encode = jest.mocked(spawn).getMockImplementation()!;
+  jest.mocked(spawn).mockImplementation((async (command: string, args: string[], opts: never) => {
+    encodedInodes.push((await stat(args[args.indexOf('-o') - 1])).ino);
+    return await encode(command, args, opts);
+  }) as unknown as typeof spawn);
+
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...options, thumbnails });
+  await thumbnails.closeAsync();
+
+  expect(link).toHaveBeenCalledTimes(1);
+  expect(encodedInodes).toEqual([ino]);
+});
+
+it('stops waiting for a stalled link when the drain aborts, and the next screenshot uploads', async () => {
+  const thumbnails = createQueue();
+  const { links, release } = stallLinks();
+  const drain = new AbortController();
+
+  const first = uploadDeviceRunSessionScreenshotAsync(ctx, {
+    ...(await screenshotOptions(1)),
+    thumbnails,
+    signal: drain.signal,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(links).toHaveLength(1);
+  drain.abort();
+  await first;
+  link.mockImplementation(actualLink);
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions(2)), thumbnails });
+
+  expect(uploaded.map(({ filename }) => filename)).toEqual([
+    'screenshot-1.png',
+    'screenshot-2.png',
+  ]);
+  release();
+  await thumbnails.closeAsync();
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('waits for a link in progress before it removes the queue directory', async () => {
+  const thumbnails = createQueue();
+  const { links, release } = stallLinks();
+  const file = path.join(directory, 'screenshot.png');
+  await writeFile(file, 'png');
+
+  const adding = thumbnails.addAsync(queueJob(file, 1));
+  await new Promise(resolve => setImmediate(resolve));
+  const closing = thumbnails.closeAsync(0);
+  let closed = false;
+  void closing.then(() => {
+    closed = true;
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(closed).toBe(false);
+  release();
+  await Promise.all([adding, closing]);
+
+  const queueDirectory = path.dirname(links[0][1]);
+  expect(existsSync(queueDirectory)).toBe(false);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('counts links in progress against the queue limit when many screenshots arrive at once', async () => {
+  const thumbnails = createQueue(BuildRuntimePlatform.LINUX);
+  const { links, release } = stallLinks();
+  const files = await Promise.all(
+    Array.from({ length: 60 }, async (_, index) => {
+      const file = path.join(directory, `screenshot-${index}.png`);
+      await writeFile(file, `png-${index}`);
+      return file;
+    })
+  );
+
+  const adding = Promise.all(
+    files.map((file, index) => thumbnails.addAsync(queueJob(file, index)))
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  expect(links).toHaveLength(50);
+  release();
+  await adding;
+  await thumbnails.closeAsync(0);
+
+  expect(link).toHaveBeenCalledTimes(50);
+  expect(logger.warn).toHaveBeenCalledWith(
+    'Skipped 10 small screenshot copies because 50 copies were waiting. The website shows the full screenshots.'
+  );
+});
+
+it('skips copies with one warning when the screenshot cannot be linked into the queue', async () => {
+  const thumbnails = createQueue();
+  link.mockRejectedValue(Object.assign(new Error('cross-device link'), { code: 'EXDEV' }));
+
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions(1)), thumbnails });
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions(2)), thumbnails });
+  await thumbnails.closeAsync();
+
+  expect(uploaded.map(({ filename }) => filename)).toEqual([
+    'screenshot-1.png',
+    'screenshot-2.png',
+  ]);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ err: expect.objectContaining({ code: 'EXDEV' }) }),
+    'Could not queue a small copy of a screenshot. The website shows the full screenshot.'
+  );
+});
+
+it('creates the queue directory again after it could not be created', async () => {
+  const thumbnails = createQueue();
+  makeTemporaryDirectory.mockRejectedValueOnce(new Error('no space left on device'));
+
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions(1)), thumbnails });
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions(2)), thumbnails });
+  await thumbnails.closeAsync();
+
+  expect(uploaded.map(({ filename }) => filename)).toEqual([
+    'screenshot-1.png',
+    'screenshot-2.png',
+    'screenshot-2.thumbnail.webp',
+  ]);
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+});
+
+/** Makes every copy upload wait until it is canceled. */
+function stallCopyUploads(): Promise<void> {
+  return new Promise<void>(resolve => {
+    jest
+      .mocked(uploadDeviceRunSessionArtifactAsync)
+      .mockImplementation(async (_ctx, { filename, signal }) => {
+        if (!filename.endsWith('.thumbnail.webp')) {
+          uploaded.push({ filename, content: '' });
+          return;
+        }
+        resolve();
+        await new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      });
+  });
+}
+
+it('cancels the copies at once when closed with no wait', async () => {
+  const thumbnails = createQueue();
+  const copyUploadStarted = stallCopyUploads();
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions()), thumbnails });
+  await copyUploadStarted;
+
+  const startedAt = Date.now();
+  await thumbnails.closeAsync(0);
+
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  expect(logger.info).toHaveBeenCalledWith(
+    'Cancelled 1 small screenshot copy at the end of the session. The website shows the full screenshots.'
+  );
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('ends the wait at shutdown when the job is canceled', async () => {
+  const job = new AbortController();
+  const thumbnails = createQueue(BuildRuntimePlatform.DARWIN, job.signal);
+  const copyUploadStarted = stallCopyUploads();
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions()), thumbnails });
+  await copyUploadStarted;
+
+  const startedAt = Date.now();
+  const closing = thumbnails.closeAsync();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  job.abort();
+  await closing;
+
+  // The default wait is 10 s.
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('makes no copies after the job is canceled', async () => {
+  const job = new AbortController();
+  const thumbnails = createQueue(BuildRuntimePlatform.DARWIN, job.signal);
+  job.abort();
+
+  await uploadDeviceRunSessionScreenshotAsync(ctx, { ...(await screenshotOptions()), thumbnails });
+  await thumbnails.closeAsync();
+
+  expect(link).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it('gives each copy 30 s, then skips it and makes the next one', async () => {
+  const thumbnails = createQueue();
+  const deadline = new AbortController();
+  const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+  const copyUploadStarted = stallCopyUploads();
+  try {
+    await uploadDeviceRunSessionScreenshotAsync(ctx, {
+      ...(await screenshotOptions(1)),
+      thumbnails,
+    });
+    await copyUploadStarted;
+    jest.mocked(uploadDeviceRunSessionArtifactAsync).mockImplementation(async (_ctx, options) => {
+      uploaded.push({ filename: options.filename, content: '' });
+    });
+    await uploadDeviceRunSessionScreenshotAsync(ctx, {
+      ...(await screenshotOptions(2)),
+      thumbnails,
+    });
+    deadline.abort(new Error('deadline'));
+    await thumbnails.closeAsync();
+    expect(timeout).toHaveBeenCalledWith(30_000);
+  } finally {
+    timeout.mockRestore();
+  }
+
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ artifactId: 'artifact-1' }),
+    COPY_WARNING
+  );
+  expect(uploaded.map(({ filename }) => filename)).toEqual([
+    'screenshot-1.png',
+    'screenshot-2.png',
+    'screenshot-2.thumbnail.webp',
+  ]);
 });
