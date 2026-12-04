@@ -402,7 +402,7 @@ describe(createAppiumServerLogEventSource, () => {
     ],
     [
       '[HTTP] Rerouting its response to the current request',
-      'Replayed the cached response for a repeated request',
+      'Found a cached response for a repeated request',
       { type: 'server.response' },
     ],
     [
@@ -475,7 +475,7 @@ describe(createAppiumServerLogEventSource, () => {
         6,
         '01:201',
         'server.response',
-        'Replayed the cached response for a repeated request'
+        'Found a cached response for a repeated request'
       ),
       expectedEvent(
         7,
@@ -617,6 +617,96 @@ describe(createAppiumServerLogEventSource, () => {
       'SECRET_SEG',
     ]) {
       expect(serialized).not.toContain(secret);
+    }
+  });
+
+  type CaseInsensitiveRouteCase = [
+    label: string,
+    line: string,
+    expected: DeviceRunSessionEvent | null,
+    forbidden: string[],
+  ];
+
+  it.each<CaseInsensitiveRouteCase>([
+    [
+      'POST /SESSION request',
+      '[HTTP] --> POST /SESSION {}',
+      expectedEvent(1, '01:000', 'server.request', 'Received a request to create a session', {
+        data: { method: 'POST', route: '/session' },
+      }),
+      ['/SESSION', 'SESSION'],
+    ],
+    [
+      'POST /Session 500 response',
+      '[HTTP] <-- POST /Session 500 1 ms - 10',
+      expectedEvent(1, '01:000', 'server.response', 'Session creation failed (HTTP 500)', {
+        outcome: 'failure',
+        durationMs: 1,
+        data: { method: 'POST', route: '/session', status: 500 },
+      }),
+      ['/Session'],
+    ],
+    [
+      'mixed-case non-create literal route 500 preserves literal precedence',
+      `[aaaaaaaa][HTTP] <-- GET /Session/${sessionId}/Element/ACTIVE 500 11 ms - 40`,
+      expectedEvent(
+        1,
+        '01:000',
+        'server.response',
+        'GET /session/:sessionId/element/active failed (HTTP 500)',
+        {
+          outcome: 'failure',
+          durationMs: 11,
+          data: { method: 'GET', route: '/session/:sessionId/element/active', status: 500 },
+        }
+      ),
+      ['Session', 'Element', 'ACTIVE', sessionId],
+    ],
+    [
+      'mixed-case non-create parameterized route 500 keeps parameter placeholders',
+      `[aaaaaaaa][HTTP] <-- GET /SESSION/${sessionId}/Element/${elementId}/Attribute/SECRET_ATTR 500 11 ms - 40`,
+      expectedEvent(
+        1,
+        '01:000',
+        'server.response',
+        'GET /session/:sessionId/element/:elementId/attribute/:name failed (HTTP 500)',
+        {
+          outcome: 'failure',
+          durationMs: 11,
+          data: {
+            method: 'GET',
+            route: '/session/:sessionId/element/:elementId/attribute/:name',
+            status: 500,
+          },
+        }
+      ),
+      ['SESSION', 'Element', 'Attribute', 'SECRET_ATTR', sessionId, elementId],
+    ],
+    [
+      'mixed-case unknown route 500 maps to <unknown route>',
+      `[aaaaaaaa][HTTP] <-- GET /Session/${sessionId}/UnknownSeg 500 11 ms - 40`,
+      expectedEvent(1, '01:000', 'server.response', 'GET <unknown route> failed (HTTP 500)', {
+        outcome: 'failure',
+        durationMs: 11,
+        data: { method: 'GET', route: '<unknown route>', status: 500 },
+      }),
+      ['Session', 'UnknownSeg', sessionId],
+    ],
+    ['mixed-case ignored route dropped', '[HTTP] <-- GET /STATUS 500 1 ms - 10', null, []],
+  ])('case-insensitive route handling: %s', (_label, line, expected, forbidden) => {
+    const { events, failures } = parseLines([
+      rec('01:000', line, { context: { sessionSignature: 'aaaaaaaa' } }),
+    ]);
+    expect(failures).toEqual([]);
+    if (!expected) {
+      expect(events).toEqual([]);
+      return;
+    }
+    expect(events).toEqual([expected]);
+    expect(events[0]).not.toHaveProperty('operationId');
+    const serialized = JSON.stringify(events);
+    for (const token of forbidden) {
+      expect(serialized).not.toContain(token);
     }
   });
 

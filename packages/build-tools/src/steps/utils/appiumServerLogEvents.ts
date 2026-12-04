@@ -72,7 +72,13 @@ const KNOWN_ROUTE_MATCHERS: readonly { template: string; segments: readonly stri
     .split(' ')
     .map(suffix => `/session/:sessionId/appium/device/${suffix}`),
 ]
-  .map(template => ({ template, segments: template.slice(1).split('/') }))
+  .map(template => ({
+    template,
+    segments: template
+      .slice(1)
+      .split('/')
+      .map(segment => (segment.startsWith(':') ? segment : segment.toLowerCase())),
+  }))
   .sort((left, right) => {
     const length = Math.min(left.segments.length, right.segments.length);
     for (let i = 0; i < length; i += 1) {
@@ -100,7 +106,11 @@ function matchAppiumRouteTemplate(rawUrl: string): string {
   const matched = KNOWN_ROUTE_MATCHERS.find(
     ({ segments: pattern }) =>
       pattern.length === segments.length &&
-      pattern.every((part, i) => part.startsWith(':') || part === segments[i])
+      pattern.every(
+        (part, i) =>
+          part.startsWith(':') ||
+          (part.length === segments[i].length && part === segments[i].toLowerCase())
+      )
   );
   return matched ? matched.template : UNKNOWN_ROUTE;
 }
@@ -215,7 +225,7 @@ const MILESTONE_RULES: readonly StaticEventRule[] = [
     'info',
     /^Rerouting its response to the current request$/,
     'server.response',
-    'Replayed the cached response for a repeated request',
+    'Found a cached response for a repeated request',
   ],
   [
     HTTP,
