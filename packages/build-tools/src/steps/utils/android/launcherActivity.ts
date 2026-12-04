@@ -11,6 +11,8 @@ const LEANBACK_FEATURE = 'android.software.leanback';
 // Android 6 and older have no `cmd` command, and their `adb shell` exits with status 0.
 const CMD_NOT_FOUND_PATTERN = /\bcmd: (?:inaccessible or )?not found\b/;
 // `UserHandle.parseUserArg` and the package manager reject the `--user` value with these messages.
+// Android prints this line to stderr when a shell command throws.
+const SHELL_COMMAND_EXCEPTION_PATTERN = /^Exception occurred while executing\b/m;
 const INVALID_USER_PATTERN =
   /IllegalArgumentException: (?:Bad user number: .*|Call does not support special user #-?\d+)/;
 
@@ -201,31 +203,34 @@ async function runPackageManagerCommandAsync(
   { env, description }: { env: BuildStepEnv; description: string }
 ): Promise<string> {
   const shellCommand = quoteAndroidShellCommand(['cmd', 'package', ...args]);
-  let stdout: string;
-  let stderr: string;
+  let output: { stdout?: unknown; stderr?: unknown };
+  let failed = false;
+  let cause: unknown;
   try {
-    ({ stdout, stderr } = await spawn('adb', ['shell', ...shellCommand], { stdio: 'pipe', env }));
+    output = await spawn('adb', ['shell', ...shellCommand], { stdio: 'pipe', env });
   } catch (err) {
-    const output = err as { stdout?: unknown; stderr?: unknown };
-    if (isCmdNotFound(output.stdout, output.stderr)) {
-      throw createUnsupportedAndroidVersionError(err);
-    }
-    const invalidUserDetail = [output.stderr, output.stdout]
-      .map(stream =>
-        typeof stream === 'string' ? stream.match(INVALID_USER_PATTERN)?.[0] : undefined
-      )
-      .find(detail => detail !== undefined);
-    if (invalidUserDetail) {
-      throw new UserError(
-        'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
-        `Android rejected the "--user" value from "launch_args" (${invalidUserDetail}). Use a user ID or "current".`,
-        { cause: err }
-      );
-    }
-    throw new SystemError(`Android package manager failed to ${description}.`, { cause: err });
+    output = (err ?? {}) as { stdout?: unknown; stderr?: unknown };
+    failed = true;
+    cause = err;
   }
+  const stdout = typeof output.stdout === 'string' ? output.stdout : '';
+  const stderr = typeof output.stderr === 'string' ? output.stderr : '';
+  const causeOptions = failed ? { cause } : undefined;
   if (isCmdNotFound(stdout, stderr)) {
-    throw createUnsupportedAndroidVersionError();
+    throw createUnsupportedAndroidVersionError(causeOptions);
+  }
+  // Android 7.0 and 7.1 exit with status 0 when the command throws, so check the output too.
+  const invalidUserDetail = (stderr.match(INVALID_USER_PATTERN) ??
+    stdout.match(INVALID_USER_PATTERN))?.[0];
+  if (invalidUserDetail) {
+    throw new UserError(
+      'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
+      `Android rejected the "--user" value from "launch_args" (${invalidUserDetail}). Use a user ID or "current".`,
+      causeOptions
+    );
+  }
+  if (failed || SHELL_COMMAND_EXCEPTION_PATTERN.test(stderr)) {
+    throw new SystemError(`Android package manager failed to ${description}.`, causeOptions);
   }
   return stdout;
 }
@@ -234,11 +239,11 @@ function isCmdNotFound(...streams: unknown[]): boolean {
   return streams.some(stream => typeof stream === 'string' && CMD_NOT_FOUND_PATTERN.test(stream));
 }
 
-function createUnsupportedAndroidVersionError(cause?: unknown): UserError {
+function createUnsupportedAndroidVersionError(options?: { cause: unknown }): UserError {
   return new UserError(
     'EAS_ANDROID_LAUNCHER_ACTIVITY_UNSUPPORTED_SYSTEM_IMAGE',
     'Resolving the launcher activity requires an Android Emulator with Android 7.0 (API level 24) or newer, because older versions have no "cmd package" command. Use a newer system image, or set "activity_name".',
-    cause !== undefined ? { cause } : undefined
+    options
   );
 }
 

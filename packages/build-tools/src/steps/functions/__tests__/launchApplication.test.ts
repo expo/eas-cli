@@ -397,7 +397,7 @@ describe(launchApplicationAsync, () => {
       expect(error).toBeInstanceOf(UserError);
       expect(error).toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY' });
       expect(error.message).toBe(
-        'com.example.app has no launcher activity that adb can start on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" and no android:permission in AndroidManifest.xml, or set "activity_name".'
+        'com.example.app has no launcher activity that adb can start on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" in AndroidManifest.xml. Do not protect that activity with an android:permission that the adb shell does not hold. Or set "activity_name".'
       );
       expect(getAdbShellCommands(mockedSpawn).some(command => command.startsWith('am'))).toBe(
         false
@@ -643,6 +643,8 @@ describe(launchApplicationAsync, () => {
     ['a MIME type', ['-t', 'text/plain']],
     ['a category', ['-c', 'com.example.category.TEST']],
   ])('keeps the intent from launch_args without MAIN when it sets %s', async (_, launchArgs) => {
+    // Use the real launcher check, so the explicit activity_name is a known launcher.
+    jest.restoreAllMocks();
     mockAndroidEmulator(mockedSpawn, {
       features: PHONE_FEATURES,
       applicationIdentifier: 'com.example.app',

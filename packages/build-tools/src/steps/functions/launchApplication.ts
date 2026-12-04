@@ -178,7 +178,7 @@ export async function launchApplicationAsync({
   if (!launchActivityName) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
-      `${applicationIdentifier} has no launcher activity that adb can start on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" and no android:permission in AndroidManifest.xml, or set "activity_name".`
+      `${applicationIdentifier} has no launcher activity that adb can start on the Android Emulator. Add an intent filter with the "android.intent.action.MAIN" action and the "android.intent.category.LAUNCHER" (or, for Android TV, "android.intent.category.LEANBACK_LAUNCHER") category to an enabled activity with android:exported="true" in AndroidManifest.xml. Do not protect that activity with an android:permission that the adb shell does not hold. Or set "activity_name".`
     );
   }
 

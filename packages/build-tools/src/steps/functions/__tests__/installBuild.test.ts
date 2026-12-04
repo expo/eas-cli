@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import {
+  FakeActivity,
   LAUNCHER,
   LEANBACK_LAUNCHER,
   PHONE_FEATURES,
@@ -398,7 +399,10 @@ describe(installBuildAsync, () => {
     expect(buildStep.outputById.activity_name.value).toBe('com.example.app.AlternateIconAlias');
   });
 
-  async function runInstallAndLaunchStepsAsync(artifactPath: string): Promise<void> {
+  async function runInstallAndLaunchStepsAsync(
+    artifactPath: string,
+    { beforeLaunch }: { beforeLaunch: () => void }
+  ): Promise<void> {
     const globalContext = createGlobalContextMock({
       runtimePlatform: BuildRuntimePlatform.LINUX,
     });
@@ -417,6 +421,7 @@ describe(installBuildAsync, () => {
       }
     );
     await installStep.executeAsync();
+    beforeLaunch();
     await launchStep.executeAsync();
   }
 
@@ -424,13 +429,23 @@ describe(installBuildAsync, () => {
     const temporaryDirectory = await makeTemporaryDirectoryAsync();
     const artifactPath = path.join(temporaryDirectory, 'example.apk');
     await fs.promises.writeFile(artifactPath, 'apk');
-    mockAndroidEmulator(mockedSpawn, {
+    const emulator = {
       features: PHONE_FEATURES,
       applicationIdentifier: 'com.example.app',
       activities: [{ name: 'com.example.app.MainActivity', categories: [LAUNCHER], enabled: true }],
-    });
+    };
+    mockAndroidEmulator(mockedSpawn, emulator);
 
-    await runInstallAndLaunchStepsAsync(artifactPath);
+    await runInstallAndLaunchStepsAsync(artifactPath, {
+      // A new lookup in launch_application would select this alias instead of the output.
+      beforeLaunch: () => {
+        emulator.activities.unshift({
+          name: 'com.example.app.OtherAlias',
+          categories: [LAUNCHER],
+          enabled: true,
+        });
+      },
+    });
 
     expect(getAdbShellCommands(mockedSpawn).filter(command => command.startsWith('am'))).toEqual([
       'am start -a android.intent.action.MAIN -n com.example.app/com.example.app.MainActivity',
@@ -441,14 +456,28 @@ describe(installBuildAsync, () => {
     const temporaryDirectory = await makeTemporaryDirectoryAsync();
     const artifactPath = path.join(temporaryDirectory, 'example.apk');
     await fs.promises.writeFile(artifactPath, 'apk');
-    mockAndroidEmulator(mockedSpawn, {
+    const emulator = {
       features: PHONE_FEATURES,
       applicationIdentifier: 'com.example.app',
-      activities: [],
+      activities: [] as FakeActivity[],
+      packageManagerFails: true,
+    };
+    mockAndroidEmulator(mockedSpawn, emulator);
+
+    await runInstallAndLaunchStepsAsync(artifactPath, {
+      // For example, a transient adb failure during install_build.
+      beforeLaunch: () => {
+        emulator.packageManagerFails = false;
+        emulator.activities.push({
+          name: 'com.example.app.MainActivity',
+          categories: [LAUNCHER],
+          enabled: true,
+        });
+      },
     });
 
-    await expect(runInstallAndLaunchStepsAsync(artifactPath)).rejects.toMatchObject({
-      errorCode: 'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
-    });
+    expect(getAdbShellCommands(mockedSpawn).filter(command => command.startsWith('am'))).toEqual([
+      'am start -a android.intent.action.MAIN -n com.example.app/com.example.app.MainActivity',
+    ]);
   });
 });

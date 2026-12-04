@@ -37,6 +37,8 @@ export interface FakeAndroidEmulator {
   packageManagerFails?: boolean;
   /** Makes `adb shell cmd` print `cmd: not found` and exit with status 0, like Android 6. */
   cmdNotFound?: boolean;
+  /** Makes `adb shell cmd` exit with status 0 when the command throws, like Android 7.0 and 7.1. */
+  cmdExitsZeroOnException?: boolean;
   /** Permissions granted to the adb shell. Defaults to a subset of the real ones. */
   shellPermissions?: string[];
 }
@@ -89,7 +91,14 @@ export function mockAndroidEmulator(
         };
       }
       if (args[3] === 'query-activities') {
-        return { stdout: queryActivities(emulator, args.slice(4)), stderr: '' };
+        try {
+          return { stdout: queryActivities(emulator, args.slice(4)), stderr: '' };
+        } catch (err: any) {
+          if (emulator.cmdExitsZeroOnException && typeof err.stderr === 'string') {
+            return { stdout: '', stderr: err.stderr };
+          }
+          throw err;
+        }
       }
     }
     if (args.join(' ') === 'shell dumpsys package com.android.shell') {

@@ -270,6 +270,43 @@ describe(resolveAndroidLauncherActivityAsync, () => {
     );
   });
 
+  it('throws a UserError when Android 7 rejects the user and exits with status 0', async () => {
+    mockAndroidEmulator(mockedSpawn, {
+      features: PHONE_FEATURES,
+      applicationIdentifier: APP,
+      activities: [phoneActivity],
+      cmdExitsZeroOnException: true,
+    });
+
+    await expect(
+      resolveAndroidLauncherActivityAsync({
+        applicationIdentifier: APP,
+        user: 'banana',
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toMatchObject({ errorCode: 'EAS_LAUNCH_APPLICATION_INVALID_INPUT' });
+  });
+
+  it('throws a SystemError when the package manager throws and exits with status 0', async () => {
+    mockedSpawn.mockImplementation((async (_command: string, args: string[]) =>
+      args.includes('features')
+        ? { stdout: 'feature:android.hardware.touchscreen\n', stderr: '' }
+        : {
+            stdout: '',
+            stderr:
+              "\nException occurred while executing 'query-activities':\njava.lang.SecurityException: Shell does not have permission\n",
+          }) as any);
+
+    await expect(
+      resolveAndroidLauncherActivityAsync({
+        applicationIdentifier: APP,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toBeInstanceOf(SystemError);
+  });
+
   it('keeps the UserError for an application identifier that cannot be passed to the shell', async () => {
     mockAndroidEmulator(mockedSpawn, {
       features: PHONE_FEATURES,
