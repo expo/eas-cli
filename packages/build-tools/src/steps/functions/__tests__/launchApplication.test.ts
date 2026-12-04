@@ -830,31 +830,65 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).toHaveBeenCalledTimes(1);
   });
 
-  it('succeeds when -S -W -R 2 completes all requested attempts even if Starting echoes Error text', async () => {
+  it('preserves the primary stderr failure reason when Android 11 renders a multiline Intent inside the diagnostic', async () => {
     mockedSpawn.mockResolvedValueOnce({
-      stdout: [
-        'Stopping: com.example.app',
-        'Starting: Intent { dat=example://open?msg=hi',
-        'Error: Activity not started, echoed input cmp=com.example.app/.MainActivity }',
-        'Status: ok',
-        'LaunchState: COLD',
-        'Activity: com.example.app/.MainActivity',
-        'TotalTime: 412',
-        'WaitTime: 420',
-        'Complete',
-        'Stopping: com.example.app',
-        'Starting: Intent { dat=example://open?msg=hi',
-        'Error: Activity not started, echoed input cmp=com.example.app/.MainActivity }',
-        'Status: ok',
-        'LaunchState: COLD',
-        'Activity: com.example.app/.MainActivity',
-        'TotalTime: 310',
-        'WaitTime: 320',
-        'Complete',
+      stdout: '',
+      stderr: [
+        'Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=example://open?msg=hi',
+        'Error: Activity class {com.example.app/.Echoed} does not exist. flg=0x10000000 }',
       ].join('\n'),
-      stderr: '',
       status: 0,
     } as any);
+
+    await expect(
+      launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MainActivity',
+        launchArgs: [
+          '-d',
+          'example://open?msg=hi%0AError:%20Activity%20class%20%7Bcom.example.app/.Echoed%7D%20does%20not%20exist.',
+        ],
+        openUrl: 'exp+example-app://home',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toMatchObject({
+      errorCode: 'EAS_LAUNCH_APPLICATION_FAILED',
+      message: expect.stringContaining('unable to resolve Intent'),
+    });
+    expect(mockedSpawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('succeeds and runs open_url when -S -W -R 2 completes all requested attempts even if Starting echoes Starting: Intent and Error lines', async () => {
+    mockedSpawn
+      .mockResolvedValueOnce({
+        stdout: [
+          'Stopping: com.example.app',
+          'Starting: Intent { dat=example://open?msg=hi',
+          'Starting: Intent { embedded',
+          'Error: Activity not started, echoed input cmp=com.example.app/.MainActivity }',
+          'Status: ok',
+          'LaunchState: COLD',
+          'Activity: com.example.app/.MainActivity',
+          'TotalTime: 412',
+          'WaitTime: 420',
+          'Complete',
+          'Stopping: com.example.app',
+          'Starting: Intent { dat=example://open?msg=hi',
+          'Starting: Intent { embedded',
+          'Error: Activity not started, echoed input cmp=com.example.app/.MainActivity }',
+          'Status: ok',
+          'LaunchState: COLD',
+          'Activity: com.example.app/.MainActivity',
+          'TotalTime: 310',
+          'WaitTime: 320',
+          'Complete',
+        ].join('\n'),
+        stderr: '',
+        status: 0,
+      } as any)
+      .mockResolvedValueOnce({ stdout: '', stderr: '', status: 0 } as any);
 
     await expect(
       launchApplicationAsync({
@@ -866,13 +900,15 @@ describe(launchApplicationAsync, () => {
           '-R',
           '2',
           '-d',
-          'example://open?msg=hi%0AError:%20Activity%20not%20started,%20echoed%20input',
+          'example://open?msg=hi%0AStarting:%20Intent%20%7B%20embedded%0AError:%20Activity%20not%20started,%20echoed%20input',
         ],
+        openUrl: 'exp+example-app://home',
         runtimePlatform: BuildRuntimePlatform.LINUX,
         env: {},
         logger: createMockLogger(),
       })
     ).resolves.toBeUndefined();
+    expect(mockedSpawn).toHaveBeenCalledTimes(2);
   });
 
   it('prefers the terminal launch error over an earlier echoed Error type 3 Activity class pair', async () => {

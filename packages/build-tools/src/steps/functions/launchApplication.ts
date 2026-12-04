@@ -162,14 +162,16 @@ export async function launchApplicationAsync({
   // Older Android images (such as API 30 / Android 11) print `am start` launch errors (e.g.
   // missing activity class) to stderr (or stdout when `-W` is passed) and still exit with status 0.
   const launchStreams = getSpawnStreams(launchResult);
+  const maskedMainStdout = maskAndroidRenderedIntentValues(launchStreams.stdout, launchArgs);
+  const maskedMainStderr = maskAndroidRenderedIntentValues(launchStreams.stderr, launchArgs);
   const incompleteMainWaitLines = hasAndroidLaunchOption(launchArgs, '-W')
-    ? getIncompleteAndroidWaitLines(launchStreams.stdout, getAndroidLaunchRepeatCount(launchArgs))
+    ? getIncompleteAndroidWaitLines(maskedMainStdout, getAndroidLaunchRepeatCount(launchArgs))
     : [];
   const launchInvalidInputDetail =
-    findMatchingOutputLine(launchStreams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
+    findMatchingOutputLine(maskedMainStderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
     (incompleteMainWaitLines.length > 0 && launchStreams.stderr.trim().length === 0
       ? findMatchingOutputLineInLines(
-          getStdoutLinesBeforeEchoOrDebug(launchStreams.stdout),
+          getStdoutLinesBeforeEchoOrDebug(maskedMainStdout),
           ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN
         )
       : undefined);
@@ -181,10 +183,7 @@ export async function launchApplicationAsync({
     );
   }
   const launchFailureDetail =
-    findLastMatchingOutputLine(
-      splitTrimmedLines(launchStreams.stderr),
-      ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN
-    ) ??
+    findMatchingOutputLine(maskedMainStderr, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN) ??
     findLastMatchingOutputLine(
       incompleteMainWaitLines,
       ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN
@@ -318,6 +317,82 @@ function findLastMatchingOutputLine(lines: readonly string[], pattern: RegExp): 
     }
   }
   return match;
+}
+
+const ANDROID_INTENT_OPTION_RENDER_PREFIXES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['-a', ['act=']],
+  ['-d', ['dat=']],
+  ['-t', ['typ=']],
+  ['-i', ['ident=']],
+  ['-p', ['pkg=']],
+  ['-c', ['cat=[', ',']],
+]);
+
+function decodeUriPermissive(value: string): string {
+  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, match => {
+    try {
+      return decodeURIComponent(match);
+    } catch {
+      return match;
+    }
+  });
+}
+
+/**
+ * Collapse multiline `Intent` field values (`act=`, `dat=`, `typ=`, `ident=`, `pkg=`, `cat=[...`)
+ * rendered inside Android's `Intent.toString()` output before splitting `-W -R` attempts or
+ * matching diagnostic lines. Only values containing embedded newlines (raw or percent-decoded for
+ * `-d`) are masked, and only when preceded by their exact `Intent.toShortString()` field prefix.
+ */
+function maskAndroidRenderedIntentValues(output: string, launchArgs: readonly string[]): string {
+  if (!output) {
+    return output;
+  }
+  const replacements = new Map<string, string>();
+  let index = 0;
+  while (index < launchArgs.length) {
+    const token = launchArgs[index];
+    const arity = ANDROID_AM_START_OPTION_ARITIES.get(token);
+    if (arity === undefined) {
+      break;
+    }
+    const prefixes = ANDROID_INTENT_OPTION_RENDER_PREFIXES.get(token);
+    if (prefixes && index + 1 < launchArgs.length) {
+      const rawValue = launchArgs[index + 1];
+      const candidates = [rawValue];
+      if (token === '-d') {
+        const hashIndex = rawValue.indexOf('#');
+        const withoutFragment = hashIndex !== -1 ? rawValue.slice(0, hashIndex) : rawValue;
+        candidates.push(decodeUriPermissive(rawValue));
+        if (withoutFragment !== rawValue) {
+          candidates.push(decodeUriPermissive(withoutFragment));
+        }
+      }
+      for (const candidate of candidates) {
+        if (!/[\r\n]/.test(candidate)) {
+          continue;
+        }
+        const normalizedCandidate = candidate.replace(/\r\n/g, '\n');
+        for (const prefix of prefixes) {
+          replacements.set(`${prefix}${candidate}`, `${prefix}REDACTED`);
+          if (normalizedCandidate !== candidate) {
+            replacements.set(`${prefix}${normalizedCandidate}`, `${prefix}REDACTED`);
+          }
+        }
+      }
+    }
+    index += 1 + arity;
+  }
+
+  if (replacements.size === 0) {
+    return output;
+  }
+  let masked = output.replace(/\r\n/g, '\n');
+  const sortedTargets = [...replacements.entries()].sort(([a], [b]) => b.length - a.length);
+  for (const [target, replacement] of sortedTargets) {
+    masked = masked.replaceAll(target, replacement);
+  }
+  return masked;
 }
 
 function getStdoutLinesBeforeEchoOrDebug(stdout: string): string[] {
