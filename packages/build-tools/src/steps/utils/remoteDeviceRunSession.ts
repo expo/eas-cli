@@ -760,6 +760,7 @@ export function spawnDetached({
   stopGracePeriodMs,
   logger,
   secrets,
+  transformOutputLine,
 }: {
   command: string;
   args: string[];
@@ -768,6 +769,7 @@ export function spawnDetached({
   stopGracePeriodMs?: number;
   logger?: bunyan;
   secrets?: string[];
+  transformOutputLine?: (line: string) => string;
 }): DetachedProcessHandle {
   const promise = spawn(command, args, {
     cwd,
@@ -776,7 +778,7 @@ export function spawnDetached({
     detached: true,
     ignoreStdio: true,
   });
-  const output = createProcessOutput(logger, secrets);
+  const output = createProcessOutput(logger, secrets, { transformLine: transformOutputLine });
   const outputDrained = new Promise<void>(resolve =>
     promise.child.once('close', () => {
       output.finish();

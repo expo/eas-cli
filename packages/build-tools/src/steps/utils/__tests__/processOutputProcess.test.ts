@@ -1,6 +1,7 @@
 import { type bunyan } from '@expo/logger';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { formatAppiumConsoleLine } from '../appiumServerLogs';
 import { spawnDetached } from '../remoteDeviceRunSession';
 
 jest.unmock('node:fs');
@@ -154,3 +155,42 @@ it('fails a stop whose output a detached descendant still holds open, after flus
     await handle.stopAsync().catch(() => {});
   }
 }, 20_000);
+
+it('transforms Appium JSON console records in spawnDetached before logging or retaining output', async () => {
+  const logger = { info: jest.fn() } as unknown as bunyan;
+  const requestIdMarker = 'REQ_ID_SPAWN_SECRET_777';
+  const secretDir = '/tmp/eas-appium-log-spawn-secret';
+  const jsonLine = JSON.stringify({
+    context: { isSensitive: false, requestId: requestIdMarker },
+    level: 'error',
+    message: `[HTTP] Uncaught error: failed in ${secretDir}/appium-server.log`,
+  });
+  const handle = spawnDetached({
+    command: process.execPath,
+    args: [
+      '-e',
+      `console.error(${JSON.stringify(jsonLine)}); console.log(${JSON.stringify(
+        `plain line ${secretDir}`
+      )});`,
+    ],
+    env: {},
+    logger,
+    secrets: [secretDir],
+    transformOutputLine: formatAppiumConsoleLine,
+  });
+  try {
+    await handle.waitForOutputDrainAsync?.({ timeoutMs: 5_000 });
+    await handle.stopAsync();
+    expect(logger.info).toHaveBeenCalledWith(
+      { source: 'stderr' },
+      '[HTTP] Uncaught error: failed in [REDACTED]/appium-server.log'
+    );
+    expect(logger.info).toHaveBeenCalledWith({ source: 'stdout' }, 'plain line [REDACTED]');
+    expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toContain(requestIdMarker);
+    expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toContain(secretDir);
+    expect(handle.getOutput()).not.toContain(requestIdMarker);
+    expect(handle.getOutput()).not.toContain(secretDir);
+  } finally {
+    await handle.stopAsync();
+  }
+});

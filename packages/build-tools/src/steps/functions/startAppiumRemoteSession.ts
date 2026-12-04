@@ -56,6 +56,7 @@ import {
   APPIUM_SERVER_LOG_FILENAME,
   APPIUM_SERVER_LOG_FORMAT,
   APPIUM_SERVER_LOG_LEVEL,
+  formatAppiumConsoleLine,
   sanitizeAppiumLogError,
   uploadAppiumServerLogAsync,
 } from '../utils/appiumServerLogs';
@@ -369,7 +370,9 @@ export function createStartAppiumRemoteSessionBuildFunction(
             ],
             env: appiumEnv,
             logger,
-            ...(appiumLogDirectory ? { secrets: [appiumLogDirectory] } : {}),
+            ...(appiumLogDirectory
+              ? { secrets: [appiumLogDirectory], transformOutputLine: formatAppiumConsoleLine }
+              : {}),
           });
           await waitForAppiumReadyAsync({ appiumProcess, logger, signal: startupSignal });
           if (hostStartup) {

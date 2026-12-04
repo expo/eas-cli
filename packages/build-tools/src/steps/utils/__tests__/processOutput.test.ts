@@ -137,3 +137,27 @@ it('redacts JSON token fields with escaped quotes before the token is known', ()
     '{"authToken":"[REDACTED]","controlToken":"[REDACTED]"}'
   );
 });
+
+it('applies transformLine before secret redaction for logged and retained output', () => {
+  const output = createProcessOutput(logger, ['/tmp/secret-dir'], {
+    transformLine: line => {
+      try {
+        const parsed = JSON.parse(line);
+        return typeof parsed.message === 'string' ? parsed.message : line;
+      } catch {
+        return line;
+      }
+    },
+  });
+  output.stderr.append(
+    JSON.stringify({
+      context: { requestId: 'REQ_SECRET_42' },
+      level: 'error',
+      message: 'failed at /tmp/secret-dir/file.log',
+    }) + '\n'
+  );
+  output.stdout.append('plain /tmp/secret-dir/file.log');
+  expect(logger.info).toHaveBeenCalledWith({ source: 'stderr' }, 'failed at [REDACTED]/file.log');
+  expect(output.getOutput()).toBe('failed at [REDACTED]/file.log\nplain [REDACTED]/file.log');
+  expect(output.getOutput()).not.toContain('REQ_SECRET_42');
+});

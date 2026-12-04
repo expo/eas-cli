@@ -23,6 +23,7 @@ import {
   APPIUM_SERVER_LOG_FILENAME,
   APPIUM_SERVER_LOG_FORMAT,
   APPIUM_SERVER_LOG_LEVEL,
+  formatAppiumConsoleLine,
 } from '../../utils/appiumServerLogs';
 import { uploadDeviceRunSessionArtifactAsync } from '../../utils/deviceRunSessionArtifacts';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
@@ -617,6 +618,7 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       env: { ...env, APPIUM_HOME: launch.env.APPIUM_HOME },
       logger,
       secrets: [logDirectory],
+      transformOutputLine: formatAppiumConsoleLine,
     });
   });
 
@@ -2094,6 +2096,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(launchArgs).not.toContain('--log-format');
     expect(launchArgs).not.toContain('--log-filters');
     expect(launchCall.secrets).toBeUndefined();
+    expect(launchCall.transformOutputLine).toBeUndefined();
     const levelIndex = launchArgs.indexOf('--log-level');
     expect(levelIndex).toBeGreaterThanOrEqual(0);
     expect(launchArgs[levelIndex + 1]).toBe('error');
