@@ -3,6 +3,7 @@ import { BuildProfile, EasJsonAccessor } from '@expo/eas-json';
 import { Errors, Flags } from '@oclif/core';
 import chalk from 'chalk';
 
+import { waitForBuildEndAsync } from '../../build/build';
 import {
   createBuildProfileAsync,
   doesBuildProfileExistAsync,
@@ -13,9 +14,8 @@ import { downloadAndRunAsync, runBuildAndSubmitAsync } from '../../build/runBuil
 import { ensureRepoIsCleanAsync } from '../../build/utils/repository';
 import EasCommand from '../../commandUtils/EasCommand';
 import { preprocessBuildCommandArgs } from '../../commandUtils/buildFlags';
-import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { createFingerprintAsync } from '../../fingerprint/cli';
-import { BuildFragment, BuildStatus, DistributionType } from '../../graphql/generated';
+import { BuildFilterInput, BuildStatus, DistributionType } from '../../graphql/generated';
 import { BuildQuery } from '../../graphql/queries/BuildQuery';
 import { toAppPlatform } from '../../graphql/types/AppPlatform';
 import Log from '../../log';
@@ -128,28 +128,53 @@ export default class BuildDev extends EasCommand {
     Log.log(`✨ Calculated fingerprint hash: ${fingerprint.hash}`);
     Log.newLine();
 
-    const builds = await this.getBuildsAsync({
-      graphqlClient,
-      projectId,
-      platform,
-      fingerprint,
-      profile: buildProfile.profileName,
+    const filter: BuildFilterInput = {
+      platforms: [toAppPlatform(platform)],
+      simulator: platform === Platform.IOS ? true : undefined,
+      distributions: platform === Platform.ANDROID ? [DistributionType.Internal] : undefined,
+      developmentClient: true,
+      buildProfile: buildProfile.profileName,
+    };
+    const matchingFilter = { ...filter, fingerprintHash: fingerprint.hash };
+    // Check active builds first so a build finishing between the two queries is still found.
+    const active = flags['skip-build-if-not-found']
+      ? undefined
+      : await BuildQuery.latestBuildOnAppAsync(graphqlClient, {
+          appId: projectId,
+          filter: {
+            ...matchingFilter,
+            statuses: [BuildStatus.New, BuildStatus.InQueue, BuildStatus.InProgress],
+          },
+        });
+    let build = await BuildQuery.latestBuildOnAppAsync(graphqlClient, {
+      appId: projectId,
+      filter: { ...matchingFilter, statuses: [BuildStatus.Finished], expired: false },
     });
-    if (builds.length !== 0) {
-      const build = builds[0];
-      Log.succeed(
-        `🎯 Found successful build with matching fingerprint on EAS servers. Running it...`
-      );
-
-      if (build.artifacts?.applicationArchiveUrl) {
-        await downloadAndRunAsync(build, simulator);
-        if (!flags['skip-bundler']) {
-          await this.startDevServerAsync({ projectDir, platform });
-        }
-        return;
-      } else {
-        Log.warn('Artifacts for this build expired.');
+    if (!build?.artifacts?.applicationArchiveUrl && active) {
+      Log.log('Found an active development build with matching fingerprint.');
+      const [completed] = await waitForBuildEndAsync(graphqlClient, {
+        buildIds: [active.id],
+        accountName: active.app.ownerAccount.name,
+      });
+      if (
+        completed?.status !== BuildStatus.Finished ||
+        !completed.artifacts?.applicationArchiveUrl
+      ) {
+        throw new Error(
+          `Development build ${active.id} did not finish with an installable artifact.`
+        );
       }
+      build = completed;
+    }
+    if (build?.artifacts?.applicationArchiveUrl) {
+      Log.succeed(
+        '🎯 Found successful build with matching fingerprint on EAS servers. Running it...'
+      );
+      await downloadAndRunAsync(build, simulator);
+      if (!flags['skip-bundler']) {
+        await this.startDevServerAsync({ projectDir, platform });
+      }
+      return;
     }
 
     if (flags['skip-build-if-not-found']) {
@@ -159,19 +184,14 @@ export default class BuildDev extends EasCommand {
 
     Log.log('🚀 No successful build with matching fingerprint found. Starting a new build...');
 
-    const previousBuildsForSelectedProfile = await this.getBuildsAsync({
-      graphqlClient,
-      projectId,
-      platform,
-      profile: buildProfile.profileName,
+    const previousBuild = await BuildQuery.latestBuildOnAppAsync(graphqlClient, {
+      appId: projectId,
+      filter: { ...filter, statuses: [BuildStatus.Finished] },
     });
-    if (
-      previousBuildsForSelectedProfile.length > 0 &&
-      previousBuildsForSelectedProfile[0].metrics?.buildDuration
-    ) {
+    if (previousBuild?.metrics?.buildDuration) {
       Log.log(
         `🕒 Previous build for "${buildProfile.profileName}" profile completed in ${Math.floor(
-          previousBuildsForSelectedProfile[0].metrics.buildDuration / 60000
+          previousBuild.metrics.buildDuration / 60000
         )} minutes.`
       );
     }
@@ -330,35 +350,6 @@ export default class BuildDev extends EasCommand {
       projectDir,
     });
     return buildProfile;
-  }
-
-  private async getBuildsAsync({
-    graphqlClient,
-    projectId,
-    platform,
-    fingerprint,
-    profile,
-  }: {
-    graphqlClient: ExpoGraphqlClient;
-    projectId: string;
-    platform: Platform;
-    fingerprint?: { hash: string };
-    profile?: string;
-  }): Promise<BuildFragment[]> {
-    return await BuildQuery.viewBuildsOnAppAsync(graphqlClient, {
-      appId: projectId,
-      filter: {
-        platform: toAppPlatform(platform),
-        fingerprintHash: fingerprint?.hash,
-        status: BuildStatus.Finished,
-        simulator: platform === Platform.IOS ? true : undefined,
-        distribution: platform === Platform.ANDROID ? DistributionType.Internal : undefined,
-        developmentClient: true,
-        buildProfile: profile,
-      },
-      offset: 0,
-      limit: 1,
-    });
   }
 
   private async startDevServerAsync({
