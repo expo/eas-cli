@@ -12,6 +12,7 @@ import { createVerifyIosAppBuildFunction } from '../verifyIosApp';
 
 const IPA_PATH = path.join(__dirname, 'fixtures/SmallestAppExample.ipa');
 const IPA_BUNDLE_IDENTIFIER = 'dev.expo.SmallestAppExample';
+const IPA_BUILD_NUMBER = '1';
 
 async function writeAppAsync(bundleIdentifier: string, platformName: string): Promise<string> {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'verify-ios-app-'));
@@ -28,24 +29,42 @@ async function writeAppAsync(bundleIdentifier: string, platformName: string): Pr
   return appPath;
 }
 
-async function verifyAsync({
-  expectedSdk,
-  archivePath,
-  expectedIdentifier,
-}: {
+interface VerifyOptions {
   expectedSdk: string;
   archivePath: string;
   expectedIdentifier?: string;
-}): Promise<void> {
-  await createVerifyIosAppBuildFunction()
-    .createBuildStepFromFunctionCall(createGlobalContextMock(), {
+  expectedBuildNumber?: string;
+}
+
+function createVerifyStep({
+  expectedSdk,
+  archivePath,
+  expectedIdentifier,
+  expectedBuildNumber,
+}: VerifyOptions): ReturnType<
+  ReturnType<typeof createVerifyIosAppBuildFunction>['createBuildStepFromFunctionCall']
+> {
+  return createVerifyIosAppBuildFunction().createBuildStepFromFunctionCall(
+    createGlobalContextMock(),
+    {
       callInputs: {
         archive_path: archivePath,
         expected_sdk: expectedSdk,
         expected_identifier: expectedIdentifier,
+        expected_build_number: expectedBuildNumber,
       },
-    })
-    .executeAsync();
+    }
+  );
+}
+
+async function verifyAsync(options: VerifyOptions): Promise<void> {
+  await createVerifyStep(options).executeAsync();
+}
+
+async function verifyAndReadWarningsAsync(options: VerifyOptions): Promise<unknown[][]> {
+  const step = createVerifyStep(options);
+  await step.executeAsync();
+  return jest.mocked(step.ctx.logger.warn).mock.calls;
 }
 
 describe(createVerifyIosAppBuildFunction, () => {
@@ -76,6 +95,49 @@ describe(createVerifyIosAppBuildFunction, () => {
     await expect(
       verifyAsync({ expectedSdk: 'iphoneos', archivePath: IPA_PATH })
     ).resolves.toBeUndefined();
+  });
+
+  it('says nothing about the build number when the artifact has the expected one, or when none is expected', async () => {
+    await expect(
+      verifyAndReadWarningsAsync({
+        expectedSdk: 'iphoneos',
+        archivePath: IPA_PATH,
+        expectedBuildNumber: IPA_BUILD_NUMBER,
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      verifyAndReadWarningsAsync({ expectedSdk: 'iphoneos', archivePath: IPA_PATH })
+    ).resolves.toEqual([]);
+  });
+
+  it('warns with both numbers and the way out, and does not fail, when the artifact has another build number', async () => {
+    await expect(
+      verifyAndReadWarningsAsync({
+        expectedSdk: 'iphoneos',
+        archivePath: IPA_PATH,
+        expectedBuildNumber: '43',
+      })
+    ).resolves.toEqual([
+      [
+        'EAS set the build number to 43, but the built app has 1. The build of the project does not use the number that EAS set; a build phase script or a preprocessed Info.plist file can cause this. To build with the number of the project, set "auto_increment: false".',
+      ],
+    ]);
+  });
+
+  it('warns when a build number is expected and the simulator app has none', async () => {
+    await expect(
+      verifyAndReadWarningsAsync({
+        expectedSdk: 'iphonesimulator',
+        archivePath: await writeAppAsync('dev.expo.nativeapp', 'iphonesimulator'),
+        expectedBuildNumber: '43',
+      })
+    ).resolves.toEqual([
+      [
+        expect.stringContaining(
+          'EAS set the build number to 43, but the built app has no build number.'
+        ),
+      ],
+    ]);
   });
 
   it('fails when the identifier of the artifact differs', async () => {

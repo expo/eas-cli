@@ -125,6 +125,65 @@ describe(createXcodeWorkflowAsync, () => {
     });
   });
 
+  it('increments and sets the build number after the credentials are installed and before signing is configured, and has verification compare it, when the job asks for it', async () => {
+    const workflow = await createWorkflowAsync(createTestXcodeJob({ autoIncrement: true }));
+
+    expect(workflow.buildSteps.map(step => step.__metricsId)).toEqual([
+      'eas/checkout',
+      'eas/install_xcode_pods',
+      'eas/detect_xcode_project',
+      'eas/prepare_ios_credentials',
+      'eas/increment_remote_build_number',
+      'eas/set_xcode_build_number',
+      'eas/configure_xcode_signing',
+      'eas/build_xcode_project',
+      'eas/verify_ios_app',
+      'eas/update_resolved_version',
+      'eas/upload_artifact',
+    ]);
+    const rawInputsOf = (metricsId: string): Record<string, unknown> =>
+      Object.fromEntries(
+        (workflow.buildSteps.find(step => step.__metricsId === metricsId)!.inputs ?? []).map(
+          input => [input.id, input.rawValue]
+        )
+      );
+    expect(rawInputsOf('eas/detect_xcode_project')).toMatchObject({ read_version: true });
+    expect(rawInputsOf('eas/increment_remote_build_number')).toEqual({
+      application_identifier: '${{ steps.detect_xcode_project.outputs.application_identifier }}',
+      current_build_number: '${{ steps.detect_xcode_project.outputs.build_number }}',
+      app_version: '${{ steps.detect_xcode_project.outputs.app_version }}',
+    });
+    const buildNumber = '${{ steps.increment_remote_build_number.outputs.build_number }}';
+    expect(rawInputsOf('eas/set_xcode_build_number')).toEqual({
+      xcodeproj_path: '${{ steps.detect_xcode_project.outputs.xcodeproj_path }}',
+      build_configuration: '${{ steps.detect_xcode_project.outputs.build_configuration }}',
+      targets: '${{ steps.detect_xcode_project.outputs.targets }}',
+      editable_info_plist_paths:
+        '${{ steps.detect_xcode_project.outputs.editable_info_plist_paths }}',
+      build_number: buildNumber,
+    });
+    expect(rawInputsOf('eas/verify_ios_app')).toMatchObject({
+      expected_build_number: buildNumber,
+    });
+  });
+
+  it.each([false, undefined])(
+    'gives verification no build number to compare when autoIncrement is %s',
+    async autoIncrement => {
+      const workflow = await createWorkflowAsync(createTestXcodeJob({ autoIncrement }));
+
+      const verifyStep = workflow.buildSteps.find(
+        step => step.__metricsId === 'eas/verify_ios_app'
+      )!;
+      expect(
+        verifyStep.inputs!.find(input => input.id === 'expected_build_number')!.rawValue
+      ).toBeUndefined();
+      const metricsIds = workflow.buildSteps.map(step => step.__metricsId);
+      expect(metricsIds).not.toContain('eas/increment_remote_build_number');
+      expect(metricsIds).not.toContain('eas/set_xcode_build_number');
+    }
+  );
+
   it('passes the values known from the job to detection and verification', async () => {
     const workflow = await createWorkflowAsync(
       createTestXcodeJob({
@@ -145,6 +204,7 @@ describe(createXcodeWorkflowAsync, () => {
       scheme: 'App',
       build_configuration: 'Staging',
       expected_identifier: 'dev.expo.nativeapp',
+      read_version: undefined,
     });
     expect(rawInputsByMetricsId['eas/verify_ios_app']).toMatchObject({
       expected_sdk: '${{ steps.detect_xcode_project.outputs.sdk }}',
@@ -155,6 +215,8 @@ describe(createXcodeWorkflowAsync, () => {
   it.each([
     ['a device job', createTestXcodeJob()],
     ['a simulator job', createTestXcodeSimulatorJob()],
+    ['a device job with autoIncrement', createTestXcodeJob({ autoIncrement: true })],
+    ['a simulator job with autoIncrement', createTestXcodeSimulatorJob({ autoIncrement: true })],
   ])('gives each step only outputs that an earlier step declares, for %s', async (_name, job) => {
     const workflow = await createWorkflowAsync(job);
 

@@ -27,13 +27,19 @@ export function createVerifyIosAppBuildFunction(): BuildFunction {
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      BuildStepInput.createProvider({
+        id: 'expected_build_number',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
     ],
     fn: async (stepsCtx, { inputs }) => {
       const archivePath = inputs.archive_path.value as string;
       const expectedIdentifier = inputs.expected_identifier.value as string | undefined;
+      const expectedBuildNumber = inputs.expected_build_number.value as string | undefined;
       const expectedSdk = inputs.expected_sdk.value as string;
 
-      const { bundleIdentifier, sdk } = await readArtifactInfoAsync(archivePath);
+      const { bundleIdentifier, sdk, buildNumber } = await readArtifactInfoAsync(archivePath);
       if (sdk !== expectedSdk) {
         throw new UserError(
           'IOS_ARTIFACT_PLATFORM_MISMATCH',
@@ -46,6 +52,13 @@ export function createVerifyIosAppBuildFunction(): BuildFunction {
           `The build artifact "${path.basename(archivePath)}" has the bundle identifier "${bundleIdentifier}", but "app_identifier" is "${expectedIdentifier}". If the PRODUCT_BUNDLE_IDENTIFIER build setting of the application target is "${expectedIdentifier}", the Info.plist of the app, or a build phase, sets another CFBundleIdentifier: set CFBundleIdentifier to "$(PRODUCT_BUNDLE_IDENTIFIER)" in the Info.plist.`
         );
       }
+      if (expectedBuildNumber && String(buildNumber) !== expectedBuildNumber) {
+        stepsCtx.logger.warn(
+          `EAS set the build number to ${expectedBuildNumber}, but the built app has ${
+            buildNumber === undefined ? 'no build number' : String(buildNumber)
+          }. The build of the project does not use the number that EAS set; a build phase script or a preprocessed Info.plist file can cause this. To build with the number of the project, set "auto_increment: false".`
+        );
+      }
       stepsCtx.logger.info(
         `Verified "${path.basename(archivePath)}": ${bundleIdentifier}, built for ${sdk}.`
       );
@@ -55,7 +68,7 @@ export function createVerifyIosAppBuildFunction(): BuildFunction {
 
 async function readArtifactInfoAsync(
   archivePath: string
-): Promise<{ bundleIdentifier: unknown; sdk: unknown }> {
+): Promise<{ bundleIdentifier: unknown; sdk: unknown; buildNumber: unknown }> {
   if ((await fs.promises.stat(archivePath)).isDirectory()) {
     const infoPlist = parseInfoPlistBuffer(
       await fs.promises.readFile(path.join(archivePath, 'Info.plist'))
@@ -63,8 +76,9 @@ async function readArtifactInfoAsync(
     return {
       bundleIdentifier: infoPlist.CFBundleIdentifier,
       sdk: infoPlist.DTPlatformName,
+      buildNumber: infoPlist.CFBundleVersion,
     };
   }
-  const { bundleIdentifier, dtPlatformName } = await readIpaInfoAsync(archivePath);
-  return { bundleIdentifier, sdk: dtPlatformName };
+  const { bundleIdentifier, dtPlatformName, bundleVersion } = await readIpaInfoAsync(archivePath);
+  return { bundleIdentifier, sdk: dtPlatformName, buildNumber: bundleVersion };
 }
