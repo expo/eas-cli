@@ -49,6 +49,16 @@ describe(authenticateAsync, () => {
       expect.objectContaining({ keyId: 'key-id', issuerId: undefined })
     );
   });
+
+  it('mints the API key token for less than the 20 minutes Apple allows', async () => {
+    await authenticateAsync({
+      ...apiKeyAuthOptions,
+      ascApiKey: { keyP8: 'p8-content', keyId: 'key-id', issuerId: 'issuer-id' },
+    });
+
+    const [{ duration }] = jest.mocked(Token).mock.calls[0];
+    expect(duration).toBeLessThan(20 * 60);
+  });
 });
 
 const individualKeyAuthCtx = {
