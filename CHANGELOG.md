@@ -2,6 +2,12 @@
 
 This is the log of notable changes to EAS CLI and related packages.
 
+## [28.2.0](https://github.com/expo/eas-cli/releases/tag/v28.2.0) - 2026-12-05
+
+### 🎉 New features
+
+- [eas-cli] Sign in to Apple with `EXPO_APPLE_APP_SPECIFIC_PASSWORD` when `EXPO_APPLE_ID` is set and no Apple ID password is given. ([#5020](https://github.com/expo/eas-cli/pull/5020) by [@douglowder](https://github.com/douglowder))
+
 ## [28.1.1](https://github.com/expo/eas-cli/releases/tag/v28.1.1) - 2026-12-05
 
 ### 🐛 Bug fixes

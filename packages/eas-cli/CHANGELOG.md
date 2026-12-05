@@ -1,5 +1,11 @@
 # eas-cli
 
+## 28.2.0
+
+### Minor Changes
+
+- Sign in to Apple with `EXPO_APPLE_APP_SPECIFIC_PASSWORD` when `EXPO_APPLE_ID` is set and no Apple ID password is given. ([#5020](https://github.com/expo/eas-cli/pull/5020) by [@douglowder](https://github.com/douglowder))
+
 ## 28.1.1
 
 ### Patch Changes
