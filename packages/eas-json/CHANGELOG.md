@@ -1,5 +1,9 @@
 # @expo/eas-json
 
+## 28.1.1
+
+No changes in this release.
+
 ## 28.1.0
 
 ### Minor Changes

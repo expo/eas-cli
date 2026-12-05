@@ -1,5 +1,11 @@
 # eas-cli
 
+## 28.1.1
+
+### Patch Changes
+
+- Auto-detect tvOS from `@react-native-tvos/config-tv`'s `isTV: true` plugin option in managed projects and pass the resolved Apple platform (such as `TV_OS`) when `eas submit` creates an App Store Connect app record. ([#5023](https://github.com/expo/eas-cli/pull/5023) by [@notbrent](https://github.com/notbrent))
+
 ## 28.1.0
 
 ### Minor Changes

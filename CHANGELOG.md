@@ -2,6 +2,13 @@
 
 This is the log of notable changes to EAS CLI and related packages.
 
+## [28.1.1](https://github.com/expo/eas-cli/releases/tag/v28.1.1) - 2026-12-05
+
+### 🐛 Bug fixes
+
+- [worker] Skip unused package-manager version checks during worker startup. ([#5030](https://github.com/expo/eas-cli/pull/5030) by [@gwdp](https://github.com/gwdp))
+- [eas-cli] Auto-detect tvOS from `@react-native-tvos/config-tv`'s `isTV: true` plugin option in managed projects and pass the resolved Apple platform (such as `TV_OS`) when `eas submit` creates an App Store Connect app record. ([#5023](https://github.com/expo/eas-cli/pull/5023) by [@notbrent](https://github.com/notbrent))
+
 ## [28.1.0](https://github.com/expo/eas-cli/releases/tag/v28.1.0) - 2026-12-04
 
 ### 🎉 New features
