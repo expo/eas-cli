@@ -51,8 +51,11 @@ export async function createColdIosSessionAsync(
   }
 ): Promise<DeviceSessionServer> {
   const egressUdid = iosSimulatorUdid ?? attachedEgressUdid;
-  const requestedResident = recoverResidentEgress;
-  const pinnedVersion = requestedResident ? residentEgressVersion(env) : undefined;
+  const pinnedVersion =
+    recoverResidentEgress || (localEgress && iosSimulatorUdid)
+      ? residentEgressVersion(env)
+      : undefined;
+  const requestedResident = recoverResidentEgress || pinnedVersion !== undefined;
   if (requestedResident && !pinnedVersion) {
     throw new Error(
       'Set SERVE_SIM_RESIDENT_EGRESS_VERSION to a compatible exact serve-sim version for local iOS egress.'
@@ -68,14 +71,17 @@ export async function createColdIosSessionAsync(
   signal?.throwIfAborted();
   const matchesRetiredDevice =
     retired !== undefined && retired.udid.toUpperCase() === egressUdid?.toUpperCase();
-  const serveSimVersion =
+  const residentVersion =
     pinnedVersion ?? (matchesRetiredDevice ? residentEgressVersion(env) : undefined);
-  if (matchesRetiredDevice && retired.serveSimVersion !== serveSimVersion) {
+  if (matchesRetiredDevice && retired.serveSimVersion !== residentVersion) {
     throw new Error('The launcher and worker do not share a resident serve-sim version.');
   }
-  if (serveSimVersion && packageVersion && packageVersion !== serveSimVersion) {
+  const acceptsResidentVersion = packageVersion === undefined || packageVersion === residentVersion;
+  if (!acceptsResidentVersion && (recoverResidentEgress || matchesRetiredDevice)) {
     throw new Error('The requested serve-sim version differs from the resident egress version.');
   }
+  // Automatic enrollment keeps the legacy guard when a fresh session requests another selector.
+  const serveSimVersion = acceptsResidentVersion ? residentVersion : undefined;
   const turnArgs = await fetchWebPreviewTurnArgsAsync(ctx, { logger });
   const port = await findAvailablePortAsync();
   const usesLegacyEgressGuard = localEgress !== undefined && !!egressUdid && !serveSimVersion;
@@ -121,8 +127,14 @@ export async function createColdIosSessionAsync(
         const device = await IosSimulatorUtils.getDeviceAsync({
           udid: iosSimulatorUdid as IosSimulatorUuid,
           env,
+          signal,
         });
         signal?.throwIfAborted();
+        if (pinnedVersion && device?.state !== 'Shutdown') {
+          throw new Error(
+            `Local iOS egress with a different serve-sim version requires a shut-down Simulator. Use package_version ${pinnedVersion} or select a Simulator that is shut down.`
+          );
+        }
         if (device && device.state !== 'Shutdown') {
           logger.info(`Shutting down ${iosSimulatorUdid} to apply the local egress guard at boot.`);
           try {
