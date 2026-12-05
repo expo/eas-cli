@@ -10,6 +10,11 @@ import { Readable } from 'node:stream';
 import timers from 'node:timers/promises';
 import * as tar from 'tar';
 
+import {
+  fireBackoffTimersAsync,
+  useFakeBackoffTimers,
+  waitForBackoffTimerAsync,
+} from '../../../__tests__/utils/backoffTimers';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { Datadog } from '../../../datadog';
@@ -104,29 +109,6 @@ function createSocketFetchError(url: string, code: string): Error {
   return new ActualFetchError(`request to ${url} failed, reason: connect ${code}`, 'system', {
     code,
   } as any);
-}
-
-function useFakeBackoffTimers(): void {
-  // Streams and fs callbacks need the real nextTick and setImmediate; only the backoff timers are faked.
-  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
-}
-
-const MAX_IO_TURNS_BEFORE_BACKOFF = 1000;
-
-async function waitForBackoffTimerAsync(): Promise<void> {
-  for (let turns = 0; jest.getTimerCount() === 0; turns++) {
-    if (turns === MAX_IO_TURNS_BEFORE_BACKOFF) {
-      throw new Error('No backoff timer was scheduled.');
-    }
-    await new Promise(resolve => setImmediate(resolve));
-  }
-}
-
-async function fireBackoffTimersAsync(count: number): Promise<void> {
-  for (let i = 0; i < count; i++) {
-    await waitForBackoffTimerAsync();
-    await jest.advanceTimersToNextTimerAsync();
-  }
 }
 
 async function createTarGzBufferAsync(
@@ -247,7 +229,7 @@ describe('downloadBuild', () => {
       await rejection;
       await expect(download).rejects.not.toThrow(/password|secret|fragment/);
       if (!unavailable) {
-        await expect(download).rejects.toMatchObject({ name: 'ArchiveHttpError' });
+        await expect(download).rejects.not.toBeInstanceOf(SystemError);
       }
       expect(fetch).toHaveBeenCalledTimes(unavailable ? 1 : 6);
     }
@@ -968,12 +950,7 @@ describe('downloadBuild', () => {
     await expect(download).rejects.toMatchObject({
       errorCode: 'SERVER_ERROR',
       message: `Failed to download the application archive for build ${buildId} (HTTP ${status}).`,
-      cause: {
-        name: 'ArchiveHttpError',
-        code: `HTTP_${status}`,
-        status,
-        message: expect.stringContaining(responseBody),
-      },
+      cause: { code: `HTTP_${status}`, status, responseText: responseBody },
     });
     expect(fetch).toHaveBeenCalledTimes(6);
     expect(datadogLog).toHaveBeenCalledWith(
@@ -996,12 +973,35 @@ describe('downloadBuild', () => {
         robotAccessToken: null,
         extensions: ['app'],
       })
-    ).rejects.toMatchObject({
-      name: 'ArchiveHttpError',
-      message: expect.stringContaining(`HTTP ${status}`),
-    });
+    ).rejects.toThrow(`(HTTP ${status}): download failed`);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(datadogLog).not.toHaveBeenCalled();
+  });
+
+  it('does not throw SystemError when a user-supplied archive URL keeps failing with HTTP 500', async () => {
+    useFakeBackoffTimers();
+    const { Response: ActualResponse } =
+      jest.requireActual<typeof import('node-fetch')>('node-fetch');
+    jest
+      .mocked(fetch)
+      .mockImplementation(async () => new ActualResponse('Internal Error', { status: 500 }));
+
+    const promise = downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl: 'https://user:password@example.test/app.tar.gz?token=secret#fragment',
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+    const settled = promise.catch(error => error);
+    await fireBackoffTimersAsync(5);
+    const error = await settled;
+
+    expect(error).not.toBeInstanceOf(SystemError);
+    expect(error.message).toBe(
+      'Failed to download the archive at https://example.test/app.tar.gz (HTTP 500): Internal Error'
+    );
+    expect(jest.mocked(fetch)).toHaveBeenCalledTimes(6);
   });
 
   it('downloads after an archive request that failed once with a socket error', async () => {
@@ -1050,7 +1050,8 @@ describe('downloadBuild', () => {
 
     await rejection;
     await expect(promise).rejects.toMatchObject({
-      message: `Could not download the application archive: request to ${APPLICATION_ARCHIVE_URL} failed, reason: connect ETIMEDOUT`,
+      message: 'Could not download the application archive: ETIMEDOUT.',
+      cause: undefined,
     });
     expect(jest.mocked(fetch)).toHaveBeenCalledTimes(6);
     expect(datadogLog).toHaveBeenCalledWith('download_build.archive_download failed on attempt 6', {
@@ -1131,7 +1132,7 @@ describe('downloadBuild', () => {
 
     await rejection;
     await expect(promise).rejects.toMatchObject({
-      message: 'Could not download the application archive: body failed with ECONNRESET',
+      message: 'Could not download the application archive: ECONNRESET.',
     });
     expect(jest.mocked(fetch)).toHaveBeenCalledTimes(6);
     expect(datadogLog).toHaveBeenCalledWith(
@@ -1179,24 +1180,31 @@ describe('downloadBuild', () => {
     }
   );
 
-  it('rethrows the raw error of a failing user-supplied archive URL after the retries', async () => {
+  it('identifies a failing user-supplied archive URL without credentials after the retries', async () => {
     useFakeBackoffTimers();
     const graphqlClient = createMockGraphqlClient({});
+    const applicationArchiveUrl =
+      'https://user:password@example.test/app.tar.gz?token=secret#fragment';
     jest
       .mocked(fetch)
-      .mockRejectedValue(createSocketFetchError(APPLICATION_ARCHIVE_URL, 'ENOTFOUND'));
+      .mockRejectedValue(createSocketFetchError(applicationArchiveUrl, 'ENOTFOUND'));
 
     const promise = downloadBuildAsync({
       logger: createLogger({ name: 'test' }),
-      applicationArchiveUrl: APPLICATION_ARCHIVE_URL,
+      applicationArchiveUrl,
       graphqlClient,
       robotAccessToken: null,
       extensions: ['apk'],
     });
-    const rejection = expect(promise).rejects.toBeInstanceOf(ActualFetchError);
+    const settled = promise.catch(error => error);
     await fireBackoffTimersAsync(5);
+    const error = await settled;
 
-    await rejection;
+    expect(error).not.toBeInstanceOf(SystemError);
+    expect(error.message).toBe(
+      'Failed to download the archive at https://example.test/app.tar.gz: ENOTFOUND.'
+    );
+    expect(error.cause).toBeUndefined();
     expect(jest.mocked(fetch)).toHaveBeenCalledTimes(6);
   });
 
