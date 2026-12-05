@@ -144,13 +144,17 @@ export function createStartAppiumRemoteSessionBuildFunction(
         startup: { signal: watchSignal, abort: reason => startupStop.abort(reason) },
       });
       let requestedVersion: string | undefined;
-      const startSessionAsync = async (warmSession?: WarmIosSession): Promise<void> => {
+      const startSessionAsync = async (
+        warmSession?: WarmIosSession,
+        _resolvedPackageVersion?: string,
+        residentFallbackDevice?: string
+      ): Promise<void> => {
         const startupAbortController = new AbortController();
         const startupSignal = AbortSignal.any([watchSignal, startupAbortController.signal]);
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
-          deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
+          deviceIdentifier: warmSession?.device.udid ?? residentFallbackDevice ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
@@ -208,6 +212,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             ctx,
             {
               ...iosStartup,
+              ...(residentFallbackDevice ? { recoverResidentEgress: true } : {}),
               previewDeviceId: device.udid,
               separateLogPhase: true,
               runtimePlatform,

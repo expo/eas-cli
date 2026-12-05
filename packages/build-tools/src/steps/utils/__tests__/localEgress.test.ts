@@ -14,6 +14,7 @@ import {
   buildLocalEgressSimulatorEnvironment,
   buildNetworksetupProxyArgs,
   collectSimulatorProcessIds,
+  configureRequiredSimulatorProxyEnvironmentAsync,
   configureSimulatorProxyEnvironmentAsync,
   createChiselAuthfileContents,
   getChiselAssetName,
@@ -433,6 +434,82 @@ describe(configureSimulatorProxyEnvironmentAsync, () => {
       { err: expect.any(Error) },
       expect.stringContaining('could not read the local egress handoff')
     );
+  });
+});
+
+describe(configureRequiredSimulatorProxyEnvironmentAsync, () => {
+  const mockedSpawn = jest.mocked(spawn);
+  const udid = 'test-udid' as Parameters<
+    typeof configureRequiredSimulatorProxyEnvironmentAsync
+  >[0]['udid'];
+  const handoff = { url: 'https://egress.example', token: 'pw', fingerprint: 'fp=', port: 8123 };
+  const env = { PATH: '/test/bin' };
+
+  beforeEach(() => {
+    mockedSpawn.mockReset();
+    mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as never);
+  });
+
+  it('uses the handoff snapshot to set the launchd proxy environment in one command', async () => {
+    await configureRequiredSimulatorProxyEnvironmentAsync({ udid, env, handoff });
+    expect(mockedSpawn).toHaveBeenCalledWith(
+      'xcrun',
+      [
+        'simctl',
+        'spawn',
+        udid,
+        'launchctl',
+        'setenv',
+        ...Object.entries(buildLocalEgressSimulatorEnvironment(handoff.port)).flat(),
+      ],
+      { env, signal: expect.any(AbortSignal) }
+    );
+  });
+
+  it('fails setup when launchctl fails', async () => {
+    const cause = new Error('launchctl failed');
+    mockedSpawn.mockRejectedValue(cause);
+    await expect(
+      configureRequiredSimulatorProxyEnvironmentAsync({ udid, env, handoff })
+    ).rejects.toMatchObject({ message: expect.stringContaining('proxy environment'), cause });
+  });
+
+  it('cancels the launchctl command when its deadline expires', async () => {
+    const controller = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    try {
+      mockedSpawn.mockImplementation((_command, _args, options) => {
+        const signal = options!.signal!;
+        const result = new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+        return result as ReturnType<typeof spawn>;
+      });
+      const cause = new Error('launchctl deadline expired');
+      const result = expect(
+        configureRequiredSimulatorProxyEnvironmentAsync({ udid, env, handoff })
+      ).rejects.toMatchObject({ cause });
+      expect(timeout).toHaveBeenCalledWith(15_000);
+      controller.abort(cause);
+      await result;
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('does not start launchctl when the job already stopped', async () => {
+    const controller = new AbortController();
+    const reason = new Error('job stopped');
+    controller.abort(reason);
+    await expect(
+      configureRequiredSimulatorProxyEnvironmentAsync({
+        udid,
+        env,
+        handoff,
+        signal: controller.signal,
+      })
+    ).rejects.toBe(reason);
+    expect(mockedSpawn).not.toHaveBeenCalled();
   });
 });
 

@@ -75,6 +75,10 @@ do not report an exact version. Build-tools also uses `serveSimVersion` for warm
   package selections, each defaulting to `latest`. The launcher passes them to Bun without a separate
   version lookup. Callers that select exact versions can identify them in state and claims.
   `prefetch` ignores these settings and never records them in `prepared.json`.
+- `SERVE_SIM_RESIDENT_EGRESS_VERSION` opts one-device pools into resident egress. Set the same
+  exact compatible serve-sim version in the launcher and worker. The launcher checks the CLI,
+  warms the device in pass-through, and reports resident enrollment in the claim. Pools with
+  more than one device use ordinary warmup and can start local-egress jobs cold.
 - `EXPO_GO_SDK_VERSION`: select an SDK for `prefetch` and `start` with an https iOS Simulator archive
   in the Expo versions API. Unset selects the latest stable SDK; a pin must be `x.y.z` and may select
   a beta. `start` reuses recorded SDK/archive metadata when it matches the supplied SDK, or when
