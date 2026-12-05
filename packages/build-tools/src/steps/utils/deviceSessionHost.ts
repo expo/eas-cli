@@ -66,7 +66,8 @@ import {
 } from './iosAppArtifact';
 import { createServeSimPreviewCapture } from './serveSimPreviewCapture';
 import { type PreviewActivityPolling, startPreviewActivityPolling } from './previewActivity';
-import { type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
+import { IosSimulatorUtils, type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import { createColdIosSessionAsync } from './coldIosSession';
 import {
@@ -77,7 +78,6 @@ import {
   redactPreviewTokens,
   waitForServeSimControlAsync,
 } from './serveSimControl';
-import { verifyLocalEgressGuardAsync } from './localEgressGuard';
 import { createStartupTasks } from './startupTasks';
 
 const WEB_PREVIEW_HOST = '127.0.0.1';
@@ -467,7 +467,6 @@ export type DeviceSessionServer = {
   port: number;
   /** The exact serve-sim version prepared by the warm launcher. */
   serveSimVersion?: string;
-  usesLegacyEgressGuard?: boolean;
   turnArgs: Promise<string[]>;
   /** Cold iOS setup runs after control readiness, alongside app installation and before launch. */
   setupSimulatorAsync?(options: { signal: AbortSignal; logger: bunyan }): Promise<void>;
@@ -651,7 +650,7 @@ async function startDeviceSessionHostInternalAsync(
   const deviceIdPattern = isAndroid ? ANDROID_DEVICE_SERIAL : IOS_SIMULATOR_UDID_PATTERN;
   const validPreviewDevice =
     previewDeviceId && deviceIdPattern.test(previewDeviceId) ? previewDeviceId : undefined;
-  const previewDevice = isAndroid ? validPreviewDevice : (iosSimulatorUdid ?? validPreviewDevice);
+  let previewDevice = isAndroid ? validPreviewDevice : (iosSimulatorUdid ?? validPreviewDevice);
   const recording: AndroidSessionRecording | null = isAndroid
     ? {
         deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
@@ -670,6 +669,30 @@ async function startDeviceSessionHostInternalAsync(
   const handoff = !isAndroid ? await readLocalEgressHandoffAsync() : null;
   const localEgress = handoff?.platform !== 'android' ? (handoff ?? undefined) : undefined;
   signal?.throwIfAborted();
+  if (localEgress && !previewDevice && !providedServer) {
+    // A separate start_ios_simulator step may already have prepared the only booted iOS device.
+    // Wait for any worker-owned warmup stop before choosing it.
+    await waitForWarmSimulatorCleanupAsync(env, { signal: startup.signal });
+    const bootedDevices = await IosSimulatorUtils.getAvailableDevicesAsync({
+      env,
+      filter: 'booted',
+      signal: startup.signal,
+    });
+    startup.signal.throwIfAborted();
+    const bootedIos = bootedDevices.filter(
+      device =>
+        device.state === 'Booted' &&
+        device.isAvailable &&
+        device.runtime.startsWith('com.apple.CoreSimulator.SimRuntime.iOS-')
+    );
+    const [target] = bootedIos;
+    if (bootedIos.length !== 1 || !target || !IOS_SIMULATOR_UDID_PATTERN.test(target.udid)) {
+      throw new Error(
+        'Local iOS egress requires a startup target or exactly one booted iOS Simulator.'
+      );
+    }
+    previewDevice = target.udid.toUpperCase();
+  }
   // An attached local-egress preview still needs its exact device for native admission and
   // proxy setup. Only a workflow that requested boot setup runs the rest of Simulator setup.
   const controlDevice = iosSimulatorUdid ?? (localEgress ? previewDevice : undefined);
@@ -1035,17 +1058,12 @@ async function startDeviceSessionHostInternalAsync(
       secrets.push(token);
       startup.signal.throwIfAborted();
       if (!providedServer && localEgress) {
-        const udid = controlDevice as IosSimulatorUuid;
-        if (server.usesLegacyEgressGuard) {
-          await startup.untilAborted(verifyLocalEgressGuardAsync({ udid, env, logger }));
-        } else {
-          await configureRequiredSimulatorProxyEnvironmentAsync({
-            udid,
-            env,
-            handoff: localEgress,
-            signal: startup.signal,
-          });
-        }
+        await configureRequiredSimulatorProxyEnvironmentAsync({
+          udid: controlDevice as IosSimulatorUuid,
+          env,
+          handoff: localEgress,
+          signal: startup.signal,
+        });
       }
       signal?.throwIfAborted();
       // APSD cleanup runs alongside app startup and readiness; teardown joins the task.

@@ -266,36 +266,21 @@ export namespace IosSimulatorUtils {
     return device.udid;
   }
 
-  /**
-   * Start booting without waiting for boot to complete; follow with
-   * `startAsync` to wait for it. `launchdEnvironment` is handed to the
-   * simulator's launchd before it spawns anything: `simctl` forwards every
-   * `SIMCTL_CHILD_`-prefixed variable of its own environment to the process
-   * it starts, and for `boot` that process is launchd itself. This is the only
-   * way to give the first processes of a boot an environment; `launchctl
-   * setenv` after boot only reaches processes started later. A device that is
-   * already booted keeps its environment.
-   */
+  /** Start booting without waiting. Use startAsync to wait for readiness. */
   export async function bootAsync({
     deviceIdentifier,
     env,
-    launchdEnvironment = {},
     signal,
   }: {
     deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
     env: NodeJS.ProcessEnv;
-    launchdEnvironment?: Record<string, string>;
     signal?: AbortSignal;
   }): Promise<void> {
     await waitForWarmSimulatorCleanupAsync(env, { signal });
     signal?.throwIfAborted();
-    const bootEnv = { ...env };
-    for (const [name, value] of Object.entries(launchdEnvironment)) {
-      bootEnv[`SIMCTL_CHILD_${name}`] = value;
-    }
     try {
       await spawn('xcrun', ['simctl', 'boot', deviceIdentifier], {
-        env: bootEnv,
+        env,
         stdio: 'pipe',
         signal,
       });
