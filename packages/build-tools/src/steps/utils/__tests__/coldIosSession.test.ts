@@ -203,16 +203,13 @@ it.each([undefined, '1'])(
 );
 
 it('refuses another serve-sim selector for a verified retired resident device', async () => {
-  await fs.writeFile(
-    STATE_FILE,
-    JSON.stringify({
-      status: 'disabled',
-      bootUuid: 'current-boot',
-      residentEgress: true,
-      serveSimVersion: '0.20.0',
-      device: { udid: UDID },
-    })
-  );
+  setWarmupState({
+    status: 'disabled',
+    bootUuid: 'current-boot',
+    residentEgress: true,
+    serveSimVersion: '0.20.0',
+    device: { udid: UDID },
+  });
   await expect(
     startServerAsync(undefined, residentEnv, { localEgress: handoff, packageVersion: 'latest' })
   ).rejects.toThrow('version differs');
