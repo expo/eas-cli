@@ -1,11 +1,14 @@
 import { Datadog } from '@expo/build-tools';
 import { Job, errors } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
+import http from 'http';
+import { AddressInfo } from 'net';
 import { vol } from 'memfs';
 import path from 'path';
 
 import { build } from '../build';
 import { createBuildContext } from '../context';
+import { LauncherMessage, WorkerMessage } from '../external/turtle';
 import { createBuildLoggerWithSecretsFilter } from '../logger';
 import BuildService, { getExpoPackageVersionAsync } from '../service';
 
@@ -22,6 +25,10 @@ jest.mock('@expo/build-tools', () => {
   };
 });
 jest.mock('@expo/turtle-spawn', () => jest.fn());
+// finishError waits 5 seconds with timers/promises before the flush. The tests skip the wait.
+jest.mock('timers/promises', () => ({
+  setTimeout: jest.fn(async () => {}),
+}));
 jest.mock('../build', () => ({
   build: jest.fn(),
 }));
@@ -283,3 +290,158 @@ describe('BuildService Datadog setup', () => {
     expect(datadogSetupMock).not.toHaveBeenCalled();
   });
 });
+
+describe('BuildService result messages and the Datadog flush', () => {
+  function createService(): { service: BuildService; send: jest.Mock } {
+    const service = new BuildService();
+    service.checkForHangingWorker = jest.fn(async () => {});
+    const send = jest.fn();
+    service.setWS({ send, close: jest.fn() } as any);
+    return { service, send };
+  }
+
+  function holdFlush(): () => void {
+    let release!: () => void;
+    datadogFlushAsyncMock.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          release = resolve;
+        })
+    );
+    return () => {
+      release();
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('sends the success message only after the flush finishes', async () => {
+    const { service, send } = createService();
+    const releaseFlush = holdFlush();
+
+    const finishing = service.finishSuccess({});
+    await flushPromisesAsync();
+    expect(datadogFlushAsyncMock).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+
+    releaseFlush();
+    await finishing;
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ type: WorkerMessage.MessageType.SUCCESS })
+    );
+  });
+
+  it('sends the error message only after the flush finishes', async () => {
+    const { service, send } = createService();
+    const releaseFlush = holdFlush();
+
+    const finishing = service.finishError(new errors.UnknownError(), null);
+    await flushPromisesAsync();
+    expect(datadogFlushAsyncMock).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+
+    releaseFlush();
+    await finishing;
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ type: WorkerMessage.MessageType.ERROR })
+    );
+  });
+
+  it('sends the abort message only after the flush finishes', async () => {
+    const { service, send } = createService();
+    const releaseFlush = holdFlush();
+
+    const finishing = service.finishAbort({
+      type: LauncherMessage.MessageType.ABORT,
+      reason: LauncherMessage.AbortReason.CANCEL,
+    } as LauncherMessage.BuildAbort);
+    await flushPromisesAsync();
+    expect(datadogFlushAsyncMock).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+
+    releaseFlush();
+    await finishing;
+    expect(send).toHaveBeenCalledWith({
+      type: WorkerMessage.MessageType.ABORTED,
+      reason: LauncherMessage.AbortReason.CANCEL,
+    });
+  });
+});
+
+describe('BuildService abort with the real Datadog sender', () => {
+  // The real sender sends its batches to a local metrics route.
+  const actualDatadog: typeof Datadog = jest.requireActual('@expo/build-tools').Datadog;
+  let server: http.Server;
+  const receivedMetricNames: string[][] = [];
+  const heldResponses: http.ServerResponse[] = [];
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const { metrics } = JSON.parse(body) as { metrics: { name: string }[] };
+        receivedMetricNames.push(metrics.map(metric => metric.name));
+        heldResponses.push(res);
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  });
+
+  afterAll(async () => {
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('starts no upload for a sample that arrives after the abort froze the queue', async () => {
+    const { port } = server.address() as AddressInfo;
+    actualDatadog.setup({
+      expoApiV2BaseUrl: `http://127.0.0.1:${port}/v2/`,
+      deviceRunSessionToken: 'session-token',
+      target: { kind: 'deviceRunSession' },
+    });
+    datadogFlushAsyncMock.mockImplementation(() => actualDatadog.flushAsync());
+    const service = new BuildService();
+    service.checkForHangingWorker = jest.fn(async () => {});
+    const send = jest.fn();
+    service.setWS({ send, close: jest.fn() } as any);
+
+    actualDatadog.distribution('eas.example.before_abort', 1);
+    const aborting = service.finishAbort({
+      type: LauncherMessage.MessageType.ABORT,
+      reason: LauncherMessage.AbortReason.TIMEOUT,
+    } as LauncherMessage.BuildAbort);
+    await waitForAsync(() => heldResponses.length === 1);
+
+    // The job keeps running after the abort, so it can record a late sample.
+    actualDatadog.distribution('eas.example.after_abort', 1);
+    expect(send).not.toHaveBeenCalled();
+
+    heldResponses[0].end('{}');
+    await aborting;
+
+    expect(send).toHaveBeenCalledWith({
+      type: WorkerMessage.MessageType.ABORTED,
+      reason: LauncherMessage.AbortReason.TIMEOUT,
+    });
+    expect(receivedMetricNames).toEqual([['eas.example.before_abort']]);
+    expect(actualDatadog.getDroppedSampleCounts().after_flush).toBe(1);
+  });
+});
+
+async function waitForAsync(condition: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (condition()) {
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('Condition not met in time.');
+}
+
+async function flushPromisesAsync(): Promise<void> {
+  await new Promise(resolve => setImmediate(resolve));
+}
