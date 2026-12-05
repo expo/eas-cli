@@ -1,4 +1,8 @@
 import { RuntimeSettings, Sentry } from '@expo/build-tools';
+import {
+  setWarmSimulatorStop,
+  waitForWarmSimulatorCleanupAsync,
+} from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
 import { ManagedArtifactType, Platform, Workflow } from '@expo/eas-build-job';
 
 import config from '../config';
@@ -31,6 +35,7 @@ jest.mock('../upload', () => ({
 }));
 
 describe(createBuildContext.name, () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const childLogger = {
     error: jest.fn(),
     info: jest.fn(),
@@ -57,6 +62,8 @@ describe(createBuildContext.name, () => {
   });
 
   afterEach(() => {
+    setWarmSimulatorStop(undefined);
+    Object.defineProperty(process, 'platform', platform);
     jest.restoreAllMocks();
   });
 
@@ -88,8 +95,8 @@ describe(createBuildContext.name, () => {
       failStop(error);
       await new Promise(resolve => setImmediate(resolve));
       expect(childLogger.warn).toHaveBeenCalledWith(
-        { err: error },
-        'Could not stop warm Simulator services.'
+        { status: undefined },
+        'Could not stop warm Simulator services. Attempting cold Simulator startup.'
       );
     } finally {
       finishStop();
@@ -98,12 +105,18 @@ describe(createBuildContext.name, () => {
   });
 
   it('warns and continues setup when shutdown rejects immediately', async () => {
-    const error = new Error('Simulator stop failed');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const warning = '[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] Sent SIGKILL to two recorded processes.';
+    const error = Object.assign(new Error('Simulator stop failed'), {
+      status: 1,
+      stderr: `${warning}\n`,
+    });
     jest.mocked(maybeStopWarmSimulatorAsync).mockRejectedValue(error);
     await createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any });
+    await expect(waitForWarmSimulatorCleanupAsync({})).resolves.toBe('unconfirmed');
     expect(childLogger.warn).toHaveBeenCalledWith(
-      { err: error },
-      'Could not stop warm Simulator services.'
+      { status: 1 },
+      `${warning} Attempting cold Simulator startup.`
     );
     expect(prepareRuntimeEnvironmentConfigFiles).toHaveBeenCalledTimes(1);
     expect(getBuildEnv).toHaveBeenCalledTimes(1);
@@ -118,8 +131,8 @@ describe(createBuildContext.name, () => {
       createBuildContext({ ...baseOptions, job: { platform: Platform.IOS } as any })
     ).rejects.toBe(setupError);
     expect(childLogger.warn).toHaveBeenCalledWith(
-      { err: stopError },
-      'Could not stop warm Simulator services.'
+      { status: undefined },
+      'Could not stop warm Simulator services. Attempting cold Simulator startup.'
     );
     expect(getBuildEnv).not.toHaveBeenCalled();
   });

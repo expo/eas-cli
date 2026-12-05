@@ -5,6 +5,7 @@ import {
   RuntimeSettings,
   getDeviceRunSessionTokenFromEnvironmentSecrets,
 } from '@expo/build-tools';
+import { setWarmSimulatorStop } from '@expo/build-tools/dist/utils/warmSimulatorCleanup';
 import { Job, ManagedArtifactType, Metadata, Platform } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import assert from 'assert';
@@ -50,10 +51,18 @@ export async function createBuildContext<TJob extends Job>({
     environment: config.env,
     env: job.builderEnvironment?.env,
   });
-  // Build-tools waits for the launcher's own cleanup record before it changes a Simulator.
-  void maybeStopWarmSimulatorAsync(job).catch(err => {
-    childLogger.warn({ err }, 'Could not stop warm Simulator services.');
-  });
+  setWarmSimulatorStop(
+    maybeStopWarmSimulatorAsync(job).catch((err: { status?: number; stderr?: string }) => {
+      const warning = err?.stderr
+        ?.split('\n')
+        .find(line => line.startsWith('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] '));
+      childLogger.warn(
+        { status: err?.status },
+        `${warning ?? 'Could not stop warm Simulator services.'} Attempting cold Simulator startup.`
+      );
+      return 'unconfirmed' as const;
+    })
+  );
   await prepareRuntimeEnvironmentConfigFiles();
   const env = getBuildEnv({ job, projectId, metadata, buildId });
 
