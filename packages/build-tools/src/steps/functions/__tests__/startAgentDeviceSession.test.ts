@@ -795,6 +795,36 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     );
   });
 
+  it('resolves the Android launcher for the --user from launch_args and launches it as a launcher activity', async () => {
+    const launchArgs = [
+      '--task-display-area-feature-id',
+      '1',
+      '--user',
+      '10',
+      '--es',
+      'env',
+      'work',
+    ];
+    await runStep(BuildRuntimePlatform.LINUX, {
+      install_app_path: '/tmp/App.apk',
+      launch_args: launchArgs,
+    });
+    expect(installBuildAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifactPath: '/tmp/App.apk',
+        androidUser: '10',
+      })
+    );
+    expect(launchApplicationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        applicationIdentifier: 'dev.example.app',
+        activityName: '.Main',
+        isLauncherActivity: true,
+        launchArgs,
+      })
+    );
+  });
+
   it('passes network capture to the session', async () => {
     await runStep(BuildRuntimePlatform.DARWIN, {
       network_capture: true,

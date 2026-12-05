@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+import { resolveAndroidLauncherActivityAsync } from '../utils/android/launcherActivity';
 import { classifySimctlInstallError, getSpawnOutputDetail } from '../utils/simctlErrors';
 
 export function createInstallBuildFunction(): BuildFunction {
@@ -57,11 +58,13 @@ export function createInstallBuildFunction(): BuildFunction {
 export async function installBuildAsync({
   artifactPath,
   runtimePlatform,
+  androidUser,
   env,
   logger,
 }: {
   artifactPath: string;
   runtimePlatform: BuildRuntimePlatform;
+  androidUser?: string;
   env: BuildStepEnv;
   logger: bunyan;
 }): Promise<{ applicationIdentifier: string; activityName?: string }> {
@@ -116,7 +119,6 @@ export async function installBuildAsync({
     env,
   });
   const applicationIdentifier = stdout.match(/package: name='([^']+)'/)?.[1];
-  const activityName = stdout.match(/launchable-activity: name='([^']+)'/)?.[1];
   if (!applicationIdentifier) {
     throw new UserError(
       'EAS_INSTALL_BUILD_MISSING_IDENTIFIER',
@@ -126,5 +128,24 @@ export async function installBuildAsync({
 
   logger.info(`Installing ${artifactPath} on the Android Emulator.`);
   await spawn('adb', ['install', '-r', artifactPath], { env, logger });
+
+  // Ask the package manager of the emulator, not `aapt2 dump badging`, for the launcher activity.
+  // Only the package manager knows which launcher activities and aliases are enabled, and whether
+  // the device is an Android TV that prefers the Leanback launcher.
+  let activityName: string | undefined;
+  try {
+    activityName = await resolveAndroidLauncherActivityAsync({
+      applicationIdentifier,
+      user: androidUser,
+      env,
+      logger,
+    });
+  } catch (err) {
+    logger.warn({ err }, `Could not resolve the launcher activity of ${applicationIdentifier}.`);
+    return { applicationIdentifier };
+  }
+  if (!activityName) {
+    logger.warn(`${applicationIdentifier} has no launcher activity that adb can start.`);
+  }
   return { applicationIdentifier, activityName };
 }
