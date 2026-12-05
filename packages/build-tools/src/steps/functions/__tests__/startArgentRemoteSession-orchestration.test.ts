@@ -13,6 +13,7 @@ import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import { isProcessDescendantOfAsync, killProcessGroup } from '../../../utils/processes';
 import { pollArgentArtifactsForUploadAsync } from '../../utils/argentArtifacts';
 import { startArgentEventCollectionAsync } from '../../utils/argentEvents';
+import * as screenshotThumbnails from '../../utils/deviceRunSessionScreenshotThumbnails';
 import { createProcessOutput } from '../../utils/processOutput';
 import {
   ensureFfmpegInstalledOnceAsync,
@@ -837,6 +838,67 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       })
     );
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one screenshot copy queue, closed after both drains, that the job cancellation stops', async () => {
+    const ctx = {} as CustomBuildContext;
+    const events: string[] = [];
+    const thumbnails = {
+      addAsync: jest.fn(),
+      skipCloseWait: jest.fn(),
+      closeAsync: jest.fn(async () => {
+        events.push('close copies');
+      }),
+    };
+    const createThumbnails = jest
+      .spyOn(screenshotThumbnails, 'createScreenshotThumbnails')
+      .mockReturnValue(thumbnails);
+    // The Argent drain times out first. It must not close the queue that the manual drain uses.
+    jest.mocked(pollArgentArtifactsForUploadAsync).mockImplementationOnce(async (_ctx, options) => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      options.thumbnails?.skipCloseWait();
+      events.push('Argent drain timed out');
+    });
+    mockPreviewStopAsync.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      events.push('manual drain');
+    });
+    const job = new AbortController();
+    await createStartArgentRemoteSessionBuildFunction(ctx).fn!(
+      {
+        logger: { info: jest.fn(), warn: jest.fn() },
+        global: { runtimePlatform: BuildRuntimePlatform.LINUX },
+      } as unknown as BuildStepContext,
+      {
+        inputs: {
+          package_version: { value: undefined },
+          max_idle_time_minutes: { value: undefined },
+        },
+        outputs: {},
+        env: {},
+        signal: job.signal,
+      } as never
+    );
+
+    expect(createThumbnails).toHaveBeenCalledTimes(1);
+    // The queue gets the job cancellation itself, not the signal that also ends normal polling.
+    expect(createThumbnails).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ runtimePlatform: BuildRuntimePlatform.LINUX, signal: job.signal })
+    );
+    expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ thumbnails })
+    );
+    expect(pollArgentArtifactsForUploadAsync).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ thumbnails })
+    );
+    expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).toHaveBeenCalledWith();
+    expect(events).toEqual(['Argent drain timed out', 'manual drain', 'close copies']);
+    createThumbnails.mockRestore();
   });
 
   it('passes public_preview=false to the session host', async () => {
