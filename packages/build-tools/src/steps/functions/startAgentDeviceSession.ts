@@ -49,6 +49,7 @@ import { createStartupTasks } from '../utils/startupTasks';
 import { downloadBuildAsync } from './downloadBuild';
 import { installBuildAsync } from './installBuild';
 import {
+  getAndroidLaunchOptionValue,
   launchApplicationAsync,
   parseLaunchArgsInput,
   parseOpenUrlInput,
@@ -337,6 +338,7 @@ export function createStartAgentDeviceSessionBuildFunction(
               const { applicationIdentifier, activityName } = await installBuildAsync({
                 artifactPath,
                 runtimePlatform,
+                androidUser: getAndroidLaunchOptionValue(launchArgs, '--user'),
                 env,
                 logger: taskLogger,
               });
@@ -344,6 +346,7 @@ export function createStartAgentDeviceSessionBuildFunction(
               await launchApplicationAsync({
                 applicationIdentifier,
                 activityName,
+                isLauncherActivity: true,
                 launchArgs,
                 openUrl,
                 runtimePlatform,
