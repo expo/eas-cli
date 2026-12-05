@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { serveSimPackageSpec } from './packageSpecs';
 import { type ChildProcessHandle, commands, isProcessOwnedByServiceAsync } from './processes';
-import { type WarmServer } from './state';
+import { PackageVersionSchema, type WarmServer } from './state';
 
 const SERVE_SIM_READY_TIMEOUT_MS = 120_000;
 export const getServeSimLogPath = (): string =>
@@ -20,16 +20,37 @@ const ServeSimStateSchema = z.object({
   token: z.string().min(1),
 });
 
+/** Multi-device pools use ordinary warmup. Resident warmup requires a verified exact pin. */
+export async function prepareResidentEgressVersionAsync(
+  deviceCount: number,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  const configured = process.env.SERVE_SIM_RESIDENT_EGRESS_VERSION;
+  if (configured === undefined || deviceCount !== 1) {
+    return undefined;
+  }
+  const version = PackageVersionSchema.parse(configured);
+  const output = await commands.runOwnedAsync(
+    'bunx',
+    [`@expo/serve-sim@${version}`, '--egress-guard-support'],
+    AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+  );
+  if (output.trim() !== 'resident-egress-v1') {
+    throw new Error('The configured serve-sim does not support resident egress.');
+  }
+  return version;
+}
+
 export function startServeSim(
   devices: string[],
   signal: AbortSignal,
-  port = 3200
+  { port = 3200, residentEgressVersion }: { port?: number; residentEgressVersion?: string } = {}
 ): ChildProcessHandle {
   signal.throwIfAborted();
   return commands.start(
     'bunx',
     [
-      serveSimPackageSpec(),
+      residentEgressVersion ? `@expo/serve-sim@${residentEgressVersion}` : serveSimPackageSpec(),
       ...devices,
       '--host',
       '127.0.0.1',
@@ -37,6 +58,7 @@ export function startServeSim(
       String(port),
       '--require-token',
       '--orphan',
+      ...(residentEgressVersion ? ['--disable', 'egressGuard'] : []),
       '--transport',
       'webrtc',
       '--webrtc-codec',

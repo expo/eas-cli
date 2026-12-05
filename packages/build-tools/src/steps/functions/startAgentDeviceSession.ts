@@ -224,7 +224,8 @@ export function createStartAgentDeviceSessionBuildFunction(
       });
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
-        resolvedPackageVersion = inputs.package_version.value as string | undefined
+        resolvedPackageVersion = inputs.package_version.value as string | undefined,
+        residentFallbackDevice?: string
       ): Promise<void> => {
         const tasks = createStartupTasks(logger, startupSignal);
         let booted: Promise<void> | undefined;
@@ -243,7 +244,8 @@ export function createStartAgentDeviceSessionBuildFunction(
             ? await resolveIosSessionStartupAsync({
                 runtimePlatform,
                 bootSimulator: true,
-                deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
+                deviceIdentifier:
+                  warmSession?.device.udid ?? residentFallbackDevice ?? deviceIdentifier,
                 installAppPath,
                 launchAppIdentifier,
                 // A downloaded app gets its launch options after the download.
@@ -376,7 +378,7 @@ export function createStartAgentDeviceSessionBuildFunction(
             device: iosSimulatorUdid
               ? {
                   iosSimulatorUdid,
-                  bootEnv: iosStartup?.bootEnv,
+                  ...(residentFallbackDevice ? { recoverResidentEgress: true } : {}),
                   application: applicationReady,
                 }
               : {

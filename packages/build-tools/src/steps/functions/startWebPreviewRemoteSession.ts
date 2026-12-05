@@ -104,14 +104,15 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
       });
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
-        resolvedPackageVersion = packageVersion
+        resolvedPackageVersion = packageVersion,
+        residentFallbackDevice?: string
       ): Promise<void> => {
         const startupAbortController = new AbortController();
         const startupSignal = AbortSignal.any([watchSignal, startupAbortController.signal]);
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
-          deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
+          deviceIdentifier: warmSession?.device.udid ?? residentFallbackDevice ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
@@ -138,6 +139,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
           ctx,
           {
             ...iosStartup,
+            ...(residentFallbackDevice ? { recoverResidentEgress: true } : {}),
             runtimePlatform,
             env,
             logger,

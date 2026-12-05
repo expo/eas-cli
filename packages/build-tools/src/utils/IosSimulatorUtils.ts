@@ -62,10 +62,15 @@ export namespace IosSimulatorUtils {
 
   export async function getAvailableRuntimesAsync({
     env,
+    signal,
   }: {
     env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }): Promise<IosSimulatorRuntime[]> {
-    const { stdout } = await spawn('xcrun', ['simctl', 'list', 'runtimes', '--json'], { env });
+    const { stdout } = await spawn('xcrun', ['simctl', 'list', 'runtimes', '--json'], {
+      env,
+      signal,
+    });
     const { runtimes } = JSON.parse(stdout) as XcrunSimctlListRuntimesJsonOutput;
 
     return runtimes.flatMap(runtime =>
@@ -145,11 +150,13 @@ export namespace IosSimulatorUtils {
   export async function getDeviceAsync({
     udid,
     env,
+    signal,
   }: {
     env: NodeJS.ProcessEnv;
     udid: IosSimulatorUuid;
+    signal?: AbortSignal;
   }): Promise<SimulatorDevice | null> {
-    const devices = await getAvailableDevicesAsync({ env, filter: 'available' });
+    const devices = await getAvailableDevicesAsync({ env, filter: 'available', signal });
     return devices.find(device => device.udid === udid) ?? null;
   }
 
@@ -157,14 +164,18 @@ export namespace IosSimulatorUtils {
     sourceDeviceIdentifier,
     destinationDeviceName,
     env,
+    signal,
   }: {
     sourceDeviceIdentifier: IosSimulatorName | IosSimulatorUuid;
     destinationDeviceName: IosSimulatorName;
     env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }): Promise<void> {
-    await waitForWarmSimulatorCleanupAsync(env);
+    await waitForWarmSimulatorCleanupAsync(env, { signal });
+    signal?.throwIfAborted();
     await spawn('xcrun', ['simctl', 'clone', sourceDeviceIdentifier, destinationDeviceName], {
       env,
+      signal,
     });
   }
 
@@ -269,19 +280,27 @@ export namespace IosSimulatorUtils {
     deviceIdentifier,
     env,
     launchdEnvironment = {},
+    signal,
   }: {
     deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
     env: NodeJS.ProcessEnv;
     launchdEnvironment?: Record<string, string>;
+    signal?: AbortSignal;
   }): Promise<void> {
-    await waitForWarmSimulatorCleanupAsync(env);
+    await waitForWarmSimulatorCleanupAsync(env, { signal });
+    signal?.throwIfAborted();
     const bootEnv = { ...env };
     for (const [name, value] of Object.entries(launchdEnvironment)) {
       bootEnv[`SIMCTL_CHILD_${name}`] = value;
     }
     try {
-      await spawn('xcrun', ['simctl', 'boot', deviceIdentifier], { env: bootEnv, stdio: 'pipe' });
+      await spawn('xcrun', ['simctl', 'boot', deviceIdentifier], {
+        env: bootEnv,
+        stdio: 'pipe',
+        signal,
+      });
     } catch (err) {
+      signal?.throwIfAborted();
       const failed = err as { stderr?: string };
       if (/current state: Booted/.test(failed.stderr ?? '')) {
         return;
@@ -293,17 +312,18 @@ export namespace IosSimulatorUtils {
   export async function startAsync({
     deviceIdentifier,
     env,
+    signal,
   }: {
     deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
     env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }): Promise<{ udid: IosSimulatorUuid }> {
-    await waitForWarmSimulatorCleanupAsync(env);
+    await waitForWarmSimulatorCleanupAsync(env, { signal });
+    signal?.throwIfAborted();
     const bootstatusResult = await spawn(
       'xcrun',
       ['simctl', 'bootstatus', deviceIdentifier, '-b'],
-      {
-        env,
-      }
+      { env, signal }
     );
 
     const udid = parseUdidFromBootstatusStdout(bootstatusResult.stdout);
@@ -317,9 +337,11 @@ export namespace IosSimulatorUtils {
   export async function waitForReadyAsync({
     udid,
     env,
+    signal,
   }: {
     udid: IosSimulatorUuid;
     env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }): Promise<void> {
     const readinessScreenshotPath = path.join(os.tmpdir(), 'eas-simulator-readiness.png');
     await retryAsync(
@@ -327,8 +349,9 @@ export namespace IosSimulatorUtils {
         const { stdout: enumerateStdout } = await spawn(
           'xcrun',
           ['simctl', 'io', udid, 'enumerate'],
-          { env }
+          { env, signal }
         );
+        signal?.throwIfAborted();
         await spawn(
           'xcrun',
           [
@@ -339,7 +362,7 @@ export namespace IosSimulatorUtils {
             ...displayFlagForScreenshot(enumerateStdout),
             readinessScreenshotPath,
           ],
-          { env }
+          { env, signal }
         );
       },
       {
@@ -348,12 +371,15 @@ export namespace IosSimulatorUtils {
           retries: 30 * 60,
           retryIntervalMs: 1_000,
         },
+        signal,
       }
     );
     await fs.promises.rm(readinessScreenshotPath, { force: true });
 
-    const device = await getDeviceAsync({ udid, env });
-    const runtimes = await getAvailableRuntimesAsync({ env });
+    signal?.throwIfAborted();
+    const device = await getDeviceAsync({ udid, env, signal });
+    signal?.throwIfAborted();
+    const runtimes = await getAvailableRuntimesAsync({ env, signal });
     const iosVersion = semver.coerce(
       runtimes.find(runtime => runtime.identifier === device?.runtime)?.version
     );
@@ -363,7 +389,7 @@ export namespace IosSimulatorUtils {
       // Based on WebKit's approach: https://trac.webkit.org/changeset/231452/webkit
       await retryAsync(
         async () => {
-          const isDataMigrating = await isDataMigratorProcessRunning({ env });
+          const isDataMigrating = await isDataMigratorProcessRunning({ env, signal });
           if (isDataMigrating) {
             throw new Error('com.apple.datamigrator still running');
           }
@@ -373,6 +399,7 @@ export namespace IosSimulatorUtils {
             retries: 30 * 60,
             retryIntervalMs: 1_000,
           },
+          signal,
         }
       );
     }
@@ -381,28 +408,44 @@ export namespace IosSimulatorUtils {
   export async function disableApsdAsync({
     udid,
     env,
+    signal,
   }: {
     udid: IosSimulatorUuid;
     env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }): Promise<void> {
     const launchctlDomains = ['user/foreground', 'system'];
     let lastError: unknown;
 
     for (const domain of launchctlDomains) {
+      signal?.throwIfAborted();
       const service = `${domain}/com.apple.apsd`;
       try {
-        await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'disable', service], { env });
+        await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'disable', service], {
+          env,
+          signal,
+        });
+        signal?.throwIfAborted();
 
         try {
           await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'bootout', service], {
             env,
+            signal,
           });
         } catch (err) {
           // bootout can fail when apsd is already gone; verify the service state below.
           lastError = err;
         }
 
-        if (!(await isLaunchctlServiceLoadedAsync({ udid, env, serviceLabel: 'com.apple.apsd' }))) {
+        signal?.throwIfAborted();
+        if (
+          !(await isLaunchctlServiceLoadedAsync({
+            udid,
+            env,
+            signal,
+            serviceLabel: 'com.apple.apsd',
+          }))
+        ) {
           return;
         }
       } catch (err) {
@@ -410,6 +453,7 @@ export namespace IosSimulatorUtils {
       }
     }
 
+    signal?.throwIfAborted();
     throw lastError ?? new SystemError('Unable to disable apsd in the Simulator.');
   }
 
@@ -423,20 +467,23 @@ export namespace IosSimulatorUtils {
     udid,
     env,
     variables,
+    signal,
   }: {
     udid: IosSimulatorUuid;
     env: NodeJS.ProcessEnv;
     variables: Record<string, string>;
+    signal?: AbortSignal;
   }): Promise<void> {
-    // One invocation for every variable: each `simctl spawn` costs a few
-    // hundred milliseconds on a device host, and this runs in the window
-    // between `simctl boot` returning and launchd spawning the boot's
-    // processes, which must inherit these.
+    // One invocation for all variables: each `simctl spawn` costs a few hundred milliseconds.
     const pairs = Object.entries(variables).flat();
     if (pairs.length === 0) {
       return;
     }
-    await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'setenv', ...pairs], { env });
+    signal?.throwIfAborted();
+    await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'setenv', ...pairs], {
+      env,
+      signal,
+    });
   }
 
   export async function collectLogsAsync({
@@ -545,14 +592,17 @@ export namespace IosSimulatorUtils {
    */
   export async function isDataMigratorProcessRunning({
     env,
+    signal,
   }: {
     env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   }): Promise<boolean> {
     try {
-      const result = await spawn('ps', ['-eo', 'pid,comm'], { env });
+      const result = await spawn('ps', ['-eo', 'pid,comm'], { env, signal });
 
       return result.stdout.includes('com.apple.datamigrator');
     } catch {
+      signal?.throwIfAborted();
       // If ps command fails, assume no data migration processes are running
       return false;
     }
@@ -568,13 +618,18 @@ async function isLaunchctlServiceLoadedAsync({
   udid,
   env,
   serviceLabel,
+  signal,
 }: {
   udid: IosSimulatorUuid;
   env: NodeJS.ProcessEnv;
   serviceLabel: string;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   try {
-    await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list', serviceLabel], { env });
+    await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list', serviceLabel], {
+      env,
+      signal,
+    });
     return true;
   } catch (err) {
     if (err instanceof Error && 'status' in err && (err as { status: unknown }).status === 113) {

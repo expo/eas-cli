@@ -636,6 +636,7 @@ it('preinstalls all three configured devices from one shared archive through the
   const onFailure = jest.fn();
   const session = createWarmSimulatorSession({
     signal: controller.signal,
+    recordResidentIntentAsync: jest.fn(),
     throwIfStoppingAsync: async () => controller.signal.throwIfAborted(),
     onPreparationFailure: onFailure,
   });

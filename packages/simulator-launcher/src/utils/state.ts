@@ -40,6 +40,7 @@ export const PreinstalledAppSchema = z.object({
 });
 export const WarmSessionInfoSchema = z.object({
   serveSimVersion: PackageVersionSchema.optional(),
+  residentEgress: z.literal(true).optional(),
   agentDeviceVersion: PackageVersionSchema.optional(),
   argentVersion: PackageVersionSchema.optional(),
   // The default before claim, then the device selected for the job.

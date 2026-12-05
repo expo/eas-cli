@@ -1,7 +1,6 @@
 import { UserError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
-import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
 
 import {
@@ -10,10 +9,6 @@ import {
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
-import {
-  resolveLocalEgressServeSimBootEnvironmentAsync,
-  startLocalEgressGuardRelayAsync,
-} from './localEgressGuard';
 import { readIosApplicationIdentifierAsync } from './iosAppArtifact';
 import {
   type ServeSimLaunchOptions,
@@ -24,7 +19,6 @@ import {
 export type IosSessionStartup = {
   iosSimulatorUdid: string;
   installAppPath?: string;
-  bootEnv?: Record<string, string>;
 };
 
 /**
@@ -59,9 +53,7 @@ export async function resolveIosSessionStartupAsync({
   launchArgs,
   openUrl,
   env,
-  logger,
   signal,
-  resolveBootLibrariesAsync,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -73,14 +65,6 @@ export async function resolveIosSessionStartupAsync({
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
-  /**
-   * Libraries to insert at boot after the libraries that the boot already
-   * inserts. Called only when this startup boots a Simulator with an insert
-   * list, which today only a local egress session has. launchd keeps the boot
-   * value of `DYLD_INSERT_LIBRARIES`, so a later `launchctl setenv` of it does
-   * not reach new processes: a library that must load into apps goes here.
-   */
-  resolveBootLibrariesAsync?: () => Promise<string[]>;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if ((bootSimulator || installAppPath) && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
@@ -123,34 +107,9 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
-  let bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
-  signal?.throwIfAborted();
-  if (bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS && resolveBootLibrariesAsync) {
-    const libraries = await resolveBootLibrariesAsync();
-    signal?.throwIfAborted();
-    bootEnv = {
-      ...bootEnv,
-      SERVE_SIM_ADDITIONAL_DYLIBS: [bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries].join(':'),
-    };
-  }
-  if (bootEnv) {
-    const device = await IosSimulatorUtils.getDeviceAsync({ udid: iosSimulatorUdid, env });
-    signal?.throwIfAborted();
-    if (device && device.state !== 'Shutdown') {
-      logger.info(`Shutting down ${iosSimulatorUdid} to apply the local egress guard at boot.`);
-      try {
-        await spawn('xcrun', ['simctl', 'shutdown', iosSimulatorUdid], { env, logger, signal });
-      } catch (error) {
-        signal?.throwIfAborted();
-        throw error;
-      }
-    }
-    signal?.throwIfAborted();
-    await startLocalEgressGuardRelayAsync({ logger });
-  }
   signal?.throwIfAborted();
   return {
     launch,
-    iosStartup: { iosSimulatorUdid, installAppPath, bootEnv: bootEnv ?? undefined },
+    iosStartup: { iosSimulatorUdid, installAppPath },
   };
 }

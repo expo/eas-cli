@@ -20,6 +20,9 @@ import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
 } from '../utils/localEgressSession';
+import { readLocalEgressHandoffAsync } from '../utils/localEgress';
+import { residentEgressVersion } from '../utils/residentEgressSupport';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import { type DeviceSessionHost, startDeviceSessionHostAsync } from '../utils/deviceSessionHost';
 import {
   createWarmDeviceSessionServer,
@@ -159,7 +162,8 @@ export function createStartArgentRemoteSessionBuildFunction(
       });
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
-        resolvedPackageVersion = packageVersion
+        resolvedPackageVersion = packageVersion,
+        residentFallbackDevice?: string
       ): Promise<void> => {
         const versionSpec = resolvedPackageVersion ?? 'latest';
         validateControllerVersion({
@@ -190,11 +194,9 @@ export function createStartArgentRemoteSessionBuildFunction(
           return [argentInstall.bootstrapPath];
         };
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
-          // A warm Simulator is already booted, so its boot insert list is fixed.
-          resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
-          deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
+          deviceIdentifier: warmSession?.device.udid ?? residentFallbackDevice ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,
           launchArgs: inputs.launch_args?.value,
@@ -214,6 +216,29 @@ export function createStartArgentRemoteSessionBuildFunction(
           `Starting argent remote session (version: ${versionSpec}, runtime: ${runtimePlatform}).`
         );
 
+        // Resolve one install before running any Argent command or starting an egress boot.
+        let bootLibraries: string[] | undefined;
+        if (!warmSession && iosStartup) {
+          const handoff = await readLocalEgressHandoffAsync();
+          startupSignal.throwIfAborted();
+          const localEgress = handoff !== null && handoff.platform !== 'android';
+          const residentVersion =
+            !localEgress && !residentFallbackDevice ? residentEgressVersion(env) : undefined;
+          const retired = residentVersion
+            ? await waitForWarmSimulatorCleanupAsync(env, {
+                signal: startupSignal,
+                inspectRetiredWarmup: true,
+              })
+            : undefined;
+          const recoveringResident =
+            residentFallbackDevice !== undefined ||
+            (retired?.serveSimVersion === residentVersion &&
+              retired?.udid.toUpperCase() === iosStartup.iosSimulatorUdid.toUpperCase());
+          if (localEgress || recoveringResident) {
+            startupSignal.throwIfAborted();
+            bootLibraries = await installArgentForBootAsync();
+          }
+        }
         // Start the potentially slow installation while Argent is being prepared.
         // On Linux expo-device-hub calls this again and awaits the same in-flight
         // setup before launching. On macOS this remains non-blocking, so only a
@@ -244,6 +269,8 @@ export function createStartArgentRemoteSessionBuildFunction(
             ctx,
             {
               ...iosStartup,
+              ...(bootLibraries ? { bootLibraries } : {}),
+              ...(residentFallbackDevice ? { recoverResidentEgress: true } : {}),
               separateLogPhase: true,
               runtimePlatform,
               env,
