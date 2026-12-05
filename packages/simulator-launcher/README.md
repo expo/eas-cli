@@ -20,7 +20,10 @@ exec bunx @expo/simulator-launcher@latest start
   its tool. Build-tools privately adopts that device on the existing serve-sim port.
 - `prepare-tools`: continue the consumed claim after adoption. Keep global Argent, reuse the default
   agent-device runner or prepare a runner for the selected device. Appium waits for old XCTest cleanup.
-- `stop`: permanently end warmup for this boot and wait for all owned resources to be cleaned up.
+- `stop`: permanently end warmup for this boot. For unclaimed warmup, give cleanup up to 30 seconds,
+  then force-stop recorded launcher and serve-sim processes whose identities still match. If cleanup
+  fails sooner, force-stop immediately. For claimed sessions, allow up to 140 seconds for cleanup,
+  including recording finalization. Return a nonzero exit code if cleanup remains unconfirmed.
 - `warmup`: populate Simulator and native tool caches. With `EXPO_SIMULATOR_STARTUP=1`,
   calls `prefetch`, boots the selected Simulators, installs Expo Go unless disabled, and waits
   for Argent and agent-device on the default device. It then drains owned processes and shuts
@@ -158,7 +161,7 @@ reuse depends on the selected version and device.
   adoption may shut such a device down, and its install then fails with a warning. Terminal stop
   drains them and the download cleanup. Job app installs remain
   authoritative. Replacements do not preinstall again. `ffmpeg` must be available on PATH.
-- One start attempt and one accepted claim per boot. Failed cleanup never permits another session.
+- One start attempt and one accepted claim per boot. Failed cleanup never permits another warm session.
   Stop's caller timeout is not a global cleanup deadline or proof that teardown completed.
   A build-tools claim timeout uses normal startup only after confirmed terminal cleanup.
 

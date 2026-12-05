@@ -3,9 +3,14 @@ import {
   resolveConfiguredPackageManager,
   resolvePackageExec,
 } from '@expo/build-tools/dist/utils/packageManager';
+import { killProcessGroup } from '@expo/build-tools/dist/utils/processes';
+import { getWarmSimulatorStopEnvironment } from '@expo/build-tools/dist/utils/warmSimulator';
 import { type Job } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
+
+// The launcher waits 30 seconds before force-stopping. Allow time for the package manager and PID checks.
+const STOP_COMMAND_TIMEOUT_MS = 45_000;
 
 /** Request warmup shutdown unless this job opts into warm Simulator adoption. */
 export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
@@ -31,10 +36,19 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
   if (!warmupFiles.some(Boolean)) {
     return;
   }
-  const env = { ...process.env, ...job.builderEnvironment?.env };
+  const env = getWarmSimulatorStopEnvironment({ ...process.env, ...job.builderEnvironment?.env });
   const { command, args } = resolvePackageExec(
     resolveConfiguredPackageManager(env, PackageManager.BUN),
     ['@expo/simulator-launcher@latest', 'stop']
   );
-  await spawn(command, args, { env, stdio: 'pipe', timeout: 150_000 });
+  const stop = spawn(command, args, { env, stdio: 'pipe', detached: true });
+  const timeout = setTimeout(
+    () => killProcessGroup(stop.child, 'SIGKILL'),
+    STOP_COMMAND_TIMEOUT_MS
+  );
+  try {
+    await stop;
+  } finally {
+    clearTimeout(timeout);
+  }
 }

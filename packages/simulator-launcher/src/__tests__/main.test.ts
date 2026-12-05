@@ -8,7 +8,7 @@ import { claimAsync, prepareToolsAsync } from '../commands/claim';
 import * as prefetch from '../commands/prefetch';
 import { runWarmSimulatorSessionAsync, startAsync } from '../commands/start';
 import { stopAsync } from '../commands/stop';
-import { mainAsync } from '../main';
+import { mainAsync, runCliAsync } from '../main';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { type ChildProcessHandle, commands } from '../utils/processes';
@@ -349,6 +349,35 @@ test('stop before start makes late startup a resource-free disabled no-op', asyn
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(commands.start).not.toHaveBeenCalled();
   expect(await readLauncherStateAsync(boot)).toEqual({ bootUuid: boot, status: 'disabled' });
+});
+
+test('plain stop reports unconfirmed cleanup with a nonzero exit after warmup fails cleanup', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'stopping',
+    controllerPid: 90_000,
+    error:
+      'Warm Simulator cleanup could not be confirmed; services or devices may still be running.',
+  }));
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  jest.replaceProperty(process, 'argv', [process.argv[0], 'simulator-launcher', 'stop']);
+  const previousExitCode = process.exitCode;
+  try {
+    await runCliAsync();
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED]')
+    );
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Skipped recorded processes without a start time.')
+    );
+    expect(await readLauncherStateAsync(boot)).toMatchObject({
+      status: 'stopping',
+      forcedStopAttempted: true,
+    });
+  } finally {
+    process.exitCode = previousExitCode;
+  }
 });
 
 test('stop under different HOME and TMPDIR waits for the same active session cleanup', async () => {

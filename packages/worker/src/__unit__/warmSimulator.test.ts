@@ -1,3 +1,4 @@
+import { killProcessGroup } from '@expo/build-tools/dist/utils/processes';
 import { type Job } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
@@ -5,6 +6,7 @@ import fs from 'node:fs/promises';
 import { maybeStopWarmSimulatorAsync } from '../warmSimulator';
 
 jest.mock('@expo/turtle-spawn');
+jest.mock('@expo/build-tools/dist/utils/processes');
 jest.mock('node:fs/promises', () => ({ access: jest.fn(), readFile: jest.fn() }));
 
 const baseJob = {} as Job;
@@ -45,7 +47,7 @@ it('delegates state and boot handling to one launcher stop command', async () =>
   expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@latest', 'stop'], {
     env: expect.objectContaining({ PATH: process.env.PATH }),
     stdio: 'pipe',
-    timeout: 150_000,
+    detached: true,
   });
 });
 
@@ -68,6 +70,31 @@ it('waits for the launcher to confirm cleanup', async () => {
   finish({ stdout: '' } as Awaited<ReturnType<typeof spawn>>);
   await stopping;
   expect(finished).toBe(true);
+});
+
+it('stops only the package command group when the command never finishes', async () => {
+  jest.useFakeTimers();
+  const child = { pid: 12345 };
+  const error = new Error('Package command was killed');
+  let rejectSpawn!: (error: Error) => void;
+  const command = Object.assign(
+    new Promise((_, reject) => {
+      rejectSpawn = reject;
+    }),
+    { child }
+  );
+  jest.mocked(spawn).mockReturnValue(command as ReturnType<typeof spawn>);
+  jest.mocked(killProcessGroup).mockImplementationOnce(() => rejectSpawn(error));
+  try {
+    const stopping = expect(maybeStopWarmSimulatorAsync(baseJob)).rejects.toBe(error);
+    await jest.advanceTimersByTimeAsync(44_999);
+    expect(killProcessGroup).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(killProcessGroup).toHaveBeenCalledWith(child, 'SIGKILL');
+    await stopping;
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it.each(['cleanup failed', "Could not find an existing 'simulator-launcher' binary --no-install"])(
@@ -130,6 +157,27 @@ it('preserves the job package-manager override and environment', async () => {
   expect(spawn).toHaveBeenCalledWith('npx', ['--yes', '@expo/simulator-launcher@latest', 'stop'], {
     env: expect.objectContaining({ EAS_OVERRIDE_PACKAGE_MANAGER: 'npm', PATH: process.env.PATH }),
     stdio: 'pipe',
-    timeout: 150_000,
+    detached: true,
   });
+});
+
+it('uses the worker locale and time zone for the legacy launcher PID checks', async () => {
+  Object.assign(process.env, { TZ: 'UTC', LANG: 'en_US.UTF-8', LC_TIME: 'C' });
+  delete process.env.LC_ALL;
+  await maybeStopWarmSimulatorAsync({
+    ...baseJob,
+    builderEnvironment: {
+      image: 'test-image',
+      env: {
+        TZ: 'America/Los_Angeles',
+        LANG: 'de_DE.UTF-8',
+        LC_ALL: 'de_DE.UTF-8',
+        LC_TIME: 'de_DE.UTF-8',
+      },
+    },
+  });
+
+  const [, , options] = jest.mocked(spawn).mock.calls[0];
+  expect(options?.env).toMatchObject({ TZ: 'UTC', LANG: 'en_US.UTF-8', LC_TIME: 'C' });
+  expect(options?.env).not.toHaveProperty('LC_ALL');
 });

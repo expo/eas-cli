@@ -12,6 +12,15 @@ import {
   resolvePackageExec,
 } from './packageManager';
 
+/** Legacy launchers record `ps lstart` in the host locale and time zone. */
+export function getWarmSimulatorStopEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const isLocaleSetting = (key: string): boolean => /^(?:TZ|LANG|LANGUAGE|LC_.*)$/.test(key);
+  return Object.fromEntries([
+    ...Object.entries(env).filter(([key]) => !isLocaleSetting(key)),
+    ...Object.entries(process.env).filter(([key]) => isLocaleSetting(key)),
+  ]);
+}
+
 /** Read one tool's prepared metadata; its consumer defines the schema and compatibility checks. */
 export async function readPreparedSimulatorToolAsync<T>(
   tool: string,
@@ -100,6 +109,6 @@ async function waitForLauncherStateFileAsync(signal?: AbortSignal): Promise<stri
 /** Stops warmup; resolves only after the launcher confirms cleanup. */
 export async function stopWarmSimulatorAsync(env: BuildStepEnv): Promise<void> {
   if (process.platform === 'darwin') {
-    await runSimulatorLauncherAsync(['stop'], { env });
+    await runSimulatorLauncherAsync(['stop'], { env: getWarmSimulatorStopEnvironment(env) });
   }
 }
