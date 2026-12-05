@@ -86,6 +86,17 @@ describe('Sentry singleton', () => {
       expect(sentryNode.captureException).not.toHaveBeenCalled();
     });
 
+    it('clears breadcrumbs only when requested for the capture', () => {
+      const scope = mockWithScope();
+
+      Sentry.capture('ordinary message');
+      expect(scope.clearBreadcrumbs).not.toHaveBeenCalled();
+
+      Sentry.capture('message without breadcrumbs', { includeBreadcrumbs: false });
+      expect(scope.clearBreadcrumbs).toHaveBeenCalledTimes(1);
+      expect(sentryNode.captureMessage).toHaveBeenLastCalledWith('message without breadcrumbs');
+    });
+
     it('routes (msg, err) to captureException and sets msg as `message` extra when distinct from err.message', () => {
       const scope = mockWithScope();
       const err = new Error('boom');
@@ -248,12 +259,14 @@ describe('Sentry singleton', () => {
 });
 
 function mockWithScope(): {
+  clearBreadcrumbs: jest.Mock;
   setTags: jest.Mock;
   setExtras: jest.Mock;
   setExtra: jest.Mock;
   setLevel: jest.Mock;
 } {
   const scope = {
+    clearBreadcrumbs: jest.fn(),
     setTags: jest.fn(),
     setExtras: jest.fn(),
     setExtra: jest.fn(),
