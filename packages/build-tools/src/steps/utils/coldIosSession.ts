@@ -30,6 +30,7 @@ export async function createColdIosSessionAsync(
     env,
     logger,
     iosSimulatorUdid,
+    bootLibraries,
     attachedEgressUdid,
     packageVersion,
     localEgress,
@@ -40,6 +41,7 @@ export async function createColdIosSessionAsync(
     logger: bunyan;
     /** The Simulator this session is allowed to boot. */
     iosSimulatorUdid?: string;
+    bootLibraries?: string[];
     /** A separately prepared device that local egress needs to address exactly. */
     attachedEgressUdid?: string;
     packageVersion?: string;
@@ -96,11 +98,25 @@ export async function createColdIosSessionAsync(
         if (localEgress) {
           env = { ...env, ...buildLocalEgressSimulatorBootEnvironment(localEgress.port) };
         }
+        if (iosSimulatorUdid && bootLibraries?.length) {
+          const device = await IosSimulatorUtils.getDeviceAsync({
+            udid: iosSimulatorUdid as IosSimulatorUuid,
+            env,
+            signal,
+          });
+          signal?.throwIfAborted();
+          if (device?.state === 'Shutdown') {
+            env = appendBootLibraries(env, bootLibraries);
+          }
+        }
       } else if (usesLegacyEgressGuard && iosSimulatorUdid) {
-        const bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
+        let bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
         signal?.throwIfAborted();
         if (!bootEnv) {
           throw new Error('The local iOS egress handoff disappeared before boot.');
+        }
+        if (bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS && bootLibraries?.length) {
+          bootEnv = appendBootLibraries(bootEnv, bootLibraries);
         }
         const device = await IosSimulatorUtils.getDeviceAsync({
           udid: iosSimulatorUdid as IosSimulatorUuid,
@@ -148,5 +164,14 @@ export async function createColdIosSessionAsync(
     },
     // A cold launch either returns its handle or starts no process.
     async stopAsync() {},
+  };
+}
+
+function appendBootLibraries<T extends BuildStepEnv>(env: T, libraries: string[]) {
+  return {
+    ...env,
+    SERVE_SIM_ADDITIONAL_DYLIBS: [env.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries]
+      .filter(Boolean)
+      .join(':'),
   };
 }

@@ -38,7 +38,7 @@ import {
 } from '../startArgentRemoteSession';
 import { PackageManager } from '../../../utils/packageManager';
 import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
-import { resolveLocalEgressServeSimBootEnvironmentAsync } from '../../utils/localEgressGuard';
+import { readLocalEgressHandoffAsync } from '../../utils/localEgress';
 
 jest.mock('../../utils/endDeviceApps');
 // Redirect ~/.argent (where the tool-server writes its state file and event log) to a temp
@@ -78,9 +78,9 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
     getDeviceAsync: jest.fn().mockResolvedValue({ state: 'Shutdown' }),
   },
 }));
-jest.mock('../../utils/localEgressGuard', () => ({
-  resolveLocalEgressServeSimBootEnvironmentAsync: jest.fn().mockResolvedValue(null),
-  startLocalEgressGuardRelayAsync: jest.fn(),
+jest.mock('../../utils/localEgress', () => ({
+  ...jest.requireActual('../../utils/localEgress'),
+  readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
@@ -114,6 +114,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     jest.clearAllMocks();
 
     jest.mocked(spawn).mockResolvedValue(undefined as never);
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(null);
     jest.mocked(isProcessDescendantOfAsync).mockResolvedValue(true);
     jest.mocked(pollArgentArtifactsForUploadAsync).mockResolvedValue(undefined);
     mockStopAsync.mockResolvedValue(undefined);
@@ -1500,10 +1501,12 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
   });
 
   it('inserts the Argent bootstrap at boot and runs Argent from that install for local egress', async () => {
-    const guardPath = '/w/bin/egress-guard.dylib';
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: guardPath });
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+      port: 8899,
+      url: 'https://egress.example',
+      token: 'token',
+      fingerprint: 'fingerprint',
+    });
     let installDir: string | undefined;
     jest.mocked(spawn).mockImplementation((async (
       command: string,
@@ -1554,7 +1557,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
-          bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: `${guardPath}:${bootstrap}` },
+          bootLibraries: [bootstrap],
         })
       );
       expect(spawn).toHaveBeenCalledWith(
@@ -1579,9 +1582,12 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
   });
 
   it('reports Stop, not the killed install, when the session stops during the Argent install', async () => {
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/w/bin/egress-guard.dylib' });
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+      port: 8899,
+      url: 'https://egress.example',
+      token: 'token',
+      fingerprint: 'fingerprint',
+    });
     let installDir: string | undefined;
     let rejectInstall!: (error: Error) => void;
     let installStarted!: () => void;
@@ -1663,10 +1669,12 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
   });
 
   it('keeps the guard-only boot list and warns when Argent has no bootstrap library', async () => {
-    const guardPath = '/w/bin/egress-guard.dylib';
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: guardPath });
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+      port: 8899,
+      url: 'https://egress.example',
+      token: 'token',
+      fingerprint: 'fingerprint',
+    });
     let installDir: string | undefined;
     jest.mocked(spawn).mockImplementationOnce((async (
       _command: string,
@@ -1693,7 +1701,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       );
       expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: guardPath } })
+        expect.objectContaining({ bootLibraries: [] })
       );
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('has no native devtools bootstrap library')

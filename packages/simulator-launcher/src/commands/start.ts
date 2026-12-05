@@ -421,7 +421,7 @@ export function createWarmSimulatorSession({
     server = startServeSim(
       warmDevices.map(device => device.udid),
       signal,
-      residentEgressVersion
+      residentEgressVersion ? { residentEgressVersion } : undefined
     );
     for (const device of warmDevices) {
       ownedDevices.add(device.udid);

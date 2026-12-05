@@ -20,6 +20,7 @@ import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
 } from '../utils/localEgressSession';
+import { readLocalEgressHandoffAsync } from '../utils/localEgress';
 import { type DeviceSessionHost, startDeviceSessionHostAsync } from '../utils/deviceSessionHost';
 import {
   createWarmDeviceSessionServer,
@@ -191,8 +192,6 @@ export function createStartArgentRemoteSessionBuildFunction(
           return [argentInstall.bootstrapPath];
         };
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
-          // A warm Simulator is already booted, so its boot insert list is fixed.
-          resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
           deviceIdentifier: warmSession?.device.udid ?? residentFallbackDevice ?? deviceIdentifier,
@@ -215,6 +214,15 @@ export function createStartArgentRemoteSessionBuildFunction(
           `Starting argent remote session (version: ${versionSpec}, runtime: ${runtimePlatform}).`
         );
 
+        // Resolve one install before running any Argent command or starting an egress boot.
+        let bootLibraries: string[] | undefined;
+        if (!warmSession && iosStartup) {
+          const handoff = await readLocalEgressHandoffAsync();
+          startupSignal.throwIfAborted();
+          if (residentFallbackDevice || (handoff && handoff.platform !== 'android')) {
+            bootLibraries = await installArgentForBootAsync();
+          }
+        }
         // Start the potentially slow installation while Argent is being prepared.
         // On Linux expo-device-hub calls this again and awaits the same in-flight
         // setup before launching. On macOS this remains non-blocking, so only a
@@ -245,6 +253,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             ctx,
             {
               ...iosStartup,
+              ...(bootLibraries ? { bootLibraries } : {}),
               ...(residentFallbackDevice ? { recoverResidentEgress: true } : {}),
               separateLogPhase: true,
               runtimePlatform,

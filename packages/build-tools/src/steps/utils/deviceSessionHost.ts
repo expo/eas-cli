@@ -428,6 +428,8 @@ export type DeviceSessionHostOptions = {
   /** Origins whose pages may call the preview host's API, in addition to the website origins. */
   corsOrigins?: string[];
   iosSimulatorUdid?: string;
+  /** Additional libraries needed by a tool before an owned egress boot. */
+  bootLibraries?: string[];
   /** Launcher stopped an enrolled device after its warm adoption failed. */
   recoverResidentEgress?: boolean;
   /** Selected preview target; does not enable Simulator boot or setup. */
@@ -591,6 +593,7 @@ async function startDeviceSessionHostInternalAsync(
     signal,
     packageVersion,
     iosSimulatorUdid,
+    bootLibraries,
     recoverResidentEgress,
     previewDeviceId,
     installAppPath,
@@ -678,6 +681,7 @@ async function startDeviceSessionHostInternalAsync(
           env,
           logger,
           iosSimulatorUdid,
+          bootLibraries,
           attachedEgressUdid: !iosSimulatorUdid && localEgress ? previewDevice : undefined,
           packageVersion,
           localEgress,

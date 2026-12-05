@@ -12,7 +12,7 @@ import { type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { fetchWebPreviewTurnArgsAsync } from './remoteDeviceRunSession';
 import {
   type WarmIosSession,
-  WarmResidentToolMismatchError,
+  WarmResidentFallbackError,
   tryClaimWarmIosSessionAsync,
 } from './warmIosSession';
 
@@ -128,7 +128,7 @@ export async function runOnWarmIosSimulatorAsync<T>(
   try {
     warm = await tryClaimWarmIosSessionAsync({ ...claim, packageVersion });
   } catch (error) {
-    if (error instanceof WarmResidentToolMismatchError) {
+    if (error instanceof WarmResidentFallbackError) {
       claim.signal?.throwIfAborted();
       return await run(undefined, packageVersion, error.udid);
     }

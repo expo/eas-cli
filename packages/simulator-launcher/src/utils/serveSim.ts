@@ -44,7 +44,7 @@ export async function prepareResidentEgressVersionAsync(
 export function startServeSim(
   devices: string[],
   signal: AbortSignal,
-  residentEgressVersion?: string
+  { port = 3200, residentEgressVersion }: { port?: number; residentEgressVersion?: string } = {}
 ): ChildProcessHandle {
   signal.throwIfAborted();
   return commands.start(
@@ -55,7 +55,7 @@ export function startServeSim(
       '--host',
       '127.0.0.1',
       '--port',
-      '3200',
+      String(port),
       '--require-token',
       '--orphan',
       ...(residentEgressVersion ? ['--disable', 'egressGuard'] : []),

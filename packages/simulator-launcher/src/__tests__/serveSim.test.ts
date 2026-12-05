@@ -141,7 +141,7 @@ it('preloads a verified resident package in pass-through before any job is known
     ['@expo/serve-sim@0.20.0', '--egress-guard-support'],
     expect.any(AbortSignal)
   );
-  startServeSim(['PHONE'], controller.signal, version);
+  startServeSim(['PHONE'], controller.signal, { residentEgressVersion: version });
   expect(commands.start).toHaveBeenCalledWith(
     'bunx',
     expect.arrayContaining([

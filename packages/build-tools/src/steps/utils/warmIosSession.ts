@@ -31,9 +31,12 @@ const ClaimSchema = z.object({
 
 type Service = z.infer<typeof ServiceSchema>;
 
-export class WarmResidentToolMismatchError extends Error {
-  constructor(readonly udid: string) {
-    super('The warm tool does not match the requested package version.');
+export class WarmResidentFallbackError extends Error {
+  constructor(
+    readonly udid: string,
+    message: string
+  ) {
+    super(message);
   }
 }
 
@@ -98,6 +101,13 @@ export async function tryClaimWarmIosSessionAsync({
     if (localEgress && !claim.residentEgress) {
       throw new Error('The warm Simulator was not enrolled for local egress.');
     }
+    // A resident boot already has a fixed dyld insert list. Argent's bootstrap must be there at boot.
+    if (claim.residentEgress && engine === 'argent') {
+      throw new WarmResidentFallbackError(
+        claim.device.udid,
+        'Argent native devtools need a cold start on a resident egress Simulator.'
+      );
+    }
     const selectedVersion = {
       'serve-sim': claim.serveSimVersion,
       'agent-device': claim.agentDeviceVersion,
@@ -106,7 +116,10 @@ export async function tryClaimWarmIosSessionAsync({
     }[engine];
     if (packageVersion !== undefined && selectedVersion !== packageVersion) {
       if (claim.residentEgress && engine !== 'serve-sim') {
-        throw new WarmResidentToolMismatchError(claim.device.udid);
+        throw new WarmResidentFallbackError(
+          claim.device.udid,
+          'The warm tool does not match the requested package version.'
+        );
       }
       throw new Error('The warm tool does not match the requested package version.');
     }

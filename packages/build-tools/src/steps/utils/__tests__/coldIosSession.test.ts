@@ -13,6 +13,7 @@ import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../../util
 import { WarmSessionAdoptionError, runOnWarmIosSimulatorAsync } from '../warmDeviceSessionHost';
 
 jest.mock('@expo/turtle-spawn');
+jest.mock('node:fs/promises', () => ({ readFile: jest.fn() }));
 jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../localEgressGuard');
@@ -26,7 +27,9 @@ jest.mock('../remoteDeviceRunSession', () => ({
   spawnDetached: jest.fn(() => ({ stopAsync: jest.fn() })),
 }));
 
-const STATE_FILE = '/tmp/expo-simulator-startup.json';
+function setWarmupState(state: Record<string, unknown>) {
+  jest.mocked(fs.readFile).mockResolvedValue(JSON.stringify(state));
+}
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const logger = { info: jest.fn(), warn: jest.fn() } as any;
 
@@ -62,7 +65,7 @@ async function startServerAsync(
   });
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   jest.mocked(stopWarmSimulatorAsync).mockResolvedValue(undefined);
   jest.mocked(runSimulatorLauncherAsync).mockResolvedValue(
     JSON.stringify({
@@ -84,8 +87,7 @@ beforeEach(async () => {
       }) as ReturnType<typeof spawn>
   );
   Object.defineProperty(process, 'platform', { value: 'darwin' });
-  await fs.mkdir('/tmp', { recursive: true });
-  await fs.writeFile(STATE_FILE, JSON.stringify({ status: 'stopping' }));
+  setWarmupState({ status: 'stopping' });
 });
 afterEach(() => {
   Object.defineProperty(process, 'platform', platform);
@@ -96,7 +98,7 @@ it('starts serve-sim only after warm Simulator cleanup finished', async () => {
   await new Promise(resolve => setTimeout(resolve, 600));
   expect(spawnDetached).not.toHaveBeenCalled();
   expect(IosSimulatorUtils.getDeviceAsync).not.toHaveBeenCalled();
-  await fs.writeFile(STATE_FILE, JSON.stringify({ status: 'disabled', bootUuid: 'current-boot' }));
+  setWarmupState({ status: 'disabled', bootUuid: 'current-boot' });
   await starting;
   expect(spawnDetached).toHaveBeenCalledTimes(1);
 });
@@ -170,16 +172,13 @@ it('does not boot after an incompatible CLI probe', async () => {
 it.each([undefined, '1'])(
   'uses explicit pass-through for a retired device (warm flag: %s)',
   async warm => {
-    await fs.writeFile(
-      STATE_FILE,
-      JSON.stringify({
-        status: 'disabled',
-        bootUuid: 'current-boot',
-        residentEgress: true,
-        serveSimVersion: '0.20.0',
-        device: { udid: UDID },
-      })
-    );
+    setWarmupState({
+      status: 'disabled',
+      bootUuid: 'current-boot',
+      residentEgress: true,
+      serveSimVersion: '0.20.0',
+      device: { udid: UDID },
+    });
     await startServerAsync(undefined, {
       SERVE_SIM_RESIDENT_EGRESS_VERSION: '0.20.0',
       EAS_USE_WARM_SIMULATOR: warm,
@@ -255,6 +254,50 @@ it('preserves legacy cold guard injection without opting into resident cold egre
   );
 });
 
+it('appends the Argent bootstrap to the legacy guard for an owned cold boot', async () => {
+  jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue({
+    SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib',
+    SIMCTL_CHILD_HTTP_PROXY: 'http://localhost:8899',
+  });
+  await startServerAsync(
+    undefined,
+    { EAS_USE_WARM_SIMULATOR: '1' },
+    {
+      localEgress: handoff,
+      bootLibraries: ['/argent/bootstrap.dylib'],
+    }
+  );
+  expect(spawnDetached).toHaveBeenCalledWith(
+    expect.objectContaining({
+      env: expect.objectContaining({
+        SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib:/argent/bootstrap.dylib',
+        SIMCTL_CHILD_HTTP_PROXY: 'http://localhost:8899',
+      }),
+    })
+  );
+});
+
+it('recovers resident Argent on the same device and includes its bootstrap in a pass-through boot', async () => {
+  const run = jest.fn(async (warm, _version, udid) => {
+    expect(warm).toBeUndefined();
+    expect(udid).toBe(UDID);
+    expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+    return await startServerAsync(undefined, residentEnv, {
+      iosSimulatorUdid: udid,
+      recoverResidentEgress: true,
+      bootLibraries: ['/argent/bootstrap.dylib'],
+    });
+  });
+  await runOnWarmIosSimulatorAsync({ engine: 'argent', env: residentEnv, logger }, run);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(spawnDetached).toHaveBeenCalledWith(
+    expect.objectContaining({
+      args: [UDID, '--require-token', '--disable', 'egressGuard'],
+      env: expect.objectContaining({ SERVE_SIM_ADDITIONAL_DYLIBS: '/argent/bootstrap.dylib' }),
+    })
+  );
+});
+
 it('stops a compatible resident boot before falling back for only a tool version mismatch', async () => {
   const retry = jest.fn(async (_warm, _version, udid) => {
     expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
@@ -278,16 +321,13 @@ it.each([
   'only retries the verified retired device for an implicit target (%j)',
   async ({ bootUuid, requestedDevice, expected }) => {
     jest.mocked(stopWarmSimulatorAsync).mockImplementationOnce(async () => {
-      await fs.writeFile(
-        STATE_FILE,
-        JSON.stringify({
-          status: 'disabled',
-          bootUuid,
-          residentEgress: true,
-          serveSimVersion: '0.20.0',
-          device: { udid: UDID },
-        })
-      );
+      setWarmupState({
+        status: 'disabled',
+        bootUuid,
+        residentEgress: true,
+        serveSimVersion: '0.20.0',
+        device: { udid: UDID },
+      });
     });
     const run = jest.fn().mockResolvedValue(undefined);
     await runOnWarmIosSimulatorAsync(

@@ -112,33 +112,6 @@ describe('serve-sim Simulator preparation', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('inserts the boot libraries after the libraries the boot already inserts', async () => {
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib', SIMCTL_CHILD_A: '1' });
-    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
-    const startup = await resolveIosSessionStartupAsync({
-      ...hostOptions,
-      bootSimulator: true,
-      resolveBootLibrariesAsync: async () => ['/argent/bootstrap.dylib'],
-    });
-    expect(startup.iosStartup?.bootEnv).toEqual({
-      SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib:/argent/bootstrap.dylib',
-      SIMCTL_CHILD_A: '1',
-    });
-  });
-
-  it('does not resolve boot libraries when the boot inserts no libraries', async () => {
-    const resolveBootLibrariesAsync = jest.fn();
-    const startup = await resolveIosSessionStartupAsync({
-      ...hostOptions,
-      bootSimulator: true,
-      resolveBootLibrariesAsync,
-    });
-    expect(resolveBootLibrariesAsync).not.toHaveBeenCalled();
-    expect(startup.iosStartup?.bootEnv).toBeUndefined();
-  });
-
   it('prepares a session without an app when the workflow requests owned startup', async () => {
     const startup = await resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true });
     expect(startup.iosStartup?.iosSimulatorUdid).toBe('SELECTED-UDID');
