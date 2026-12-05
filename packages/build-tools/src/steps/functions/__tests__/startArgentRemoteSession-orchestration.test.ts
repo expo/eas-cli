@@ -39,6 +39,7 @@ import {
 import { PackageManager } from '../../../utils/packageManager';
 import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
 import { readLocalEgressHandoffAsync } from '../../utils/localEgress';
+import { waitForWarmSimulatorCleanupAsync } from '../../../utils/warmSimulatorCleanup';
 
 jest.mock('../../utils/endDeviceApps');
 // Redirect ~/.argent (where the tool-server writes its state file and event log) to a temp
@@ -54,6 +55,7 @@ jest.mock('node:os', () => {
 });
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../../sentry');
+jest.mock('../../../utils/warmSimulatorCleanup');
 jest.mock('../../../utils/processes', () => ({
   isProcessDescendantOfAsync: jest.fn(),
   killProcessGroup: jest.fn(),
@@ -1500,86 +1502,101 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     }
   });
 
-  it('inserts the Argent bootstrap at boot and runs Argent from that install for local egress', async () => {
-    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
-      port: 8899,
-      url: 'https://egress.example',
-      token: 'token',
-      fingerprint: 'fingerprint',
-    });
-    let installDir: string | undefined;
-    jest.mocked(spawn).mockImplementation((async (
-      command: string,
-      args: string[],
-      options: { cwd?: string }
-    ) => {
-      if (command === 'bun' && args[0] === 'add') {
-        installDir = options.cwd!;
-        const modules = path.join(installDir, 'node_modules');
-        const dylibs = path.join(modules, '@swmansion', 'argent', 'dylibs');
-        await fs.promises.mkdir(path.join(modules, '.bin'), { recursive: true });
-        await fs.promises.mkdir(dylibs, { recursive: true });
-        await fs.promises.writeFile(path.join(modules, '.bin', 'argent'), '');
-        await fs.promises.writeFile(path.join(dylibs, 'libArgentInjectionBootstrap.dylib'), '');
+  it.each(['local egress', 'retired resident boot'])(
+    'inserts the Argent bootstrap at boot and uses that install for %s',
+    async mode => {
+      if (mode === 'local egress') {
+        jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+          port: 8899,
+          url: 'https://egress.example',
+          token: 'token',
+          fingerprint: 'fingerprint',
+        });
+      } else {
+        jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValueOnce({
+          udid: 'SELECTED-IOS-UDID',
+          serveSimVersion: '0.20.0',
+        });
       }
-    }) as never);
-    try {
-      await createStartArgentRemoteSessionBuildFunction({} as CustomBuildContext).fn!(
-        {
-          logger: { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() },
-          global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
-        } as unknown as BuildStepContext,
-        {
-          inputs: {
-            package_version: { value: '0.34.0' },
-            max_idle_time_minutes: { value: undefined },
-            boot_simulator: { value: true },
-          },
-          outputs: {},
-          env: {},
-        } as never
-      );
+      let installDir: string | undefined;
+      jest.mocked(spawn).mockImplementation((async (
+        command: string,
+        args: string[],
+        options: { cwd?: string }
+      ) => {
+        if (command === 'bun' && args[0] === 'add') {
+          installDir = options.cwd!;
+          const modules = path.join(installDir, 'node_modules');
+          const dylibs = path.join(modules, '@swmansion', 'argent', 'dylibs');
+          await fs.promises.mkdir(path.join(modules, '.bin'), { recursive: true });
+          await fs.promises.mkdir(dylibs, { recursive: true });
+          await fs.promises.writeFile(path.join(modules, '.bin', 'argent'), '');
+          await fs.promises.writeFile(path.join(dylibs, 'libArgentInjectionBootstrap.dylib'), '');
+        }
+      }) as never);
+      try {
+        await createStartArgentRemoteSessionBuildFunction({} as CustomBuildContext).fn!(
+          {
+            logger: { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() },
+            global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+          } as unknown as BuildStepContext,
+          {
+            inputs: {
+              package_version: { value: '0.34.0' },
+              max_idle_time_minutes: { value: undefined },
+              boot_simulator: { value: true },
+            },
+            outputs: {},
+            env:
+              mode === 'retired resident boot'
+                ? { SERVE_SIM_RESIDENT_EGRESS_VERSION: '0.20.0' }
+                : {},
+          } as never
+        );
 
-      expect(spawn).toHaveBeenCalledWith(
-        'bun',
-        ['add', '@swmansion/argent@0.34.0'],
-        expect.objectContaining({ cwd: installDir })
-      );
-      const argentBin = path.join(installDir!, 'node_modules', '.bin', 'argent');
-      const bootstrap = path.join(
-        installDir!,
-        'node_modules',
-        '@swmansion',
-        'argent',
-        'dylibs',
-        'libArgentInjectionBootstrap.dylib'
-      );
-      expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          bootLibraries: [bootstrap],
-        })
-      );
-      expect(spawn).toHaveBeenCalledWith(
-        argentBin,
-        ['enable', 'artifacts-list-endpoint'],
-        expect.anything()
-      );
-      expect(spawnDetached).toHaveBeenCalledWith(
-        expect.objectContaining({
-          command: argentBin,
-          args: ['server', 'start', '--port', '0', '--idle-timeout', '0', '--force'],
-        })
-      );
-      expect(
-        jest.mocked(spawn).mock.calls.filter(([command]) => command === 'bun' || command === 'npx')
-      ).toHaveLength(1);
-    } finally {
-      if (installDir) {
-        await fs.promises.rm(installDir, { recursive: true, force: true });
+        expect(spawn).toHaveBeenCalledWith(
+          'bun',
+          ['add', '@swmansion/argent@0.34.0'],
+          expect.objectContaining({ cwd: installDir })
+        );
+        const argentBin = path.join(installDir!, 'node_modules', '.bin', 'argent');
+        const bootstrap = path.join(
+          installDir!,
+          'node_modules',
+          '@swmansion',
+          'argent',
+          'dylibs',
+          'libArgentInjectionBootstrap.dylib'
+        );
+        expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            bootLibraries: [bootstrap],
+          })
+        );
+        expect(spawn).toHaveBeenCalledWith(
+          argentBin,
+          ['enable', 'artifacts-list-endpoint'],
+          expect.anything()
+        );
+        expect(spawnDetached).toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: argentBin,
+            args: ['server', 'start', '--port', '0', '--idle-timeout', '0', '--force'],
+          })
+        );
+        expect(
+          jest
+            .mocked(spawn)
+            .mock.calls.filter(([command]) => command === 'bun' || command === 'npx')
+        ).toHaveLength(1);
+      } finally {
+        if (installDir) {
+          await fs.promises.rm(installDir, { recursive: true, force: true });
+        }
       }
     }
-  });
+  );
 
   it('reports Stop, not the killed install, when the session stops during the Argent install', async () => {
     jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({

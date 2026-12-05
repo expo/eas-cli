@@ -21,6 +21,8 @@ import {
   withLocalEgressSession,
 } from '../utils/localEgressSession';
 import { readLocalEgressHandoffAsync } from '../utils/localEgress';
+import { residentEgressVersion } from '../utils/residentEgressSupport';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import { type DeviceSessionHost, startDeviceSessionHostAsync } from '../utils/deviceSessionHost';
 import {
   createWarmDeviceSessionServer,
@@ -219,7 +221,21 @@ export function createStartArgentRemoteSessionBuildFunction(
         if (!warmSession && iosStartup) {
           const handoff = await readLocalEgressHandoffAsync();
           startupSignal.throwIfAborted();
-          if (residentFallbackDevice || (handoff && handoff.platform !== 'android')) {
+          const localEgress = handoff !== null && handoff.platform !== 'android';
+          const residentVersion =
+            !localEgress && !residentFallbackDevice ? residentEgressVersion(env) : undefined;
+          const retired = residentVersion
+            ? await waitForWarmSimulatorCleanupAsync(env, {
+                signal: startupSignal,
+                inspectRetiredWarmup: true,
+              })
+            : undefined;
+          const recoveringResident =
+            residentFallbackDevice !== undefined ||
+            (retired?.serveSimVersion === residentVersion &&
+              retired?.udid.toUpperCase() === iosStartup.iosSimulatorUdid.toUpperCase());
+          if (localEgress || recoveringResident) {
+            startupSignal.throwIfAborted();
             bootLibraries = await installArgentForBootAsync();
           }
         }
