@@ -1,6 +1,7 @@
 import {
   ANDROID_AM_START_OPTION_ARITIES,
   UserError,
+  getIosUrlSchemeApprovalCommand,
   quoteAndroidShellCommand,
   validateAndroidLaunchOptions,
 } from '@expo/eas-build-job';
@@ -16,8 +17,6 @@ import spawn, { SpawnResult } from '@expo/turtle-spawn';
 
 import { classifySimctlOpenUrlError, getSpawnOutputDetail } from '../utils/simctlErrors';
 
-const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval';
-const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
 // Match recognizable diagnostic/exception lines only so echoed `Starting: Intent { ... }` output
 // containing exception-like action names or extra values cannot trigger misclassification.
 const ANDROID_AM_START_INTENT_ECHO_PATTERN = /^\s*Starting: Intent \{/m;
@@ -313,27 +312,14 @@ async function preapproveIosUrlSchemeAsync({
   env: BuildStepEnv;
   logger: bunyan;
 }): Promise<void> {
-  const urlScheme = new URL(openUrl).protocol.slice(0, -1);
-  if (urlScheme === 'http' || urlScheme === 'https') {
+  const approval = getIosUrlSchemeApprovalCommand({ applicationIdentifier, openUrl });
+  if (!approval) {
     return;
   }
+  const { urlScheme, command } = approval;
 
   try {
-    await spawn(
-      'xcrun',
-      [
-        'simctl',
-        'spawn',
-        'booted',
-        'defaults',
-        'write',
-        IOS_URL_SCHEME_APPROVAL_DOMAIN,
-        `${IOS_URL_SCHEME_APPROVAL_KEY_PREFIX}${urlScheme}`,
-        '-string',
-        applicationIdentifier,
-      ],
-      { env, logger }
-    );
+    await spawn('xcrun', ['simctl', 'spawn', 'booted', ...command], { env, logger });
   } catch (error) {
     logger.warn(
       { err: error },

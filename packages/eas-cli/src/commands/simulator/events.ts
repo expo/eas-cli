@@ -28,6 +28,7 @@ import {
   getSimulatorCommandAliases,
   getSimulatorCommandHiddenAliases,
 } from '../../simulator/commandAliases';
+import { assertRemoteSimulatorSessionId } from '../../simulator/local/session';
 
 const POLL_INTERVAL_MS = 5_000;
 const POST_STOP_REFRESH_COUNT = 2;
@@ -74,6 +75,7 @@ export default class SimulatorEvents extends EasCommand {
         `No simulator session ID provided. Pass --id, or run \`eas simulator:start\` first to write ${SIMULATOR_DOTENV_FILE_NAME}.`
       );
     }
+    assertRemoteSimulatorSessionId(deviceRunSessionId, 'simulator:events');
 
     const printedEventIds = new Set<string>();
     let observedRunningSession = false;
