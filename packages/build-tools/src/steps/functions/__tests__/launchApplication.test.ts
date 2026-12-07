@@ -276,29 +276,28 @@ describe(launchApplicationAsync, () => {
     expect(mockedSpawn).toHaveBeenCalledTimes(1);
   });
 
-  it('lets Android resolve an ordinary web URL after launching the requested activity', async () => {
-    const logger = createMockLogger();
-    await launchApplicationAsync({
-      applicationIdentifier: 'com.example.app',
-      activityName: '.MainActivity',
-      openUrl: 'https://example.test/help',
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
-    expect(mockedSpawn.mock.calls.map(([, args]) => args)).toEqual([
-      ['shell', 'am', 'start', '-n', 'com.example.app/.MainActivity'],
-      [
-        'shell',
-        'am',
-        'start',
-        '-a',
-        'android.intent.action.VIEW',
-        '-d',
-        'https://example.test/help',
-      ],
-    ]);
-  });
+  it.each([
+    ['https://example.test/help', 'https://example.test/help'],
+    ['https://example.test/help?__expo_url=docs', "'https://example.test/help?__expo_url=docs'"],
+    ['http://expo-development-client/?url=docs', "'http://expo-development-client/?url=docs'"],
+  ])(
+    'lets Android resolve %s after launching the requested activity',
+    async (openUrl, shellUrl) => {
+      const logger = createMockLogger();
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: '.MainActivity',
+        openUrl,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger,
+      });
+      expect(mockedSpawn.mock.calls.map(([, args]) => args)).toEqual([
+        ['shell', 'am', 'start', '-n', 'com.example.app/.MainActivity'],
+        ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', shellUrl],
+      ]);
+    }
+  );
 
   it('passes launch arguments and opens a URL on Android', async () => {
     const logger = createMockLogger();

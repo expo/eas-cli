@@ -202,6 +202,9 @@ function isDevelopmentClientLaunchUrl(openUrl: string): boolean {
     return false;
   }
   const url = new URL(openUrl);
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    return false;
+  }
   return Boolean(
     url.searchParams.get('__expo_url') ||
     (url.hostname === 'expo-development-client' && url.searchParams.get('url'))
