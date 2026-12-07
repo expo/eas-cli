@@ -1,5 +1,6 @@
 import { RuntimeSettings } from '@expo/build-tools';
 import { Env, Job, Metadata, Platform, Workflow } from '@expo/eas-build-job';
+import { EAS_CLI_BUNDLE_DIR_ENV, EAS_CLI_CACHE_FILE_ENV } from '@expo/steps';
 import { spawnSync } from 'child_process';
 import micromatch from 'micromatch';
 import os from 'os';
@@ -8,6 +9,7 @@ import v8 from 'v8';
 
 import config from './config';
 import { Environment } from './constants';
+import { EAS_CLI_BUNDLE_DIR } from './easCliBundle';
 import { androidImagesWithJavaVersionLowerThen11 } from './external/turtle';
 import { getAccessedEnvs } from './utils/env';
 
@@ -140,6 +142,9 @@ export function getBuildEnv({
   } else if (config.env === Environment.STAGING) {
     setEnv(env, 'EXPO_STAGING', '1');
   }
+
+  setEnv(env, EAS_CLI_BUNDLE_DIR_ENV, EAS_CLI_BUNDLE_DIR);
+  setEnv(env, EAS_CLI_CACHE_FILE_ENV, path.join(config.workingdir, 'eas-cli-resolution.json'));
 
   return env;
 }
