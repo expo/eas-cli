@@ -15,6 +15,7 @@ import { findAndUploadXcodeBuildLogsAsync } from '../ios/xcodeBuildLogs';
 import { getEasFunctions } from '../steps/easFunctions';
 import { createIncrementRemoteBuildNumberBuildFunction } from '../steps/functions/incrementRemoteBuildNumber';
 import { createPrepareIosCredentialsBuildFunction } from '../steps/functions/prepareIosCredentials';
+import { createUpdateRemoteBuildMetadataBuildFunction } from '../steps/functions/updateRemoteBuildMetadata';
 import { createVerifyIosAppBuildFunction } from '../steps/functions/verifyIosApp';
 import { createBuildXcodeProjectBuildFunction } from '../steps/functions/xcode/buildXcodeProject';
 import { createConfigureXcodeSigningBuildFunction } from '../steps/functions/xcode/configureXcodeSigning';
@@ -186,6 +187,7 @@ export async function createXcodeWorkflowAsync(
       },
     },
     {
+      id: 'verify_ios_app',
       uses: 'eas/verify_ios_app',
       with: {
         archive_path: '${{ steps.build_xcode_project.outputs.archive_path }}',
@@ -197,8 +199,13 @@ export async function createXcodeWorkflowAsync(
       },
     },
     {
-      uses: 'eas/update_resolved_version',
-      with: { application_archive_path: '${{ steps.build_xcode_project.outputs.archive_path }}' },
+      uses: 'eas/update_remote_build_metadata',
+      with: {
+        app_name: '${{ steps.verify_ios_app.outputs.app_name }}',
+        application_identifier: '${{ steps.verify_ios_app.outputs.application_identifier }}',
+        app_version: '${{ steps.verify_ios_app.outputs.app_version }}',
+        build_number: '${{ steps.verify_ios_app.outputs.build_number }}',
+      },
     },
     {
       uses: 'eas/upload_artifact',
@@ -222,6 +229,7 @@ export async function createXcodeWorkflowAsync(
       createConfigureXcodeSigningBuildFunction(),
       createBuildXcodeProjectBuildFunction(),
       createVerifyIosAppBuildFunction(),
+      createUpdateRemoteBuildMetadataBuildFunction(customBuildCtx),
     ],
     loadCompositeFunction: createLocalCompositeFunctionLoader(
       path.join(customBuildCtx.projectSourceDirectory, job.projectRootDirectory ?? '.'),
