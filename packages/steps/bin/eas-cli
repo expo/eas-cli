@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+
+set -eo pipefail
+
+command=$(node "$(dirname "$0")/../dist/scripts/resolveEasCliCommand.js")
+prefix=()
+while IFS= read -r line; do
+  prefix+=("$line")
+done <<< "$command"
+
+exec env "${prefix[@]}" "$@"
