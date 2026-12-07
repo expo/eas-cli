@@ -4,6 +4,7 @@ import chalk from 'chalk';
 import { GraphQLError } from 'graphql/error';
 import nullthrows from 'nullthrows';
 
+import { maybeShowAgentSetupTipAsync } from './agentSetupTip';
 import AnalyticsContextField from './context/AnalyticsContextField';
 import ContextField from './context/ContextField';
 import DynamicLoggedInContextField from './context/DynamicLoggedInContextField';
@@ -21,6 +22,7 @@ import { ProjectIdContextField } from './context/ProjectIdContextField';
 import { ServerSideEnvironmentVariablesContextField } from './context/ServerSideEnvironmentVariablesContextField';
 import SessionManagementContextField from './context/SessionManagementContextField';
 import VcsClientContextField from './context/VcsClientContextField';
+import { createGraphqlClient } from './context/contextUtils/createGraphqlClient';
 import { EasCommandError } from './errors';
 import {
   AnalyticsWithOrchestration,
@@ -34,6 +36,9 @@ import Sentry from '../sentry';
 import SessionManager from '../user/SessionManager';
 import { Actor, getActorDisplayName } from '../user/User';
 import { Client } from '../vcs/vcs';
+
+/** Keeps a stalled request from delaying the exit. */
+const AGENT_SETUP_TIP_REQUEST_TIMEOUT_MS = 3000;
 
 export type ContextInput<
   T extends {
@@ -180,6 +185,9 @@ export default abstract class EasCommand extends Command {
    */
   static skipTelemetry = false;
 
+  /** Show the agent setup tip after the command ends. See `agentSetupTip.ts`. */
+  static showsAgentSetupTip = false;
+
   /**
    * The user session manager. Responsible for coordinating all user session related state.
    * If needed in a subclass, use the SessionManager ContextOption.
@@ -280,11 +288,46 @@ export default abstract class EasCommand extends Command {
 
   // eslint-disable-next-line async-protect/async-suffix
   override async finally(err: Error): Promise<any> {
+    await this.maybeShowAgentSetupTipAsync(err);
     await this.analyticsInternal?.flushAsync();
     if (!(this.constructor as typeof EasCommand).skipTelemetry) {
       await Sentry.flush(2000);
     }
     return await super.finally(err);
+  }
+
+  private async maybeShowAgentSetupTipAsync(err: Error | undefined): Promise<void> {
+    const commandClass = this.constructor as typeof EasCommand;
+    const sessionManager = this.sessionManagerInternal;
+    const analytics = this.analyticsInternal;
+    if (!commandClass.showsAgentSetupTip || commandClass.skipTelemetry) {
+      return;
+    }
+    // Analytics off also turns off experiments, so skip the preference read and write too.
+    if (!sessionManager || !analytics || analytics.getDeviceId() === null) {
+      return;
+    }
+    await maybeShowAgentSetupTipAsync({
+      command: `eas ${this.id}`,
+      commandFailed: !!err,
+      analytics,
+      getActorAsync: async () =>
+        await sessionManager.getUserAsync({ requestTimeoutMs: AGENT_SETUP_TIP_REQUEST_TIMEOUT_MS }),
+      getGraphqlClient: () =>
+        createGraphqlClient(
+          {
+            accessToken: sessionManager.getAccessToken(),
+            sessionSecret: sessionManager.getSessionSecret(),
+          },
+          { requestTimeoutMs: AGENT_SETUP_TIP_REQUEST_TIMEOUT_MS }
+        ),
+      getExperimentationAsync: async () =>
+        await EasCommand.ContextOptions.Experimentation.experimentation.getValueAsync({
+          nonInteractive: true,
+          sessionManager,
+          analytics,
+        }),
+    });
   }
 
   protected override catch(err: Error): Promise<any> {
