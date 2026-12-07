@@ -25,6 +25,7 @@ jest.mock('../../analytics/AnalyticsManager', () => {
   };
 });
 jest.mock('../../log');
+jest.mock('../agentSetupTip');
 
 const mockRequestId = uuidv4();
 
@@ -496,6 +497,117 @@ describe('EasCommand', () => {
           expect((caughtError as Error).message).toEqual('GraphQL request failed.');
         }
       });
+    });
+  });
+  describe('agent setup tip', () => {
+    beforeEach(() => {
+      jest.mocked(analytics.getDeviceId).mockReturnValue('test-device-id');
+    });
+
+    it('runs after a command that shows the tip, before analytics flush', async () => {
+      const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
+      const TestEasCommand = createTestEasCommand();
+      TestEasCommand.showsAgentSetupTip = true;
+
+      await TestEasCommand.run([], mockConfig);
+
+      expect(maybeShowAgentSetupTipAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ command: 'eas testEasCommand', commandFailed: false })
+      );
+      expect(maybeShowAgentSetupTipAsync.mock.invocationCallOrder[0]).toBeLessThan(
+        (analytics.flushAsync as jest.Mock).mock.invocationCallOrder[0]
+      );
+    });
+
+    it('runs after the error message when the command fails', async () => {
+      const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
+      const Log = jest.requireMock('../../log').default;
+      const TestEasCommand = createTestEasCommand();
+      TestEasCommand.showsAgentSetupTip = true;
+      jest.spyOn(TestEasCommand.prototype, 'runAsync').mockRejectedValue(new Error('Boom'));
+
+      await expect(TestEasCommand.run([], mockConfig)).rejects.toThrow(
+        'testEasCommand command failed.'
+      );
+
+      expect(maybeShowAgentSetupTipAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ commandFailed: true })
+      );
+      expect(Log.errorToStderr.mock.invocationCallOrder[0]).toBeLessThan(
+        maybeShowAgentSetupTipAsync.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('passes an actor lookup and a GraphQL client with a short timeout, and a non-interactive experimentation client', async () => {
+      const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
+      const TestEasCommand = createTestEasCommand();
+      TestEasCommand.showsAgentSetupTip = true;
+      const EasCommand = require('../EasCommand').default;
+      const graphqlClient = {};
+      const createGraphqlClientSpy = jest
+        .spyOn(require('../context/contextUtils/createGraphqlClient'), 'createGraphqlClient')
+        .mockReturnValue(graphqlClient);
+      const experimentation = {};
+      const getValueAsyncSpy = jest
+        .spyOn(EasCommand.ContextOptions.Experimentation.experimentation, 'getValueAsync')
+        .mockResolvedValue(experimentation);
+
+      try {
+        await TestEasCommand.run([], mockConfig);
+        const { getActorAsync, getGraphqlClient, getExperimentationAsync } =
+          maybeShowAgentSetupTipAsync.mock.calls[0][0];
+
+        const SessionManager = jest.requireMock('../../user/SessionManager').default;
+        const actor = { __typename: 'User' };
+        const getUserAsyncSpy = jest
+          .spyOn(SessionManager.prototype, 'getUserAsync')
+          .mockResolvedValue(actor as any);
+        expect(await getActorAsync()).toBe(actor);
+        expect(getUserAsyncSpy).toHaveBeenCalledWith({ requestTimeoutMs: 3000 });
+
+        expect(getGraphqlClient()).toBe(graphqlClient);
+        expect(createGraphqlClientSpy).toHaveBeenCalledWith(expect.anything(), {
+          requestTimeoutMs: 3000,
+        });
+        expect(await getExperimentationAsync()).toBe(experimentation);
+        expect(getValueAsyncSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ nonInteractive: true, analytics })
+        );
+      } finally {
+        createGraphqlClientSpy.mockRestore();
+        getValueAsyncSpy.mockRestore();
+      }
+    });
+
+    it('does not run for other commands', async () => {
+      const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
+      const TestEasCommand = createTestEasCommand();
+
+      await TestEasCommand.run([], mockConfig);
+
+      expect(maybeShowAgentSetupTipAsync).not.toHaveBeenCalled();
+    });
+
+    it('does not run when analytics is off', async () => {
+      const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
+      const TestEasCommand = createTestEasCommand();
+      TestEasCommand.showsAgentSetupTip = true;
+      jest.mocked(analytics.getDeviceId).mockReturnValue(null);
+
+      await TestEasCommand.run([], mockConfig);
+
+      expect(maybeShowAgentSetupTipAsync).not.toHaveBeenCalled();
+    });
+
+    it('does not run when telemetry is skipped', async () => {
+      const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
+      const TestEasCommand = createTestEasCommand();
+      TestEasCommand.showsAgentSetupTip = true;
+      TestEasCommand.skipTelemetry = true;
+
+      await TestEasCommand.run([], mockConfig);
+
+      expect(maybeShowAgentSetupTipAsync).not.toHaveBeenCalled();
     });
   });
 });
