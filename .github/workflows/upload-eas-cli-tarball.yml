@@ -1,0 +1,38 @@
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: "Release tag to build the tarball from, for example v28.3.1."
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: "Release tag to build the tarball from, for example v28.3.1."
+
+name: Upload an eas-cli tarball for workers
+
+jobs:
+  upload:
+    name: Upload eas-cli ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: ./.github/actions/setup-mise
+      - name: Package the tarball
+        run: packages/eas-cli/scripts/package-for-workers.sh "eas-cli-${TAG#v}.tar.gz"
+      - uses: ./.github/internal-actions/setup-gcloud
+      - name: Upload the tarball
+        run: |
+          gcloud storage cp --no-clobber \
+            --cache-control="public, max-age=31536000, immutable" \
+            "eas-cli-${TAG#v}.tar.gz" "gs://eas-build-worker-tarballs/eas-cli/eas-cli-${TAG#v}.tar.gz"
