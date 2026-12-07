@@ -7,6 +7,7 @@ import {
   XcodeProject,
   project as parseProject,
 } from 'xcode';
+import { z } from 'zod';
 
 import { ApplePlatform } from './platforms';
 
@@ -23,9 +24,14 @@ export interface XcodeTarget {
   name: string;
 }
 
-export interface XcodeTargetWithBundleIdentifier extends XcodeTarget {
-  bundleIdentifier: string;
-}
+const XcodeTargetWithBundleIdentifierZ = z.object({
+  id: z.string(),
+  name: z.string(),
+  bundleIdentifier: z.string(),
+});
+export const XcodeTargetsWithBundleIdentifierZ = z.array(XcodeTargetWithBundleIdentifierZ);
+
+export type XcodeTargetWithBundleIdentifier = z.output<typeof XcodeTargetWithBundleIdentifierZ>;
 
 interface PlatformFiltered {
   platformFilter?: string;
