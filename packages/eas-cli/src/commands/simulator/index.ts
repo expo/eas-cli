@@ -548,6 +548,7 @@ With local egress, actions wait for the connection and require interactive mode.
     const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
     let startupDeadline: number | undefined = Date.now() + STARTUP_TIMEOUT_MS;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
+    let jobRunEnded = false;
 
     try {
       while (!sessionInterrupt.signal.aborted) {
@@ -575,6 +576,7 @@ With local egress, actions wait for the connection and require interactive mode.
           jobRunStatus === JobRunStatus.Canceled ||
           jobRunStatus === JobRunStatus.Finished
         ) {
+          jobRunEnded = true;
           throw new Error(
             `Turtle job run for simulator session ${deviceRunSessionId} ${jobRunStatus.toLowerCase()} before the ${flags.type} session was ready. ${link(deviceRunSessionUrl)}${await formatJobRunErrorsAsync(graphqlClient, deviceRunSessionId, sessionInterrupt.signal)}`
           );
@@ -605,7 +607,8 @@ With local egress, actions wait for the connection and require interactive mode.
         await ensureDeviceRunSessionStoppedSafelyAsync(
           graphqlClient,
           deviceRunSessionId,
-          DeviceRunSessionClientStopReason.ClientError
+          // When the job run already ended, send no reason, so the server keeps its own reason.
+          jobRunEnded ? undefined : DeviceRunSessionClientStopReason.ClientError
         )
       ) {
         await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
@@ -887,7 +890,7 @@ With local egress, actions wait for the connection and require interactive mode.
       if (jsonFlag || imported.config?.actions?.length) {
         // Keep the previous session's saved credentials until setup succeeds.
         simulatorEnvWritten = await writeReadySimulatorEnvAsync();
-        if (sessionInterrupt.signal.aborted) {
+        if (sessionInterrupt.signal.aborted && !egressError) {
           await stopDeviceRunSessionAfterInterruptAsync({
             graphqlClient,
             deviceRunSessionId,
@@ -1218,7 +1221,7 @@ async function resetSimulatorEnvVerboseAsync(
 async function ensureDeviceRunSessionStoppedSafelyAsync(
   graphqlClient: ExpoGraphqlClient,
   deviceRunSessionId: string,
-  reason: DeviceRunSessionClientStopReason
+  reason: DeviceRunSessionClientStopReason | undefined
 ): Promise<boolean> {
   try {
     await DeviceRunSessionMutation.ensureDeviceRunSessionStoppedAsync(

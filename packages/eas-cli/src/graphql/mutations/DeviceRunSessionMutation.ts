@@ -50,7 +50,7 @@ export const DeviceRunSessionMutation = {
   async ensureDeviceRunSessionStoppedAsync(
     graphqlClient: ExpoGraphqlClient,
     deviceRunSessionId: string,
-    reason: DeviceRunSessionClientStopReason
+    reason: DeviceRunSessionClientStopReason | undefined
   ): Promise<
     EnsureDeviceRunSessionStoppedMutation['deviceRunSession']['ensureDeviceRunSessionStopped']
   > {
