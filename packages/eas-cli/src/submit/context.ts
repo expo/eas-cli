@@ -10,6 +10,7 @@ import {
 } from '../analytics/AnalyticsManager';
 import { ExpoGraphqlClient } from '../commandUtils/context/contextUtils/createGraphqlClient';
 import { CredentialsContext } from '../credentials/context';
+import { ApplePlatform } from '../credentials/ios/appstore/constants';
 import { getOwnerAccountForProjectIdAsync } from '../project/projectUtils';
 import { Actor } from '../user/User';
 import { Client } from '../vcs/vcs';
@@ -34,6 +35,7 @@ export interface SubmissionContext<T extends Platform> {
   analytics: Analytics;
   vcsClient: Client;
   applicationIdentifierOverride?: string;
+  applePlatform?: ApplePlatform;
   whatToTest?: string;
   specifiedProfile?: string;
 }
@@ -57,6 +59,7 @@ export async function createSubmissionContextAsync<T extends Platform>(params: {
   profile: SubmitProfile<T>;
   projectDir: string;
   applicationIdentifier?: string;
+  applePlatform?: ApplePlatform;
   actor: Actor;
   graphqlClient: ExpoGraphqlClient;
   analytics: Analytics;

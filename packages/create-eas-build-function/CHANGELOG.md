@@ -1,5 +1,13 @@
 # create-eas-build-function
 
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+No changes in this release.
+
 ## 28.1.0
 
 No changes in this release.

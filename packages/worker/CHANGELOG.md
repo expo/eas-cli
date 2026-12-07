@@ -1,5 +1,15 @@
 # @expo/worker
 
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+### Patch Changes
+
+- Skip unused package-manager version checks during worker startup. ([#5030](https://github.com/expo/eas-cli/pull/5030) by [@gwdp](https://github.com/gwdp))
+
 ## 28.1.0
 
 ### Minor Changes
