@@ -121,14 +121,20 @@ export async function launchApplicationAsync({
     return;
   }
 
+  validateAndroidLaunchOptions({ launchArgs, openUrl });
+
+  if (openUrl && !launchArgs.length && isDevelopmentClientLaunchUrl(openUrl)) {
+    // A separate activity launch can redirect to the dev launcher home while the VIEW intent loads.
+    await openAndroidUrlAsync(openUrl, applicationIdentifier, env, logger);
+    return;
+  }
+
   if (!activityName) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_MISSING_ACTIVITY',
       'Launching an Android application requires activity_name.'
     );
   }
-
-  validateAndroidLaunchOptions({ launchArgs, openUrl });
 
   logApplicationLaunch(logger, applicationIdentifier, launchArgs);
   // Android does not support process arguments like iOS. Pass raw `am start` Intent
@@ -187,40 +193,71 @@ export async function launchApplicationAsync({
   }
 
   if (openUrl) {
-    logger.info(`Opening ${openUrl} in ${applicationIdentifier}.`);
-    let openUrlResult: SpawnResult;
-    try {
-      openUrlResult = await spawnAndroidShellCommandAsync(
-        ['am', 'start', '-a', 'android.intent.action.VIEW', '-d', openUrl],
-        { env, logger }
-      );
-    } catch (err) {
-      if (err instanceof UserError) {
-        throw err;
-      }
-      const streams = getSpawnStreams(err);
-      if (
-        findMatchingOutputLine(streams.stderr, ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN) ??
-        (streams.stderr.trim().length === 0
-          ? findMatchingOutputLine(streams.stdout, ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN)
-          : undefined)
-      ) {
-        throw createUnregisteredUrlSchemeError(openUrl, err);
-      }
+    await openAndroidUrlAsync(openUrl, undefined, env, logger);
+  }
+}
+
+function isDevelopmentClientLaunchUrl(openUrl: string): boolean {
+  if (!URL.canParse(openUrl)) {
+    return false;
+  }
+  const url = new URL(openUrl);
+  return Boolean(
+    url.searchParams.get('__expo_url') ||
+    (url.hostname === 'expo-development-client' && url.searchParams.get('url'))
+  );
+}
+
+async function openAndroidUrlAsync(
+  openUrl: string,
+  targetPackage: string | undefined,
+  env: BuildStepEnv,
+  logger: bunyan
+): Promise<void> {
+  logger.info(targetPackage ? `Opening ${openUrl} in ${targetPackage}.` : `Opening ${openUrl}.`);
+  let openUrlResult: SpawnResult;
+  try {
+    openUrlResult = await spawnAndroidShellCommandAsync(
+      [
+        'am',
+        'start',
+        '-a',
+        'android.intent.action.VIEW',
+        '-d',
+        openUrl,
+        ...(targetPackage ? ['-p', targetPackage] : []),
+      ],
+      { env, logger }
+    );
+  } catch (err) {
+    if (err instanceof UserError) {
       throw err;
     }
-    // Older Android images (including API 30 and Android 14) print the unresolved-Intent error
-    // for `am start` without `-W` to stderr while exiting with status 0. Inspect stderr only so
-    // decoded custom-scheme URI data in Android 11's `Starting: Intent` stdout echo cannot trigger
-    // a false failure on a successful deep link.
+    const streams = getSpawnStreams(err);
     if (
-      findMatchingOutputLine(
-        getSpawnStreams(openUrlResult).stderr,
-        ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN
-      )
+      findMatchingOutputLine(streams.stderr, ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN) ??
+      (streams.stderr.trim().length === 0
+        ? findMatchingOutputLine(streams.stdout, ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN)
+        : undefined)
     ) {
-      throw createUnregisteredUrlSchemeError(openUrl);
+      throw createUnregisteredUrlSchemeError(openUrl, targetPackage, err);
     }
+    throw err;
+  }
+  // Older Android images (including API 30 and Android 14) print the unresolved-Intent error
+  // for `am start` without `-W` to stderr while exiting with status 0. Inspect stderr only so
+  // decoded custom-scheme URI data in Android 11's `Starting: Intent` stdout echo cannot trigger
+  // a false failure on a successful deep link.
+  const { stderr } = getSpawnStreams(openUrlResult);
+  if (findMatchingOutputLine(stderr, ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN)) {
+    throw createUnregisteredUrlSchemeError(openUrl, targetPackage);
+  }
+  const failure = findMatchingOutputLine(stderr, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN);
+  if (failure) {
+    throw new UserError(
+      'EAS_LAUNCH_APPLICATION_FAILED',
+      `Android failed to open the URL (${failure}).`
+    );
   }
 }
 
@@ -245,14 +282,18 @@ function createAndroidInvalidLaunchInputError(
   );
 }
 
-function createUnregisteredUrlSchemeError(openUrl: string, cause?: unknown): UserError {
+function createUnregisteredUrlSchemeError(
+  openUrl: string,
+  targetPackage?: string,
+  cause?: unknown
+): UserError {
   const urlScheme = getUrlScheme(openUrl);
   const targetDescription = urlScheme
     ? `the "${urlScheme}://" URL from "open_url"`
     : 'the "open_url" VIEW intent';
   return new UserError(
     'EAS_LAUNCH_APPLICATION_UNREGISTERED_URL_SCHEME',
-    `No installed activity on the Android Emulator matched the VIEW intent for ${targetDescription}. Ensure the app's AndroidManifest.xml registers an intent filter matching the URL's scheme, host, and path, or update "open_url".`,
+    `No installed activity ${targetPackage ? `in ${targetPackage}` : 'on the Android Emulator'} matched the VIEW intent for ${targetDescription}. Ensure the app's AndroidManifest.xml registers an intent filter matching the URL's scheme, host, and path, or update "open_url".`,
     cause !== undefined ? { cause } : undefined
   );
 }
