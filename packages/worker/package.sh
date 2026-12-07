@@ -93,6 +93,13 @@ yarn workspaces focus @expo/worker --production
 rm -rf tsconfig.json tsconfig.build.json
 popd >/dev/null 2>&1
 
+eas_cli_bundle_dir="$target_worker_dir/eas-cli-bundle"
+mkdir -p "$eas_cli_bundle_dir"
+cp "$WORKER_DIR/eas-cli-bundle/package.json" "$WORKER_DIR/eas-cli-bundle/yarn.lock" "$WORKER_DIR/eas-cli-bundle/.yarnrc.yml" "$eas_cli_bundle_dir"
+pushd "$eas_cli_bundle_dir" >/dev/null 2>&1
+yarn install --immutable
+popd >/dev/null 2>&1
+
 if [[ "$PLATFORM" != "ios" ]]; then
   rm -f "$target_root_dir/packages/build-tools/bin/egress-guard.dylib"
 fi

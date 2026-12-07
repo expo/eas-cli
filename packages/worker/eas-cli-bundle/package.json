@@ -1,0 +1,9 @@
+{
+  "name": "eas-cli-bundle",
+  "private": true,
+  "dependencies": {
+    "eas-cli-production": "npm:eas-cli@28.2.0",
+    "eas-cli-staging": "npm:eas-cli@28.2.0"
+  },
+  "packageManager": "yarn@4.12.0"
+}
