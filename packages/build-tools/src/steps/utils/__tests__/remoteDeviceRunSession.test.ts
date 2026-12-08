@@ -3,9 +3,11 @@ import { bunyan } from '@expo/logger';
 import { BuildRuntimePlatform, BuildStepEnv, BuildStepInputValueTypeName } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import * as ngrok from '@ngrok/ngrok';
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -25,10 +27,14 @@ import {
 } from '../IosSimulatorRecordingUtils';
 import * as remoteDeviceRunSession from '../remoteDeviceRunSession';
 import { readServeSimServersAsync } from '../serveSimMetricsRecorder';
+import { endDeviceAppsAsync } from '../endDeviceApps';
 import { sleepAsync } from '../../../utils/retry';
 import { uploadDeviceRunSessionScreenRecordingsAsync } from '../deviceRunSessionScreenRecordings';
 import { DEVICE_RUN_SESSION_TOKEN_HEADER } from '../deviceRunSessionWorkerApi';
 import {
+  NON_EPHEMERAL_PORT_MAX,
+  NON_EPHEMERAL_PORT_MIN,
+  TOOL_TUNNEL_TEARDOWN_OPTIONS,
   createCorsOriginsInputProvider,
   createFrameAncestorsInputProvider,
   createIosSessionStartupInputProviders,
@@ -38,6 +44,8 @@ import {
   describeServeSimLaunch,
   ensureFfmpegInstalledOnceAsync,
   fetchWebPreviewTurnArgsAsync,
+  findAvailablePortAsync,
+  finishRemoteSessionAsync,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
   parseServeSimLaunchInputs,
@@ -63,6 +71,7 @@ import {
 import { parseNetworkCaptureFieldsInput, parseNetworkCaptureInputs } from '../networkCaptureFields';
 
 jest.mock('@ngrok/ngrok');
+jest.mock('../endDeviceApps');
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
@@ -154,6 +163,77 @@ describe(spawnDetached, () => {
       expect(handle.getExitError()).toBe(error);
     }
   );
+
+  it('waits for late stderr output to drain after exit before resolving waitForOutputDrainAsync', async () => {
+    jest.useFakeTimers();
+    try {
+      const stderr = new EventEmitter();
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1234,
+        unref: jest.fn(),
+        stderr,
+      });
+      jest.mocked(spawn).mockReturnValue(Object.assign(new Promise(() => {}), { child }) as never);
+
+      const handle = spawnDetached({ command: 'server', args: [], env: {} });
+      child.emit('exit', 1, null);
+      expect(handle.getExitError()).toBeInstanceOf(Error);
+      expect(handle.getOutput()).toBe('');
+
+      let settled = false;
+      const draining = handle.waitForOutputDrainAsync!({ timeoutMs: 1_000 }).then(() => {
+        settled = true;
+      });
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+
+      stderr.emit('data', 'Port 21001 is already in use — pick another with --port.\n');
+      child.emit('close', 1, null);
+
+      await draining;
+      expect(settled).toBe(true);
+      expect(handle.getOutput()).toContain('Port 21001 is already in use');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('resolves waitForOutputDrainAsync after the timeout when stdio pipes stay open', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 1234, unref: jest.fn() });
+      jest.mocked(spawn).mockReturnValue(Object.assign(new Promise(() => {}), { child }) as never);
+
+      const handle = spawnDetached({ command: 'server', args: [], env: {} });
+      let settled = false;
+      const draining = handle.waitForOutputDrainAsync!({ timeoutMs: 500 }).then(() => {
+        settled = true;
+      });
+      await jest.advanceTimersByTimeAsync(499);
+      expect(settled).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(draining).resolves.toBeUndefined();
+      expect(settled).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('propagates signal abort reason from waitForOutputDrainAsync', async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 1234, unref: jest.fn() });
+    jest.mocked(spawn).mockReturnValue(Object.assign(new Promise(() => {}), { child }) as never);
+
+    const handle = spawnDetached({ command: 'server', args: [], env: {} });
+    const controller = new AbortController();
+    const stopReason = new Error('cancelled during output drain');
+    const draining = handle.waitForOutputDrainAsync!({
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    controller.abort(stopReason);
+    await expect(draining).rejects.toBe(stopReason);
+  });
 });
 
 const DEVICE_RUN_SESSION_TOKEN = 'device-run-session-token';
@@ -186,6 +266,14 @@ function workerApiCallCount(route: string): number {
   return jest
     .mocked(turtleFetch)
     .mock.calls.filter(([url]) => url === `${DEVICE_RUN_SESSION_WORKER_URL}${route}`).length;
+}
+
+/** The JSON body of each stop request the worker sent. */
+function stopRequestBodies(): unknown[] {
+  return jest
+    .mocked(turtleFetch)
+    .mock.calls.filter(([url]) => url === `${DEVICE_RUN_SESSION_WORKER_URL}stop`)
+    .map(([, , options]) => (options as { json?: unknown } | undefined)?.json);
 }
 
 /**
@@ -225,6 +313,129 @@ function createStatusCtxMock(
 function createEnvMock(): BuildStepEnv {
   return { DEVICE_RUN_SESSION_ID: 'drs-id' } as unknown as BuildStepEnv;
 }
+
+describe(finishRemoteSessionAsync, () => {
+  const tunnelError = new Error('tunnel stop timed out');
+  const serverError = new Error('server stop failed');
+  const device = { runtimePlatform: BuildRuntimePlatform.DARWIN, env: createEnvMock() };
+
+  beforeEach(() => {
+    jest.mocked(Sentry).capture.mockReset();
+    jest.mocked(endDeviceAppsAsync).mockReset().mockResolvedValue();
+  });
+
+  it('ends the device apps after every other task, and does not fail a session on it', async () => {
+    const logger = { warn: jest.fn() } as unknown as bunyan;
+    const order: string[] = [];
+    let stopServer!: () => void;
+    const server = new Promise<void>(resolve => {
+      stopServer = resolve;
+    }).then(() => {
+      order.push('Appium server');
+    });
+    const appsError = new Error('simctl failed');
+    jest.mocked(endDeviceAppsAsync).mockImplementation(async () => {
+      order.push('device apps');
+      throw appsError;
+    });
+
+    const finish = finishRemoteSessionAsync({
+      logger,
+      device,
+      sessionFailed: false,
+      teardown: [['Appium server', server]],
+    });
+    stopServer();
+
+    await expect(finish).resolves.toBeUndefined();
+    expect(order).toEqual(['Appium server', 'device apps']);
+    expect(endDeviceAppsAsync).toHaveBeenCalledWith({ ...device, logger });
+    expect(jest.mocked(Sentry).capture.mock.calls).toEqual([
+      [
+        'Could not stop the device apps after the remote session ended',
+        appsError,
+        { level: 'warning' },
+      ],
+    ]);
+  });
+
+  it('does not fail a successful session when only a tunnel cannot stop', async () => {
+    const logger = { warn: jest.fn() } as unknown as bunyan;
+    await expect(
+      finishRemoteSessionAsync({
+        logger,
+        device,
+        sessionFailed: false,
+        teardown: [
+          ['Appium tunnel', Promise.reject(tunnelError), TOOL_TUNNEL_TEARDOWN_OPTIONS],
+          ['Appium server', Promise.resolve()],
+        ],
+      })
+    ).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      { err: tunnelError },
+      'Could not stop the Appium tunnel during remote session teardown.'
+    );
+    expect(jest.mocked(Sentry).capture.mock.calls).toEqual([
+      [
+        'Could not stop the Appium tunnel after the remote session ended',
+        tunnelError,
+        { level: 'warning' },
+      ],
+    ]);
+  });
+
+  it('fails a successful session with the first failure that fails the session', async () => {
+    const logger = { warn: jest.fn() } as unknown as bunyan;
+    await expect(
+      finishRemoteSessionAsync({
+        logger,
+        device,
+        sessionFailed: false,
+        teardown: [
+          ['Appium tunnel', Promise.reject(tunnelError), TOOL_TUNNEL_TEARDOWN_OPTIONS],
+          ['Appium server', Promise.reject(serverError)],
+        ],
+      })
+    ).rejects.toBe(serverError);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(Sentry).capture.mock.calls).toEqual([
+      [
+        'Could not stop the Appium tunnel after the remote session ended',
+        tunnelError,
+        { level: 'warning' },
+      ],
+    ]);
+  });
+
+  it('reports every teardown failure to Sentry when the session failed', async () => {
+    const logger = { warn: jest.fn() } as unknown as bunyan;
+    await expect(
+      finishRemoteSessionAsync({
+        logger,
+        device,
+        sessionFailed: true,
+        teardown: [
+          ['Appium tunnel', Promise.reject(tunnelError), TOOL_TUNNEL_TEARDOWN_OPTIONS],
+          ['Appium server', Promise.reject(serverError)],
+          ['session host', undefined],
+        ],
+      })
+    ).resolves.toBeUndefined();
+    expect(jest.mocked(Sentry).capture.mock.calls).toEqual([
+      [
+        'Could not stop the Appium tunnel after the remote session failed',
+        tunnelError,
+        { level: 'warning' },
+      ],
+      [
+        'Could not stop the Appium server after the remote session failed',
+        serverError,
+        { level: 'warning' },
+      ],
+    ]);
+  });
+});
 
 describe(createIosSessionStartupInputProviders, () => {
   it('declares optional inputs so existing workflows do not opt into owned startup', () => {
@@ -1787,7 +1998,7 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
     expect(jest.mocked(turtleFetch)).not.toHaveBeenCalled();
   });
 
-  it('returns normally when the maximum duration elapses', async () => {
+  it('stops the session with max_duration when the maximum duration elapses', async () => {
     const ctx = createStatusCtxMock([{ status: 'in-progress' }]);
     const logger = createLoggerMock();
     const waitPromise = waitForDeviceRunSessionStoppedAsync({
@@ -1806,7 +2017,41 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
     expect(logger.info).toHaveBeenCalledWith(
       'Device run session drs-id reached its maximum duration.'
     );
+    expect(stopRequestBodies()).toEqual([{ reason: 'max_duration' }]);
     expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
+  });
+
+  it('stops with max_duration when the maximum duration interrupts a status poll', async () => {
+    const ctx = createStatusCtxMock([{ error: new Error('The operation was aborted.') }]);
+    const waitPromise = waitForDeviceRunSessionStoppedAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      logger: createLoggerMock(),
+      maxDurationSeconds: 1,
+    });
+
+    jest.mocked(setTimeoutCallback).mock.calls[0][0]();
+    await waitPromise;
+
+    expect(stopRequestBodies()).toEqual([{ reason: 'max_duration' }]);
+  });
+
+  it('does not stop the session when the build step is canceled', async () => {
+    const ctx = createStatusCtxMock([{ status: 'in-progress' }]);
+    const abortController = new AbortController();
+    const waitPromise = waitForDeviceRunSessionStoppedAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      logger: createLoggerMock(),
+      maxDurationSeconds: 1,
+      signal: abortController.signal,
+    });
+
+    abortController.abort();
+    jest.mocked(setTimeoutCallback).mock.calls[0][0]();
+    await waitPromise;
+
+    expect(workerApiCallCount('stop')).toBe(0);
   });
 
   it('clears the duration timeout when the session stops first', async () => {
@@ -1851,6 +2096,23 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
     expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
   });
 
+  it('preserves an errored status when the duration timer fires during the response', async () => {
+    const ctx = createStatusCtxMock([]);
+    jest.mocked(turtleFetch).mockImplementationOnce(async () => {
+      (jest.mocked(setTimeoutCallback).mock.calls[0][0] as () => void)();
+      return workerApiResponse({ id: 'drs-id', status: 'errored' });
+    });
+    await expect(
+      waitForDeviceRunSessionStoppedAsync({
+        ctx,
+        deviceRunSessionId: 'drs-id',
+        logger: createLoggerMock(),
+        maxDurationSeconds: 30,
+      })
+    ).rejects.toThrow('Device run session drs-id errored.');
+    expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
+  });
+
   it('clears the duration timeout when the build step is aborted', async () => {
     const ctx = createStatusCtxMock([{ status: 'in-progress' }]);
     const abortController = new AbortController();
@@ -1867,6 +2129,33 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
 
     expect(workerApiCallCount('session')).toBe(1);
     expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
+  });
+
+  it('does not warn when retiring a watch aborts its pending status request', async () => {
+    const controller = new AbortController();
+    const logger = createLoggerMock();
+    const ctx = createCtxMock();
+    ctx.env.EAS_DEVICE_RUN_SESSION_TOKEN = 'worker-token';
+    jest.mocked(turtleFetch).mockImplementation(
+      async (_url, _method, options) =>
+        new Promise((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(new Error('request aborted')), {
+            once: true,
+          });
+        })
+    );
+    const waiting = waitForDeviceRunSessionStoppedAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      logger,
+      signal: controller.signal,
+    });
+
+    controller.abort();
+    await waiting;
+
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(Sentry.capture).not.toHaveBeenCalled();
   });
 
   it('logs and retries transient polling errors', async () => {
@@ -1953,6 +2242,7 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
       // One minute at the 5-second poll interval is 12 status polls.
       expect(workerApiCallCount('session')).toBe(12);
       expect(workerApiCallCount('stop')).toBe(1);
+      expect(stopRequestBodies()).toEqual([{ reason: 'idle_timeout' }]);
       expect(logger.info).toHaveBeenCalledWith(
         'Device run session drs-id had no activity for 1 minute(s) (max idle time). Stopping the session.'
       );
@@ -2042,11 +2332,70 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
         'Could not mark device run session drs-id as stopped. The session job ends anyway.'
       );
       expect(jest.mocked(Sentry).capture).toHaveBeenCalledWith(
-        'Could not mark idle device run session as stopped',
+        'Could not mark device run session as stopped',
         expect.any(Error),
-        { level: 'warning', extras: { deviceRunSessionId: 'drs-id' } }
+        { level: 'warning', extras: { deviceRunSessionId: 'drs-id', reason: 'idle_timeout' } }
       );
     });
+  });
+});
+
+describe('remote configuration cancellation', () => {
+  beforeEach(() => jest.mocked(turtleFetch).mockReset());
+
+  it('does not report readiness for an already stopped startup', async () => {
+    const controller = new AbortController();
+    const stopped = new Error('startup stopped');
+    controller.abort(stopped);
+
+    await expect(
+      remoteDeviceRunSession.uploadRemoteSessionConfigAsync({
+        ctx: createCtxMock(),
+        deviceRunSessionId: 'drs-id',
+        remoteConfig: {},
+        logger: createLoggerMock(),
+        signal: controller.signal,
+      })
+    ).rejects.toBe(stopped);
+    expect(turtleFetch).not.toHaveBeenCalled();
+  });
+
+  it('forwards cancellation to the in-flight readiness HTTP request', async () => {
+    const controller = new AbortController();
+    const ctx = createCtxMock();
+    ctx.env.EAS_DEVICE_RUN_SESSION_TOKEN = 'worker-token';
+    const stopped = new Error('session cancelled');
+    let entered!: () => void;
+    const requested = new Promise<void>(resolve => {
+      entered = resolve;
+    });
+    let requestAborted = false;
+    jest.mocked(turtleFetch).mockImplementation(
+      async (_url, _method, options) =>
+        new Promise((_resolve, reject) => {
+          entered();
+          options!.signal!.addEventListener(
+            'abort',
+            () => {
+              requestAborted = true;
+              reject(new Error('ready request aborted'));
+            },
+            { once: true }
+          );
+        })
+    );
+    const reporting = remoteDeviceRunSession.uploadRemoteSessionConfigAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      remoteConfig: {},
+      logger: createLoggerMock(),
+      signal: controller.signal,
+    });
+    await requested;
+    controller.abort(stopped);
+
+    await expect(reporting).rejects.toBe(stopped);
+    expect(requestAborted).toBe(true);
   });
 });
 
@@ -2429,5 +2778,194 @@ describe(ensureFfmpegInstalledOnceAsync, () => {
     await new Promise<void>(resolve => setImmediate(resolve));
 
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe(findAvailablePortAsync, () => {
+  const servers: net.Server[] = [];
+
+  function loadFreshFindAvailablePortAsync(): typeof findAvailablePortAsync {
+    let loaded!: typeof findAvailablePortAsync;
+    jest.isolateModules(() => {
+      ({ findAvailablePortAsync: loaded } =
+        require('../remoteDeviceRunSession') as typeof import('../remoteDeviceRunSession'));
+    });
+    return loaded;
+  }
+
+  async function occupyPortAsync(port = 0): Promise<{ server: net.Server; port: number }> {
+    const server = net.createServer();
+    server.unref();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => resolve());
+    });
+    servers.push(server);
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP address');
+    }
+    return { server, port: address.port };
+  }
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await Promise.all(
+      servers
+        .splice(0)
+        .map(server =>
+          server.listening
+            ? new Promise<void>(resolve => server.close(() => resolve()))
+            : Promise.resolve()
+        )
+    );
+  });
+
+  it('allocates bindable ports in 20000-31999, excluding fetch-blocked 10080 and OS ephemeral ranges', async () => {
+    expect(NON_EPHEMERAL_PORT_MIN).toBe(20_000);
+    expect(NON_EPHEMERAL_PORT_MAX).toBe(31_999);
+    // Node's built-in fetch blocks port 10080 (bad port), which preview activity polling must reach.
+    expect(NON_EPHEMERAL_PORT_MIN).toBeGreaterThan(10_080);
+
+    const findPort = loadFreshFindAvailablePortAsync();
+    for (let i = 0; i < 20; i++) {
+      const port = await findPort();
+      expect(Number.isInteger(port)).toBe(true);
+      expect(port).toBeGreaterThanOrEqual(20_000);
+      expect(port).toBeLessThanOrEqual(31_999);
+      expect(port).not.toBe(10_080);
+      // Linux default ephemeral range starts at 32768; macOS starts at 49152.
+      expect(port).toBeLessThan(32_768);
+    }
+  });
+
+  it('skips occupied ports in the preferred range and returns a free port', async () => {
+    const findPort = loadFreshFindAvailablePortAsync();
+    const busy = await occupyPortAsync(0);
+    const free = await occupyPortAsync(0);
+    await new Promise<void>(resolve => free.server.close(() => resolve()));
+
+    const randomIntSpy = jest
+      .spyOn(crypto, 'randomInt')
+      .mockReturnValueOnce(busy.port as never)
+      .mockReturnValueOnce(free.port as never);
+
+    const selected = await findPort({
+      minPort: Math.min(busy.port, free.port),
+      maxPort: Math.max(busy.port, free.port),
+      maxAttempts: 5,
+    });
+    expect(selected).toBe(free.port);
+    expect(randomIntSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not return the same port twice across consecutive calls', async () => {
+    const findPort = loadFreshFindAvailablePortAsync();
+    const first = await occupyPortAsync(0);
+    const second = await occupyPortAsync(0);
+    await Promise.all([
+      new Promise<void>(resolve => first.server.close(() => resolve())),
+      new Promise<void>(resolve => second.server.close(() => resolve())),
+    ]);
+    const minPort = Math.min(first.port, second.port);
+    const maxPort = Math.max(first.port, second.port);
+    const randomIntSpy = jest
+      .spyOn(crypto, 'randomInt')
+      .mockReturnValueOnce(first.port as never)
+      .mockReturnValueOnce(first.port as never)
+      .mockReturnValueOnce(second.port as never);
+
+    const allocatedFirst = await findPort({ minPort, maxPort, maxAttempts: 5 });
+    const allocatedSecond = await findPort({ minPort, maxPort, maxAttempts: 5 });
+    expect(allocatedFirst).toBe(first.port);
+    expect(allocatedSecond).toBe(second.port);
+    expect(randomIntSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('falls back to OS port 0 when all probed non-ephemeral ports are busy', async () => {
+    const findPort = loadFreshFindAvailablePortAsync();
+    const busy = await occupyPortAsync(0);
+
+    const fallbackPort = await findPort({
+      minPort: busy.port,
+      maxPort: busy.port,
+      maxAttempts: 5,
+    });
+    expect(fallbackPort).toBeGreaterThan(0);
+    expect(fallbackPort).not.toBe(busy.port);
+  });
+
+  it('retries EACCES without probing the same port twice and falls back to port 0', async () => {
+    const findPort = loadFreshFindAvailablePortAsync();
+    const attemptedPorts: number[] = [];
+    jest.spyOn(net, 'createServer').mockImplementation(() => {
+      const emitter = new EventEmitter() as net.Server;
+      let boundPort = 0;
+      let listening = false;
+      Object.defineProperty(emitter, 'listening', { get: () => listening });
+      emitter.unref = jest.fn(() => emitter);
+      emitter.address = jest.fn(() => ({ address: '127.0.0.1', family: 'IPv4', port: boundPort }));
+      emitter.close = jest.fn((cb?: (err?: Error) => void) => {
+        listening = false;
+        cb?.();
+        return emitter;
+      }) as net.Server['close'];
+      emitter.listen = jest.fn((port?: unknown) => {
+        const numericPort = Number(port);
+        attemptedPorts.push(numericPort);
+        queueMicrotask(() => {
+          if (numericPort !== 0) {
+            emitter.emit(
+              'error',
+              Object.assign(new Error('permission denied'), { code: 'EACCES' })
+            );
+          } else {
+            boundPort = 41_234;
+            listening = true;
+            emitter.emit('listening');
+          }
+        });
+        return emitter;
+      }) as net.Server['listen'];
+      return emitter;
+    });
+
+    const port = await findPort({
+      minPort: 20_000,
+      maxPort: 20_004,
+      maxAttempts: 10,
+    });
+
+    expect(port).toBe(41_234);
+    const probed = attemptedPorts.slice(0, -1);
+    expect(probed).toHaveLength(5);
+    expect(new Set(probed).size).toBe(5);
+    expect(attemptedPorts.at(-1)).toBe(0);
+  });
+
+  it('rethrows unexpected bind errors immediately without falling back', async () => {
+    const findPort = loadFreshFindAvailablePortAsync();
+    const attemptedPorts: number[] = [];
+    jest.spyOn(net, 'createServer').mockImplementation(() => {
+      const emitter = new EventEmitter() as net.Server;
+      Object.defineProperty(emitter, 'listening', { get: () => false });
+      emitter.unref = jest.fn(() => emitter);
+      emitter.listen = jest.fn((port?: unknown) => {
+        attemptedPorts.push(Number(port));
+        queueMicrotask(() => {
+          emitter.emit(
+            'error',
+            Object.assign(new Error('cannot assign requested address'), { code: 'EADDRNOTAVAIL' })
+          );
+        });
+        return emitter;
+      }) as net.Server['listen'];
+      return emitter;
+    });
+
+    await expect(findPort({ maxAttempts: 5 })).rejects.toMatchObject({
+      code: 'EADDRNOTAVAIL',
+    });
+    expect(attemptedPorts).toHaveLength(1);
   });
 });

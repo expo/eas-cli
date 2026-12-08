@@ -25,6 +25,8 @@ import { type ServeSimApplicationOptions } from '../utils/remoteDeviceRunSession
 import { type StartupTasks } from '../utils/startupTasks';
 import {
   type DetachedProcessHandle,
+  DeviceRunSessionStoppedError,
+  TOOL_TUNNEL_TEARDOWN_OPTIONS,
   finishRemoteSessionAsync,
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
@@ -101,6 +103,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     corsOrigins,
     tasks,
     warm,
+    onStarted,
     device,
   }: {
     env: BuildStepEnv;
@@ -119,10 +122,12 @@ export async function runAgentDeviceRemoteSessionAsync(
     tasks: StartupTasks;
     /** A claimed warm Simulator: adopt it and use its agent-device daemon. */
     warm?: WarmIosSession;
+    onStarted?: () => Promise<void>;
     device:
       | {
           booted: Promise<unknown>;
-          ready: Promise<unknown>;
+          /** Resolves with the identifier of the app it installed, if any. */
+          ready: Promise<string | void>;
         }
       | {
           iosSimulatorUdid: string;
@@ -142,6 +147,9 @@ export async function runAgentDeviceRemoteSessionAsync(
   let agentDeviceTunnel: Awaited<ReturnType<typeof startNgrokTunnelAsync>> | undefined;
   let sessionHost: DeviceSessionHost | undefined;
   let eventCollection: Awaited<ReturnType<typeof startAgentDeviceEventCollectionAsync>> | undefined;
+  let artifactUploads: Promise<void> | undefined;
+  // Ends periodic polling; the poller then runs one bounded final inventory and upload drain.
+  const stopArtifactPolling = new AbortController();
   let sessionFailed = false;
   const daemonSecrets = [ngrokAuthtoken];
   const hostBootedDevice = 'iosSimulatorUdid' in device ? device : undefined;
@@ -207,6 +215,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       authtoken: ngrokAuthtoken,
       healthCheck: { path: '/health' },
       logger: taskLogger,
+      signal: tasks.signal,
     });
     tasks.signal.throwIfAborted();
     taskLogger.info(`Tunnel is ready at ${agentDeviceTunnel.url}.`);
@@ -236,6 +245,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     const [
       { port: daemonPort, token: daemonToken, remoteSessionUrl: agentDeviceRemoteSessionUrl },
       webPreview,
+      installedApplicationIdentifier,
     ] = await Promise.all([agentDeviceStartup, sessionHostStartup, deviceReady]).catch(
       (err: unknown) => {
         // Also aborts for a `device.ready` that does not come from `tasks.run`.
@@ -245,10 +255,15 @@ export async function runAgentDeviceRemoteSessionAsync(
     );
     tasks.signal.throwIfAborted();
     logger.info(tasks.summary());
+    // Reported so clients can attach to the app of a session with no build record, like an
+    // `application_archive_url` one. The session host already launched the iOS app.
+    const applicationIdentifier = hostBootedDevice?.application
+      ? (await tasks.untilAborted(hostBootedDevice.application))?.launchAppIdentifier
+      : installedApplicationIdentifier;
 
     const sessionStart = await uploadRemoteSessionConfigWithLocalEgressAsync({
       env,
-      signal,
+      signal: tasks.signal,
       ctx,
       deviceRunSessionId,
       remoteConfig: {
@@ -257,23 +272,30 @@ export async function runAgentDeviceRemoteSessionAsync(
         webPreviewUrl: webPreview.previewPageUrl,
         previewApiUrl: webPreview.apiUrl,
         ...(webPreview.previewToken ? { webPreviewToken: webPreview.previewToken } : {}),
+        ...(applicationIdentifier ? { applicationIdentifier } : {}),
       },
       logger,
     });
     if (sessionStart === 'stopped') {
       return;
     }
+    await onStarted?.();
     tasks.signal.throwIfAborted();
-    void pollAgentDeviceArtifactsForUploadAsync(ctx, {
+    artifactUploads = pollAgentDeviceArtifactsForUploadAsync(ctx, {
       deviceRunSessionId,
       daemonUrl: `http://127.0.0.1:${daemonPort}`,
       daemonToken,
       logger,
+      signal,
+      stopPollingSignal: stopArtifactPolling.signal,
     });
+    // Attach a handler at once; the teardown still awaits and reports a rejection.
+    void artifactUploads.catch(() => {});
 
     eventCollection = await startAgentDeviceEventCollectionAsync({
       ctx,
       deviceRunSessionId,
+      sessionStartedAtMs: warm?.claimedAtMs,
       stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
       logger,
     });
@@ -294,37 +316,65 @@ export async function runAgentDeviceRemoteSessionAsync(
           : undefined,
     });
   } catch (error) {
+    if (
+      tasks.signal.reason instanceof DeviceRunSessionStoppedError &&
+      !(error instanceof AggregateError)
+    ) {
+      throw tasks.signal.reason;
+    }
     sessionFailed = true;
     throw error;
   } finally {
     // Promise.all rejects on the first failure while other tasks can still be starting.
     // They stop at their next abort check. Wait for all of them, so the teardown sees
     // everything that was started.
-    await Promise.allSettled([agentDeviceStartup, sessionHostStartup, deviceReady]);
+    const startupResults = await Promise.allSettled([
+      agentDeviceStartup,
+      sessionHostStartup,
+      deviceReady,
+    ]);
     const startedDaemon = daemonProcess;
+    const toolTeardown = (async () => {
+      try {
+        if (eventCollection) {
+          await stopAgentDeviceEventCollectionSafelyAsync({
+            eventCollection,
+            deviceRunSessionId,
+            logger,
+          });
+        }
+      } finally {
+        try {
+          // The final inventory reads from the daemon, so it finishes before the daemon stops.
+          stopArtifactPolling.abort();
+          await artifactUploads;
+        } finally {
+          await startedDaemon?.stopAsync();
+        }
+      }
+    })();
     await finishRemoteSessionAsync({
       logger,
+      device: { runtimePlatform, env },
       sessionFailed,
       teardown: [
-        ['agent-device tunnel', agentDeviceTunnel?.stopAsync()],
+        ...startupResults.flatMap((result): [string, Promise<unknown>][] =>
+          result.status === 'rejected' && result.reason instanceof AggregateError
+            ? [['startup cleanup', Promise.reject(result.reason)]]
+            : []
+        ),
+        ['agent-device tunnel', agentDeviceTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
+        ['agent-device daemon', toolTeardown],
         [
-          'agent-device daemon',
-          (startedDaemon || eventCollection) &&
-            (async () => {
-              try {
-                if (eventCollection) {
-                  await stopAgentDeviceEventCollectionSafelyAsync({
-                    eventCollection,
-                    deviceRunSessionId,
-                    logger,
-                  });
-                }
-              } finally {
-                await startedDaemon?.stopAsync();
-              }
-            })(),
+          'session host',
+          (async () => {
+            if (warm) {
+              // The warm host owns the daemon too; keep it alive through the final downloads.
+              await Promise.allSettled([toolTeardown]);
+            }
+            await sessionHost?.finishAsync();
+          })(),
         ],
-        ['session host', sessionHost?.finishAsync()],
       ],
     });
   }

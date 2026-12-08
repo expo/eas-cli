@@ -1,5 +1,75 @@
 # @expo/worker
 
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+### Patch Changes
+
+- Skip unused package-manager version checks during worker startup. ([#5030](https://github.com/expo/eas-cli/pull/5030) by [@gwdp](https://github.com/gwdp))
+
+## 28.1.0
+
+### Minor Changes
+
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+
+## 28.0.0
+
+### Patch Changes
+
+- Tag the Sentry events of a device run session job with `deviceRunSessionId` and `jobRunId`, so an error in Sentry can be traced to one session. ([#4948](https://github.com/expo/eas-cli/pull/4948) by [@sjkim-expo](https://github.com/sjkim-expo))
+
+## 27.11.0
+
+No changes in this release.
+
+## 27.10.0
+
+No changes in this release.
+
+## 27.9.0
+
+No changes in this release.
+
+## 27.8.0
+
+No changes in this release.
+
+## 27.7.2
+
+No changes in this release.
+
+## 27.7.1
+
+### Patch Changes
+
+- Update `node-forge`, `tar`, `nanoid`, `minimatch`, `joi`, `ajv`, `yaml`, and `zod` to versions with fixes for published security advisories. ([#4847](https://github.com/expo/eas-cli/pull/4847) by [@tchayen](https://github.com/tchayen))
+
+## 27.7.0
+
+No changes in this release.
+
+## 27.6.0
+
+No changes in this release.
+
+## 27.5.0
+
+### Patch Changes
+
+- Use the sandbox worker token for sandbox jobs when www provides one, and keep Expo credentials out of the commands of those jobs. ([#4807](https://github.com/expo/eas-cli/pull/4807) by [@AHGIJMKLKKZNPJKQR](https://github.com/AHGIJMKLKKZNPJKQR))
+
+## 27.4.1
+
+No changes in this release.
+
+## 27.4.0
+
+No changes in this release.
+
 ## 27.3.0
 
 ### Patch Changes

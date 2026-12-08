@@ -25,12 +25,14 @@ import { EasCommandError } from './errors';
 import {
   AnalyticsWithOrchestration,
   CommandEvent,
+  NoOpAnalytics,
   createAnalyticsAsync,
 } from '../analytics/AnalyticsManager';
+import { markAsParentCommand } from '../analytics/parentCommand';
 import Log, { link } from '../log';
 import Sentry from '../sentry';
 import SessionManager from '../user/SessionManager';
-import { getActorDisplayName } from '../user/User';
+import { Actor, getActorDisplayName } from '../user/User';
 import { Client } from '../vcs/vcs';
 
 export type ContextInput<
@@ -171,6 +173,14 @@ export default abstract class EasCommand extends Command {
   static contextDefinition: ContextInput = {};
 
   /**
+   * When true, skip analytics setup/flushing, Sentry reporting, and the startup
+   * `getUserAsync()` network lookup (`runAsync` receives `undefined`), while still
+   * setting `__EXPO_PARENT_COMMAND` for child processes. Intended for lightweight
+   * wrapper commands such as `simulator:exec`.
+   */
+  static skipTelemetry = false;
+
+  /**
    * The user session manager. Responsible for coordinating all user session related state.
    * If needed in a subclass, use the SessionManager ContextOption.
    */
@@ -234,36 +244,46 @@ export default abstract class EasCommand extends Command {
     return nullthrows(this.analyticsInternal);
   }
 
-  protected abstract runAsync(): Promise<any>;
+  /** The actor at command startup. A login during runAsync does not update this snapshot. */
+  protected abstract runAsync(actor: Actor | undefined): Promise<any>;
 
   // eslint-disable-next-line async-protect/async-suffix
   async run(): Promise<any> {
-    this.analyticsInternal = await createAnalyticsAsync();
-    this.sessionManagerInternal = new SessionManager(this.analytics);
+    // id is assigned by oclif in constructor based on the filepath:
+    // commands/submit === submit, commands/build/list === build:list
+    const command = `eas ${this.id}`;
+    const { parentCommand, restoreParentCommand } = markAsParentCommand(command);
 
-    // this is needed for logEvent call below as it identifies the user in the analytics system
-    // if possible
-    const actor = await this.sessionManager.getUserAsync();
-    if (actor) {
-      Sentry.setUser({
-        id: actor.id,
-        username: getActorDisplayName(actor),
-      });
+    try {
+      if ((this.constructor as typeof EasCommand).skipTelemetry) {
+        this.analyticsInternal = new NoOpAnalytics();
+        this.sessionManagerInternal = new SessionManager(this.analytics);
+        return await this.runAsync(undefined);
+      }
+
+      this.analyticsInternal = await createAnalyticsAsync(parentCommand);
+      this.sessionManagerInternal = new SessionManager(this.analytics);
+
+      // getUserAsync identifies the analytics actor before the command action is recorded.
+      const actor = await this.sessionManager.getUserAsync();
+      if (actor) {
+        Sentry.setUser({ id: actor.id, username: getActorDisplayName(actor) });
+      }
+      this.analytics.logEvent(CommandEvent.ACTION, { action: command });
+      return await this.runAsync(actor);
+    } finally {
+      // Commands can run inside each other, for example `eas open` runs `eas browse`.
+      // The outer command is the parent command again after the inner one ends.
+      restoreParentCommand();
     }
-
-    this.analytics.logEvent(CommandEvent.ACTION, {
-      // id is assigned by oclif in constructor based on the filepath:
-      // commands/submit === submit, commands/build/list === build:list
-      action: `eas ${this.id}`,
-    });
-
-    return await this.runAsync();
   }
 
   // eslint-disable-next-line async-protect/async-suffix
   override async finally(err: Error): Promise<any> {
-    await this.analytics.flushAsync();
-    await Sentry.flush(2000);
+    await this.analyticsInternal?.flushAsync();
+    if (!(this.constructor as typeof EasCommand).skipTelemetry) {
+      await Sentry.flush(2000);
+    }
     return await super.finally(err);
   }
 
@@ -327,17 +347,19 @@ export default abstract class EasCommand extends Command {
       Log.errorToStderr(err.message);
     }
     Log.debug(err);
-    Sentry.withScope(scope => {
-      scope.setTag('command', commandId);
-      scope.setTag('error_name', err.name);
-      scope.setExtra('commandId', commandId);
-      scope.setExtra('commandMessage', baseMessage);
-      scope.setExtra('originalMessage', err.message);
-      if (err instanceof CombinedError) {
-        scope.setExtra('graphQLErrorCount', err.graphQLErrors.length);
-      }
-      Sentry.captureException(err);
-    });
+    if (!(this.constructor as typeof EasCommand).skipTelemetry) {
+      Sentry.withScope(scope => {
+        scope.setTag('command', commandId);
+        scope.setTag('error_name', err.name);
+        scope.setExtra('commandId', commandId);
+        scope.setExtra('commandMessage', baseMessage);
+        scope.setExtra('originalMessage', err.message);
+        if (err instanceof CombinedError) {
+          scope.setExtra('graphQLErrorCount', err.graphQLErrors.length);
+        }
+        Sentry.captureException(err);
+      });
+    }
     const sanitizedError = new Error(baseMessage);
     sanitizedError.stack = err.stack;
     throw sanitizedError;

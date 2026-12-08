@@ -26,6 +26,10 @@ import {
   stripTerminalControlCharacters,
 } from '../../simulator/utils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import {
+  getSimulatorCommandAliases,
+  getSimulatorCommandHiddenAliases,
+} from '../../simulator/commandAliases';
 
 // serve-sim keeps sending heartbeats while its log source restarts, so the stream alone cannot show a failure.
 const LOG_SOURCE_HEALTH_CHECK_INTERVAL_MS = 10_000;
@@ -47,9 +51,9 @@ interface SimulatorLogsSnapshot {
 }
 
 export default class SimulatorLogs extends EasCommand {
-  static override aliases = ['sim:logs'];
-  static override description =
-    '[EXPERIMENTAL] show buffered logs from a remote iOS simulator session';
+  static override aliases = getSimulatorCommandAliases('logs');
+  static override hiddenAliases = getSimulatorCommandHiddenAliases('logs');
+  static override description = 'show buffered logs from a remote iOS simulator session';
 
   static override examples = [
     '<%= config.bin %> simulator:logs --follow',
@@ -189,7 +193,7 @@ export default class SimulatorLogs extends EasCommand {
       return;
     }
     for (const line of snapshot.lines) {
-      Log.log(formatLogLine(line.raw, flags.timestamp, line.at));
+      Log.log(formatLogLine(line.raw, flags.timestamp, { at: line.at }));
     }
   }
 }
@@ -200,7 +204,7 @@ function formatLogEnvelope(data: string): string {
     line = JSON.parse(data);
   } catch {}
   return typeof line?.raw === 'string' && isValidLogTime(line.at)
-    ? formatLogLine(line.raw, true, line.at)
+    ? formatLogLine(line.raw, true, { at: line.at })
     : formatLogLine(data);
 }
 

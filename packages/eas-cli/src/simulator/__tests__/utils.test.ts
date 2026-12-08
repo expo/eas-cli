@@ -9,7 +9,6 @@ import {
   DEVICE_RUN_SESSION_TYPE_FLAG_OPTIONS,
   DEVICE_RUN_SESSION_TYPE_FLAG_VALUES,
   DeviceRunSessionRemoteConfig,
-  EAS_SIMULATOR_WAITLIST_URL,
   deviceRunSessionTypeToFlagValue,
   deviceRunSessionTypesForFlagValue,
   formatEmbedPreviewUrl,
@@ -85,6 +84,33 @@ describe('local egress configuration', () => {
     expect(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env')).toContain(
       "export EAS_SIMULATOR_EGRESS_ALLOW=''"
     );
+  });
+
+  it('leaves out the commands that read the session file when the session was not saved', () => {
+    const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
+      sessionFileWritten: false,
+    });
+
+    expect(instructions).not.toContain('eas simulator:exec');
+    expect(instructions).not.toContain('eas simulator:egress');
+    // The variables hold the session's credentials. Do not print them in their place.
+    expect(instructions).not.toContain('daemon-token');
+    expect(instructions).not.toContain('egress-secret');
+    expect(instructions).toContain('🔀 Local egress');
+    expect(
+      formatRemoteSessionInstructions(iosAppiumConfig, 'dotenv', { sessionFileWritten: false })
+    ).toBe(
+      formatRemoteSessionInstructions(iosAppiumConfig, 'dotenv').replace(
+        'Run an Appium client with the simulator session environment:\n\neas simulator:exec <appium-client> [args...]\n\n',
+        ''
+      )
+    );
+    // `--out-config-type env` does not use the session file.
+    expect(
+      formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env', {
+        sessionFileWritten: false,
+      })
+    ).toBe(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env'));
   });
 
   it('links the session page when it is known, so refusals can be found', () => {
@@ -773,11 +799,13 @@ describe('dotenv instructions', () => {
 });
 
 describe(formatSimulatorUnavailableMessage, () => {
-  it('names the account and points at the waitlist', () => {
+  it('names the account, the paid plans, the billing page, and the account executive', () => {
     const message = formatSimulatorUnavailableMessage('acme');
 
     expect(message).toContain('acme');
-    expect(message).toContain(EAS_SIMULATOR_WAITLIST_URL);
+    expect(message).toContain('Starter, Production, and Enterprise plans');
+    expect(message).toContain('https://expo.dev/accounts/acme/settings/billing');
+    expect(message).toContain('annual Enterprise plan, contact your Expo account executive');
   });
 });
 

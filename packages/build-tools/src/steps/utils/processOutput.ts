@@ -5,7 +5,11 @@ import { stripVTControlCharacters } from 'node:util';
 const MAX_LINE_CHARS = 16 * 1024;
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
-export function createProcessOutput(logger?: bunyan, secrets: string[] = []) {
+export function createProcessOutput(
+  logger?: bunyan,
+  secrets: string[] = [],
+  formatLine: (line: string) => string | undefined = line => line
+) {
   const redact = (text: string): string => {
     text = stripVTControlCharacters(text);
     for (const secret of secrets.filter(Boolean)) {
@@ -36,9 +40,12 @@ export function createProcessOutput(logger?: bunyan, secrets: string[] = []) {
     let pending = '';
     let omitted = false;
     const publish = (): void => {
-      const line = omitted ? '[Overlong output line omitted.]' : redact(pending);
-      output = (output + line + '\n').slice(-MAX_OUTPUT_CHARS);
-      logger?.info({ source }, line);
+      const line = formatLine(omitted ? '[Overlong output line omitted.]' : pending);
+      if (line !== undefined) {
+        const redacted = redact(line);
+        output = (output + redacted + '\n').slice(-MAX_OUTPUT_CHARS);
+        logger?.info({ source }, redacted);
+      }
       pending = '';
       omitted = false;
     };
@@ -69,7 +76,10 @@ export function createProcessOutput(logger?: bunyan, secrets: string[] = []) {
           publish();
         }
       },
-      getPending: () => (omitted ? '[Overlong output line omitted.]' : redact(pending)),
+      getPending: () =>
+        pending || omitted
+          ? redact(formatLine(omitted ? '[Overlong output line omitted.]' : pending) ?? '')
+          : '',
     };
   });
   return {

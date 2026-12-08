@@ -15,9 +15,15 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
+import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
+import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
+import { parseLogSourcesInput } from '../utils/logSourcesInput';
 import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
 import { readIosApplicationIdentifierAsync } from '../utils/iosAppArtifact';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import { runOnWarmIosSimulatorAsync } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
 import { withLocalEgressSession } from '../utils/localEgressSession';
@@ -70,7 +76,13 @@ export function createStartAgentDeviceSessionBuildFunction(
     name: 'Start agent-device session',
     __metricsId: warm ? 'eas/start_warm_agent_device_session' : 'eas/start_agent_device_session',
     inputProviders: [
-      // Device. On iOS a Simulator name or UDID, on Android an AVD hardware profile.
+      // No default: an omitted input must stay distinguishable from an explicit selection.
+      BuildStepInput.createProvider({
+        id: 'log_sources',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.JSON,
+      }),
+      // Device. On iOS a Simulator name, on Android an AVD hardware profile.
       BuildStepInput.createProvider({
         id: 'device_identifier',
         required: false,
@@ -187,7 +199,13 @@ export function createStartAgentDeviceSessionBuildFunction(
       } else {
         validateAndroidLaunchOptions({ launchArgs, openUrl });
       }
-      const deviceIdentifier = inputs.device_identifier.value as string | undefined;
+      const logSources = parseLogSourcesInput(inputs.log_sources.value, {
+        runtimePlatform,
+        fallback: isIos ? [] : ['emulator-output'],
+      });
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier.value, {
+        runtimePlatform,
+      });
       const capture = parseNetworkCaptureInputs(
         {
           networkCapture: inputs.network_capture.value,
@@ -196,10 +214,24 @@ export function createStartAgentDeviceSessionBuildFunction(
         { runtimePlatform }
       );
 
-      const startSessionAsync = async (warmSession?: WarmIosSession): Promise<void> => {
-        const tasks = createStartupTasks(logger, signal);
+      const startup = new AbortController();
+      const startupSignal = signal ? AbortSignal.any([signal, startup.signal]) : startup.signal;
+      const startupWatch = watchDeviceRunSessionStartup({
+        ctx,
+        deviceRunSessionId: sessionEnv.deviceRunSessionId,
+        logger,
+        startup: { signal: startupSignal, abort: reason => startup.abort(reason) },
+      });
+      const startSessionAsync = async (
+        warmSession?: WarmIosSession,
+        resolvedPackageVersion = inputs.package_version.value as string | undefined
+      ): Promise<void> => {
+        const tasks = createStartupTasks(logger, startupSignal);
+        let booted: Promise<void> | undefined;
+        let sessionOwnsTeardown = false;
         let downloaded: Promise<string> | undefined;
         let applicationReady: Promise<ServeSimApplicationOptions | void> | undefined;
+        let installedAndroidApplication: Promise<string> | undefined;
 
         try {
           if (isIos) {
@@ -227,7 +259,7 @@ export function createStartAgentDeviceSessionBuildFunction(
             logger.info(`Selected iOS Simulator: ${iosSimulatorUdid}.`);
           }
 
-          const booted = iosSimulatorUdid
+          booted = iosSimulatorUdid
             ? Promise.resolve()
             : tasks.run('Android Emulator boot', async taskLogger => {
                 const logcatDirectory = await fs.promises.mkdtemp(
@@ -242,6 +274,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                   lcdHeight: inputs.lcd_height.value as number | undefined,
                   lcdDensity: inputs.lcd_density.value as number | undefined,
                   logcatDirectory,
+                  logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
                   env,
                   logger: taskLogger,
                 });
@@ -294,8 +327,8 @@ export function createStartAgentDeviceSessionBuildFunction(
               installAppPath,
             });
           } else if (!isIos && (installAppPath || downloadedApp)) {
-            applicationReady = tasks.run('app install and launch', async taskLogger => {
-              await tasks.untilAborted(booted);
+            installedAndroidApplication = tasks.run('app install and launch', async taskLogger => {
+              await tasks.untilAborted(booted!);
               const artifactPath = installAppPath ?? (await downloadedApp);
               if (!artifactPath) {
                 throw new Error('No app artifact was prepared.');
@@ -317,16 +350,18 @@ export function createStartAgentDeviceSessionBuildFunction(
                 env,
                 logger: taskLogger,
               });
+              return applicationIdentifier;
             });
           }
 
+          sessionOwnsTeardown = true;
           await runAgentDeviceRemoteSessionAsync(ctx, {
             env,
             logger,
             signal,
             runtimePlatform,
             sessionEnv,
-            packageVersion: inputs.package_version.value as string | undefined,
+            packageVersion: resolvedPackageVersion,
             // A missing or non-positive value disables the idle timeout (opt-in feature).
             maxIdleTimeMinutes: inputs.max_idle_time_minutes.value as number | undefined,
             maxDurationSeconds: inputs.max_duration_seconds.value as number | undefined,
@@ -337,6 +372,7 @@ export function createStartAgentDeviceSessionBuildFunction(
             corsOrigins: parseCorsOriginsInput(inputs.cors_origins?.value),
             tasks,
             warm: warmSession,
+            onStarted: () => startupWatch.completeAsync(),
             device: iosSimulatorUdid
               ? {
                   iosSimulatorUdid,
@@ -345,29 +381,51 @@ export function createStartAgentDeviceSessionBuildFunction(
                 }
               : {
                   booted,
-                  ready: applicationReady ?? tasks.untilAborted(booted),
+                  ready: installedAndroidApplication ?? tasks.untilAborted(booted),
                 },
           });
+        } catch (error) {
+          if (
+            !sessionOwnsTeardown &&
+            tasks.signal.reason === startupWatch.stopped &&
+            !(error instanceof AggregateError)
+          ) {
+            throw startupWatch.stopped;
+          }
+          throw error;
         } finally {
           tasks.abort(new Error('Agent-device session ended.'));
-          await Promise.allSettled([downloaded, applicationReady]);
+          await Promise.allSettled([
+            booted,
+            downloaded,
+            applicationReady,
+            installedAndroidApplication,
+          ]);
         }
       };
-      // The warm path installs only a local app; build_id and application_archive_url start cold.
-      if (warm && isIos && !download) {
-        await runOnWarmIosSimulatorAsync(
-          {
-            engine: 'agent-device',
-            requestedDevice: deviceIdentifier,
-            packageVersion: inputs.package_version.value as string | undefined,
-            env,
-            logger,
-            signal,
-          },
-          startSessionAsync
-        );
-      } else {
-        await startSessionAsync();
+      try {
+        startupSignal.throwIfAborted();
+        if (warm && isIos && !download) {
+          await runOnWarmIosSimulatorAsync(
+            {
+              engine: 'agent-device',
+              requestedDevice: deviceIdentifier,
+              packageVersion: inputs.package_version.value as string | undefined,
+              env,
+              logger,
+              signal: startupSignal,
+            },
+            startSessionAsync
+          );
+        } else {
+          await startSessionAsync();
+        }
+      } catch (error) {
+        if (error !== startupWatch.stopped) {
+          throw error;
+        }
+      } finally {
+        await startupWatch.finishAsync();
       }
     }),
   });

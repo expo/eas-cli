@@ -140,7 +140,7 @@ describe('prepareRuntimeEnvironment', () => {
             args.some(argument => argument.endsWith('expo-cocoapods-proxy.gem'))
         );
       expect(proxyInstalls).toHaveLength(skip ? 0 : 1);
-      expect(spawn).toHaveBeenCalledWith('bun', ['--version'], expect.anything());
+      expect(spawn).toHaveBeenCalledTimes(skip ? 0 : 1);
     }
   );
 
@@ -154,7 +154,11 @@ describe('prepareRuntimeEnvironment', () => {
       return Promise.resolve(spawnResult);
     });
 
-    const preparing = prepareRuntimeEnvironment(ctx, { corepack: true }, false /* skipIfTest */);
+    const preparing = prepareRuntimeEnvironment(
+      ctx,
+      { corepack: true, yarn: '1.22.0', pnpm: '9.0.0', bun: '1.0.0' },
+      false
+    );
     expect([...resolveVersion.keys()]).toEqual(['yarn', 'pnpm', 'bun']);
     expect(spawn).not.toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
 
@@ -164,6 +168,17 @@ describe('prepareRuntimeEnvironment', () => {
     expect(spawn).not.toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
     resolveVersion.get('yarn')!({ ...spawnResult, stdout: '1.22.0\n' });
     await preparing;
+    expect(spawn).toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
+    expect(spawn).toHaveBeenCalledTimes(4);
+  });
+
+  it('enables Corepack without querying unused package-manager versions', async () => {
+    mockProcessPlatform('linux');
+    jest.mocked(spawn).mockResolvedValue(spawnResult);
+
+    await prepareRuntimeEnvironment(ctx, { corepack: true }, false);
+
+    expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn).toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
   });
 
@@ -207,6 +222,67 @@ describe('prepareRuntimeEnvironment', () => {
           expect.anything()
         );
       });
+
+      it.each([
+        { pins: {}, probes: ['yarn', 'pnpm'], pnpmVersion: '9.0.0', yarnVersion: '1.22.0' },
+        {
+          pins: { pnpm: '', yarn: '' },
+          probes: ['yarn', 'pnpm'],
+          pnpmVersion: '9.0.0',
+          yarnVersion: '1.22.0',
+        },
+        {
+          pins: { pnpm: '10.0.0' },
+          probes: ['yarn'],
+          pnpmVersion: '10.0.0',
+          yarnVersion: '1.22.0',
+        },
+        {
+          pins: { pnpm: '10.0.0', yarn: '1.22.22' },
+          probes: [],
+          pnpmVersion: '10.0.0',
+          yarnVersion: '1.22.22',
+        },
+      ])(
+        'resolves package-manager install targets before switching Node with pins $pins',
+        async ({ pins, probes, pnpmVersion, yarnVersion }) => {
+          mockProcessPlatform('linux');
+          const buildContext = {
+            ...ctx,
+            env: { ...ctx.env },
+            markBuildPhaseHasWarnings: jest.fn(),
+          };
+          jest.mocked(spawn).mockImplementation(async (command, args, options) => {
+            if (command === 'bash' && args[1].includes('nvm install')) {
+              return { ...spawnResult, stdout: 'Now using node v16.20.1 (npm v8.19.4)' };
+            }
+            if (command === 'yarn') {
+              return { ...spawnResult, stdout: options.env ? yarnVersion : '1.22.0' };
+            }
+            if (command === 'pnpm') {
+              return { ...spawnResult, stdout: options.env ? pnpmVersion : '9.0.0' };
+            }
+            return spawnResult;
+          });
+
+          await prepareRuntimeEnvironment(buildContext, { node: 'v16', ...pins }, false);
+
+          const calls = jest.mocked(spawn).mock.calls;
+          const nodeInstallIndex = calls.findIndex(([command]) => command === 'bash');
+          expect(calls.slice(0, nodeInstallIndex).map(([command]) => command)).toEqual(probes);
+          expect(spawn).not.toHaveBeenCalledWith('bun', ['--version'], expect.anything());
+          expect(spawn).toHaveBeenCalledWith(
+            'npm',
+            ['-g', 'install', `pnpm@${pnpmVersion}`],
+            expect.objectContaining({ env: buildContext.env })
+          );
+          expect(spawn).toHaveBeenCalledWith(
+            'npm',
+            ['-g', 'install', `yarn@${yarnVersion}`],
+            expect.objectContaining({ env: buildContext.env })
+          );
+        }
+      );
 
       it.each([
         {
@@ -322,16 +398,8 @@ describe('prepareRuntimeEnvironment', () => {
 
         await prepareRuntimeEnvironment(ctx, { bun: '2.0.0' }, false);
 
-        expect(spawn).toHaveBeenCalledWith(
-          'yarn',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
-        expect(spawn).toHaveBeenCalledWith(
-          'pnpm',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
+        expect(spawn).not.toHaveBeenCalledWith('yarn', ['--version'], expect.anything());
+        expect(spawn).not.toHaveBeenCalledWith('pnpm', ['--version'], expect.anything());
         expect(spawn).toHaveBeenCalledWith(
           'bun',
           ['--version'],
@@ -368,16 +436,8 @@ describe('prepareRuntimeEnvironment', () => {
 
         await prepareRuntimeEnvironment(ctx, { bun: '2.0.0' }, false);
 
-        expect(spawn).toHaveBeenCalledWith(
-          'yarn',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
-        expect(spawn).toHaveBeenCalledWith(
-          'pnpm',
-          ['--version'],
-          expect.objectContaining({ stdio: 'pipe', cwd: expect.any(String) })
-        );
+        expect(spawn).not.toHaveBeenCalledWith('yarn', ['--version'], expect.anything());
+        expect(spawn).not.toHaveBeenCalledWith('pnpm', ['--version'], expect.anything());
         expect(spawn).toHaveBeenCalledWith(
           'bun',
           ['--version'],

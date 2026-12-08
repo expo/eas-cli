@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 export type ChildProcessHandle = {
@@ -17,18 +19,53 @@ export const commands = {
       signal,
       captureStdout = false,
       detached = false,
+      logPath,
     }: {
       signal?: AbortSignal;
       captureStdout?: boolean;
       /** Lead a new process group so cleanup can stop children that respawn. */
       detached?: boolean;
+      /** Private console output for a service that a worker adopts later. */
+      logPath?: string;
     } = {}
   ): ChildProcessHandle {
-    const child = spawn(file, args, {
-      stdio: captureStdout ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-      signal,
-      detached,
-    });
+    let logFd: number | undefined;
+    let child: ChildProcess;
+    try {
+      if (logPath) {
+        if (captureStdout) {
+          throw new Error('A command cannot capture stdout and write a service log.');
+        }
+        fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+        logFd = fs.openSync(
+          logPath,
+          fs.constants.O_WRONLY |
+            fs.constants.O_CREAT |
+            fs.constants.O_APPEND |
+            fs.constants.O_NOFOLLOW |
+            fs.constants.O_NONBLOCK,
+          0o600
+        );
+        if (!fs.fstatSync(logFd).isFile()) {
+          throw new Error('The private service log is not a regular file.');
+        }
+        fs.fchmodSync(logFd, 0o600);
+      }
+      child = spawn(file, args, {
+        stdio:
+          logFd === undefined
+            ? captureStdout
+              ? ['ignore', 'pipe', 'inherit']
+              : 'inherit'
+            : ['ignore', logFd, logFd],
+        signal,
+        detached,
+      });
+    } finally {
+      if (logFd !== undefined) {
+        fs.closeSync(logFd);
+      }
+    }
     let stdout = '';
     let error: Error | undefined;
     let closeDrainTimer: NodeJS.Timeout | undefined;
@@ -78,6 +115,36 @@ export const commands = {
   },
   async runAsync(file: string, args: string[], signal?: AbortSignal): Promise<string> {
     return await commands.start(file, args, { signal, captureStdout: true }).resultPromise;
+  },
+  /** Finite tool preparation: cancellation stops the whole owned group before returning. */
+  async runOwnedAsync(file: string, args: string[], signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    const handle = commands.start(file, args, { detached: true, captureStdout: true });
+    let stopping: Promise<void> | undefined;
+    const stop = (): void => {
+      stopping ??= terminateProcessGroupAsync(handle);
+      void stopping.catch(() => {}); // Joined below, including when the child fails first.
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) {
+      stop();
+    }
+    try {
+      return await handle.resultPromise;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      // Also drain descendants after a successful or failed wrapper exit.
+      if (handle.child.pid) {
+        stop();
+        await stopping?.catch(error => {
+          commandCloseDrainError ||= new Error('Tool preparation cleanup could not be confirmed.', {
+            cause: error,
+          });
+          throw error;
+        });
+      }
+      signal.throwIfAborted();
+    }
   },
   throwIfCommandCloseTimedOut(): void {
     if (commandCloseDrainError) {

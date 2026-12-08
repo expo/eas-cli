@@ -9,6 +9,7 @@ import {
   IosSimulatorUtils,
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
+import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
@@ -26,6 +27,29 @@ export type IosSessionStartup = {
   bootEnv?: Record<string, string>;
 };
 
+/**
+ * The `device_identifier` input of a session. On iOS it is a Simulator name, such as
+ * "iPhone 17 Pro". A UDID is rejected: the session images get new Simulator UDIDs each time
+ * they are updated, so a caller cannot know one ahead of time.
+ */
+export function parseSessionDeviceIdentifierInput(
+  value: unknown,
+  { runtimePlatform }: { runtimePlatform: BuildRuntimePlatform }
+): string | undefined {
+  const deviceIdentifier = value as string | undefined;
+  if (
+    runtimePlatform === BuildRuntimePlatform.DARWIN &&
+    deviceIdentifier &&
+    IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier.trim())
+  ) {
+    throw new UserError(
+      'EAS_IOS_SIMULATOR_UDID_NOT_SUPPORTED',
+      `iOS Simulator UDIDs are not supported. Use a Simulator name, such as "iPhone 17 Pro", instead of ${JSON.stringify(deviceIdentifier)}.`
+    );
+  }
+  return deviceIdentifier;
+}
+
 export async function resolveIosSessionStartupAsync({
   runtimePlatform,
   bootSimulator,
@@ -37,6 +61,7 @@ export async function resolveIosSessionStartupAsync({
   env,
   logger,
   signal,
+  resolveBootLibrariesAsync,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -48,6 +73,14 @@ export async function resolveIosSessionStartupAsync({
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
+  /**
+   * Libraries to insert at boot after the libraries that the boot already
+   * inserts. Called only when this startup boots a Simulator with an insert
+   * list, which today only a local egress session has. launchd keeps the boot
+   * value of `DYLD_INSERT_LIBRARIES`, so a later `launchctl setenv` of it does
+   * not reach new processes: a library that must load into apps goes here.
+   */
+  resolveBootLibrariesAsync?: () => Promise<string[]>;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if ((bootSimulator || installAppPath) && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
@@ -90,14 +123,27 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
-  const bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
+  let bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
   signal?.throwIfAborted();
+  if (bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS && resolveBootLibrariesAsync) {
+    const libraries = await resolveBootLibrariesAsync();
+    signal?.throwIfAborted();
+    bootEnv = {
+      ...bootEnv,
+      SERVE_SIM_ADDITIONAL_DYLIBS: [bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries].join(':'),
+    };
+  }
   if (bootEnv) {
     const device = await IosSimulatorUtils.getDeviceAsync({ udid: iosSimulatorUdid, env });
     signal?.throwIfAborted();
     if (device && device.state !== 'Shutdown') {
       logger.info(`Shutting down ${iosSimulatorUdid} to apply the local egress guard at boot.`);
-      await spawn('xcrun', ['simctl', 'shutdown', iosSimulatorUdid], { env, logger, signal });
+      try {
+        await spawn('xcrun', ['simctl', 'shutdown', iosSimulatorUdid], { env, logger, signal });
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw error;
+      }
     }
     signal?.throwIfAborted();
     await startLocalEgressGuardRelayAsync({ logger });

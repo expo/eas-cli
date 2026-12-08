@@ -56,6 +56,7 @@ export async function getIosStoreStatusAsync(
         limit: TESTFLIGHT_BUILDS_LIMIT,
         includes: ['buildBetaDetail', 'preReleaseVersion'],
       },
+      autoPaginate: false,
     }),
   ]);
 
@@ -64,10 +65,7 @@ export async function getIosStoreStatusAsync(
     live: await toStoreVersionStatusAsync(live, easSubmissions),
     inReview: await toStoreVersionStatusAsync(inReview, easSubmissions),
     pendingRelease: await toStoreVersionStatusAsync(pendingRelease, easSubmissions),
-    // The ASC limit param only caps the page size and the client auto-paginates, so cap here too.
-    testFlightBuilds: builds
-      .slice(0, TESTFLIGHT_BUILDS_LIMIT)
-      .map(build => toTestFlightBuildStatus(build, easSubmissions)),
+    testFlightBuilds: builds.map(build => toTestFlightBuildStatus(build, easSubmissions)),
   };
 }
 
