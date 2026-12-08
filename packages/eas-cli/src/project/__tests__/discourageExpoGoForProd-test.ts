@@ -5,9 +5,11 @@ import resolveFrom from 'resolve-from';
 import type { ProfileData } from '../../utils/profiles';
 import { resolveVcsClient } from '../../vcs';
 import { detectExpoGoProdBuildAsync } from '../discourageExpoGoForProdAsync';
+import { isExpoInstalled } from '../projectUtils';
 
 jest.mock('getenv');
 jest.mock('resolve-from');
+jest.mock('../projectUtils');
 jest.mock('../workflow', () => ({
   resolveWorkflowPerPlatformAsync: jest.fn(),
 }));
@@ -29,11 +31,9 @@ describe(detectExpoGoProdBuildAsync, () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(getenv.boolish).mockReturnValue(false);
-    jest.mocked(resolveFrom).mockImplementation((_fromDirectory, moduleId) => {
-      // expo is installed, expo-dev-client is not
-      if (moduleId === 'expo/package.json') {
-        return '/app/node_modules/expo/package.json';
-      }
+    jest.mocked(isExpoInstalled).mockReturnValue(true);
+    jest.mocked(resolveFrom).mockImplementation(() => {
+      // expo-dev-client is not installed
       throw new Error('Module not found');
     });
   });
@@ -61,9 +61,7 @@ describe(detectExpoGoProdBuildAsync, () => {
     });
 
     it('when expo is not installed - the app cannot run in Expo Go', async () => {
-      jest.mocked(resolveFrom).mockImplementation(() => {
-        throw new Error('Module not found');
-      });
+      jest.mocked(isExpoInstalled).mockReturnValue(false);
       const buildProfiles = [createMockBuildProfile('production')];
 
       const result = await detectExpoGoProdBuildAsync(buildProfiles, projectDir, vcsClient);

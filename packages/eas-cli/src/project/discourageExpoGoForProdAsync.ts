@@ -1,8 +1,8 @@
 import { Workflow } from '@expo/eas-build-job';
 import chalk from 'chalk';
 import getenv from 'getenv';
-import resolveFrom from 'resolve-from';
 
+import { isExpoInstalled } from './projectUtils';
 import { resolveWorkflowPerPlatformAsync } from './workflow';
 import { isExpoDevClientInstalled } from '../build/utils/devClient';
 import Log, { learnMore } from '../log';
@@ -66,16 +66,6 @@ export async function detectExpoGoProdBuildAsync(
   }
 
   return await checkIfManagedWorkflowAsync(projectDir, vcsClient);
-}
-
-function isExpoInstalled(projectDir: string): boolean {
-  try {
-    resolveFrom(projectDir, 'expo/package.json');
-    return true;
-  } catch (err: any) {
-    Log.debug(err);
-    return false;
-  }
 }
 
 async function checkIfManagedWorkflowAsync(
