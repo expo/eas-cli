@@ -216,6 +216,89 @@ describe(launchApplicationAsync, () => {
     );
   });
 
+  it.each([
+    ['myapp://?__expo_url=https%3A%2F%2Fexample.test', 'com.example.app.MainActivity'],
+    ['myapp://expo-development-client/?url=https%3A%2F%2Fexample.test', undefined],
+  ] as const)(
+    'cold-starts the installed Android URL handler in one intent (%s)',
+    async (openUrl, activityName) => {
+      const logger = createMockLogger();
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName,
+        openUrl,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger,
+      });
+      expect(mockedSpawn.mock.calls).toEqual([
+        [
+          'adb',
+          [
+            'shell',
+            'am',
+            'start',
+            '-a',
+            'android.intent.action.VIEW',
+            '-d',
+            `'${openUrl}'`,
+            '-p',
+            'com.example.app',
+          ],
+          { env: {}, logger },
+        ],
+      ]);
+    }
+  );
+
+  it.each([
+    [
+      'Error: Not allowed to start background user activity',
+      'EAS_LAUNCH_APPLICATION_FAILED',
+      'background user',
+    ],
+    [
+      'Error: Activity not started, unable to resolve Intent',
+      'EAS_LAUNCH_APPLICATION_UNREGISTERED_URL_SCHEME',
+      'com.example.app',
+    ],
+  ])('reports a failed development-client launch: %s', async (stderr, errorCode, detail) => {
+    mockedSpawn.mockResolvedValueOnce({ stderr, stdout: '', status: 0 } as any);
+    await expect(
+      launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        openUrl: 'myapp://?__expo_url=https%3A%2F%2Fexample.test',
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger: createMockLogger(),
+      })
+    ).rejects.toMatchObject({ errorCode, message: expect.stringContaining(detail) });
+    expect(mockedSpawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['https://example.test/help', 'https://example.test/help'],
+    ['https://example.test/help?__expo_url=docs', "'https://example.test/help?__expo_url=docs'"],
+    ['http://expo-development-client/?url=docs', "'http://expo-development-client/?url=docs'"],
+  ])(
+    'lets Android resolve %s after launching the requested activity',
+    async (openUrl, shellUrl) => {
+      const logger = createMockLogger();
+      await launchApplicationAsync({
+        applicationIdentifier: 'com.example.app',
+        activityName: '.MainActivity',
+        openUrl,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env: {},
+        logger,
+      });
+      expect(mockedSpawn.mock.calls.map(([, args]) => args)).toEqual([
+        ['shell', 'am', 'start', '-n', 'com.example.app/.MainActivity'],
+        ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', shellUrl],
+      ]);
+    }
+  );
+
   it('passes launch arguments and opens a URL on Android', async () => {
     const logger = createMockLogger();
 
