@@ -295,11 +295,11 @@ export default abstract class EasCommand extends Command {
       return false;
     }
     const separator = this.argv.indexOf('--');
-    const exact = this.argv.indexOf('--json');
-    if (exact !== -1 && (separator === -1 || exact < separator)) {
+    const options = separator === -1 ? this.argv : this.argv.slice(0, separator);
+    if (options.includes('--json')) {
       return true;
     }
-    if (!this.argv.some(arg => arg.includes('--json'))) {
+    if (!options.some(arg => arg.includes('--json'))) {
       return false;
     }
 
@@ -326,13 +326,13 @@ export default abstract class EasCommand extends Command {
           ?.flags.json;
       }
     };
-    const parsed = await parseJsonFlagAsync(this.argv);
+    const parsed = await parseJsonFlagAsync(options);
     if (parsed !== undefined) {
       return parsed;
     }
     // A later missing option value can abort tokenization before oclif exposes parsed flags.
-    const attached = this.argv.map(arg => arg.startsWith('--json=')).lastIndexOf(true);
-    return attached >= 0 && (await parseJsonFlagAsync(this.argv.slice(0, attached + 1))) === true;
+    const attached = options.map(arg => arg.startsWith('--json=')).lastIndexOf(true);
+    return attached >= 0 && (await parseJsonFlagAsync(options.slice(0, attached + 1))) === true;
   }
 
   // eslint-disable-next-line async-protect/async-suffix
