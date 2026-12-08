@@ -465,6 +465,18 @@ describe('EasCommand', () => {
         );
       });
 
+      it('keeps human output for a positional --json after an attached separator', async () => {
+        const TestEasCommand = createTestEasCommand({ ...jsonFlags, wait: Flags.boolean() });
+        jest
+          .spyOn(TestEasCommand.prototype, 'runAsync')
+          .mockImplementation(async function (this: InstanceType<typeof TestEasCommand>) {
+            await this.parse(TestEasCommand);
+          });
+        await expect(TestEasCommand.run(['--wait=--', '--json'], mockConfig)).rejects.toThrow();
+        expect(enableJsonOutput).not.toHaveBeenCalled();
+        expect(printJsonErrorOutput).not.toHaveBeenCalled();
+      });
+
       it('keeps human output when oclif consumes --json=value as an option value', async () => {
         const TestEasCommand = createTestEasCommand({ ...jsonFlags, channel: Flags.string() });
         let parsedFlags;

@@ -294,9 +294,12 @@ export default abstract class EasCommand extends Command {
     if (!this.ctor.flags?.json) {
       return false;
     }
-    const separator = this.argv.indexOf('--');
-    const options = separator === -1 ? this.argv : this.argv.slice(0, separator);
-    if (options.includes('--json')) {
+    // A boolean flag with an attached value can introduce an option separator.
+    // Let oclif resolve those invocations along with explicit separators.
+    const firstJsonOrSeparator = this.argv.find(
+      arg => arg === '--json' || arg === '--' || arg.endsWith('=--')
+    );
+    if (firstJsonOrSeparator === '--json') {
       return true;
     }
     if (!this.argv.some(arg => arg.includes('--json'))) {
