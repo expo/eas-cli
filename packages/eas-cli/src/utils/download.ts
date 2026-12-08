@@ -2,6 +2,7 @@ import { formatBytes } from '@expo/eas-build-job';
 import spawnAsync from '@expo/spawn-async';
 import glob from 'fast-glob';
 import fs from 'fs-extra';
+import { constants } from 'os';
 import path from 'path';
 import { Stream } from 'stream';
 import { extract } from 'tar';
@@ -29,7 +30,10 @@ function wrapFetchWithProgress(): (
       if (error instanceof RequestError) {
         throw new Error(`File download failed (HTTP ${error.response.status}).`);
       }
-      throw new Error('File download failed. Check your connection and try again.');
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      const reason =
+        typeof code === 'string' && Object.keys(constants.errno).includes(code) ? ` (${code})` : '';
+      throw new Error(`File download failed${reason}. Check your connection and try again.`);
     });
 
     if (response.ok) {

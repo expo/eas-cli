@@ -18,12 +18,16 @@ it('omits signed URLs from download transport failures', async () => {
   const url = 'https://storage.example/artifact?signature=private';
   const fetch = jest
     .spyOn(Fetch, 'default')
-    .mockRejectedValue(new Error(`request to ${url} failed`));
+    .mockRejectedValue(
+      Object.assign(new Error(`request to ${url} failed`), { code: 'ECONNREFUSED' })
+    );
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-download-'));
   try {
     await expect(
       downloadFileWithProgressTrackerAsync(url, path.join(tmpDir, 'app'), 'Downloading', 'Done')
-    ).rejects.toThrow(/^File download failed\. Check your connection and try again\.$/);
+    ).rejects.toThrow(
+      /^File download failed \(ECONNREFUSED\)\. Check your connection and try again\.$/
+    );
   } finally {
     fetch.mockRestore();
     await fs.remove(tmpDir);
