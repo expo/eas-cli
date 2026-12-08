@@ -10,7 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { getTmpDirectory } from './paths';
 import { ProgressHandler, createProgressTracker } from './progress';
-import fetch, { formatTransferError, RequestInit, Response } from '../fetch';
+import fetch, { RequestInit, Response, formatTransferError } from '../fetch';
 import { AppPlatform } from '../graphql/generated';
 import Log from '../log';
 import { promptAsync } from '../prompts';

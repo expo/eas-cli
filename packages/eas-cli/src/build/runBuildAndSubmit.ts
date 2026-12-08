@@ -40,8 +40,8 @@ import {
   AppPlatform,
   BuildFragment,
   BuildStatus,
-  SubmissionStatus,
   SubmissionFragment,
+  SubmissionStatus,
 } from '../graphql/generated';
 import { BuildQuery, BuildWithSubmissions } from '../graphql/queries/BuildQuery';
 import { toAppPlatform, toPlatform } from '../graphql/types/AppPlatform';
