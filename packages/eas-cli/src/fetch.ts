@@ -1,4 +1,5 @@
 import { Agent } from 'https';
+import { constants } from 'os';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import fetch, { RequestInfo, RequestInit, Response } from 'node-fetch';
 
@@ -11,6 +12,16 @@ export class RequestError extends Error {
   ) {
     super(message);
   }
+}
+
+export function formatTransferError(error: unknown, operation: string): Error {
+  if (error instanceof RequestError) {
+    return new Error(`${operation} failed (HTTP ${error.response.status}).`);
+  }
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  const reason =
+    typeof code === 'string' && Object.keys(constants.errno).includes(code) ? ` (${code})` : '';
+  return new Error(`${operation} failed${reason}. Check your connection and try again.`);
 }
 
 function createHttpsAgent(): Agent | null {

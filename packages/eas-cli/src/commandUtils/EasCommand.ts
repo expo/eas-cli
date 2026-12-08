@@ -318,19 +318,21 @@ export default abstract class EasCommand extends Command {
         ];
       })
     );
-    try {
-      const parsed = await Parser.parse(this.argv, {
-        flags,
-        strict: false,
-      });
-      return parsed.flags.json === true;
-    } catch (error) {
-      // oclif exposes the parsed flags on validation errors such as an unknown flag.
-      return (
-        (error as { parse?: { output?: { flags: { json?: boolean } } } }).parse?.output?.flags
-          .json === true
-      );
+    const parseJsonFlagAsync = async (argv: string[]): Promise<boolean | undefined> => {
+      try {
+        return (await Parser.parse(argv, { flags, strict: false })).flags.json === true;
+      } catch (error) {
+        return (error as { parse?: { output?: { flags: { json?: boolean } } } }).parse?.output
+          ?.flags.json;
+      }
+    };
+    const parsed = await parseJsonFlagAsync(this.argv);
+    if (parsed !== undefined) {
+      return parsed;
     }
+    // A later missing option value can abort tokenization before oclif exposes parsed flags.
+    const attached = this.argv.map(arg => arg.startsWith('--json=')).lastIndexOf(true);
+    return attached >= 0 && (await parseJsonFlagAsync(this.argv.slice(0, attached + 1))) === true;
   }
 
   // eslint-disable-next-line async-protect/async-suffix

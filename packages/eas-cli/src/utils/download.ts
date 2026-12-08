@@ -2,7 +2,6 @@ import { formatBytes } from '@expo/eas-build-job';
 import spawnAsync from '@expo/spawn-async';
 import glob from 'fast-glob';
 import fs from 'fs-extra';
-import { constants } from 'os';
 import path from 'path';
 import { Stream } from 'stream';
 import { extract } from 'tar';
@@ -11,7 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { getTmpDirectory } from './paths';
 import { ProgressHandler, createProgressTracker } from './progress';
-import fetch, { RequestError, RequestInit, Response } from '../fetch';
+import fetch, { formatTransferError, RequestInit, Response } from '../fetch';
 import { AppPlatform } from '../graphql/generated';
 import Log from '../log';
 import { promptAsync } from '../prompts';
@@ -27,13 +26,7 @@ function wrapFetchWithProgress(): (
   return async (url: string, init: RequestInit, progressHandler: ProgressHandler) => {
     // Fetch errors can include the full signed URL, including after a redirect.
     const response = await fetch(url, init).catch((error: unknown) => {
-      if (error instanceof RequestError) {
-        throw new Error(`File download failed (HTTP ${error.response.status}).`);
-      }
-      const code = error instanceof Error && 'code' in error ? error.code : undefined;
-      const reason =
-        typeof code === 'string' && Object.keys(constants.errno).includes(code) ? ` (${code})` : '';
-      throw new Error(`File download failed${reason}. Check your connection and try again.`);
+      throw formatTransferError(error, 'File download');
     });
 
     if (response.ok) {
