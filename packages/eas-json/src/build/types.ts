@@ -112,6 +112,9 @@ export interface AndroidBuildProfile extends PlatformBuildProfile {
   autoIncrement?: AndroidVersionAutoIncrement;
 
   keystoreName?: string;
+
+  // artifacts
+  uploadDebugSymbols?: boolean;
 }
 
 export interface IosBuildProfile extends PlatformBuildProfile {
