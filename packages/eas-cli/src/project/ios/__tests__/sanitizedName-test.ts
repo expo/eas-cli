@@ -43,4 +43,18 @@ describe(sanitizedNameForProject, () => {
     expect(sanitizedNameForProject(projectDir, 'Fotto Fotógrafos')).toBe('FottoFotgrafos');
     expect(sanitizedNameForProject(projectDir, 'My App')).toBe('MyApp');
   });
+
+  it('falls back to the bundled config-plugins when the project copy fails to load', () => {
+    const brokenConfigPluginsPath = '/app/node_modules/expo/broken-config-plugins.js';
+    jest.doMock(
+      brokenConfigPluginsPath,
+      () => {
+        throw new Error('Cannot load config-plugins');
+      },
+      { virtual: true }
+    );
+    jest.mocked(resolveFrom.silent).mockReturnValue(brokenConfigPluginsPath);
+
+    expect(sanitizedNameForProject(projectDir, 'My App')).toBe('MyApp');
+  });
 });

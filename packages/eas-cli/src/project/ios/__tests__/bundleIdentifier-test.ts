@@ -98,7 +98,7 @@ describe(getBundleIdentifierAsync, () => {
     });
 
     it("accepts the target name from the project's config-plugins", async () => {
-      jest
+      const resolveFromSilent = jest
         .spyOn(resolveFrom, 'silent')
         .mockReturnValueOnce('/app/node_modules/expo/config-plugins.js');
 
@@ -109,6 +109,7 @@ describe(getBundleIdentifierAsync, () => {
         { targetName: 'FottoFotografos' }
       );
       expect(bundleIdentifier).toBe('com.fotto.fotografos');
+      resolveFromSilent.mockRestore();
     });
   });
 });

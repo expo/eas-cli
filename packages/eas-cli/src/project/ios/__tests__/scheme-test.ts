@@ -27,7 +27,7 @@ beforeEach(async () => {
 
 describe(resolveXcodeBuildContextAsync, () => {
   it("names the managed scheme with the project's config-plugins", async () => {
-    jest
+    const resolveFromSilent = jest
       .spyOn(resolveFrom, 'silent')
       .mockReturnValueOnce('/app/node_modules/expo/config-plugins.js');
 
@@ -41,6 +41,7 @@ describe(resolveXcodeBuildContextAsync, () => {
       {} as any
     );
     expect(xcodeBuildContext).toEqual({ buildScheme: 'FottoFotografos' });
+    resolveFromSilent.mockRestore();
   });
 });
 
