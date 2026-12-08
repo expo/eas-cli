@@ -595,6 +595,20 @@ describe(Build.name, () => {
       });
 
       describe.each(['UNAUTHORIZED', 'UNAUTHORIZED_ERROR'])('for %s', code => {
+        it('includes every denial and its request ID', async () => {
+          const second = getGraphQLError('Second denial', code);
+          second.extensions.requestId = 'second-request';
+          const error = new CombinedError({
+            graphQLErrors: [getGraphQLError('First denial', code), second],
+          });
+          const handled = await getErrorAsync<EasBuildUnauthorizedError>(() =>
+            handleBuildRequestErrorAsync(error, Platform.ANDROID)
+          );
+          expect(describeCommandError(handled, 'build').error.message).toContain(
+            `First denial\nRequest ID: ${mockRequestId}\nSecond denial\nRequest ID: second-request`
+          );
+        });
+
         it('points to the permission grant and permissions.account.role in eas.json', async () => {
           const platform = Platform.ANDROID;
           const graphQLError = getGraphQLError(
