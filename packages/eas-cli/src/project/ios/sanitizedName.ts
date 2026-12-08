@@ -4,7 +4,7 @@ import resolveFrom from 'resolve-from';
 import Log from '../../log';
 
 // Prebuild names the Xcode target with the project's own config-plugins, and the sanitizer changed
-// in SDK 58 ('Fotógrafos' -> 'Fotografos', was 'Fotgrafos'), so the bundled copy can disagree.
+// in SDK 58 ('Café' -> 'Cafe', was 'Caf'), so the bundled copy can disagree.
 export function sanitizedNameForProject(projectDir: string, name: string): string {
   const projectConfigPluginsPath = resolveFrom.silent(projectDir, 'expo/config-plugins');
   let projectSanitizedName: ((name: string) => string) | undefined;

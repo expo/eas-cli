@@ -29,18 +29,18 @@ describe(sanitizedNameForProject, () => {
   it("uses the project's config-plugins, which prebuild names the target with", () => {
     jest.mocked(resolveFrom.silent).mockReturnValue(projectConfigPluginsPath);
 
-    expect(sanitizedNameForProject(projectDir, 'Fotto Fotógrafos')).toBe('FottoFotografos');
+    expect(sanitizedNameForProject(projectDir, 'Café Example')).toBe('CafeExample');
     expect(resolveFrom.silent).toHaveBeenCalledWith(projectDir, 'expo/config-plugins');
   });
 
   it('differs from the bundled config-plugins for accented names', () => {
-    expect(IOSConfig.XcodeUtils.sanitizedName('Fotto Fotógrafos')).toBe('FottoFotgrafos');
+    expect(IOSConfig.XcodeUtils.sanitizedName('Café Example')).toBe('CafExample');
   });
 
   it('falls back to the bundled config-plugins when expo is not installed', () => {
     jest.mocked(resolveFrom.silent).mockReturnValue(undefined);
 
-    expect(sanitizedNameForProject(projectDir, 'Fotto Fotógrafos')).toBe('FottoFotgrafos');
+    expect(sanitizedNameForProject(projectDir, 'Café Example')).toBe('CafExample');
     expect(sanitizedNameForProject(projectDir, 'My App')).toBe('MyApp');
   });
 

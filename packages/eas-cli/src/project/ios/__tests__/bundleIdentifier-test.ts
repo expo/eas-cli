@@ -21,7 +21,7 @@ jest.mock('../../../prompts');
 jest.mock('../../../graphql/queries/AppQuery');
 jest.mock(
   '/app/node_modules/expo/config-plugins.js',
-  () => ({ IOSConfig: { XcodeUtils: { sanitizedName: () => 'FottoFotografos' } } }),
+  () => ({ IOSConfig: { XcodeUtils: { sanitizedName: () => 'CafeExample' } } }),
   { virtual: true }
 );
 
@@ -104,11 +104,11 @@ describe(getBundleIdentifierAsync, () => {
 
       const bundleIdentifier = await getBundleIdentifierAsync(
         '/app',
-        { name: 'Fotto Fotógrafos', ios: { bundleIdentifier: 'com.fotto.fotografos' } } as any,
+        { name: 'Café Example', ios: { bundleIdentifier: 'com.example.cafe' } } as any,
         vcsClient,
-        { targetName: 'FottoFotografos' }
+        { targetName: 'CafeExample' }
       );
-      expect(bundleIdentifier).toBe('com.fotto.fotografos');
+      expect(bundleIdentifier).toBe('com.example.cafe');
       resolveFromSilent.mockRestore();
     });
   });

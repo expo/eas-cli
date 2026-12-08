@@ -11,7 +11,7 @@ jest.mock('fs');
 jest.mock('../../../prompts');
 jest.mock(
   '/app/node_modules/expo/config-plugins.js',
-  () => ({ IOSConfig: { XcodeUtils: { sanitizedName: () => 'FottoFotografos' } } }),
+  () => ({ IOSConfig: { XcodeUtils: { sanitizedName: () => 'CafeExample' } } }),
   { virtual: true }
 );
 
@@ -33,14 +33,14 @@ describe(resolveXcodeBuildContextAsync, () => {
 
     const xcodeBuildContext = await resolveXcodeBuildContextAsync(
       {
-        exp: { name: 'Fotto Fotógrafos', slug: 'fotto' },
+        exp: { name: 'Café Example', slug: 'cafe-example' },
         projectDir: '/app',
         nonInteractive: true,
         vcsClient: resolveVcsClient(),
       },
       {} as any
     );
-    expect(xcodeBuildContext).toEqual({ buildScheme: 'FottoFotografos' });
+    expect(xcodeBuildContext).toEqual({ buildScheme: 'CafeExample' });
     resolveFromSilent.mockRestore();
   });
 });
