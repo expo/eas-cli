@@ -125,3 +125,27 @@ export function createTestXcodeSimulatorJob(overrides: Record<string, unknown> =
     ...overrides,
   });
 }
+
+export function createTestGradleJob(overrides: Record<string, unknown> = {}): Android.Job {
+  return {
+    mode: BuildMode.BUILD,
+    builder: Builder.GRADLE,
+    platform: Platform.ANDROID,
+    triggeredBy: BuildTrigger.GIT_BASED_INTEGRATION,
+    type: Workflow.GENERIC,
+    projectArchive: {
+      type: ArchiveSourceType.GIT,
+      gitCommitHash: '0123456789abcdef0123456789abcdef01234567',
+      gitRef: 'refs/heads/main',
+    },
+    projectRootDirectory: '.',
+    distribution: 'store',
+    credentials: 'remote',
+    appIdentifier: 'dev.expo.nativeapp',
+    autoIncrement: false,
+    secrets: { robotAccessToken: 'robot-access-token' },
+    appId: randomUUID(),
+    initiatingUserId: randomUUID(),
+    ...overrides,
+  } as Android.Job;
+}

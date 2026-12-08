@@ -7,7 +7,8 @@ import { createTestXcodeJob, createTestXcodeSimulatorJob } from '../../__tests__
 import { prepareProjectSourcesAsync } from '../../common/projectSources';
 import { CustomBuildContext } from '../../customBuildContext';
 import { findAndUploadXcodeBuildLogsAsync } from '../../ios/xcodeBuildLogs';
-import { createXcodeWorkflowAsync, runXcodeBuildAsync, validateXcodeJob } from '../xcode';
+import { validateBuilderJob } from '../builderWorkflow';
+import { createXcodeWorkflowAsync, runXcodeBuildAsync } from '../xcode';
 
 jest.mock('../../common/projectSources');
 jest.mock('../../ios/xcodeBuildLogs');
@@ -25,13 +26,15 @@ afterEach(() => {
   vol.reset();
 });
 
-describe(validateXcodeJob, () => {
+describe(validateBuilderJob, () => {
   it('accepts a device job, and keys the schema does not know', () => {
-    expect(() => validateXcodeJob(createTestXcodeJob({ keyFromANewerServer: true }))).not.toThrow();
+    expect(() =>
+      validateBuilderJob(createTestXcodeJob({ keyFromANewerServer: true }))
+    ).not.toThrow();
   });
 
   it('accepts a simulator job without an app identifier', () => {
-    expect(() => validateXcodeJob(createTestXcodeSimulatorJob())).not.toThrow();
+    expect(() => validateBuilderJob(createTestXcodeSimulatorJob())).not.toThrow();
   });
 
   it.each([
@@ -50,7 +53,7 @@ describe(validateXcodeJob, () => {
       '"distribution" is required',
     ],
   ])('rejects a job with %s', (_description, overrides, expectedMessage) => {
-    expect(() => validateXcodeJob(createTestXcodeJob(overrides))).toThrow(
+    expect(() => validateBuilderJob(createTestXcodeJob(overrides))).toThrow(
       expect.objectContaining({
         trackingCode: 'INVALID_BUILDER_JOB',
         message: expect.stringContaining(expectedMessage),
