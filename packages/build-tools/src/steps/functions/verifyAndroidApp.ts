@@ -85,6 +85,11 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      BuildStepInput.createProvider({
+        id: 'expected_build_number',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
     ],
     outputProviders: [
       BuildStepOutput.createProvider({ id: 'app_name', required: false }),
@@ -100,6 +105,7 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
       const expectedCertificateSha256 = inputs.expected_certificate_sha256.value as
         | string
         | undefined;
+      const expectedBuildNumber = inputs.expected_build_number.value as string | undefined;
 
       const artifacts: Artifact[] = [];
       for (const artifactPath of artifactPaths) {
@@ -173,6 +179,14 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
                 ? 'and an AAB must be signed before it is uploaded to Google Play. With "credentials: none" the project signs the build: add a signing configuration to the build type'
                 : 'and a device installs only an APK with a valid signature. With "credentials: none" the project signs the build: add a signing configuration to the build type, set "gradle_command" to a debug task such as "assembleDebug"'
             }, or set "credentials: remote" to sign with the keystore stored on EAS.`
+          );
+        }
+
+        if (expectedBuildNumber && artifact.info.appBuildVersion !== expectedBuildNumber) {
+          stepsCtx.logger.warn(
+            `EAS set the version code to ${expectedBuildNumber}, but the build artifact "${artifact.name}" has ${
+              artifact.info.appBuildVersion ?? 'no version code'
+            }. The build of the project does not use the number that EAS set. To use the version code that EAS set, remove the code in the Gradle build files that sets the version code of a build output, such as "versionCodeOverride". To build with the version code of the project, set "auto_increment: false".`
           );
         }
         stepsCtx.logger.info(

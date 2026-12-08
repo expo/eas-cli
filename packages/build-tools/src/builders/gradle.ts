@@ -13,6 +13,9 @@ import { CustomBuildContext } from '../customBuildContext';
 import { getEasFunctions } from '../steps/easFunctions';
 import { createBuildGradleProjectBuildFunction } from '../steps/functions/gradle/buildGradleProject';
 import { createConfigureGradleSigningBuildFunction } from '../steps/functions/gradle/configureGradleSigning';
+import { createReadGradleVersionsBuildFunction } from '../steps/functions/gradle/readGradleVersions';
+import { createSetGradleBuildNumberBuildFunction } from '../steps/functions/gradle/setGradleBuildNumber';
+import { createIncrementRemoteBuildNumberBuildFunction } from '../steps/functions/incrementRemoteBuildNumber';
 import { createUpdateRemoteBuildMetadataBuildFunction } from '../steps/functions/updateRemoteBuildMetadata';
 import { createVerifyAndroidAppBuildFunction } from '../steps/functions/verifyAndroidApp';
 
@@ -70,11 +73,45 @@ export async function createGradleWorkflowAsync(
           },
         ]
       : []),
+    ...(job.autoIncrement
+      ? [
+          {
+            id: 'read_gradle_versions',
+            uses: 'eas/read_gradle_versions',
+            working_directory: job.projectDirectory,
+            with: { command: gradleCommand, expected_identifier: job.appIdentifier },
+          },
+          {
+            id: 'increment_remote_build_number',
+            uses: 'eas/increment_remote_build_number',
+            with: {
+              application_identifier:
+                '${{ steps.read_gradle_versions.outputs.application_identifier }}',
+              current_build_number: '${{ steps.read_gradle_versions.outputs.build_number }}',
+              app_version: '${{ steps.read_gradle_versions.outputs.app_version }}',
+            },
+          },
+          {
+            id: 'set_gradle_build_number',
+            uses: 'eas/set_gradle_build_number',
+            with: {
+              variants: '${{ steps.read_gradle_versions.outputs.variants }}',
+              build_number: '${{ steps.increment_remote_build_number.outputs.build_number }}',
+            },
+          },
+        ]
+      : []),
     {
       id: 'build_gradle_project',
       uses: 'eas/build_gradle_project',
       working_directory: job.projectDirectory,
-      with: { command: gradleCommand, application_archive_path: job.applicationArchivePath },
+      with: {
+        command: gradleCommand,
+        application_archive_path: job.applicationArchivePath,
+        init_script_path: job.autoIncrement
+          ? '${{ steps.set_gradle_build_number.outputs.init_script_path }}'
+          : undefined,
+      },
     },
     {
       id: 'verify_android_app',
@@ -85,6 +122,9 @@ export async function createGradleWorkflowAsync(
         expected_identifier: job.appIdentifier,
         expected_certificate_sha256: signsWithStoredKeystore
           ? '${{ steps.configure_gradle_signing.outputs.certificate_sha256 }}'
+          : undefined,
+        expected_build_number: job.autoIncrement
+          ? '${{ steps.increment_remote_build_number.outputs.build_number }}'
           : undefined,
       },
     },
@@ -112,6 +152,9 @@ export async function createGradleWorkflowAsync(
     externalFunctions: [
       ...getEasFunctions(customBuildCtx),
       createConfigureGradleSigningBuildFunction(customBuildCtx),
+      createReadGradleVersionsBuildFunction(),
+      createIncrementRemoteBuildNumberBuildFunction(customBuildCtx),
+      createSetGradleBuildNumberBuildFunction(),
       createBuildGradleProjectBuildFunction(),
       createVerifyAndroidAppBuildFunction(),
       createUpdateRemoteBuildMetadataBuildFunction(customBuildCtx),

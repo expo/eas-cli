@@ -1,0 +1,178 @@
+import { UserError } from '@expo/eas-build-job';
+import {
+  BuildFunction,
+  BuildStepInput,
+  BuildStepInputValueTypeName,
+  BuildStepOutput,
+} from '@expo/steps';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+
+import {
+  GRADLE_VERSIONS_REPORT_DIRECTORY_ENV,
+  GradleReadVersionsInitScript,
+} from '../../../templates/GradleReadVersionsInitScript';
+import { runGradleCommand } from '../../utils/android/gradle';
+import { ensureGradleWrapperAsync } from '../../utils/android/gradleWrapper';
+
+const STEP_NAME = 'Read the versions of the Gradle project';
+
+const PackagedVariantZ = z.object({
+  projectDir: z.string(),
+  projectPath: z.string(),
+  variant: z.string(),
+  applicationId: z.string().nullable(),
+  versionName: z.string().nullable(),
+  versionCodes: z.array(z.number().nullable()),
+});
+
+export const GradleVariantsZ = z.array(
+  PackagedVariantZ.pick({ projectDir: true, projectPath: true, variant: true })
+);
+
+export function createReadGradleVersionsBuildFunction(): BuildFunction {
+  return new BuildFunction({
+    namespace: 'eas',
+    id: 'read_gradle_versions',
+    name: STEP_NAME,
+    __metricsId: 'eas/read_gradle_versions',
+    inputProviders: [
+      BuildStepInput.createProvider({
+        id: 'command',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'expected_identifier',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+    ],
+    outputProviders: [
+      BuildStepOutput.createProvider({ id: 'application_identifier', required: true }),
+      BuildStepOutput.createProvider({ id: 'build_number', required: true }),
+      BuildStepOutput.createProvider({ id: 'app_version', required: false }),
+      BuildStepOutput.createProvider({ id: 'variants', required: true }),
+    ],
+    fn: async (stepsCtx, { inputs, outputs, env }) => {
+      await ensureGradleWrapperAsync(stepsCtx);
+      const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gradle-versions-'));
+      const initScriptPath = path.join(directory, 'read-versions.init.gradle');
+      const reportDirectory = path.join(directory, 'report');
+      await fs.promises.writeFile(initScriptPath, GradleReadVersionsInitScript);
+      await fs.promises.mkdir(reportDirectory);
+
+      try {
+        await runGradleCommand({
+          logger: stepsCtx.logger,
+          gradleCommand: [
+            `--init-script "${initScriptPath}"`,
+            '--dry-run',
+            inputs.command.value as string,
+            // Gradle reuses a configuration cache entry when the content of the init script is the same,
+            // and then does not run the script.
+            '--no-configuration-cache',
+          ].join(' '),
+          androidDir: stepsCtx.workingDirectory,
+          env,
+          extraEnv: { [GRADLE_VERSIONS_REPORT_DIRECTORY_ENV]: reportDirectory },
+        });
+      } catch (err) {
+        throw new UserError(
+          'GRADLE_VERSIONS_READ_FAILED',
+          `EAS could not read the version code of the project, because the Gradle run that reads it failed. With "auto_increment", EAS first runs the Gradle command with "--dry-run" to find the application that the build packages. The errors are in the "${STEP_NAME}" step: Gradle prints the cause after "What went wrong". To build with the version code of the project, set "auto_increment: false".`,
+          { cause: err }
+        );
+      }
+
+      const variants = await readPackagedVariantsAsync(reportDirectory);
+      if (variants.length === 0) {
+        throw new UserError(
+          'GRADLE_NO_APPLICATION_VARIANT',
+          'EAS found no application that the Gradle command packages, so it cannot set the version code. With "auto_increment", the command must run a task of the Android Gradle plugin that packages an application, such as "assembleRelease" or "bundleRelease". Check "gradle_command", or set "auto_increment: false" to build with the version code of the project.'
+        );
+      }
+      const readableVariants = variants.map(({ applicationId, versionCodes, ...variant }) => {
+        const readableVersionCodes = versionCodes.filter(versionCode => versionCode !== null);
+        if (applicationId === null || readableVersionCodes.length < versionCodes.length) {
+          const [missingValue, gradleProperty] =
+            applicationId === null
+              ? ['application ID', 'applicationId']
+              : ['version code', 'versionCode'];
+          throw new UserError(
+            'GRADLE_VERSIONS_NOT_AVAILABLE',
+            `The variant "${variant.variant}" of the project "${variant.projectPath}" has no ${missingValue} before the build runs, so EAS cannot count from it. Declare it in the Gradle build files, such as "${gradleProperty}" in "defaultConfig", or set "auto_increment: false" to build with the version code of the project.`
+          );
+        }
+        return { ...variant, applicationId, versionCodes: readableVersionCodes };
+      });
+      const applicationIdentifiers = new Set(
+        readableVariants.map(({ applicationId }) => applicationId)
+      );
+      const expectedIdentifier = inputs.expected_identifier.value as string | undefined;
+      if (applicationIdentifiers.size > 1) {
+        const exampleVariant =
+          readableVariants.find(({ applicationId }) => applicationId === expectedIdentifier) ??
+          readableVariants[0];
+        const exampleModule = exampleVariant.projectPath === ':' ? '' : exampleVariant.projectPath;
+        const exampleTaskSuffix = `${exampleVariant.variant[0].toUpperCase()}${exampleVariant.variant.slice(1)}`;
+        throw new UserError(
+          'GRADLE_SEVERAL_APPLICATIONS',
+          `The Gradle command packages more than one application: ${readableVariants
+            .map(
+              ({ projectPath, variant, applicationId }) =>
+                `"${applicationId}" (the variant "${variant}" of "${projectPath}")`
+            )
+            .join(
+              ', '
+            )}. A build job builds one application, so EAS did not assign a build number. Set "gradle_command" to a task that names one module and one variant, such as "${exampleModule}:assemble${exampleTaskSuffix}" or "${exampleModule}:bundle${exampleTaskSuffix}". To build another application, add a build job for it.`
+        );
+      }
+      for (const { projectPath, variant, applicationId, versionCodes } of readableVariants) {
+        stepsCtx.logger.info(
+          `The command packages the variant "${variant}" of "${projectPath}": ${applicationId}, version code ${versionCodes.join(', ')}.`
+        );
+      }
+
+      const [applicationIdentifier] = applicationIdentifiers;
+      if (expectedIdentifier && applicationIdentifier !== expectedIdentifier) {
+        throw new UserError(
+          'GRADLE_APP_IDENTIFIER_MISMATCH',
+          `"app_identifier" is "${expectedIdentifier}", but the Gradle command builds the application "${applicationIdentifier}". Set "app_identifier" to "${applicationIdentifier}", or set "gradle_command" to the task that builds "${expectedIdentifier}".`
+        );
+      }
+
+      outputs.application_identifier.set(applicationIdentifier);
+      outputs.build_number.set(
+        String(Math.max(...readableVariants.flatMap(({ versionCodes }) => versionCodes)))
+      );
+      outputs.app_version.set(
+        readableVariants
+          .map(({ versionName }) => versionName)
+          .find(versionName => versionName !== null)
+      );
+      const outputVariants: z.output<typeof GradleVariantsZ> = readableVariants.map(
+        ({ projectDir, projectPath, variant }) => ({ projectDir, projectPath, variant })
+      );
+      outputs.variants.set(JSON.stringify(outputVariants));
+    },
+  });
+}
+
+async function readPackagedVariantsAsync(
+  reportDirectory: string
+): Promise<z.infer<typeof PackagedVariantZ>[]> {
+  const rows = await Promise.all(
+    (await fs.promises.readdir(reportDirectory)).map(async fileName =>
+      PackagedVariantZ.parse(
+        JSON.parse(await fs.promises.readFile(path.join(reportDirectory, fileName), 'utf8'))
+      )
+    )
+  );
+  return rows.sort(
+    (left, right) =>
+      left.projectDir.localeCompare(right.projectDir) || left.variant.localeCompare(right.variant)
+  );
+}
