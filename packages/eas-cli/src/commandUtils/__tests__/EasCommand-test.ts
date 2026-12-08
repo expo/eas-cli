@@ -448,6 +448,7 @@ describe('EasCommand', () => {
         { argv: ['--json'] },
         { argv: ['--json=', '--channel'] },
         { argv: ['--json=fixture', '--channel', '--', '--json=literal'] },
+        { argv: ['--channel', '--', '--json=some-id'] },
         { argv: ['--json=some-id'] },
         { argv: ['--json=--channel', 'canary'] },
       ])('enables JSON before authentication for $argv', async ({ argv }) => {
