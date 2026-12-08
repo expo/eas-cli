@@ -1,4 +1,11 @@
-import { ArchiveSource, ArchiveSourceType, BuildJob, Metadata, Platform, formatBytes } from '@expo/eas-build-job';
+import {
+  ArchiveSource,
+  ArchiveSourceType,
+  BuildJob,
+  Metadata,
+  Platform,
+  formatBytes,
+} from '@expo/eas-build-job';
 import { CredentialsSource } from '@expo/eas-json';
 import assert from 'assert';
 import chalk from 'chalk';
@@ -286,8 +293,11 @@ export async function handleBuildRequestErrorAsync(
     );
   } else if (isPermissionDenied(graphQLErrors, error?.networkError)) {
     const requestId = graphQLErrors[0]?.extensions?.requestId;
+    const diagnostics = graphQLErrors.map(({ message, extensions }) =>
+      extensions?.requestId ? `${message}\nRequest ID: ${extensions.requestId}` : message
+    );
     throw new EasBuildUnauthorizedError(
-      `${graphQLErrors[0]?.message}${requestId ? `\nRequest ID: ${requestId}` : ''}\n\nRun ${chalk.bold(
+      `${diagnostics.join('\n')}\n\nRun ${chalk.bold(
         'eas whoami'
       )} to check the user you are logged in as and your permission grant. Run ${chalk.bold(
         'eas login'
