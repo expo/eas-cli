@@ -119,9 +119,9 @@ describe('WorkflowRun --ssh', () => {
   }
 
   it('passes ssh input into createWorkflowRunAsync and logs that SSH is enabled', async () => {
-    await expect(createCommand({ ssh: true, 'ssh-idle-timeout': 120 }).runAsync()).rejects.toThrow(
-      'process.exit:0'
-    );
+    await expect(
+      createCommand({ ssh: true, 'ssh-idle-timeout': 120 }).runAsync()
+    ).resolves.toBeUndefined();
 
     expect(mockCreateRun).toHaveBeenCalledWith(
       {},
@@ -134,11 +134,11 @@ describe('WorkflowRun --ssh', () => {
     expect(Log.log).toHaveBeenCalledWith(
       'SSH enabled. Each VM job logs the `eas workflow:ssh` command to connect.'
     );
-    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('does not log the SSH banner when --ssh is unset', async () => {
-    await expect(createCommand({ ssh: false }).runAsync()).rejects.toThrow('process.exit:0');
+    await expect(createCommand({ ssh: false }).runAsync()).resolves.toBeUndefined();
 
     expect(mockCreateRun).toHaveBeenCalledWith(
       {},
@@ -154,9 +154,7 @@ describe('WorkflowRun --ssh', () => {
   });
 
   it('passes ssh input into createWorkflowRunFromGitRefAsync when --ref is set', async () => {
-    await expect(createCommand({ ssh: true, ref: 'main' }).runAsync()).rejects.toThrow(
-      'process.exit:0'
-    );
+    await expect(createCommand({ ssh: true, ref: 'main' }).runAsync()).resolves.toBeUndefined();
 
     expect(mockCreateFromGitRef).toHaveBeenCalledWith(
       {},

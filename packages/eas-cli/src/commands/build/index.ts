@@ -189,6 +189,9 @@ export default class Build extends EasCommand {
       authenticationInfo,
     });
 
+    if (process.exitCode) {
+      return;
+    }
     this.maybeSuggestUsingEasBuildDev({
       buildProfiles,
       nonInteractive: flags.nonInteractive,

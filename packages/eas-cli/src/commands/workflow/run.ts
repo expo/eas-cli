@@ -77,7 +77,7 @@ import Log, { link } from '../../log';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { uploadAccountScopedFileAsync } from '../../project/uploadAccountScopedFileAsync';
 import { uploadAccountScopedProjectSourceAsync } from '../../project/uploadAccountScopedProjectSourceAsync';
-import { enableJsonOutput, flushJsonOutputAsync, printJsonOnlyOutput } from '../../utils/json';
+import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import { WorkflowFile } from '../../utils/workflowFile';
 import { isCI } from '../../utils/ci';
 
@@ -444,10 +444,9 @@ export default class WorkflowRun extends EasCommand {
           id: workflowRunId,
           url: getWorkflowRunUrl(account.name, projectName, workflowRunId),
         });
-        await flushJsonOutputAsync();
       }
 
-      process.exit(0);
+      return;
     }
 
     const spinnerUsesStdErr = isCI() || flags.json;
@@ -466,13 +465,12 @@ export default class WorkflowRun extends EasCommand {
         ...workflowRun,
         url: getWorkflowRunUrl(account.name, projectName, workflowRunId),
       });
-      await flushJsonOutputAsync();
     }
 
     if (status === WorkflowRunStatus.Failure) {
-      process.exit(workflowRunExitCodes.WORKFLOW_FAILED);
+      process.exitCode = workflowRunExitCodes.WORKFLOW_FAILED;
     } else if (status === WorkflowRunStatus.Canceled) {
-      process.exit(workflowRunExitCodes.WORKFLOW_CANCELED);
+      process.exitCode = workflowRunExitCodes.WORKFLOW_CANCELED;
     }
   }
 }

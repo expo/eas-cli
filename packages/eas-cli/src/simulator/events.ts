@@ -9,15 +9,18 @@ export type { DeviceRunSessionEvent };
 export async function downloadDeviceRunSessionEventsAsync(
   eventLogUrl: string
 ): Promise<DeviceRunSessionEvent[]> {
+  let text: string;
   try {
     const response = await fetch(eventLogUrl);
-    return parseDeviceRunSessionEvents(await response.text());
+    text = await response.text();
   } catch (error) {
     if (error instanceof RequestError && error.response.status === 404) {
       return [];
     }
-    throw error;
+    const status = error instanceof RequestError ? ` (HTTP ${error.response.status})` : '';
+    throw new Error(`Could not download simulator events${status}.`);
   }
+  return parseDeviceRunSessionEvents(text);
 }
 
 export function projectDeviceRunSessionEventsForDisplay(

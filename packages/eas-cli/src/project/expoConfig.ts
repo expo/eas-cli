@@ -35,6 +35,9 @@ export async function createOrModifyExpoConfigAsync(
 ): ReturnType<typeof modifyConfigAsync> {
   ensureExpoConfigExists(projectDir);
 
+  if (isJsonOutputEnabled()) {
+    return await runConfigWorkerAsync(projectDir, readOptions, undefined, exp);
+  }
   if (readOptions) {
     return await modifyConfigAsync(projectDir, exp, readOptions);
   } else {
@@ -68,7 +71,7 @@ async function getExpoConfigInternalAsync(
       ...(opts.skipPlugins ? { skipPlugins: true } : {}),
     };
     if (isJsonOutputEnabled()) {
-      exp = await readProjectConfigAsync(projectDir, options, opts.env);
+      exp = await runConfigWorkerAsync(projectDir, options, opts.env);
     } else {
       const originalProcessEnv = process.env;
       try {
@@ -90,17 +93,32 @@ async function getExpoConfigInternalAsync(
   return exp;
 }
 
-async function readProjectConfigAsync(
+function runConfigWorkerAsync(
   projectDir: string,
   options: Parameters<typeof getConfig>[1],
   env: Env | undefined
-): Promise<ExpoConfig> {
+): Promise<ExpoConfig>;
+function runConfigWorkerAsync(
+  projectDir: string,
+  options: Parameters<typeof getConfig>[1],
+  env: undefined,
+  modifications: Partial<ExpoConfig>
+): ReturnType<typeof modifyConfigAsync>;
+async function runConfigWorkerAsync(
+  projectDir: string,
+  options: Parameters<typeof getConfig>[1],
+  env: Env | undefined,
+  modifications?: Partial<ExpoConfig>
+): Promise<ExpoConfig | Awaited<ReturnType<typeof modifyConfigAsync>>> {
   const child = fork(path.resolve(__dirname, '../../bin/read-project-config.cjs'), [], {
     stdio: ['inherit', 2, 2, 'ipc'],
     serialization: 'advanced',
   });
   return await new Promise((resolve, reject) => {
-    let result: { exp: ExpoConfig } | { error: string } | undefined;
+    let result:
+      | { result: ExpoConfig | Awaited<ReturnType<typeof modifyConfigAsync>> }
+      | { error: string }
+      | undefined;
     child.on('message', message => {
       result = message as typeof result;
     });
@@ -111,10 +129,10 @@ async function readProjectConfigAsync(
       } else if ('error' in result) {
         reject(new Error(result.error));
       } else {
-        resolve(result.exp);
+        resolve(result.result);
       }
     });
-    child.send({ projectDir, options, env });
+    child.send({ projectDir, options, env, modifications });
   });
 }
 

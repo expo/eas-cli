@@ -1,7 +1,7 @@
 // App config and its subprocesses use the diagnostic stream. Only the result goes over IPC.
-const { getConfig } = require('@expo/config');
+const { getConfig, modifyConfigAsync } = require('@expo/config');
 
-process.once('message', ({ projectDir, options, env }) => {
+process.once('message', async ({ projectDir, options, env, modifications }) => {
   try {
     // Apply project settings after Node startup, as in the in-process config reader.
     for (const [key, value] of Object.entries(env ?? {})) {
@@ -11,12 +11,15 @@ process.once('message', ({ projectDir, options, env }) => {
         process.env[key] = value;
       }
     }
-    const { exp } = getConfig(projectDir, options);
+    const result =
+      modifications === undefined
+        ? getConfig(projectDir, options).exp
+        : await modifyConfigAsync(projectDir, modifications, options);
     try {
-      process.send({ exp }, finish);
+      process.send({ result }, finish);
     } catch {
       // Configs with functions used to work because JSON omits those properties.
-      process.send({ exp: JSON.parse(JSON.stringify(exp)) }, finish);
+      process.send({ result: JSON.parse(JSON.stringify(result)) }, finish);
     }
   } catch (error) {
     process.send({ error: error instanceof Error ? error.message : String(error) }, finish);

@@ -175,6 +175,21 @@ describe(downloadDeviceRunSessionEventsAsync, () => {
     jest.mocked(fetch).mockReset();
   });
 
+  it.each(['fetch', 'body'])('omits the signed URL from %s errors', async stage => {
+    const url = 'https://example.test/events?token=fixture';
+    const error = new Error(`Request to ${url} failed`);
+    if (stage === 'fetch') {
+      jest.mocked(fetch).mockRejectedValue(error);
+    } else {
+      const response = new Response('');
+      jest.spyOn(response, 'text').mockRejectedValue(error);
+      jest.mocked(fetch).mockResolvedValue(response);
+    }
+    await expect(downloadDeviceRunSessionEventsAsync(url)).rejects.toEqual(
+      new Error('Could not download simulator events.')
+    );
+  });
+
   it('treats a missing event object as an empty log', async () => {
     const response = new Response('', { status: 404 });
     jest.mocked(fetch).mockRejectedValue(new RequestError('not found', response));

@@ -40,6 +40,7 @@ import {
   AppPlatform,
   BuildFragment,
   BuildStatus,
+  SubmissionStatus,
   SubmissionFragment,
 } from '../graphql/generated';
 import { BuildQuery, BuildWithSubmissions } from '../graphql/queries/BuildQuery';
@@ -75,7 +76,6 @@ import { SimulatorRunTarget } from '../run/ios/run';
 import { isRunnableOnSimulatorOrEmulator } from '../run/utils';
 import { createSubmissionContextAsync } from '../submit/context';
 import {
-  exitWithNonZeroCodeIfSomeSubmissionsDidntFinish,
   submitAsync,
   waitToCompleteAsync as waitForSubmissionsToCompleteAsync,
 } from '../submit/submit';
@@ -84,7 +84,7 @@ import { ensureEASUpdateIsConfiguredAsync } from '../update/configure';
 import { Actor } from '../user/User';
 import { downloadAndMaybeExtractAppAsync } from '../utils/download';
 import { truthy } from '../utils/expodash/filter';
-import { flushJsonOutputAsync, printJsonOnlyOutput } from '../utils/json';
+import { printJsonOnlyOutput } from '../utils/json';
 import { ProfileData, getProfilesAsync } from '../utils/profiles';
 import { maybeWarnAboutUsageOveragesAsync } from '../utils/usage/checkForOverages';
 import { Client } from '../vcs/vcs';
@@ -360,9 +360,10 @@ export async function runBuildAndSubmitAsync({
   if (haveAllBuildsFailedOrCanceled || !flags.autoSubmit) {
     if (flags.json) {
       printJsonOnlyOutput(builds);
-      await flushJsonOutputAsync();
     }
-    exitWithNonZeroCodeIfSomeBuildsFailed(builds);
+    if (builds.some(build => build?.status === BuildStatus.Errored)) {
+      process.exitCode = 1;
+    }
   } else {
     const completedSubmissions = await waitForSubmissionsToCompleteAsync(
       graphqlClient,
@@ -376,9 +377,10 @@ export async function runBuildAndSubmitAsync({
             .map(build => BuildQuery.withSubmissionsByIdAsync(graphqlClient, build.id))
         )
       );
-      await flushJsonOutputAsync();
     }
-    exitWithNonZeroCodeIfSomeSubmissionsDidntFinish(completedSubmissions);
+    if (completedSubmissions.some(submission => submission.status !== SubmissionStatus.Finished)) {
+      process.exitCode = 1;
+    }
   }
   return {
     buildIds: startedBuilds.map(({ build }) => build.id),
@@ -617,15 +619,6 @@ async function prepareAndStartAutoSubmissionAsync({
   }
 
   return await submitAsync(submissionCtx);
-}
-
-function exitWithNonZeroCodeIfSomeBuildsFailed(maybeBuilds: (BuildFragment | null)[]): void {
-  const failedBuilds = (maybeBuilds.filter(i => i) as BuildFragment[]).filter(
-    i => i.status === BuildStatus.Errored
-  );
-  if (failedBuilds.length > 0) {
-    process.exit(1);
-  }
 }
 
 export async function downloadAndRunAsync(
