@@ -58,6 +58,7 @@ import {
 } from '../project/customBuildConfig';
 import { discourageExpoGoForProdAsync } from '../project/discourageExpoGoForProdAsync';
 import { checkExpoSdkIsSupportedAsync } from '../project/expoSdk';
+import { getApplePlatformFromTarget } from '../project/ios/target';
 import { validateMetroConfigForManagedWorkflowAsync } from '../project/metroConfig';
 import {
   isExpoUpdatesInstalledAsDevDependency,
@@ -644,6 +645,9 @@ async function prepareAndStartAutoSubmissionAsync({
     env: buildCtx.env,
     credentialsCtx: buildCtx.credentialsCtx,
     applicationIdentifier: buildCtx.android?.applicationId ?? buildCtx.ios?.bundleIdentifier,
+    applePlatform: buildCtx.ios
+      ? getApplePlatformFromTarget(buildCtx.ios.applicationTarget)
+      : undefined,
     actor: buildCtx.user,
     graphqlClient: buildCtx.graphqlClient,
     analytics: buildCtx.analytics,
