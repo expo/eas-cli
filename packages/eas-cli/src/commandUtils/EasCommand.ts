@@ -290,7 +290,7 @@ export default abstract class EasCommand extends Command {
     await super.init();
   }
 
-  private async isJsonOutputRequestedAsync(): Promise<boolean> {
+  protected async isJsonOutputRequestedAsync(): Promise<boolean> {
     if (!this.ctor.flags?.json) {
       return false;
     }

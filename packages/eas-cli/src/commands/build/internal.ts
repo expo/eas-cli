@@ -5,7 +5,6 @@ import { LocalBuildMode } from '../../build/local';
 import { runBuildAndSubmitAsync } from '../../build/runBuildAndSubmit';
 import EasCommand from '../../commandUtils/EasCommand';
 import { RequestedPlatform } from '../../platform';
-import { enableJsonOutput } from '../../utils/json';
 import GitClient from '../../vcs/clients/git';
 
 /**
@@ -55,10 +54,12 @@ export default class BuildInternal extends EasCommand {
     ...this.ContextOptions.Vcs,
   };
 
+  protected override async isJsonOutputRequestedAsync(): Promise<boolean> {
+    return true;
+  }
+
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(BuildInternal);
-    // This command is always run with implicit --non-interactive and --json options
-    enableJsonOutput();
 
     const {
       loggedIn: { actor, graphqlClient },

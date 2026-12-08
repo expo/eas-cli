@@ -77,15 +77,9 @@ export async function runLocalBuildAsync(
       ...(options.artifactsDir ? { EAS_LOCAL_BUILD_ARTIFACTS_DIR: options.artifactsDir } : {}),
       ...(options.artifactPath ? { EAS_LOCAL_BUILD_ARTIFACT_PATH: options.artifactPath } : {}),
     };
-    // log command execution to assist in debugging local builds; redact the job
-    // input since it contains build credentials.
-    Log.debug('Running local build, using local-build-plugin', {
-      command,
-      args,
-      env: { ...mergedEnv, EAS_LOCAL_BUILD_PLUGIN_INPUT: '[redacted]' },
-    });
+    Log.debug('Running local build, using local-build-plugin', { command, args });
     const spawnPromise = spawnAsync(command, args, {
-      stdio: options.logOutput === 'stderr' ? ['inherit', 2, 2] : options.logOutput ?? 'pipe',
+      stdio: options.logOutput === 'stderr' ? ['inherit', 2, 2] : (options.logOutput ?? 'pipe'),
       env: mergedEnv,
     });
     childProcess = spawnPromise.child;
