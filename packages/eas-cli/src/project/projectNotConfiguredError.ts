@@ -1,12 +1,11 @@
 import { EasCommandError } from '../commandUtils/errors';
 import { Actor, getCreatableAccountNames } from '../user/User';
-
 import type { ProjectRecoveryDetails } from '../utils/json';
 
-export class ProjectNotConfiguredError extends EasCommandError {
+class ProjectNotConfiguredError extends EasCommandError {
   constructor(
     message: string,
-    public readonly details: ProjectRecoveryDetails
+    public override readonly details: ProjectRecoveryDetails
   ) {
     super(message, { code: 'EAS_PROJECT_NOT_CONFIGURED' });
   }
