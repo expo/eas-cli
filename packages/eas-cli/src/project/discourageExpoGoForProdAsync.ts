@@ -1,6 +1,7 @@
 import { Workflow } from '@expo/eas-build-job';
 import chalk from 'chalk';
 import getenv from 'getenv';
+import resolveFrom from 'resolve-from';
 
 import { resolveWorkflowPerPlatformAsync } from './workflow';
 import { isExpoDevClientInstalled } from '../build/utils/devClient';
@@ -54,12 +55,27 @@ export async function detectExpoGoProdBuildAsync(
     return false;
   }
 
+  // Expo Go runs only apps built on the expo package
+  if (!isExpoInstalled(projectDir)) {
+    return false;
+  }
+
   const hasExpoDevClient = isExpoDevClientInstalled(projectDir);
   if (hasExpoDevClient) {
     return false;
   }
 
   return await checkIfManagedWorkflowAsync(projectDir, vcsClient);
+}
+
+function isExpoInstalled(projectDir: string): boolean {
+  try {
+    resolveFrom(projectDir, 'expo/package.json');
+    return true;
+  } catch (err: any) {
+    Log.debug(err);
+    return false;
+  }
 }
 
 async function checkIfManagedWorkflowAsync(
