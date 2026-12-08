@@ -3,7 +3,6 @@ import { Errors } from '@oclif/core';
 export class EasCommandError extends Errors.CLIError {
   /** True when the command already printed the message, so `EasCommand.catch` must not print it again. */
   public readonly messageAlreadyPrinted: boolean;
-  public readonly details?: object;
 
   constructor(
     message: string,

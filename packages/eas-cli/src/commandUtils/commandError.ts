@@ -3,7 +3,7 @@ import { CombinedError } from '@urql/core';
 import chalk from 'chalk';
 import { GraphQLError } from 'graphql/error';
 
-import { EasCommandError } from './errors';
+import { ProjectNotConfiguredError } from '../project/projectNotConfiguredError';
 import { link } from '../log';
 import type { JsonErrorOutput } from '../utils/json';
 
@@ -70,7 +70,7 @@ export function describeCommandError(
   return {
     summary,
     error: {
-      ...(err instanceof EasCommandError ? err.details : undefined),
+      ...(err instanceof ProjectNotConfiguredError ? err.details : undefined),
       message: err.message || summary,
       errorCode: err instanceof Errors.CLIError ? err.code : undefined,
     },

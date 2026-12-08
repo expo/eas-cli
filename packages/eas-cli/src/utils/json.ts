@@ -46,7 +46,12 @@ export async function flushJsonOutputAsync(): Promise<void> {
   }
 }
 
-export interface JsonErrorOutput {
+export interface ProjectRecoveryDetails {
+  accountName?: string;
+  accountsWithProjectCreationPermission: string[];
+}
+
+export interface JsonErrorOutput extends Partial<ProjectRecoveryDetails> {
   message: string;
   errorCode?: string;
   requestId?: string;
