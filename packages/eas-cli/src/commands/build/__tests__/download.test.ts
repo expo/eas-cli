@@ -1,3 +1,5 @@
+import { CombinedError } from '@urql/core';
+
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
 import { getMockOclifConfig } from '../../../__tests__/commands/utils';
 import { AppPlatform, BuildFragment } from '../../../graphql/generated';
@@ -80,6 +82,19 @@ describe(Download, () => {
     expect(mockViewBuildsOnAppAsync).not.toHaveBeenCalled();
   });
 
+  it('preserves the permission denial and request ID on a build lookup', async () => {
+    const denial = new CombinedError({
+      graphQLErrors: [
+        {
+          message: 'Access denied',
+          extensions: { errorCode: 'UNAUTHORIZED', requestId: 'example-request' },
+        },
+      ],
+    });
+    mockByIdAsync.mockRejectedValueOnce(denial);
+    await expect(createCommand(['--id', 'build-123', '--json']).runAsync()).rejects.toBe(denial);
+  });
+
   it('fetches builds by fingerprint when --fingerprint is provided', async () => {
     mockViewBuildsOnAppAsync.mockResolvedValue([makeBuild()]);
 
@@ -134,7 +149,9 @@ describe(Download, () => {
     );
 
     const command = createCommand(['--build-id', 'build-123']);
-    await expect(command.runAsync()).rejects.toThrow('Build does not have an application archive url');
+    await expect(command.runAsync()).rejects.toThrow(
+      'Build does not have an application archive url'
+    );
   });
 
   it('does not throw when applicationArchiveUrl is missing but --all-artifacts is set', async () => {

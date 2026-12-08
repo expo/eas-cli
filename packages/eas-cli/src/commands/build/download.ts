@@ -1,10 +1,12 @@
 import { Platform, formatBytes } from '@expo/eas-build-job';
 import { Flags } from '@oclif/core';
+import { CombinedError } from '@urql/core';
 import chalk from 'chalk';
 import fs from 'fs-extra';
 import path from 'path';
 
 import EasCommand from '../../commandUtils/EasCommand';
+import { isPermissionDenied } from '../../commandUtils/commandError';
 import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import {
   EasNonInteractiveAndJsonFlags,
@@ -26,7 +28,6 @@ import { getEasBuildRunCacheDirectoryPath } from '../../utils/paths';
 export default class Download extends EasCommand {
   static override description =
     'download a simulator/emulator build by build ID or fingerprint hash';
-
 
   static override flags = {
     'build-id': Flags.string({
@@ -192,6 +193,12 @@ export default class Download extends EasCommand {
     try {
       return await BuildQuery.byIdAsync(graphqlClient, buildId);
     } catch (error: any) {
+      if (
+        error instanceof CombinedError &&
+        isPermissionDenied(error.graphQLErrors, error.networkError)
+      ) {
+        throw error;
+      }
       throw new Error(`Could not find build with ID ${buildId}: ${error.message}`);
     }
   }
@@ -233,11 +240,7 @@ export default class Download extends EasCommand {
   }
 
   async getPathToBuildArtifactAsync(build: BuildFragment, platform: AppPlatform): Promise<string> {
-    const cachedBuildArtifactPath = getEasBuildRunCachedAppPath(
-      build.app.id,
-      build.id,
-      platform
-    );
+    const cachedBuildArtifactPath = getEasBuildRunCachedAppPath(build.app.id, build.id, platform);
     if (await fs.pathExists(cachedBuildArtifactPath)) {
       Log.newLine();
       Log.log(`Using cached build...`);
