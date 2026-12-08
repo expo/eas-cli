@@ -6,14 +6,11 @@ import {
   BuildStepOutput,
 } from '@expo/steps';
 import fg from 'fast-glob';
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { runGradleCommand } from '../../utils/android/gradle';
-import {
-  describeHowToSetProjectDirectory,
-  pathFromRepositoryRoot,
-} from '../../utils/projectDirectory';
+import { ensureGradleWrapperAsync } from '../../utils/android/gradleWrapper';
+import { pathFromRepositoryRoot } from '../../utils/projectDirectory';
 
 const STEP_NAME = 'Build with Gradle';
 
@@ -34,33 +31,24 @@ export function createBuildGradleProjectBuildFunction(): BuildFunction {
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      BuildStepInput.createProvider({
+        id: 'init_script_path',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
     ],
     outputProviders: [BuildStepOutput.createProvider({ id: 'artifact_paths', required: true })],
     fn: async (stepsCtx, { inputs, outputs, env }) => {
       const projectDirectory = stepsCtx.workingDirectory;
       const repositoryDirectory = stepsCtx.global.projectTargetDirectory;
-      const baseDirectory = stepsCtx.global.defaultWorkingDirectory;
-      const searchedDirectory = `"${pathFromRepositoryRoot(repositoryDirectory, projectDirectory)}" (a path from the repository root)`;
+      await ensureGradleWrapperAsync(stepsCtx);
 
-      const gradlewPath = path.join(projectDirectory, 'gradlew');
-      if (!fs.existsSync(gradlewPath)) {
-        throw new UserError(
-          'GRADLE_WRAPPER_NOT_FOUND',
-          `Found no Gradle wrapper script ("gradlew") in ${searchedDirectory}. EAS builds the project with its Gradle wrapper. Check that "gradlew" is committed. ${describeHowToSetProjectDirectory(
-            { baseDirectory, repositoryDirectory }
-          )}`
-        );
-      }
-      const gradlew = await fs.promises.readFile(gradlewPath, 'utf8');
-      if (gradlew.includes('\r')) {
-        stepsCtx.logger.info('Replacing CRLF line endings with LF in gradlew script');
-        await fs.promises.writeFile(gradlewPath, gradlew.replace(/\r\n/g, '\n'));
-      }
-
+      const command = inputs.command.value as string;
+      const initScriptPath = inputs.init_script_path.value as string | undefined;
       try {
         await runGradleCommand({
           logger: stepsCtx.logger,
-          gradleCommand: inputs.command.value as string,
+          gradleCommand: initScriptPath ? `--init-script "${initScriptPath}" ${command}` : command,
           androidDir: projectDirectory,
           env,
         });
@@ -85,6 +73,7 @@ export function createBuildGradleProjectBuildFunction(): BuildFunction {
         )
       ).sort();
       if (artifactPaths.length === 0) {
+        const searchedDirectory = `"${pathFromRepositoryRoot(repositoryDirectory, projectDirectory)}" (a path from the repository root)`;
         throw new UserError(
           'GRADLE_NO_BUILD_OUTPUT',
           applicationArchivePath
