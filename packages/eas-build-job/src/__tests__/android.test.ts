@@ -35,13 +35,21 @@ function createGradleJob(overrides: object = {}): Record<string, unknown> {
       gitRef: 'refs/heads/main',
     },
     projectRootDirectory: '.',
-    buildType: Android.BuildType.APK,
+    distribution: 'internal',
+    credentials: 'remote',
+    appIdentifier: 'com.example.testapp',
+    autoIncrement: false,
     secrets: { robotAccessToken: 'robot-access-token' },
     initiatingUserId: randomUUID(),
     appId: randomUUID(),
     ...overrides,
   };
 }
+
+const credentialsNoneOverrides = {
+  credentials: 'none',
+  appIdentifier: undefined,
+};
 
 describe('Android.JobSchema', () => {
   test('valid generic job', () => {
@@ -517,6 +525,7 @@ describe('Android.JobSchema', () => {
     const job = createGradleJob({
       projectDirectory: 'android',
       gradleCommand: ':app:assembleRelease',
+      applicationArchivePath: 'build/app/outputs/apk/release/app-release.apk',
       autoIncrement: true,
       hooks: { after_checkout: [{ run: 'echo Hello, world!' }] },
     });
@@ -527,9 +536,20 @@ describe('Android.JobSchema', () => {
   });
 
   test.each([undefined, 'release'])(
-    'returns a valid Gradle job with appIdentifier unchanged (keystoreName: %s)',
+    'returns a valid Gradle job with stored credentials unchanged (keystoreName: %s)',
     keystoreName => {
-      const job = createGradleJob({ appIdentifier: 'com.example.testapp', keystoreName });
+      const job = createGradleJob({ keystoreName });
+
+      const { value, error } = Android.JobSchema.validate(job, joiOptions);
+      expect(error).toBeFalsy();
+      expect(value).toEqual(job);
+    }
+  );
+
+  test.each([undefined, 'com.example.testapp'])(
+    'returns a valid Gradle job with credentials none unchanged (appIdentifier: %s)',
+    appIdentifier => {
+      const job = createGradleJob({ ...credentialsNoneOverrides, appIdentifier });
 
       const { value, error } = Android.JobSchema.validate(job, joiOptions);
       expect(error).toBeFalsy();
@@ -547,11 +567,18 @@ describe('Android.JobSchema', () => {
     expect(value).toEqual(job);
   });
 
-  test('Gradle job rejects keystoreName without appIdentifier', () => {
-    const job = createGradleJob({ keystoreName: 'release' });
+  test('Gradle job with credentials remote requires appIdentifier', () => {
+    const job = createGradleJob({ appIdentifier: undefined });
 
     const { error } = Android.JobSchema.validate(job, joiOptions);
-    expect(error?.message).toBe('"keystoreName" missing required peer "appIdentifier"');
+    expect(error?.message).toBe('"appIdentifier" is required');
+  });
+
+  test('Gradle job with credentials none rejects keystoreName', () => {
+    const job = createGradleJob({ ...credentialsNoneOverrides, keystoreName: 'release' });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"keystoreName" is not allowed');
   });
 
   test('Gradle job rejects secrets.buildCredentials', () => {
@@ -561,11 +588,21 @@ describe('Android.JobSchema', () => {
     expect(error?.message).toBe('"secrets.buildCredentials" is not allowed');
   });
 
-  test('Gradle job requires buildType', () => {
-    const job = createGradleJob({ buildType: undefined });
+  test.each(['distribution', 'credentials', 'autoIncrement'])('Gradle job requires %s', field => {
+    const job = createGradleJob({ [field]: undefined });
 
     const { error } = Android.JobSchema.validate(job, joiOptions);
-    expect(error?.message).toBe('"buildType" is required');
+    expect(error?.message).toBe(`"${field}" is required`);
+  });
+
+  test.each([
+    ['distribution', 'simulator', 'store, internal'],
+    ['credentials', 'local', 'remote, none'],
+  ])('Gradle job rejects %s %s', (field, fieldValue, allowedValues) => {
+    const job = createGradleJob({ [field]: fieldValue });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe(`"${field}" must be one of [${allowedValues}]`);
   });
 
   test('Gradle job defaults mode to build', () => {
@@ -623,13 +660,13 @@ describe('Android.JobSchema', () => {
   });
 
   test.each([
+    ['buildType', Android.BuildType.APK],
     ['buildProfile', 'production'],
     ['updates', { channel: 'main' }],
     ['cache', { disabled: false }],
     ['developmentClient', true],
     ['version', { versionCode: '1' }],
     ['buildArtifactPaths', ['android/app/build/outputs/logs/*.txt']],
-    ['applicationArchivePath', 'android/app/build/outputs/**/*.apk'],
     ['username', 'testuser'],
     ['customBuildConfig', { path: 'production.yml' }],
     ['steps', [{ id: 'step1', run: 'echo Hello, world!', shell: 'sh' }]],
@@ -660,6 +697,7 @@ describe('Android.JobSchema', () => {
         'secrets',
         'builderEnvironment',
         'gradleCommand',
+        'applicationArchivePath',
         'hooks',
         'ssh',
         'expoBuildUrl',
@@ -669,8 +707,9 @@ describe('Android.JobSchema', () => {
         'environment',
         'workflowInterpolationContext',
         'builder',
-        'buildType',
         'projectDirectory',
+        'distribution',
+        'credentials',
         'appIdentifier',
         'keystoreName',
         'autoIncrement',
