@@ -1,20 +1,17 @@
 // App config and its subprocesses use the diagnostic stream. Only the result goes over IPC.
 const { getConfig, modifyConfigAsync } = require('@expo/config');
 
-process.once('message', async ({ projectDir, options, env, modifications }) => {
+process.once('message', async request => {
   try {
     // Apply project settings after Node startup, as in the in-process config reader.
-    for (const [key, value] of Object.entries(env ?? {})) {
+    for (const [key, value] of Object.entries(request.env ?? {})) {
       if (value === undefined) {
         delete process.env[key];
       } else {
         process.env[key] = value;
       }
     }
-    const result =
-      modifications === undefined
-        ? getConfig(projectDir, options).exp
-        : await modifyConfigAsync(projectDir, modifications, options);
+    const result = await evaluateAsync(request);
     try {
       process.send({ result }, finish);
     } catch {
@@ -25,6 +22,35 @@ process.once('message', async ({ projectDir, options, env, modifications }) => {
     process.send({ error: error instanceof Error ? error.message : String(error) }, finish);
   }
 });
+
+async function evaluateAsync({
+  operation,
+  projectDir,
+  options,
+  modifications,
+  ignoreExistingNativeFiles,
+}) {
+  switch (operation) {
+    case 'read':
+      return getConfig(projectDir, options).exp;
+    case 'modify':
+      return await modifyConfigAsync(projectDir, modifications, options);
+    case 'entitlements': {
+      const { getPrebuildConfigAsync } = require('@expo/prebuild-config');
+      const { compileModsAsync } = require('@expo/config-plugins');
+      const { exp } = await getPrebuildConfigAsync(projectDir, { platforms: ['ios'] });
+      const config = await compileModsAsync(exp, {
+        projectRoot: projectDir,
+        platforms: ['ios'],
+        introspect: true,
+        ignoreExistingNativeFiles,
+      });
+      return config.ios?.entitlements ?? {};
+    }
+    default:
+      throw new Error('Unknown config worker operation');
+  }
+}
 
 // Once IPC has flushed, drain diagnostics and exit even if a plugin left open handles.
 function finish(error) {

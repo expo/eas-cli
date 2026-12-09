@@ -96,10 +96,10 @@ A successful `eas build --local --json` writes plugin logs and the artifact path
 
 A nonzero exit can also carry a command-specific result. For example, `eas workflow:run --wait --json` returns the workflow result when a run fails or is canceled. `eas whoami --json` returns a `status` of `signed-out`, `token-rejected`, or `indeterminate` when the account lookup is unsuccessful.
 
-| Code                         | Recovery                                                                                                                                                                                          |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Code                         | Recovery                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------- |
 | `EAS_PROJECT_NOT_CONFIGURED` | Link an existing project with `eas init --id`, or use `eas init --account` to create one. |
-| `EAS_LOGIN_REQUIRED`         | Sign in with `eas login` or provide an Expo access token in `EXPO_TOKEN`.                                                                                                                         |
+| `EAS_LOGIN_REQUIRED`         | Sign in with `eas login` or provide an Expo access token in `EXPO_TOKEN`.                 |
 
 ## Version policy
 

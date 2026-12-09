@@ -6,8 +6,10 @@ import { getPrebuildConfigAsync } from '@expo/prebuild-config';
 import Log from '../../log';
 import Sentry from '../../sentry';
 import { spawnExpoCommand } from '../../utils/expoCli';
+import { isJsonOutputEnabled } from '../../utils/json';
 import { readPlistAsync } from '../../utils/plist';
 import { Client } from '../../vcs/vcs';
+import { runConfigWorkerAsync } from '../expoConfig';
 import { isExpoInstalled } from '../projectUtils';
 import { hasIgnoredIosProjectAsync } from '../workflow';
 
@@ -71,6 +73,13 @@ export async function getManagedApplicationTargetEntitlementsAsync(
   }
 
   try {
+    if (isJsonOutputEnabled()) {
+      return await runConfigWorkerAsync(projectDir, {
+        operation: 'entitlements',
+        ignoreExistingNativeFiles: await hasIgnoredIosProjectAsync(projectDir, vcsClient),
+        env,
+      });
+    }
     return await resolveManagedApplicationTargetEntitlementsWithBundledConfigAsync(
       projectDir,
       env,

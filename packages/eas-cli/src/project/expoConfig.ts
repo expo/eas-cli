@@ -1,5 +1,6 @@
 import { ExpoConfig, getConfig, getConfigFilePaths, modifyConfigAsync } from '@expo/config';
 import { Env } from '@expo/eas-build-job';
+import { JSONObject } from '@expo/json-file';
 import { fork } from 'child_process';
 import fs from 'fs-extra';
 import Joi from 'joi';
@@ -36,7 +37,11 @@ export async function createOrModifyExpoConfigAsync(
   ensureExpoConfigExists(projectDir);
 
   if (isJsonOutputEnabled()) {
-    return await runConfigWorkerAsync(projectDir, readOptions, undefined, exp);
+    return await runConfigWorkerAsync(projectDir, {
+      operation: 'modify',
+      options: readOptions,
+      modifications: exp,
+    });
   }
   if (readOptions) {
     return await modifyConfigAsync(projectDir, exp, readOptions);
@@ -71,7 +76,7 @@ async function getExpoConfigInternalAsync(
       ...(opts.skipPlugins ? { skipPlugins: true } : {}),
     };
     if (isJsonOutputEnabled()) {
-      exp = await runConfigWorkerAsync(projectDir, options, opts.env);
+      exp = await runConfigWorkerAsync(projectDir, { operation: 'read', options, env: opts.env });
     } else {
       const originalProcessEnv = process.env;
       try {
@@ -93,32 +98,34 @@ async function getExpoConfigInternalAsync(
   return exp;
 }
 
-function runConfigWorkerAsync(
+type ReadConfig = { operation: 'read'; options: Parameters<typeof getConfig>[1]; env?: Env };
+type ModifyConfig = {
+  operation: 'modify';
+  options: Parameters<typeof modifyConfigAsync>[2];
+  modifications: Partial<ExpoConfig>;
+};
+type ReadEntitlements = { operation: 'entitlements'; ignoreExistingNativeFiles: boolean; env: Env };
+type ConfigWorkerResult = ExpoConfig | Awaited<ReturnType<typeof modifyConfigAsync>> | JSONObject;
+
+export function runConfigWorkerAsync(projectDir: string, request: ReadConfig): Promise<ExpoConfig>;
+export function runConfigWorkerAsync(
   projectDir: string,
-  options: Parameters<typeof getConfig>[1],
-  env: Env | undefined
-): Promise<ExpoConfig>;
-function runConfigWorkerAsync(
-  projectDir: string,
-  options: Parameters<typeof getConfig>[1],
-  env: undefined,
-  modifications: Partial<ExpoConfig>
+  request: ModifyConfig
 ): ReturnType<typeof modifyConfigAsync>;
-async function runConfigWorkerAsync(
+export function runConfigWorkerAsync(
   projectDir: string,
-  options: Parameters<typeof getConfig>[1],
-  env: Env | undefined,
-  modifications?: Partial<ExpoConfig>
-): Promise<ExpoConfig | Awaited<ReturnType<typeof modifyConfigAsync>>> {
+  request: ReadEntitlements
+): Promise<JSONObject>;
+export async function runConfigWorkerAsync(
+  projectDir: string,
+  request: ReadConfig | ModifyConfig | ReadEntitlements
+): Promise<ConfigWorkerResult> {
   const child = fork(path.resolve(__dirname, '../../bin/read-project-config.cjs'), [], {
     stdio: ['inherit', 2, 2, 'ipc'],
     serialization: 'advanced',
   });
   return await new Promise((resolve, reject) => {
-    let result:
-      | { result: ExpoConfig | Awaited<ReturnType<typeof modifyConfigAsync>> }
-      | { error: string }
-      | undefined;
+    let result: { result: ConfigWorkerResult } | { error: string } | undefined;
     child.on('message', message => {
       result = message as typeof result;
     });
@@ -132,7 +139,7 @@ async function runConfigWorkerAsync(
         resolve(result.result);
       }
     });
-    child.send({ projectDir, options, env, modifications });
+    child.send({ projectDir, ...request });
   });
 }
 
