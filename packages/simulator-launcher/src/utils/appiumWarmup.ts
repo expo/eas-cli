@@ -158,6 +158,8 @@ async function stopWebDriverAgentAsync(udid: string, bundleId: string): Promise<
             return /^\d+$/.test(pid) && label.startsWith(`UIKitApplication:${bundleId}[`);
           });
       } catch (error) {
+        // Keep the timeout as the cause instead of starting another command.
+        signal.throwIfAborted();
         // Adopting another device can shut this one down; a shut-down Simulator runs no WDA.
         const state = await getSimulatorStateAsync(udid, signal);
         if (state === 'Shutdown') {
