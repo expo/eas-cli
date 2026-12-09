@@ -222,6 +222,39 @@ jobs:
     ).rejects.toThrow("The value at /jobs/build_ios is missing the required field 'uses'.");
   });
 
+  it.each([
+    ['has no jobs', 'name: No jobs\n', "is missing the required field 'jobs'"],
+    ['has null jobs', 'jobs:\n', 'The value at /jobs must be'],
+    ['is a scalar', 'just a string\n', 'The root value must be an object'],
+    ['has a null job', 'jobs:\n  hello:\n', 'The value at /jobs/hello'],
+  ])('reports the schema error when the workflow %s', async (_, yamlConfig, message) => {
+    mockSchema([buildJobVariant, repackJobVariant]);
+
+    const result = validateAsync(yamlConfig);
+    await expect(result).rejects.not.toBeInstanceOf(TypeError);
+    await expect(result).rejects.toThrow(message);
+  });
+
+  it('reports an unexpected internal error as an EAS CLI bug', async () => {
+    mockSchema([buildJobVariant]);
+    jest
+      .mocked(buildProfileNamesFromProjectAsync)
+      .mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'x')"));
+
+    const result = validateAsync(`
+jobs:
+  build_ios:
+    type: build
+    params:
+      platform: ios
+      profile: production
+`);
+    await expect(result).rejects.not.toBeInstanceOf(TypeError);
+    await expect(result).rejects.toThrow(
+      "EAS CLI hit an internal error while checking the build jobs of this workflow (Cannot read properties of undefined (reading 'x')). This is a bug in EAS CLI."
+    );
+  });
+
   it('still rejects a repack job whose profile is not in eas.json', async () => {
     mockSchema([repackJobVariant]);
 
