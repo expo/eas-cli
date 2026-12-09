@@ -1,3 +1,4 @@
+import { ObserveQuery } from '../../../graphql/queries/ObserveQuery';
 import { CombinedError } from '@urql/core';
 import { GraphQLError } from 'graphql';
 
@@ -14,7 +15,10 @@ import {
   buildObserveErrorOccurrencesJson,
   buildObserveErrorOccurrencesTable,
 } from '../../../observe/formatErrors';
-import { EAS_OBSERVE_FEATURE_NOT_AVAILABLE_IN_FREE_TIER_ERROR_CODE } from '../../../observe/planGating';
+import {
+  EAS_OBSERVE_FEATURE_NOT_AVAILABLE_IN_FREE_TIER_ERROR_CODE,
+  EAS_OBSERVE_PLAN_UPGRADE_REQUIRED_ERROR_CODE,
+} from '../../../observe/planGating';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../../utils/json';
 import ObserveErrors from '../errors';
 
@@ -45,6 +49,9 @@ describe(ObserveErrors, () => {
   const projectId = 'test-project-id';
 
   beforeEach(() => {
+    jest
+      .spyOn(ObserveQuery, 'errorQueryAccessAsync')
+      .mockResolvedValue({ maxLookbackDays: null, earliestAccessibleTime: null });
     jest.clearAllMocks();
     mockFetchErrorGroupsAsync.mockResolvedValue({ groups: [], isTruncated: false });
     mockFetchErrorOccurrencesAsync.mockResolvedValue({
@@ -124,6 +131,45 @@ describe(ObserveErrors, () => {
     );
     expect(mockFetchErrorGroupsAsync).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    'preserves the billing link for an expired range (occurrences: %s)',
+    async occurrences => {
+      jest.mocked(ObserveQuery.errorQueryAccessAsync).mockResolvedValue({
+        maxLookbackDays: 3,
+        earliestAccessibleTime: '2026-11-22T12:00:00.000Z',
+      });
+      const message =
+        'Upgrade to access older retained errors: https://expo.dev/accounts/test/settings/billing?cart';
+      const fetchErrors = occurrences ? mockFetchErrorOccurrencesAsync : mockFetchErrorGroupsAsync;
+      fetchErrors.mockRejectedValueOnce(
+        new CombinedError({
+          graphQLErrors: [
+            new GraphQLError(message, {
+              extensions: { errorCode: EAS_OBSERVE_PLAN_UPGRADE_REQUIRED_ERROR_CODE },
+            }),
+          ],
+        })
+      );
+      await expect(
+        createCommand([
+          '--start',
+          '2026-11-01',
+          '--end',
+          '2026-11-02',
+          ...(occurrences ? ['--fingerprint', 'fp-1'] : []),
+        ]).runAsync()
+      ).rejects.toThrow(message);
+      expect(fetchErrors).toHaveBeenCalledWith(
+        graphqlClient,
+        projectId,
+        expect.objectContaining({
+          startTime: '2026-11-01',
+          endTime: '2026-11-02',
+        })
+      );
+    }
+  );
 
   it('surfaces the plan-gate message when errors are not available on the plan', async () => {
     mockFetchErrorGroupsAsync.mockRejectedValueOnce(

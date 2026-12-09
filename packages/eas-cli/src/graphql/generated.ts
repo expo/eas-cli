@@ -2486,6 +2486,8 @@ export type AppObserve = {
    * @deprecated Use errors.groups instead.
    */
   errorGroups: AppObserveErrorGroups;
+  /** Query window for errors and crashes. Other Observe data retains its existing access rules. */
+  errorQueryAccess: AppObserveQueryAccess;
   /**
    * Headline error stats for the overview: crash-free rates and error/affected counts.
    * @deprecated Use errors.stats instead.
@@ -3937,6 +3939,12 @@ export enum AppObservePropertyType {
   Number = 'NUMBER',
   String = 'STRING'
 }
+
+export type AppObserveQueryAccess = {
+  __typename?: 'AppObserveQueryAccess';
+  earliestAccessibleTime?: Maybe<Scalars['DateTime']['output']>;
+  maxLookbackDays?: Maybe<Scalars['Int']['output']>;
+};
 
 export type AppObserveReleasesInput = {
   endTime: Scalars['DateTime']['input'];
@@ -16639,6 +16647,13 @@ export type GoogleServiceAccountKeyByIdQueryVariables = Exact<{
 
 
 export type GoogleServiceAccountKeyByIdQuery = { __typename?: 'RootQuery', googleServiceAccountKey: { __typename?: 'GoogleServiceAccountKeyQuery', byId: { __typename?: 'GoogleServiceAccountKey', id: string, keyJson: string } } };
+
+export type ObserveErrorQueryAccessQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+}>;
+
+
+export type ObserveErrorQueryAccessQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, observe: { __typename?: 'AppObserve', errorQueryAccess: { __typename?: 'AppObserveQueryAccess', maxLookbackDays?: number | null, earliestAccessibleTime?: any | null } } } } };
 
 export type AppObserveAppVersionsQueryVariables = Exact<{
   appId: Scalars['String']['input'];
