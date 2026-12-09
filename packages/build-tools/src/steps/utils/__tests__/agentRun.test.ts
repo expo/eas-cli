@@ -35,6 +35,8 @@ const leaseMock = jest.mocked(leaseAgentRunProviderCredentialsAsync);
 const killProcessGroupMock = jest.mocked(killProcessGroup);
 
 const agentRunId = '0199b0a0-1111-7222-8333-444455556666';
+const appId = '5d2f1c9e-7a3b-4e68-9b0c-2f4a6d8e1c35';
+const projectContext = `This agent run belongs to the Expo project with ID ${appId}. When an Expo MCP tool takes \`appId\` or \`appFullName\`, pass this ID as \`appId\`, unless the task names a different project.`;
 const anthropicLease: AgentRunProviderCredentials = {
   provider: 'anthropic',
   accessToken: 'anthropic-access-token',
@@ -133,6 +135,7 @@ function createOptions(
   return {
     agentKind: 'claude-code',
     agentRunId,
+    appId,
     prompt: 'Fix the failing test.',
     expoToken: 'expo-token',
     expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
@@ -209,6 +212,8 @@ describe(runAgentAsync, () => {
       '--mcp-config',
       path.join(agent.env.HOME, 'mcp.json'),
       '--strict-mcp-config',
+      '--append-system-prompt',
+      projectContext,
     ]);
     expect(agent.env).toEqual({
       PATH: '/usr/local/bin:/usr/bin',
@@ -220,6 +225,36 @@ describe(runAgentAsync, () => {
     });
     expect(agent.cwd).toBe(path.join(runDirectory, 'cwd'));
     expect(agent.stdin).toHaveBeenCalledWith('Fix the failing test.');
+  });
+
+  it.each([
+    ['the requested model', { model: 'claude-opus-4-5' }, ['--model=claude-opus-4-5']],
+    ['the requested effort level', { effort: 'high' }, ['--effort=high']],
+    [
+      'the requested model and effort level',
+      { model: 'claude-opus-4-5', effort: 'high' },
+      ['--model=claude-opus-4-5', '--effort=high'],
+    ],
+    [
+      'a model and effort level that start with a hyphen',
+      { model: '--continue', effort: '-p' },
+      ['--model=--continue', '--effort=-p'],
+    ],
+  ])('runs Claude Code with %s, also when it resumes', async (_name, options, flags) => {
+    leaseMock
+      .mockResolvedValueOnce(anthropicLease)
+      .mockResolvedValueOnce({ ...anthropicLease, accessToken: 'renewed-access-token' });
+    const invocations = mockSpawn({
+      onAgent: agent => agent.exit(invocations.length === 1 ? 1 : 0),
+    });
+
+    await runAgentAsync(createOptions(options));
+
+    expect(invocations).toHaveLength(2);
+    const [first, resumed] = invocations;
+    expect(first.args.slice(-flags.length)).toEqual(flags);
+    expect(resumed.args).toContain('--continue');
+    expect(resumed.args.slice(-flags.length)).toEqual(flags);
   });
 
   it('writes the agent output as log lines', async () => {
@@ -341,6 +376,9 @@ describe(runAgentAsync, () => {
           '[features]\nshell_tool = false\nview_image = false\nimage_generation = false\napps = false\nplugins = false\n'
         );
         expect(config.content).toContain('sandbox_mode = "read-only"');
+        expect(config.content).toContain(
+          `check_for_update_on_startup = false\ndeveloper_instructions = ${JSON.stringify(projectContext)}\n\n[features]\n`
+        );
         expect(config.content).toContain('[agents]\nenabled = false\n');
         expect(config.content).toContain(
           [
@@ -393,6 +431,46 @@ describe(runAgentAsync, () => {
       LANG: 'C.UTF-8',
     });
     expect(agent.stdin).toHaveBeenCalledWith('Fix the failing test.');
+  });
+
+  it.each([
+    ['the requested model', { model: 'gpt-5.1-codex' }, ['model = "gpt-5.1-codex"']],
+    [
+      'a model name that is escaped so that it cannot add settings',
+      { model: 'gpt"\nshell_tool = true\n[features]' },
+      ['model = "gpt\\"\\nshell_tool = true\\n[features]"'],
+    ],
+    ['the requested effort level', { effort: 'high' }, ['model_reasoning_effort = "high"']],
+    [
+      'an effort level that is escaped so that it cannot add settings',
+      { effort: 'high"\nshell_tool = true' },
+      ['model_reasoning_effort = "high\\"\\nshell_tool = true"'],
+    ],
+    [
+      'the requested model and effort level',
+      { model: 'gpt-5.1-codex', effort: 'xhigh' },
+      ['model = "gpt-5.1-codex"', 'model_reasoning_effort = "xhigh"'],
+    ],
+    ['its default model and effort level when none are requested', {}, []],
+  ])('runs Codex with %s, also when it resumes', async (_name, options, modelSettings) => {
+    leaseMock
+      .mockResolvedValueOnce(openaiLease)
+      .mockResolvedValueOnce({ ...openaiLease, accessToken: 'renewed-access-token' });
+    const invocations = mockSpawn({
+      onAgent: agent => {
+        const config = agent.readHomeFile('.codex/config.toml').content;
+        const rootSettings = config.slice(0, config.indexOf('\n['));
+        expect(rootSettings.split('\n').filter(line => line.startsWith('model'))).toEqual(
+          modelSettings
+        );
+        agent.exit(invocations.length === 1 ? 1 : 0);
+      },
+    });
+
+    await runAgentAsync(createOptions({ agentKind: 'codex', ...options }));
+
+    expect(invocations).toHaveLength(2);
+    expect(invocations[1].args).toContain('resume');
   });
 
   it('escalates to SIGKILL when the agent ignores the stop', async () => {
@@ -480,6 +558,7 @@ describe(runAgentAsync, () => {
     expect(invocations).toHaveLength(2);
     const [first, resumed] = invocations;
     expect(resumed.args).toEqual(['-p', '--continue', ...first.args.slice(1)]);
+    expect(resumed.args[resumed.args.indexOf('--append-system-prompt') + 1]).toBe(projectContext);
     expect(resumed.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('renewed-access-token');
     expect(resumed.stdin).toHaveBeenCalledWith(
       expect.stringMatching(/^Your previous run of this task stopped.*\n\nFix the failing test\.$/s)
@@ -510,6 +589,9 @@ describe(runAgentAsync, () => {
           id_token: 'renewed-id-token',
           access_token: 'renewed-access-token',
         });
+        expect(agent.readHomeFile('.codex/config.toml').content).toContain(
+          `developer_instructions = ${JSON.stringify(projectContext)}\n`
+        );
         agent.exit(0);
       },
     });

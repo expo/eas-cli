@@ -31,6 +31,7 @@ import { runAgentDeviceRemoteSessionAsync } from '../startAgentDeviceRemoteSessi
 
 // The daemon entry path and the state directory are resolved from the home directory when
 // the module loads, so point it at a temp home we can populate.
+jest.mock('../../utils/endDeviceApps');
 jest.mock('node:os', () => {
   const actual = jest.requireActual('node:os');
   const actualPath = jest.requireActual('node:path');
@@ -251,6 +252,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     const warmServer = { port: 3200 } as never;
     jest.mocked(createWarmDeviceSessionServer).mockReturnValue(warmServer);
     const warm = {
+      claimedAtMs: 1234,
       agentDeviceStateDir: '/warm/agent',
       tools: { pid: 20, port: 4310, token: 'warm-token' },
     } as WarmIosSession;
@@ -280,7 +282,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       })
     );
     expect(startAgentDeviceEventCollectionAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ stateDir: '/warm/agent' })
+      expect.objectContaining({ stateDir: '/warm/agent', sessionStartedAtMs: warm.claimedAtMs })
     );
     expect(mockEventCollectionStopAsync).toHaveBeenCalledTimes(1);
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);

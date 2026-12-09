@@ -129,6 +129,13 @@ it('applies newly learned secrets to pending output and retained diagnostics', (
   expect(output.getOutput()).not.toContain('opaque-secret');
 });
 
+it('formats pending output only when a stream has buffered content', () => {
+  const output = createProcessOutput(undefined, [], line => `[${line}]`);
+  expect(output.getOutput()).toBe('');
+  output.stdout.append('partial line');
+  expect(output.getOutput()).toBe('[partial line]');
+});
+
 it('redacts JSON token fields with escaped quotes before the token is known', () => {
   const output = createProcessOutput(logger);
   output.stdout.append(JSON.stringify({ authToken: 'a"b', controlToken: 'android-secret' }) + '\n');

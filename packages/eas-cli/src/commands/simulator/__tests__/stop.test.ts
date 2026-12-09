@@ -2,6 +2,7 @@ import { Config } from '@oclif/core';
 
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
 import {
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionStatus,
   EnsureDeviceRunSessionStoppedMutation,
 } from '../../../graphql/generated';
@@ -100,7 +101,8 @@ describe(SimulatorStop, () => {
     });
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
     expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith({
@@ -123,7 +125,8 @@ describe(SimulatorStop, () => {
       expect(mockLoadSimulatorEnvironmentVariablesAsync).toHaveBeenCalledWith(projectDir);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-from-env'
+        'session-from-env',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-from-env');
     } finally {

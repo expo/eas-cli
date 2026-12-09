@@ -22,7 +22,9 @@ const installMock = jest.mocked(turtleSpawn);
 const spawnMock = jest.mocked(spawn);
 const leaseMock = jest.mocked(leaseAgentRunProviderCredentialsAsync);
 
+const appId = '5d2f1c9e-7a3b-4e68-9b0c-2f4a6d8e1c35';
 const ctx = {
+  job: { appId },
   expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
   mcpServerUrl: 'wss://staging-mcp.expo.test',
   runtimeApi: { addBuildLogMask: jest.fn() },
@@ -32,6 +34,8 @@ const inputs = {
   agent_run_id: { value: '0199b0a0-1111-7222-8333-444455556666' },
   max_duration_seconds: { value: 1800 },
   prompt: { value: 'Fix the failing test.' },
+  model: { value: undefined as string | undefined },
+  effort: { value: undefined as string | undefined },
 };
 const env = {
   PATH: '/usr/local/bin:/usr/bin',
@@ -116,6 +120,17 @@ describe(createRunAgentBuildFunction, () => {
     expect(agentEnv.HOME).not.toBe('/home/expo');
   });
 
+  it('tells the agent the project ID of its job', async () => {
+    mockSuccessfulRun();
+
+    await runAsync();
+
+    const agentArgs = spawnMock.mock.calls[0][1];
+    expect(agentArgs[agentArgs.indexOf('--append-system-prompt') + 1]).toContain(
+      `the Expo project with ID ${appId}.`
+    );
+  });
+
   it('hands the build log secrets filter to the agent run', async () => {
     const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
     try {
@@ -124,6 +139,40 @@ describe(createRunAgentBuildFunction, () => {
       expect(runAgentSpy).toHaveBeenCalledWith(
         expect.objectContaining({ addBuildLogMask: ctx.runtimeApi.addBuildLogMask })
       );
+    } finally {
+      runAgentSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['no model when the input is not set', undefined],
+    ['a full model name', 'claude-opus-4-5'],
+    ['a model name with a context window suffix', 'claude-sonnet-4-5[1m]'],
+    ['a model name with a dot', 'gpt-5.1-codex'],
+    ['a model name with other punctuation', 'provider/model@2026:v1'],
+    ['a model name that starts with a hyphen', '--continue'],
+  ])('hands %s to the agent run', async (_name, model) => {
+    const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
+    try {
+      await runAsync({ inputs: { ...inputs, model: { value: model } } });
+
+      expect(runAgentSpy.mock.calls[0][0].model).toBe(model);
+    } finally {
+      runAgentSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['no effort level when the input is not set', undefined],
+    ['an effort level', 'high'],
+    ['an effort level the step does not know', 'ultra'],
+    ['an effort level that starts with a hyphen', '-p'],
+  ])('hands %s to the agent run', async (_name, effort) => {
+    const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
+    try {
+      await runAsync({ inputs: { ...inputs, effort: { value: effort } } });
+
+      expect(runAgentSpy.mock.calls[0][0].effort).toBe(effort);
     } finally {
       runAgentSpy.mockRestore();
     }
@@ -172,6 +221,8 @@ describe(createRunAgentBuildFunction, () => {
     ['a negative duration', { inputs: { ...inputs, max_duration_seconds: { value: -300 } } }],
     ['a fractional duration', { inputs: { ...inputs, max_duration_seconds: { value: 12.5 } } }],
     ['an empty prompt', { inputs: { ...inputs, prompt: { value: '' } } }],
+    ['an empty model', { inputs: { ...inputs, model: { value: '' } } }],
+    ['an empty effort level', { inputs: { ...inputs, effort: { value: '' } } }],
     ['no EXPO_TOKEN', { env: { ...env, EXPO_TOKEN: '' } }],
     ['no PATH', { env: { ...env, PATH: '' } }],
     ['no Expo API URL', { ctx: { ...ctx, expoApiV2BaseUrl: undefined } }],

@@ -1,5 +1,27 @@
 # @expo/worker
 
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+### Patch Changes
+
+- Skip unused package-manager version checks during worker startup. ([#5030](https://github.com/expo/eas-cli/pull/5030) by [@gwdp](https://github.com/gwdp))
+
+## 28.1.0
+
+### Minor Changes
+
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+
+## 28.0.0
+
+### Patch Changes
+
+- Tag the Sentry events of a device run session job with `deviceRunSessionId` and `jobRunId`, so an error in Sentry can be traced to one session. ([#4948](https://github.com/expo/eas-cli/pull/4948) by [@sjkim-expo](https://github.com/sjkim-expo))
+
 ## 27.11.0
 
 No changes in this release.

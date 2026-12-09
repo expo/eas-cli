@@ -18,6 +18,7 @@ import {
 } from '../../commandUtils/flags';
 import {
   AppPlatform,
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionEgress,
   DeviceRunSessionRequestOrigin,
   DeviceRunSessionStatus,
@@ -47,8 +48,12 @@ import { parseEgressAllowList, runLocalEgressAsync } from '../../simulator/egres
 import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/frameAncestors';
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
+  EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_SESSION_ID,
+  EAS_SIMULATOR_SESSION_STATUS,
+  EAS_SIMULATOR_SESSION_STATUS_STARTING,
   SIMULATOR_DOTENV_FILE_NAME,
+  getSimulatorEnvFilePath,
   loadSimulatorEnvAsync,
   resetSimulatorEnvAsync,
   writeSimulatorEnvAsync,
@@ -92,6 +97,8 @@ const OUT_CONFIG_TYPE_VALUES = {
   Dotenv: 'dotenv',
 } as const;
 const EGRESS_FLAG_VALUES = ['local'] as const;
+const IOS_SIMULATOR_UDID_PATTERN =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
 export default class Simulator extends EasCommand {
   static override aliases = ['simulator:start', ...getSimulatorCommandAliases('start')];
@@ -141,7 +148,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }),
     device: Flags.string({
       description:
-        'Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 17 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the devices Expo suggests.',
+        'Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the devices Expo suggests.',
     }),
     'system-image': Flags.string({
       description:
@@ -198,7 +205,11 @@ With local egress, actions wait for the connection and require interactive mode.
     'network-capture': Flags.boolean({
       allowNo: true,
       description:
-        'Record HTTP(S) traffic from apps on the device (iOS only). HTTPS is decrypted, so recordings contain credentials in cleartext and certificate-pinned apps fail to connect.',
+        'Capture HTTP(S) traffic from apps on the device for live inspection (iOS only). HTTPS is decrypted, so captured traffic can contain credentials in cleartext and certificate-pinned apps fail to connect.',
+    }),
+    'network-capture-recording': Flags.boolean({
+      description: 'Save network capture as HAR artifacts for access after the session ends.',
+      dependsOn: ['network-capture'],
     }),
     'network-capture-field': Flags.string({
       description:
@@ -349,6 +360,9 @@ With local egress, actions wait for the connection and require interactive mode.
     if (networkCaptureFields.length && !flags['network-capture']) {
       throw new EasCommandError('--network-capture-field requires --network-capture.');
     }
+    if (flags['network-capture-recording'] && !flags['network-capture']) {
+      throw new EasCommandError('--network-capture-recording requires --network-capture.');
+    }
 
     const platform = await resolvePlatformAsync(flags.platform, nonInteractive);
     const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
@@ -359,6 +373,16 @@ With local egress, actions wait for the connection and require interactive mode.
     }
     if (systemImagePackage && platform !== AppPlatform.Android) {
       throw new EasCommandError('--system-image is only supported with --platform android.');
+    }
+    // Session images get new Simulator UDIDs each time they are updated, so only a name is stable.
+    if (
+      platform === AppPlatform.Ios &&
+      deviceIdentifier &&
+      IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier)
+    ) {
+      throw new EasCommandError(
+        'iOS Simulator UDIDs are not supported. Pass a Simulator name to --device, such as "iPhone 17 Pro". Run eas simulator:devices to list the devices.'
+      );
     }
     let egressAllow: string[] = [];
     try {
@@ -459,6 +483,7 @@ With local egress, actions wait for the connection and require interactive mode.
             publicPreview: flags['public-link'] ?? false,
             packageVersion: flags['package-version'],
             networkCapture: flags['network-capture'],
+            ...(flags['network-capture-recording'] ? { networkCaptureRecording: true } : {}),
             ...(networkCaptureFields.length ? { networkCaptureFields } : {}),
             ...platformInput,
             ...(buildId ? { buildId } : {}),
@@ -499,17 +524,19 @@ With local egress, actions wait for the connection and require interactive mode.
         !imported.config?.actions?.length &&
         flags['out-config-type'] === OUT_CONFIG_TYPE_VALUES.Dotenv
           ? await writeSimulatorEnvSafelyAsync(projectDir, {
+              // Before the session ID; see EAS_SIMULATOR_SESSION_STATUS.
+              [EAS_SIMULATOR_SESSION_STATUS]: EAS_SIMULATOR_SESSION_STATUS_STARTING,
               [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
             })
           : false;
       createSpinner.succeed(
         `Simulator session created (id: ${deviceRunSessionId}${
-          simulatorEnvWritten ? `, saved to ${SIMULATOR_DOTENV_FILE_NAME}` : ''
+          simulatorEnvWritten ? `, saved to ${getSimulatorEnvFilePath(projectDir)}` : ''
         }) ${link(deviceRunSessionUrl)}`
       );
       if (flags['network-capture']) {
         Log.warn(
-          'Network capture was requested. HTTPS is decrypted, so recordings contain credentials in cleartext. Relaunch an installed app to record its traffic.'
+          'Network capture was requested. HTTPS is decrypted, so captured traffic can contain credentials in cleartext. Relaunch an installed app to capture its traffic.'
         );
       }
     } catch (err) {
@@ -521,6 +548,7 @@ With local egress, actions wait for the connection and require interactive mode.
     const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
     let startupDeadline: number | undefined = Date.now() + STARTUP_TIMEOUT_MS;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
+    let jobRunEnded = false;
 
     try {
       while (!sessionInterrupt.signal.aborted) {
@@ -548,6 +576,7 @@ With local egress, actions wait for the connection and require interactive mode.
           jobRunStatus === JobRunStatus.Canceled ||
           jobRunStatus === JobRunStatus.Finished
         ) {
+          jobRunEnded = true;
           throw new Error(
             `Turtle job run for simulator session ${deviceRunSessionId} ${jobRunStatus.toLowerCase()} before the ${flags.type} session was ready. ${link(deviceRunSessionUrl)}${await formatJobRunErrorsAsync(graphqlClient, deviceRunSessionId, sessionInterrupt.signal)}`
           );
@@ -574,7 +603,16 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
-      await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+      if (
+        await ensureDeviceRunSessionStoppedSafelyAsync(
+          graphqlClient,
+          deviceRunSessionId,
+          // When the job run already ended, send no reason, so the server keeps its own reason.
+          jobRunEnded ? undefined : DeviceRunSessionClientStopReason.ClientError
+        )
+      ) {
+        await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
+      }
       sessionInterrupt.dispose();
       throw err;
     }
@@ -592,7 +630,15 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (!remoteConfig) {
       pollSpinner.fail(`Timed out waiting for ${flags.type} session to start`);
-      await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+      if (
+        await ensureDeviceRunSessionStoppedSafelyAsync(
+          graphqlClient,
+          deviceRunSessionId,
+          DeviceRunSessionClientStopReason.ClientStartupTimeout
+        )
+      ) {
+        await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
+      }
       sessionInterrupt.dispose();
       throw new Error(
         `Timed out after ${Math.round(STARTUP_TIMEOUT_MS / 1000)}s waiting for ${flags.type} session to start (excluding time in the queue). ${link(deviceRunSessionUrl)}`
@@ -634,17 +680,33 @@ With local egress, actions wait for the connection and require interactive mode.
         });
       }
     };
-    const writeReadySimulatorEnvAsync = async (): Promise<void> => {
-      if (flags['out-config-type'] === OUT_CONFIG_TYPE_VALUES.Dotenv) {
-        await writeSimulatorEnvSafelyAsync(projectDir, {
-          ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
-          [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
-        });
+    const writeReadySimulatorEnvAsync = async (): Promise<boolean> => {
+      if (flags['out-config-type'] !== OUT_CONFIG_TYPE_VALUES.Dotenv) {
+        return false;
       }
+      const written = await writeSimulatorEnvSafelyAsync(projectDir, {
+        ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
+        [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
+      });
+      if (!written) {
+        // Do not print the connection variables here: they hold the session's credentials, and
+        // the user did not ask for them in the output.
+        Log.warn(
+          `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${getSimulatorEnvFilePath(projectDir)}. ` +
+            `To see how to connect to this session, run \`eas simulator:get --id ${deviceRunSessionId}\`.` +
+            // The destinations come from this command's flags. The server does not have them.
+            (nonInteractive && localEgress?.allow.length
+              ? ` That command does not know the \`--egress-allow\` destinations. Before you run the egress client, also set ${EAS_SIMULATOR_EGRESS_ALLOW}='${localEgress.allow.join(',')}'.`
+              : '')
+        );
+      }
+      return written;
     };
     try {
+      // With imported actions, the session is saved after the import.
+      let sessionFileWritten = true;
       if (!jsonFlag && !imported.config?.actions?.length) {
-        await writeReadySimulatorEnvAsync();
+        sessionFileWritten = await writeReadySimulatorEnvAsync();
       }
 
       if (sessionInterrupt.signal.aborted && !egressError) {
@@ -670,6 +732,7 @@ With local egress, actions wait for the connection and require interactive mode.
             frameAncestors,
             corsOrigins,
             platform,
+            sessionFileWritten,
           })
         );
         Log.newLine();
@@ -779,7 +842,8 @@ With local egress, actions wait for the connection and require interactive mode.
           }
           const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
             graphqlClient,
-            deviceRunSessionId
+            deviceRunSessionId,
+            DeviceRunSessionClientStopReason.ClientError
           );
           if (stopped) {
             if (!jsonFlag) {
@@ -822,10 +886,11 @@ With local egress, actions wait for the connection and require interactive mode.
         }
       }
 
+      let simulatorEnvWritten = false;
       if (jsonFlag || imported.config?.actions?.length) {
         // Keep the previous session's saved credentials until setup succeeds.
-        await writeReadySimulatorEnvAsync();
-        if (sessionInterrupt.signal.aborted) {
+        simulatorEnvWritten = await writeReadySimulatorEnvAsync();
+        if (sessionInterrupt.signal.aborted && !egressError) {
           await stopDeviceRunSessionAfterInterruptAsync({
             graphqlClient,
             deviceRunSessionId,
@@ -835,6 +900,9 @@ With local egress, actions wait for the connection and require interactive mode.
           });
           return;
         }
+        if (simulatorEnvWritten && !jsonFlag) {
+          Log.log(`Saved the session configuration to ${getSimulatorEnvFilePath(projectDir)}`);
+        }
       }
       if (jsonFlag) {
         sessionInterrupt.dispose();
@@ -843,6 +911,9 @@ With local egress, actions wait for the connection and require interactive mode.
           name,
           type: flags.type,
           deviceRunSessionUrl,
+          ...(simulatorEnvWritten
+            ? { simulatorEnvFilePath: getSimulatorEnvFilePath(projectDir) }
+            : {}),
           ...(setup ? { setup } : {}),
           remoteConfig: sanitizeRemoteConfigForJson(
             remoteConfig,
@@ -869,6 +940,11 @@ With local egress, actions wait for the connection and require interactive mode.
         deviceRunSessionUrl,
         projectDir,
         sessionInterrupt,
+        // A local egress failure stops the session through the same interrupt as Ctrl+C.
+        getStopReason: () =>
+          egressError
+            ? DeviceRunSessionClientStopReason.ClientError
+            : DeviceRunSessionClientStopReason.UserStopped,
       });
       if (egressError) {
         throw egressError;
@@ -926,7 +1002,7 @@ async function writeSimulatorEnvSafelyAsync(
     return true;
   } catch (err) {
     Log.warn(
-      `Failed to write simulator environment variables to ${SIMULATOR_DOTENV_FILE_NAME}: ${
+      `Failed to write simulator environment variables to ${getSimulatorEnvFilePath(projectDir)}: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
@@ -940,12 +1016,14 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl,
   projectDir,
   sessionInterrupt,
+  getStopReason,
 }: {
   graphqlClient: ExpoGraphqlClient;
   deviceRunSessionId: string;
   deviceRunSessionUrl: string;
   projectDir: string;
   sessionInterrupt: SessionInterrupt;
+  getStopReason: () => DeviceRunSessionClientStopReason;
 }): Promise<void> {
   Log.log(
     `To stop the session from another shell, run: eas simulator:stop --id ${deviceRunSessionId}`
@@ -994,7 +1072,8 @@ async function waitForSessionEndOrInterruptAsync({
     spinner.text = 'Stopping simulator session...';
     const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      getStopReason()
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
@@ -1069,7 +1148,8 @@ async function stopDeviceRunSessionAfterInterruptAsync({
     spinner.text = 'Stopping simulator session...';
     const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      DeviceRunSessionClientStopReason.UserStopped
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
@@ -1092,12 +1172,36 @@ async function stopDeviceRunSessionCreatedAfterCancelAsync(
   const spinner = ora(
     `Stopping simulator session ${deviceRunSessionId}, which the request created after Ctrl+C`
   ).start();
-  const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+  const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
+    graphqlClient,
+    deviceRunSessionId,
+    DeviceRunSessionClientStopReason.UserStopped
+  );
   if (stopped) {
     spinner.succeed(`Simulator session ${deviceRunSessionId} stopped`);
   } else {
     spinner.fail(
       `Could not confirm the simulator session was stopped. Run \`eas simulator:stop --id ${deviceRunSessionId}\` to terminate it and avoid unexpected charges.`
+    );
+  }
+}
+
+/**
+ * Clears the dotenv file of a session that stopped before it was ready, so that
+ * `eas simulator:exec` does not report the session as still starting. A failure only warns, so
+ * that the caller can still throw the error that stopped the session.
+ */
+async function resetUnreadySimulatorEnvAsync(
+  projectDir: string,
+  deviceRunSessionId: string
+): Promise<void> {
+  try {
+    await resetSimulatorEnvAsync(projectDir, deviceRunSessionId);
+  } catch (error) {
+    Log.warn(
+      `The session stopped, but ${getSimulatorEnvFilePath(projectDir)} could not be cleaned up: ${
+        error instanceof Error ? error.message : String(error)
+      }`
     );
   }
 }
@@ -1116,12 +1220,14 @@ async function resetSimulatorEnvVerboseAsync(
 
 async function ensureDeviceRunSessionStoppedSafelyAsync(
   graphqlClient: ExpoGraphqlClient,
-  deviceRunSessionId: string
+  deviceRunSessionId: string,
+  reason: DeviceRunSessionClientStopReason | undefined
 ): Promise<boolean> {
   try {
     await DeviceRunSessionMutation.ensureDeviceRunSessionStoppedAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      reason
     );
     return true;
   } catch (err) {

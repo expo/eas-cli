@@ -5,6 +5,7 @@ import spawn from '@expo/turtle-spawn';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
+import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { stopLocalEgressResourcesAsync } from '../../utils/localEgress';
@@ -29,6 +30,7 @@ import { createStartAgentDeviceSessionBuildFunction } from '../startAgentDeviceS
 import { startAndroidEmulatorAsync } from '../startAndroidEmulator';
 import { bootIosSimulatorAsync } from '../startIosSimulator';
 
+jest.mock('../../utils/endDeviceApps');
 jest.mock('../../utils/localEgress', () => ({
   stopLocalEgressResourcesAsync: jest.fn().mockResolvedValue(undefined),
 }));
@@ -464,6 +466,28 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     );
   });
 
+  it('ends the session when the Android Emulator that it booted exits unexpectedly', async () => {
+    // A new job, so the recorded exit does not reach other tests.
+    const jobCtx = { graphqlClient } as unknown as CustomBuildContext;
+    const sessionErrors: Error[] = [];
+    watchUnexpectedAndroidEmulatorExit(jobCtx, error => sessionErrors.push(error));
+    await runStep(BuildRuntimePlatform.LINUX, {}, undefined, jobCtx, false, {
+      DEVICE_RUN_SESSION_ID: 'session',
+    });
+    const [{ onUnexpectedExit }] = jest.mocked(startAndroidEmulatorAsync).mock.calls[0];
+
+    onUnexpectedExit!({
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGKILL',
+      exitedAt: new Date(),
+    });
+
+    expect(sessionErrors).toEqual([
+      expect.objectContaining({ trackingCode: 'EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY' }),
+    ]);
+  });
+
   it('rejects invalid Android log sources before boot or downloading', async () => {
     await expect(
       runStep(BuildRuntimePlatform.LINUX, {
@@ -770,6 +794,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   it.each([
     ['NUL argument', { launch_args: ['a\u0000b'] }],
     ['command length', { launch_args: ['--es', 'quotes', "'".repeat(20_000)] }],
+    ['invalid am start option', { launch_args: ['-EXDevMenuIsOnboardingFinished', 'YES'] }],
     ['NUL URL', { open_url: 'example:\u0000screen' }],
   ])('rejects Android launch %s before startup work', async (_name, inputs) => {
     const step = runStep(BuildRuntimePlatform.LINUX, {
@@ -783,7 +808,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   });
 
   it('keeps Android launch inputs on its existing direct path', async () => {
-    const launchArgs = ['a'.repeat(9000)];
+    const launchArgs = ['--es', 'payload', 'a'.repeat(9000)];
     await runStep(BuildRuntimePlatform.LINUX, {
       install_app_path: '/tmp/App.app',
       launch_args: launchArgs,
@@ -873,6 +898,23 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect.objectContaining({ artifactPath: '/tmp/Downloaded.apk' })
     );
     expect(launchApplicationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an iOS Simulator UDID before it claims or boots a Simulator', async () => {
+    const step = runStep(
+      BuildRuntimePlatform.DARWIN,
+      {
+        install_app_path: '/tmp/App.app',
+        device_identifier: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822',
+      },
+      undefined,
+      ctx,
+      true
+    );
+    await expect(step).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+    expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
+    expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
 
   it('runs the warm step on the warm Simulator for a local app only', async () => {

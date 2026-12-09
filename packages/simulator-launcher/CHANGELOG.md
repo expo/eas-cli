@@ -1,5 +1,23 @@
 # @expo/simulator-launcher
 
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+No changes in this release.
+
+## 28.1.0
+
+### Patch Changes
+
+- Forward new warm serve-sim console output to the Simulator preview step. When the dedicated log is missing, forward startup and readiness diagnostics from the shared VM log. ([#4881](https://github.com/expo/eas-cli/pull/4881) by [@gwdp](https://github.com/gwdp))
+
+## 28.0.0
+
+No changes in this release.
+
 ## 27.11.0
 
 No changes in this release.

@@ -1,16 +1,20 @@
 import { type bunyan } from '@expo/logger';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../../utils/warmSimulator';
 import { readLocalEgressHandoffAsync } from '../localEgress';
 import { runOnWarmIosSimulatorAsync } from '../warmDeviceSessionHost';
+import { followWarmLog } from '../warmLogReader';
 import { tryClaimWarmIosSessionAsync } from '../warmIosSession';
 
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../localEgress');
+jest.mock('../warmLogReader');
 
 const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
+const previewLogger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
 const env = { EAS_USE_WARM_SIMULATOR: '1' };
 const claim = {
   status: 'claimed',
@@ -18,6 +22,7 @@ const claim = {
   server: { pid: 10, port: 3200, token: 'serve-token', url: 'http://127.0.0.1:3200' },
   agentDeviceStateDir: '/agent',
   argentEventLogPath: '/argent/events',
+  serveSimLogPath: '/logs/serve-sim.log',
   preinstalledExpoGo: { bundleIdentifier: 'host.exp.Exponent', shortVersion: '2.0', version: '1' },
 };
 
@@ -39,8 +44,10 @@ it('does not claim when the job does not use the warm Simulator', async () => {
 });
 
 it('logs the wait before claiming, without logging the private launcher record', async () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1234);
   jest.mocked(runSimulatorLauncherAsync).mockImplementationOnce(async () => {
     expect(logger.info).toHaveBeenCalledWith('Waiting for the warm Simulator launcher.');
+    now.mockReturnValue(5678);
     return JSON.stringify(claim);
   });
   const session = await tryClaimWarmIosSessionAsync({
@@ -58,6 +65,7 @@ it('logs the wait before claiming, without logging the private launcher record',
     ['Claimed the warm Simulator iPhone 17 (UDID).'],
   ]);
   expect(session).toMatchObject({
+    claimedAtMs: 5678,
     device: claim.device,
     server: { pid: 10, port: 3200, token: 'serve-token' },
     preinstalledExpoGo: claim.preinstalledExpoGo,
@@ -231,5 +239,137 @@ it('preserves exact build metadata through job resolution and warm claim', async
     )
   ).resolves.toBe('warm');
   expect(run).toHaveBeenCalledTimes(1);
+  expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+});
+
+it('forwards only new warm server output and stops the reader when warm cleanup fails', async () => {
+  const stopReader = jest.fn().mockResolvedValue(undefined);
+  jest.mocked(followWarmLog).mockReturnValue({
+    getOutput: () => 'server output',
+    stopAsync: stopReader,
+  });
+  const session = await tryClaimWarmIosSessionAsync({
+    engine: 'serve-sim',
+    env: { ...env, HOME: '/Users/expo' },
+    logger,
+  });
+  expect(followWarmLog).not.toHaveBeenCalled();
+  session?.forwardServerLogs?.(previewLogger);
+  expect(followWarmLog).toHaveBeenCalledWith(
+    expect.objectContaining({
+      logger: previewLogger,
+      file: '/logs/serve-sim.log',
+      secrets: ['serve-token'],
+    })
+  );
+  expect(session?.process.getOutput()).toBe('server output');
+  session?.redactLogs?.(['adoption-secret']);
+  expect(jest.mocked(followWarmLog).mock.calls[0][0].secrets).toEqual([
+    'serve-token',
+    'adoption-secret',
+  ]);
+  jest.mocked(stopWarmSimulatorAsync).mockRejectedValue(new Error('cleanup failed'));
+  await expect(session?.process.stopAsync()).rejects.toThrow('cleanup failed');
+  expect(stopReader).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the claimed Simulator when its server log reader cannot start', async () => {
+  jest.mocked(followWarmLog).mockImplementation(() => {
+    throw new Error('log unavailable');
+  });
+  const session = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+  session?.forwardServerLogs?.(previewLogger);
+  expect(session?.server).toEqual({ pid: 10, port: 3200, token: 'serve-token' });
+  expect(previewLogger.warn).toHaveBeenCalledWith(
+    { err: new Error('log unavailable') },
+    'Warm serve-sim logs are unavailable. The log file could not be opened.'
+  );
+  expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+});
+
+it('does not open a server log reader once warm teardown has started', async () => {
+  const session = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+  const stopping = session!.process.stopAsync();
+  session!.forwardServerLogs!(previewLogger);
+  await stopping;
+  expect(followWarmLog).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  'does not replace Simulator cleanup with a reader error (cleanup fails: %s)',
+  async cleanupFails => {
+    const stopReader = jest.fn().mockRejectedValue(new Error('reader drain failed'));
+    jest.mocked(followWarmLog).mockReturnValue({
+      getOutput: () => '',
+      stopAsync: stopReader,
+    });
+    if (cleanupFails) {
+      jest.mocked(stopWarmSimulatorAsync).mockRejectedValue(new Error('Simulator cleanup failed'));
+    }
+    const session = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+    session?.forwardServerLogs?.(previewLogger);
+    if (cleanupFails) {
+      await expect(session!.process.stopAsync()).rejects.toThrow('Simulator cleanup failed');
+    } else {
+      await expect(session!.process.stopAsync()).resolves.toBeUndefined();
+    }
+    expect(previewLogger.warn).toHaveBeenCalledWith(
+      { err: new Error('reader drain failed') },
+      'Could not stop forwarding warm Simulator server logs.'
+    );
+    expect(stopReader).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('forwards the shared VM startup log when an older launcher omits the log path', async () => {
+  jest
+    .mocked(runSimulatorLauncherAsync)
+    .mockResolvedValue(JSON.stringify({ ...claim, serveSimLogPath: undefined }));
+  const stopReader = jest.fn().mockResolvedValue(undefined);
+  jest.mocked(followWarmLog).mockReturnValue({ getOutput: () => '', stopAsync: stopReader });
+  const session = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+  session!.redactLogs?.(['adoption-secret']);
+  session!.forwardServerLogs!(previewLogger);
+  session!.forwardServerLogs!(previewLogger);
+  expect(followWarmLog).toHaveBeenCalledTimes(1);
+  expect(followWarmLog).toHaveBeenCalledWith({
+    file: path.join(os.homedir(), 'Library', 'Logs', 'vm-tools.log'),
+    logger: previewLogger,
+    secrets: ['serve-token', 'adoption-secret'],
+    sharedVmLog: true,
+  });
+  expect(previewLogger.info).toHaveBeenCalledWith(
+    'Forwarding serve-sim diagnostics from the shared VM startup log (vm-tools.log).'
+  );
+  expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+  await session!.process.stopAsync();
+  expect(stopReader).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  {
+    source: 'dedicated',
+    serveSimLogPath: '/logs/serve-sim.log',
+    file: '/logs/serve-sim.log',
+    warning: 'Warm serve-sim logs are unavailable. The log file could not be opened.',
+  },
+  {
+    source: 'shared',
+    serveSimLogPath: undefined,
+    file: path.join(os.homedir(), 'Library', 'Logs', 'vm-tools.log'),
+    warning: 'Warm serve-sim logs are unavailable. The shared VM startup log could not be opened.',
+  },
+])('warns when the selected $source log is missing', async ({ serveSimLogPath, file, warning }) => {
+  jest
+    .mocked(runSimulatorLauncherAsync)
+    .mockResolvedValue(JSON.stringify({ ...claim, serveSimLogPath }));
+  const missingLog = Object.assign(new Error('file missing'), { code: 'ENOENT' });
+  jest.mocked(followWarmLog).mockImplementation(() => {
+    throw missingLog;
+  });
+  const session = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+  session!.forwardServerLogs!(previewLogger);
+  expect(jest.mocked(followWarmLog).mock.calls.map(([{ file }]) => file)).toEqual([file]);
+  expect(previewLogger.warn).toHaveBeenCalledWith({ err: missingLog }, warning);
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
 });
