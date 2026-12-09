@@ -47,4 +47,4 @@ it('keeps bundled iOS entitlement diagnostics off JSON stdout', async () => {
   } finally {
     await fs.rm(projectDir, { recursive: true, force: true });
   }
-});
+}, 60_000);

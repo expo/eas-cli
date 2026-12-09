@@ -20,7 +20,10 @@ export function formatTransferError(error: unknown, operation: string): Error {
   }
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   const reason =
-    typeof code === 'string' && Object.keys(constants.errno).includes(code) ? ` (${code})` : '';
+    typeof code === 'string' &&
+    (Object.hasOwn(constants.errno, code) || code === 'ENOTFOUND' || code === 'EAI_AGAIN')
+      ? ` (${code})`
+      : '';
   return new Error(`${operation} failed${reason}. Check your connection and try again.`);
 }
 

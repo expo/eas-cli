@@ -14,20 +14,23 @@ jest.mock('../../prompts');
 
 const mockPromptAsync = jest.mocked(promptAsync);
 
-it('omits signed URLs from download transport failures', async () => {
+it.each([
+  ['ECONNREFUSED', ' (ECONNREFUSED)'],
+  ['ENOTFOUND', ' (ENOTFOUND)'],
+  ['EAI_AGAIN', ' (EAI_AGAIN)'],
+  ['UNKNOWN_PRIVATE_VALUE', ''],
+])('omits signed URLs from download failures with code %s', async (code, reason) => {
   const url = 'https://storage.example/artifact?signature=private';
   const fetch = jest
     .spyOn(Fetch, 'default')
-    .mockRejectedValue(
-      Object.assign(new Error(`request to ${url} failed`), { code: 'ECONNREFUSED' })
-    );
+    .mockRejectedValue(Object.assign(new Error(`request to ${url} failed`), { code }));
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-download-'));
   try {
     await expect(
       downloadFileWithProgressTrackerAsync(url, path.join(tmpDir, 'app'), 'Downloading', 'Done')
-    ).rejects.toThrow(
-      /^File download failed \(ECONNREFUSED\)\. Check your connection and try again\.$/
-    );
+    ).rejects.toMatchObject({
+      message: `File download failed${reason}. Check your connection and try again.`,
+    });
   } finally {
     fetch.mockRestore();
     await fs.remove(tmpDir);
