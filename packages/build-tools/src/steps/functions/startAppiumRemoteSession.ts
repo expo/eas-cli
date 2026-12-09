@@ -69,6 +69,7 @@ import {
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
   getNgrokTunnelDomainOrThrow,
+  observeToolChildExit,
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
@@ -330,6 +331,12 @@ export function createStartAppiumRemoteSessionBuildFunction(
             logger,
           });
           await waitForAppiumReadyAsync({ appiumProcess, logger, signal: startupSignal });
+          observeToolChildExit(
+            healthEvents,
+            appiumProcess,
+            'appium',
+            useFdaHelper ? 'launcher' : 'daemon'
+          );
           if (hostStartup) {
             sessionHost = (await hostStartup).enforceValue();
           }

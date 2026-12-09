@@ -63,6 +63,8 @@ import {
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
   getNgrokTunnelDomainOrThrow,
+  observeAdoptedToolPid,
+  observeToolChildExit,
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
@@ -281,6 +283,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             if (!tools) {
               throw new Error('The warm Argent server was not prepared.');
             }
+            observeAdoptedToolPid(healthEvents, tools.pid, 'argent');
             toolServerPort = tools.port;
             toolServerToken = tools.token;
           } else {
@@ -362,6 +365,7 @@ export function createStartArgentRemoteSessionBuildFunction(
                 getExitError: argentServer.getExitError,
                 signal: startupSignal,
               });
+              observeToolChildExit(healthEvents, argentServer, 'argent', 'launcher');
               toolServerPort = toolServerState.port;
               toolServerToken = toolServerState.token;
               if (toolServerToken) {
