@@ -18,7 +18,9 @@ let appiumServer: ChildProcessHandle;
 let requests: { method: string; path: string; body?: any }[];
 let sessionResponse: () => Promise<Response>;
 /** Each `launchctl list` call takes the next value; the last one repeats. */
-let launchctlLists: string[];
+let launchctlLists: (string | Error)[];
+/** Each `simctl list devices` call takes the next state; the last one repeats. */
+let deviceStates: string[];
 
 function simctlCalls(verb: string) {
   return jest
@@ -43,12 +45,21 @@ beforeEach(async () => {
   };
   jest.mocked(commands.start).mockReturnValue(appiumServer);
   launchctlLists = [''];
+  deviceStates = ['Booted'];
   jest.mocked(commands.runAsync).mockImplementation(async (file, args) => {
     if (file === '/usr/bin/plutil') {
       return `${BUNDLE_ID}\n`;
     }
     if (args.includes('launchctl')) {
-      return launchctlLists.length > 1 ? launchctlLists.shift()! : launchctlLists[0];
+      const list = launchctlLists.length > 1 ? launchctlLists.shift()! : launchctlLists[0];
+      if (list instanceof Error) {
+        throw list;
+      }
+      return list;
+    }
+    if (args.includes('devices')) {
+      const state = deviceStates.length > 1 ? deviceStates.shift()! : deviceStates[0];
+      return JSON.stringify({ devices: { ios: [{ udid: 'DUO', state }] } });
     }
     return '';
   });
@@ -158,13 +169,47 @@ it('stops Appium and WDA when the session cannot start', async () => {
   expect(simctlCalls('terminate')).toHaveLength(1);
 });
 
+it('waits for WDA to leave the launchd list after terminate', async () => {
+  launchctlLists = [WDA_LINE, WDA_LINE, WDA_LINE, ''];
+  await warmWebDriverAgentAsync('DUO', new AbortController().signal);
+  expect(simctlCalls('terminate')).toHaveLength(1);
+  expect(simctlCalls('launchctl')).toHaveLength(4);
+});
+
+it.each([
+  ['shut down', ['Shutdown']],
+  ['shutting down', ['Shutting Down', 'Shutdown']],
+])('treats WDA as stopped when adoption %s the Simulator during cleanup', async (_name, states) => {
+  const controller = new AbortController();
+  sessionResponse = () =>
+    new Promise((_resolve, reject) =>
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason))
+    );
+  launchctlLists = [new Error('Unable to lookup in current state: Shutdown')];
+  deviceStates = states;
+  const warming = warmWebDriverAgentAsync('DUO', controller.signal);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort(new Error('claimed another device'));
+  // The interruption is reported, not a cleanup failure.
+  await expect(warming).rejects.toThrow('claimed another device');
+  expect(simctlCalls('terminate')).toHaveLength(0);
+});
+
+it('reports a cleanup failure when WDA cannot be checked on a booted Simulator', async () => {
+  launchctlLists = [new Error('launchctl failed')];
+  await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toBeInstanceOf(
+    WarmupCleanupError
+  );
+});
+
 it('reports a cleanup failure when WDA is still running', async () => {
   launchctlLists = [WDA_LINE];
   await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toBeInstanceOf(
     WarmupCleanupError
   );
   expect(simctlCalls('terminate')).toHaveLength(1);
-});
+  // The check polls for five seconds after terminate before it fails.
+}, 15_000);
 
 it('reports a cleanup failure when Appium cannot be stopped, and still checks WDA', async () => {
   jest.mocked(terminateProcessGroupAsync).mockRejectedValue(new Error('still running'));
@@ -185,6 +230,7 @@ it('fails at once when Appium cannot be spawned', async () => {
   );
   expect(fetch).not.toHaveBeenCalled();
   expect(terminateProcessGroupAsync).not.toHaveBeenCalled();
+  expect(simctlCalls('launchctl')).toHaveLength(0);
 });
 
 it('fails without waiting when Appium exits before it is ready', async () => {

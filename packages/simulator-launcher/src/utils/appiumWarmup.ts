@@ -7,6 +7,7 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { commands, terminateProcessGroupAsync } from './processes';
+import { getSimulatorStateAsync } from './simulator';
 
 // Build-tools starts Appium through this helper when it exists (startAppiumRemoteSession.ts).
 const FDA_HELPER = '/usr/local/libexec/turtle-tcc-fda';
@@ -96,10 +97,11 @@ export async function warmWebDriverAgentAsync(
     () => (exited = true),
     () => (exited = true)
   );
+  if (!server.child.pid) {
+    // No Appium process started, so it launched no WDA either.
+    throw new Error('Appium could not start.');
+  }
   try {
-    if (!server.child.pid) {
-      throw new Error('Appium could not start.');
-    }
     await waitForAppiumAsync(url, () => exited, signal);
     const created = z.object({ value: z.object({ sessionId: z.string() }) }).parse(
       await requestAsync(
@@ -128,9 +130,7 @@ export async function warmWebDriverAgentAsync(
     );
   } finally {
     const errors: unknown[] = [];
-    if (server.child.pid) {
-      await terminateProcessGroupAsync(server).catch(error => errors.push(error));
-    }
+    await terminateProcessGroupAsync(server).catch(error => errors.push(error));
     // WDA runs in the Simulator, outside Appium's process group. Ending the session stops it, but
     // a failed or interrupted session can leave it running, and it would then conflict with the
     // next XCTest runner on this device.
@@ -146,20 +146,42 @@ export async function warmWebDriverAgentAsync(
 
 async function stopWebDriverAgentAsync(udid: string, bundleId: string): Promise<void> {
   const signal = AbortSignal.timeout(30_000);
-  const isRunningAsync = async (): Promise<boolean> =>
-    (await commands.runAsync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list'], signal))
-      .split('\n')
-      .some(line => {
-        const [pid = '', , label = ''] = line.split('\t');
-        return /^\d+$/.test(pid) && label.startsWith(`UIKitApplication:${bundleId}[`);
-      });
+  const isRunningAsync = async (): Promise<boolean> => {
+    for (;;) {
+      try {
+        return (
+          await commands.runAsync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list'], signal)
+        )
+          .split('\n')
+          .some(line => {
+            const [pid = '', , label = ''] = line.split('\t');
+            return /^\d+$/.test(pid) && label.startsWith(`UIKitApplication:${bundleId}[`);
+          });
+      } catch (error) {
+        // Adopting another device can shut this one down; a shut-down Simulator runs no WDA.
+        const state = await getSimulatorStateAsync(udid, signal);
+        if (state === 'Shutdown') {
+          return false;
+        }
+        if (state !== 'Shutting Down') {
+          throw error;
+        }
+        await sleepAsync(250, undefined, { signal });
+      }
+    }
+  };
   if (!(await isRunningAsync())) {
     return;
   }
-  // The check below decides the result; terminate also fails when WDA stopped meanwhile.
+  // The checks below decide the result; terminate also fails when WDA stopped meanwhile.
   await commands.runAsync('xcrun', ['simctl', 'terminate', udid, bundleId], signal).catch(() => {});
-  if (await isRunningAsync()) {
-    throw new Error(`WebDriverAgent is still running on ${udid}.`);
+  // launchd can list WDA for a short time after terminate returns.
+  const deadline = Date.now() + 5_000;
+  while (await isRunningAsync()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`WebDriverAgent is still running on ${udid}.`);
+    }
+    await sleepAsync(100, undefined, { signal });
   }
 }
 
