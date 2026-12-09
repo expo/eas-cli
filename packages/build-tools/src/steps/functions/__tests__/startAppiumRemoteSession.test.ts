@@ -786,6 +786,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
   const stopError = new Error('Process output drain timed out after 5000ms.');
   const stopAppium = jest.fn();
   const stopEventCollection = jest.fn();
+  const writeHealthEvent = jest.fn();
   const finishHost = jest.fn();
 
   beforeEach(() => {
@@ -818,6 +819,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     jest.mocked(startAppiumEventCollectionAsync).mockResolvedValue({
       stopAsync: stopEventCollection,
       getLastEventObservedAt: () => undefined,
+      writeHealthEvent: writeHealthEvent,
     });
     jest.mocked(startNgrokTunnelAsync).mockResolvedValue({
       url: 'https://appium-abc.tunnel.example.com',
@@ -878,6 +880,41 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       'Could not stop the Appium server during remote session teardown.'
     );
   }
+
+  it('wires the tunnel to the session writer and hands over the final aggregate before the collector stops', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    stopAppium.mockResolvedValueOnce(undefined);
+    const order: string[] = [];
+    writeHealthEvent.mockImplementation(event => order.push(`write ${event.type}`));
+    stopEventCollection.mockImplementationOnce(async () => {
+      order.push('collector stop');
+    });
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async ({ activitySink }) => {
+      // Tunnel observation starts when the tunnel opens.
+      activitySink?.writeHealthEvent({ type: 'tunnel.reopened', summary: 'Opened.' });
+      activitySink?.onStopObserving(() =>
+        activitySink.writeHealthEvent({
+          type: 'tunnel.connection_errors',
+          summary: 'Connections to the tool failed.',
+          count: 2,
+        })
+      );
+      return {
+        url: 'https://appium-abc.tunnel.example.com',
+        subdomainId: 'appium-abc',
+        stopAsync: jest.fn(),
+      };
+    });
+
+    await runSessionAsync(logger);
+
+    expect(order).toEqual([
+      'write tunnel.reopened',
+      'write tunnel.connection_errors',
+      'collector stop',
+    ]);
+    writeHealthEvent.mockReset();
+  });
 
   it('does not fail a session when only the Appium tunnel cannot stop', async () => {
     const tunnelError = new Error('Ngrok tunnel stop timed out after 4000ms.');

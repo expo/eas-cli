@@ -106,6 +106,7 @@ const ARGENT_STATE_DIR = path.join(TEST_HOME, '.argent');
 const EXPECTED_EVENT_LOG_PATH = path.join(ARGENT_STATE_DIR, 'tool-server-events.jsonl');
 
 const mockStopAsync = jest.fn();
+const mockWriteHealthEvent = jest.fn();
 const mockTunnelStopAsync = jest.fn();
 const mockPreviewStopAsync = jest.fn();
 
@@ -122,6 +123,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     jest.mocked(startArgentEventCollectionAsync).mockResolvedValue({
       stopAsync: mockStopAsync,
       getLastEventObservedAt: () => undefined,
+      writeHealthEvent: mockWriteHealthEvent,
     });
 
     jest.mocked(getDeviceRunSessionIdOrThrow).mockReturnValue('device-run-session-id');
@@ -837,6 +839,52 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       })
     );
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires the tunnel to the session writer and hands over the final aggregate before the collector stops', async () => {
+    const order: string[] = [];
+    mockWriteHealthEvent.mockImplementation(event => order.push(`write ${event.type}`));
+    mockStopAsync.mockImplementationOnce(async () => {
+      order.push('collector stop');
+    });
+    jest.mocked(startNgrokTunnelAsync).mockImplementationOnce(async ({ activitySink }) => {
+      // Tunnel observation starts when the tunnel opens.
+      activitySink?.writeHealthEvent({ type: 'tunnel.reopened', summary: 'Opened.' });
+      activitySink?.onStopObserving(() =>
+        activitySink.writeHealthEvent({
+          type: 'tunnel.connection_errors',
+          summary: 'Connections to the tool failed.',
+          count: 2,
+        })
+      );
+      return {
+        url: 'https://argent-abc.tunnel.example.com',
+        subdomainId: 'argent-abc',
+        stopAsync: mockTunnelStopAsync,
+      };
+    });
+
+    await createStartArgentRemoteSessionBuildFunction({} as CustomBuildContext).fn!(
+      {
+        logger: { info: jest.fn(), warn: jest.fn() },
+        global: { runtimePlatform: BuildRuntimePlatform.LINUX },
+      } as unknown as BuildStepContext,
+      {
+        inputs: {
+          package_version: { value: undefined },
+          max_idle_time_minutes: { value: undefined },
+        },
+        outputs: {},
+        env: {},
+      } as never
+    );
+
+    expect(order).toEqual([
+      'write tunnel.reopened',
+      'write tunnel.connection_errors',
+      'collector stop',
+    ]);
+    mockWriteHealthEvent.mockReset();
   });
 
   it('passes public_preview=false to the session host', async () => {

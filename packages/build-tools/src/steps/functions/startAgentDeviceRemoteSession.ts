@@ -21,6 +21,7 @@ import {
 import { pollAgentDeviceArtifactsForUploadAsync } from '../utils/agentDeviceArtifacts';
 import { type parseNetworkCaptureInputs } from '../utils/networkCaptureFields';
 import { startAgentDeviceEventCollectionAsync } from '../utils/agentDeviceEvents';
+import { createDeviceRunSessionHealthEventChannel } from '../utils/deviceRunSessionEvents';
 import { type ServeSimApplicationOptions } from '../utils/remoteDeviceRunSession';
 import { type StartupTasks } from '../utils/startupTasks';
 import {
@@ -147,6 +148,9 @@ export async function runAgentDeviceRemoteSessionAsync(
   let agentDeviceTunnel: Awaited<ReturnType<typeof startNgrokTunnelAsync>> | undefined;
   let sessionHost: DeviceSessionHost | undefined;
   let eventCollection: Awaited<ReturnType<typeof startAgentDeviceEventCollectionAsync>> | undefined;
+  // Session health events. The agent-device tunnel opens before its collector: its observation
+  // starts when it opens, and the channel keeps its records until the collector starts.
+  const healthEvents = createDeviceRunSessionHealthEventChannel();
   let artifactUploads: Promise<void> | undefined;
   // Ends periodic polling; the poller then runs one bounded final inventory and upload drain.
   const stopArtifactPolling = new AbortController();
@@ -216,6 +220,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       healthCheck: { path: '/health' },
       logger: taskLogger,
       signal: tasks.signal,
+      activitySink: healthEvents,
     });
     tasks.signal.throwIfAborted();
     taskLogger.info(`Tunnel is ready at ${agentDeviceTunnel.url}.`);
@@ -299,6 +304,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
       logger,
     });
+    healthEvents.attach(eventCollection);
 
     await waitForDeviceRunSessionStoppedAsync({
       ctx,
@@ -334,6 +340,8 @@ export async function runAgentDeviceRemoteSessionAsync(
       deviceReady,
     ]);
     const startedDaemon = daemonProcess;
+    // Final aggregates go to the writer before it closes; the tunnel stop runs on without it.
+    healthEvents.stopObserving();
     const toolTeardown = (async () => {
       try {
         if (eventCollection) {
