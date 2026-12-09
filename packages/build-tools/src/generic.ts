@@ -94,7 +94,10 @@ export async function runGenericJobAsync(
         try {
           await stopLocalEgressResourcesAsync(ctx.logger);
         } finally {
-          await stopAimAndroidAsync(globalContext);
+          await retryAsync(() => stopAimAndroidAsync(globalContext), {
+            retryOptions: { retries: 1, retryIntervalMs: 1_000 },
+            logger: ctx.logger,
+          });
         }
       }
     })()
