@@ -70,3 +70,46 @@ it('rejects partial display overrides before starting a device', async () => {
   ).rejects.toThrow();
   expect(startAimAndroidAsync).not.toHaveBeenCalled();
 });
+
+it('allows a 326-second cold start to finish', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  try {
+    const booting = new Promise<void>(started => {
+      jest.mocked(startAimAndroidAsync).mockImplementationOnce(async () => {
+        started();
+        await new Promise<void>(resolve => setTimeout(resolve, 326_000));
+      });
+    });
+    const result = createStep(BuildRuntimePlatform.DARWIN).executeAsync();
+    await booting;
+    await jest.advanceTimersByTimeAsync(326_000);
+    await expect(result).resolves.toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('cancels the AIM step after its mount, launcher and unlock budget expires', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  try {
+    const booting = new Promise<AbortSignal>(started => {
+      jest.mocked(startAimAndroidAsync).mockImplementationOnce(async (_global, { signal }) => {
+        started(signal);
+        await new Promise<void>(resolve =>
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        );
+      });
+    });
+    const result = expect(createStep(BuildRuntimePlatform.DARWIN).executeAsync()).rejects.toThrow(
+      'Native AIM Android startup timed out after 840000ms'
+    );
+    const signal = await booting;
+    await jest.advanceTimersByTimeAsync(14 * 60_000 - 1);
+    expect(signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await result;
+    expect(signal.aborted).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});

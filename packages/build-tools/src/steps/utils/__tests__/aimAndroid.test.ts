@@ -106,8 +106,9 @@ it('boots the pinned guest with its profile and stops only the data and mount it
       '--refresh-rate',
       '120',
       '--timeout',
-      '210',
+      '480',
     ]);
+    expect(start[2]?.timeout).toBe(10 * 60_000);
     const profile = start[2]?.env?.AIM_PHONE_DISPLAY_PROFILE;
     expect(await fs.readFile(profile!, 'utf8')).toContain('height=1600\ndensity=300');
     expect(unlock[1]).toEqual(['-s', serial, 'shell', 'am', 'get-started-user-state', '0']);

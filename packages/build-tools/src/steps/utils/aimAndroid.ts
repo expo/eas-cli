@@ -22,6 +22,10 @@ type BootOptions = {
   logCapture: AndroidEmulatorLogCapture;
 };
 
+// The launcher starts its readiness clock after preflight and may stop the guest on timeout.
+const SERVICE_READY_TIMEOUT_SECONDS = 8 * 60;
+const LAUNCHER_TIMEOUT_MS = (SERVICE_READY_TIMEOUT_SECONDS + 2 * 60) * 1_000;
+
 const sessions = new WeakMap<BuildStepGlobalContext, () => Promise<void>>();
 
 export async function stopAimAndroidAsync(global: BuildStepGlobalContext): Promise<void> {
@@ -142,9 +146,9 @@ export async function startAimAndroidAsync(
         '--refresh-rate',
         '120',
         '--timeout',
-        '210',
+        String(SERVICE_READY_TIMEOUT_SECONDS),
       ],
-      { env: launchEnv, timeout: 300_000 }
+      { env: launchEnv, timeout: LAUNCHER_TIMEOUT_MS }
     );
     z.object({ serial: z.literal(serial) }).parse(JSON.parse(started.stdout));
     // The pinned launcher authenticates ADB and checks boot_completed, the AIM hardware
