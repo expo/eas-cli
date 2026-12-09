@@ -260,6 +260,7 @@ const JobWithoutBuilderSchema = BaseJobSchema.concat(CustomBuildConfigSchema);
 
 const JobWithBuilderSchema = BaseJobSchema.keys({
   ...BuilderJobForbiddenKeys,
+  applicationArchivePath: Joi.forbidden(),
   resign: Joi.forbidden(),
   refreshAdHocProvisioningProfile: Joi.forbidden(),
   mode: Joi.string().valid(BuildMode.BUILD).default(BuildMode.BUILD),
