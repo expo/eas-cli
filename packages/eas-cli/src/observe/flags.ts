@@ -1,6 +1,13 @@
 import { Flags } from '@oclif/core';
 
+import { ObserveAttributeFilter, parseObserveAttributeFilterAsync } from './attributeFilters';
 import { allowedPlatformFlagValues } from './platforms';
+
+// Repeatable key=value filter. Each command gives its own description.
+export const observeAttributeFlag = Flags.custom<ObserveAttributeFilter>({
+  multiple: true,
+  parse: parseObserveAttributeFilterAsync,
+});
 
 export const ObservePlatformFlag = {
   platform: Flags.option({

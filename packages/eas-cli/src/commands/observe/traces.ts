@@ -9,6 +9,7 @@ import {
 import { getLimitFlagWithCustomValues } from '../../commandUtils/pagination';
 import { ObserveQuery } from '../../graphql/queries/ObserveQuery';
 import Log from '../../log';
+import { assertValidObserveAttributeFilters } from '../../observe/attributeFilters';
 import { fetchObserveSpansAsync } from '../../observe/fetchSpans';
 import {
   ObserveAfterFlag,
@@ -18,6 +19,7 @@ import {
   ObservePlatformFlag,
   ObserveTimeRangeFlags,
   ObserveUpdateIdFlag,
+  observeAttributeFlag,
 } from '../../observe/flags';
 import {
   buildObserveSpanNamesJson,
@@ -40,7 +42,7 @@ const DEFAULT_SPANS_LIMIT = 20;
 
 export default class ObserveTraces extends EasCommand {
   static override description =
-    'display request trace spans recorded by the app, newest first. With no span filters, a summary of span names and kinds with counts is returned. Pass --all-spans or a span filter (--name, --kind, --status, --host, --http-status, --min-duration, --root-only, --session-id) to list individual spans';
+    'display request trace spans recorded by the app, newest first. With no span filters, a summary of span names and kinds with counts is returned. Pass --all-spans or a span filter (--name, --kind, --status, --host, --http-status, --min-duration, --root-only, --session-id, --attribute) to list individual spans';
 
   static override flags = {
     ...ObservePlatformFlag,
@@ -87,6 +89,10 @@ export default class ObserveTraces extends EasCommand {
       description: 'Only root spans (spans with no parent)',
       default: false,
     }),
+    attribute: observeAttributeFlag({
+      description:
+        'Filter by span attribute (key=value, exact match). Repeat up to 5 times to require all (each key may be used once).',
+    }),
     'all-spans': Flags.boolean({
       description:
         'List individual spans instead of the summary of span names + counts, even with no span filter',
@@ -104,6 +110,8 @@ export default class ObserveTraces extends EasCommand {
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(ObserveTraces);
     const { json, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
+
+    assertValidObserveAttributeFilters(flags.attribute, '--attribute');
 
     const {
       projectId,
@@ -128,7 +136,8 @@ export default class ObserveTraces extends EasCommand {
       (flags.host?.length ?? 0) > 0 ||
       (flags['http-status']?.length ?? 0) > 0 ||
       flags['min-duration'] !== undefined ||
-      flags['root-only'];
+      flags['root-only'] ||
+      (flags.attribute?.length ?? 0) > 0;
 
     // The names summary has no span-level filters and no pagination, so any of
     // those (or --all-spans) means the caller wants the span list.
@@ -183,6 +192,7 @@ export default class ObserveTraces extends EasCommand {
         httpStatusCodes: flags['http-status'],
         minDurationMs: flags['min-duration'],
         rootOnly: flags['root-only'],
+        attributeFilters: flags.attribute,
       })
     );
 
