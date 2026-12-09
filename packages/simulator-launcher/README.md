@@ -121,7 +121,8 @@ When Expo Go is enabled, `expo-go.sdk` and `expo-go.url` in `tools` record its s
 The SDK identifies the selected Expo release, not the app's binary version. With every step
 disabled or unset, the manifest is `{"tools":{}}`.
 
-`start` reads only the optional Expo Go selection from this manifest. Missing or invalid Expo Go
+`start` reads only the optional Expo Go selection and the Appium home from this manifest. Without
+a valid Appium home, it skips the [WebDriverAgent warm-up](#webdriveragent-warm-up). Missing or invalid Expo Go
 metadata, or metadata for a different supplied SDK, uses normal SDK/archive selection. Legacy
 serve-sim, agent-device and Argent entries are ignored, including malformed entries. Exact CLI
 version inputs are recorded only in the current boot's state and claim.
@@ -153,19 +154,6 @@ reuse depends on the selected version and device.
   adoption and old-runner cleanup finish. One device-independent Argent server is reused for the claimed device.
   Appium waits for unused tools to stop before starting its own WDA.
 
-## WebDriverAgent warm-up
-
-The first WDA launch after each Simulator boot is slow: a job's first Appium session took about
-23 s on a new local Simulator, and about 6 s once WDA had launched there. This state does not
-survive a Simulator reboot, so `warmup` cannot keep it in the image.
-
-`start` therefore runs one Appium session with the prepared Appium home and WDA on the default
-device after serve-sim is ready. It uses a free local port, ends the session, and stops Appium and
-WDA. Agent-device starts its runner on the default device only after this, because two XCTest
-runners conflict. An `appium` or `agent-device` claim on the default device waits for the warm-up;
-any other claim cancels it. A failure or the two-minute limit only writes a warning. It is skipped
-without a prepared Appium home, during `warmup`, or with `EXPO_SIMULATOR_WARM_WDA=0`.
-
 - Warmup uses the prepared Expo Go selection, or the standalone SDK selection when none exists, once, from the
   prefetched archive (see
   [Prepared files](#prepared-files)) or by download, and reuses it for the second device.
@@ -180,3 +168,18 @@ without a prepared Appium home, during `warmup`, or with `EXPO_SIMULATOR_WARM_WD
   A build-tools claim timeout uses normal startup only after confirmed terminal cleanup.
 
 Claim and tool JSON include credentials; capture them rather than streaming them to job logs.
+
+## WebDriverAgent warm-up
+
+The first WDA launch after each Simulator boot is slow: a job's first Appium session took about
+23 s on a new local Simulator, and about 6 s once WDA had launched there. This state does not
+survive a Simulator reboot, so `warmup` cannot keep it in the image.
+
+`start` therefore runs one Appium session with the prepared Appium home and WDA on the default
+device after serve-sim is ready. It uses a free local port, ends the session, and stops Appium and
+WDA. Agent-device starts its runner on the default device only after this, because two XCTest
+runners conflict. An `appium` or `agent-device` claim on the default device waits for the warm-up;
+any other claim cancels it. A failed warm-up or the two-minute limit only writes a warning. If
+the launcher cannot confirm that Appium and WDA stopped, the session fails and no runner starts on
+the device. It is skipped without a prepared Appium home, during `warmup`, or with
+`EXPO_SIMULATOR_WARM_WDA=0`.

@@ -3,7 +3,7 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 import { prefetchAsync } from './prefetch';
 import { createAgentDeviceTool } from '../utils/agentDevice';
-import { warmWebDriverAgentAsync } from '../utils/appiumWarmup';
+import { WarmupCleanupError, warmWebDriverAgentAsync } from '../utils/appiumWarmup';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { readPreparedExpoGoAsync } from '../utils/preparedExpoGo';
@@ -294,7 +294,8 @@ export function createWarmSimulatorSession({
   let launcherCachePriming: Promise<void> = Promise.resolve();
   let simulatorPreparation: Promise<void> = Promise.resolve();
   let toolRetirement: Promise<PromiseSettledResult<void>[]> = Promise.resolve([]);
-  // Never rejects. A claim that does not use XCTest on the default device cancels it.
+  // Rejects only when Appium or WDA may still run. A claim that does not use XCTest on the default
+  // device cancels it.
   let wdaWarmup: Promise<void> = Promise.resolve();
   const wdaWarmupCancellation = new AbortController();
 
@@ -413,6 +414,10 @@ export function createWarmSimulatorSession({
           try {
             await warmWebDriverAgentAsync(first.udid, wdaSignal);
           } catch (error) {
+            if (error instanceof WarmupCleanupError) {
+              onPreparationFailure(error);
+              throw error;
+            }
             if (!wdaSignal.aborted) {
               process.stderr.write(`Could not warm WebDriverAgent on ${first.udid}: ${error}\n`);
             }
@@ -420,6 +425,7 @@ export function createWarmSimulatorSession({
         },
         () => {}
       );
+      void wdaWarmup.catch(() => {});
     }
     for (const tool of warmTools) {
       // Two XCTest runners conflict, so the agent-device runner starts after WDA has stopped.
@@ -582,16 +588,20 @@ export function createWarmSimulatorSession({
       lifetime.abort();
       await Promise.allSettled(cancellations);
       await preparation?.catch(() => {});
-      await wdaWarmup;
+      const wdaCleanup = await wdaWarmup.then(
+        () => [],
+        error => [error]
+      );
       await Promise.allSettled(simulatorSetups.values());
       const preinstall = await Promise.allSettled(
         warmDevices.map(device => expoGo?.stopAsync(device.udid))
       );
       await toolRetirement;
       await launcherCachePriming.catch(() => {});
-      const errors = preinstall.flatMap(result =>
-        result.status === 'rejected' ? [result.reason] : []
-      );
+      const errors = [
+        ...wdaCleanup,
+        ...preinstall.flatMap(result => (result.status === 'rejected' ? [result.reason] : [])),
+      ];
       const attemptAsync = async (operation: Promise<void>) => {
         await operation.catch(error => errors.push(error));
       };

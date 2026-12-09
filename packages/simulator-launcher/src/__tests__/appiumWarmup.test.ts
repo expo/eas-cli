@@ -3,39 +3,58 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { warmWebDriverAgentAsync } from '../utils/appiumWarmup';
+import { WarmupCleanupError, warmWebDriverAgentAsync } from '../utils/appiumWarmup';
 import { type ChildProcessHandle, commands, terminateProcessGroupAsync } from '../utils/processes';
 
 jest.mock('../utils/processes');
 
+const FDA_HELPER = '/usr/local/libexec/turtle-tcc-fda';
 const BUNDLE_ID = 'com.example.WebDriverAgentRunner.xctrunner';
+const WDA_LINE = `4242\t0\tUIKitApplication:${BUNDLE_ID}[ab12][rb-legacy]`;
 let root: string;
 let home: string;
+let appium: string;
 let appiumServer: ChildProcessHandle;
 let requests: { method: string; path: string; body?: any }[];
-let sessionResponse: Response;
+let sessionResponse: () => Promise<Response>;
+/** Each `launchctl list` call takes the next value; the last one repeats. */
+let launchctlLists: string[];
+
+function simctlCalls(verb: string) {
+  return jest
+    .mocked(commands.runAsync)
+    .mock.calls.filter(([file, args]) => file === 'xcrun' && args.includes(verb));
+}
 
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'appium-warmup-'));
   jest.spyOn(os, 'homedir').mockReturnValue(root);
   home = path.join(root, 'Library/Caches/expo-simulator-startup/appium');
-  await fs.mkdir(path.join(home, 'node_modules/.bin'), { recursive: true });
-  await fs.writeFile(path.join(home, 'node_modules/.bin/appium'), '', { mode: 0o755 });
+  appium = path.join(home, 'node_modules/.bin/appium');
+  await fs.mkdir(path.dirname(appium), { recursive: true });
+  await fs.writeFile(appium, '', { mode: 0o755 });
   await fs.writeFile(
     path.join(root, 'Library/Caches/expo-simulator-startup/prepared.json'),
     JSON.stringify({ tools: { appium: { version: '3.9.0', xcuitest: '12.22.8', home } } })
   );
   appiumServer = {
-    child: { pid: 40, exitCode: null, signalCode: null } as ChildProcess,
-    resultPromise: Promise.resolve(''),
+    child: { pid: 40 } as ChildProcess,
+    resultPromise: new Promise<string>(() => {}),
   };
   jest.mocked(commands.start).mockReturnValue(appiumServer);
-  jest
-    .mocked(commands.runAsync)
-    .mockImplementation(async file => (file === '/usr/bin/plutil' ? `${BUNDLE_ID}\n` : ''));
+  launchctlLists = [''];
+  jest.mocked(commands.runAsync).mockImplementation(async (file, args) => {
+    if (file === '/usr/bin/plutil') {
+      return `${BUNDLE_ID}\n`;
+    }
+    if (args.includes('launchctl')) {
+      return launchctlLists.length > 1 ? launchctlLists.shift()! : launchctlLists[0];
+    }
+    return '';
+  });
   jest.mocked(terminateProcessGroupAsync).mockResolvedValue();
   requests = [];
-  sessionResponse = Response.json({ value: { sessionId: 'session-1' } });
+  sessionResponse = async () => Response.json({ value: { sessionId: 'session-1' } });
   jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(String(input));
     const method = init?.method ?? 'GET';
@@ -45,7 +64,7 @@ beforeEach(async () => {
       ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
     });
     if (method === 'POST') {
-      return sessionResponse;
+      return await sessionResponse();
     }
     return Response.json({ value: null });
   });
@@ -69,8 +88,7 @@ it('does nothing when prefetch did not prepare Appium', async () => {
 it('starts and ends one session with the prepared WDA, then stops Appium', async () => {
   await warmWebDriverAgentAsync('DUO', new AbortController().signal);
 
-  const [file, args, options] = jest.mocked(commands.start).mock.calls[0];
-  expect([file, ...args]).toContain(path.join(home, 'node_modules/.bin/appium'));
+  const [, , options] = jest.mocked(commands.start).mock.calls[0];
   expect(options).toMatchObject({ detached: true, env: { APPIUM_HOME: home } });
   expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
     'GET /status',
@@ -86,26 +104,95 @@ it('starts and ends one session with the prepared WDA, then stops Appium', async
     'appium:isHeadless': true,
   });
   expect(terminateProcessGroupAsync).toHaveBeenCalledWith(appiumServer);
-  // Ending the session already stopped WDA.
-  expect(commands.runAsync).not.toHaveBeenCalledWith('xcrun', expect.anything(), expect.anything());
+  // Ending the session already stopped WDA, so nothing is terminated.
+  expect(simctlCalls('launchctl')).toHaveLength(1);
+  expect(simctlCalls('terminate')).toHaveLength(0);
+});
+
+it.each([
+  ['directly', false],
+  ['through the Full Disk Access helper', true],
+])('starts Appium %s', async (_name, helper) => {
+  const access = fs.access.bind(fs);
+  jest
+    .spyOn(fs, 'access')
+    .mockImplementation(async (file, mode) =>
+      file === FDA_HELPER
+        ? helper
+          ? undefined
+          : Promise.reject(new Error('ENOENT'))
+        : access(file, mode)
+    );
+  await warmWebDriverAgentAsync('DUO', new AbortController().signal);
+  const [file, args] = jest.mocked(commands.start).mock.calls[0];
+  expect([file, ...args].slice(0, helper ? 3 : 2)).toEqual(
+    helper ? [FDA_HELPER, appium, '--address'] : [appium, '--address']
+  );
+});
+
+it('stops Appium and WDA when the session is interrupted', async () => {
+  const controller = new AbortController();
+  sessionResponse = () =>
+    new Promise((_resolve, reject) =>
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason))
+    );
+  launchctlLists = [WDA_LINE, ''];
+  const warming = warmWebDriverAgentAsync('DUO', controller.signal);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort(new Error('claimed'));
+  await expect(warming).rejects.toThrow('claimed');
+  expect(terminateProcessGroupAsync).toHaveBeenCalledWith(appiumServer);
+  const [[, terminateArgs, terminateSignal]] = simctlCalls('terminate');
+  expect(terminateArgs).toEqual(['simctl', 'terminate', 'DUO', BUNDLE_ID]);
+  // Cleanup must not use the aborted signal, or it would leave WDA running.
+  expect(terminateSignal?.aborted).toBe(false);
 });
 
 it('stops Appium and WDA when the session cannot start', async () => {
-  sessionResponse = new Response('WDA did not start', { status: 500 });
+  sessionResponse = async () => new Response('WDA did not start', { status: 500 });
+  launchctlLists = [WDA_LINE, ''];
   await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toThrow(
     'POST /session failed with 500'
   );
   expect(terminateProcessGroupAsync).toHaveBeenCalledWith(appiumServer);
-  expect(commands.runAsync).toHaveBeenCalledWith(
-    'xcrun',
-    ['simctl', 'terminate', 'DUO', BUNDLE_ID],
-    expect.any(AbortSignal)
+  expect(simctlCalls('terminate')).toHaveLength(1);
+});
+
+it('reports a cleanup failure when WDA is still running', async () => {
+  launchctlLists = [WDA_LINE];
+  await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toBeInstanceOf(
+    WarmupCleanupError
   );
+  expect(simctlCalls('terminate')).toHaveLength(1);
+});
+
+it('reports a cleanup failure when Appium cannot be stopped, and still checks WDA', async () => {
+  jest.mocked(terminateProcessGroupAsync).mockRejectedValue(new Error('still running'));
+  await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toBeInstanceOf(
+    WarmupCleanupError
+  );
+  expect(simctlCalls('launchctl')).toHaveLength(1);
+});
+
+it('fails at once when Appium cannot be spawned', async () => {
+  // A rejected promise is created only when Appium starts, so it is never unhandled.
+  jest.mocked(commands.start).mockImplementation(() => ({
+    child: {} as ChildProcess,
+    resultPromise: Promise.reject(new Error('ENOENT')),
+  }));
+  await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toThrow(
+    'Appium could not start.'
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  expect(terminateProcessGroupAsync).not.toHaveBeenCalled();
 });
 
 it('fails without waiting when Appium exits before it is ready', async () => {
   jest.mocked(fetch).mockRejectedValue(new TypeError('fetch failed'));
-  Object.assign(appiumServer.child, { exitCode: 1 });
+  jest.mocked(commands.start).mockImplementation(() => {
+    appiumServer.resultPromise = Promise.reject(new Error('appium exited with 1.'));
+    return appiumServer;
+  });
   await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toThrow(
     'Appium exited before it was ready.'
   );

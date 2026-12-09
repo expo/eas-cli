@@ -12,6 +12,9 @@ import { commands, terminateProcessGroupAsync } from './processes';
 const FDA_HELPER = '/usr/local/libexec/turtle-tcc-fda';
 const WARMUP_TIMEOUT_MS = 120_000;
 
+/** Appium or WDA may still be running, so no other XCTest runner may start on the device. */
+export class WarmupCleanupError extends Error {}
+
 /** The Appium home that `prefetch` recorded, or undefined when it did not prepare Appium. */
 export async function readPreparedAppiumHomeAsync(): Promise<string | undefined> {
   try {
@@ -30,7 +33,8 @@ export async function readPreparedAppiumHomeAsync(): Promise<string | undefined>
 /**
  * Starts and ends one Appium session on `udid` with the prepared WebDriverAgent. The first WDA
  * launch after each Simulator boot is slow, and this moves that cost out of the first job session.
- * Does nothing when `prefetch` did not prepare Appium. WDA is stopped before this settles.
+ * Does nothing when `prefetch` did not prepare Appium. Appium and WDA are stopped before this
+ * settles; when that cannot be confirmed, it rejects with `WarmupCleanupError`.
  */
 export async function warmWebDriverAgentAsync(
   udid: string,
@@ -87,9 +91,16 @@ export async function warmWebDriverAgentAsync(
     useFdaHelper ? [appium, ...args] : args,
     { detached: true, env: { ...process.env, APPIUM_HOME: home } }
   );
-  let ended = false;
+  let exited = false;
+  void server.resultPromise.then(
+    () => (exited = true),
+    () => (exited = true)
+  );
   try {
-    await waitForAppiumAsync(url, server.child, signal);
+    if (!server.child.pid) {
+      throw new Error('Appium could not start.');
+    }
+    await waitForAppiumAsync(url, () => exited, signal);
     const created = z.object({ value: z.object({ sessionId: z.string() }) }).parse(
       await requestAsync(
         `${url}/session`,
@@ -112,23 +123,43 @@ export async function warmWebDriverAgentAsync(
       )
     );
     await requestAsync(`${url}/session/${created.value.sessionId}`, 'DELETE', undefined, signal);
-    ended = true;
     process.stderr.write(
       `Warmed WebDriverAgent on ${udid} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s.\n`
     );
   } finally {
-    try {
-      await terminateProcessGroupAsync(server);
-    } finally {
-      // Ending the session stops WDA. WDA runs in the Simulator, outside Appium's process group,
-      // so a failed or interrupted session can leave it running. It would then conflict with the
-      // next XCTest runner on this device.
-      if (!ended) {
-        await commands
-          .runAsync('xcrun', ['simctl', 'terminate', udid, bundleId], AbortSignal.timeout(30_000))
-          .catch(() => {});
-      }
+    const errors: unknown[] = [];
+    if (server.child.pid) {
+      await terminateProcessGroupAsync(server).catch(error => errors.push(error));
     }
+    // WDA runs in the Simulator, outside Appium's process group. Ending the session stops it, but
+    // a failed or interrupted session can leave it running, and it would then conflict with the
+    // next XCTest runner on this device.
+    await stopWebDriverAgentAsync(udid, bundleId).catch(error => errors.push(error));
+    if (errors.length) {
+      throw new WarmupCleanupError(
+        `Could not confirm that the WebDriverAgent warm-up stopped on ${udid}.`,
+        { cause: errors.length === 1 ? errors[0] : new AggregateError(errors) }
+      );
+    }
+  }
+}
+
+async function stopWebDriverAgentAsync(udid: string, bundleId: string): Promise<void> {
+  const signal = AbortSignal.timeout(30_000);
+  const isRunningAsync = async (): Promise<boolean> =>
+    (await commands.runAsync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list'], signal))
+      .split('\n')
+      .some(line => {
+        const [pid = '', , label = ''] = line.split('\t');
+        return /^\d+$/.test(pid) && label.startsWith(`UIKitApplication:${bundleId}[`);
+      });
+  if (!(await isRunningAsync())) {
+    return;
+  }
+  // The check below decides the result; terminate also fails when WDA stopped meanwhile.
+  await commands.runAsync('xcrun', ['simctl', 'terminate', udid, bundleId], signal).catch(() => {});
+  if (await isRunningAsync()) {
+    throw new Error(`WebDriverAgent is still running on ${udid}.`);
   }
 }
 
@@ -145,11 +176,11 @@ async function findFreePortAsync(): Promise<number> {
 
 async function waitForAppiumAsync(
   url: string,
-  child: { exitCode: number | null; signalCode: NodeJS.Signals | null },
+  hasExited: () => boolean,
   signal: AbortSignal
 ): Promise<void> {
   for (;;) {
-    if (child.exitCode != null || child.signalCode != null) {
+    if (hasExited()) {
       throw new Error('Appium exited before it was ready.');
     }
     try {
