@@ -124,7 +124,7 @@ export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
     createStartArgentRemoteSessionBuildFunction(ctx, { warm: true }),
     createStartAppiumRemoteSessionBuildFunction(ctx),
     createStartAppiumRemoteSessionBuildFunction(ctx, { warm: true }),
-    createStartAndroidEmulatorBuildFunction(),
+    createStartAndroidEmulatorBuildFunction(ctx),
     createStartCuttlefishDeviceBuildFunction(),
     createStartIosSimulatorBuildFunction(),
     createStartLocalEgressBuildFunction(),

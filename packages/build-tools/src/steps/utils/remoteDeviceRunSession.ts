@@ -26,6 +26,7 @@ import {
 import { Sentry } from '../../sentry';
 import { isProcessGroupRunning, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
+import { watchUnexpectedAndroidEmulatorExit } from './androidEmulatorExits';
 import { createProcessOutput } from './processOutput';
 import {
   DeviceRunSessionTimeoutError,
@@ -153,14 +154,21 @@ export async function waitForDeviceRunSessionStoppedAsync({
   idleTimeout?: DeviceRunSessionIdleTimeout;
 }): Promise<void> {
   const durationAbortController = new AbortController();
-  const signal = cancelSignal
-    ? AbortSignal.any([cancelSignal, durationAbortController.signal])
-    : durationAbortController.signal;
+  // Aborted with the session error when an Android Emulator of this job exits unexpectedly.
+  const emulatorExitAbortController = new AbortController();
+  const signal = AbortSignal.any([
+    ...(cancelSignal ? [cancelSignal] : []),
+    durationAbortController.signal,
+    emulatorExitAbortController.signal,
+  ]);
   // Nothing to wait for if the step was already aborted before we started;
   // return before logging so we don't claim to be polling a session we never poll.
   if (signal.aborted) {
     return;
   }
+  const stopWatchingEmulatorExit = watchUnexpectedAndroidEmulatorExit(ctx, error =>
+    emulatorExitAbortController.abort(error)
+  );
   const durationTimeout =
     maxDurationSeconds === undefined
       ? undefined
@@ -238,6 +246,8 @@ export async function waitForDeviceRunSessionStoppedAsync({
       }
       await sleepUntilAbortedAsync(DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS, signal);
     }
+    // The job fails with this error, so www ends the session as errored instead of stopped.
+    emulatorExitAbortController.signal.throwIfAborted();
     // Stop through the worker route so www records the reason; a canceled step is not a max-duration end.
     if (durationAbortController.signal.aborted && !cancelSignal?.aborted) {
       await ensureDeviceRunSessionStoppedSafelyAsync({
@@ -248,6 +258,7 @@ export async function waitForDeviceRunSessionStoppedAsync({
       });
     }
   } finally {
+    stopWatchingEmulatorExit();
     if (durationTimeout !== undefined) {
       clearTimeout(durationTimeout);
     }
