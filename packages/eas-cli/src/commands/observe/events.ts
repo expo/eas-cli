@@ -65,7 +65,7 @@ export default class ObserveEvents extends EasCommand {
     }),
     property: observeAttributeFlag({
       description:
-        'Filter by event property (key=value, exact match). Repeat up to 5 times to require all (each key may be used once). Without an event name, lists matching events. Also available as --attribute.',
+        'Filter by event property (key=value, exact match). Repeat up to 5 times to require all (each key may be used once). Without an event name, lists matching events. Put the event name before this flag. Also available as --attribute.',
       aliases: ['attribute'],
     }),
     'all-events': Flags.boolean({

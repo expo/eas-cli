@@ -174,6 +174,20 @@ describe(ObserveErrors, () => {
     expect(mockFetchErrorOccurrencesAsync).not.toHaveBeenCalled();
   });
 
+  it('rejects --severity with --attribute even when --fingerprint is set', async () => {
+    await expect(
+      createCommand([
+        '--fingerprint',
+        'fp-1',
+        '--attribute',
+        'a=1',
+        '--severity',
+        'fatal',
+      ]).runAsync()
+    ).rejects.toThrow(/--severity cannot be used with --attribute/);
+    expect(mockFetchErrorOccurrencesAsync).not.toHaveBeenCalled();
+  });
+
   it.each([
     [['--attribute', 'novalue'], /Expected key=value/],
     [['--attribute', '=value'], /Expected key=value/],
