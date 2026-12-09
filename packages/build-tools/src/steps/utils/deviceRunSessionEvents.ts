@@ -1,8 +1,6 @@
 import { SystemError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
-import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
 import { z } from 'zod';
 
@@ -12,6 +10,7 @@ import RemoteLoggerStream from '../../logging/RemoteLoggerStream';
 import { Sentry } from '../../sentry';
 import { type SignedUrl } from '../../storage/uploadWithSignedUrl';
 import {
+  type DeviceRunSessionCommandFailureTags,
   type DeviceRunSessionHealthEventType,
   getDeviceRunSessionMetricPlatform,
   reportCommandMetrics,
@@ -19,6 +18,7 @@ import {
   reportHealthEventMetric,
 } from './commandMetrics';
 import { requireDeviceRunSessionWorkerApi } from './deviceRunSessionWorkerApi';
+import { type NdjsonTailCursor, createNdjsonTailCursor, readNdjsonTailAsync } from './ndjsonTail';
 
 const POLL_INTERVAL_MS = 1_000;
 const UPLOAD_INTERVAL_MS = 5_000;
@@ -57,6 +57,11 @@ export type DeviceRunSessionEventParseFailure =
 export type DeviceRunSessionEventParseResult = {
   event?: DeviceRunSessionEvent;
   failure?: DeviceRunSessionEventParseFailure;
+  /**
+   * The failure tags of a command metric, derived by the collector itself (never from the event's
+   * `data`, which can hold upstream text). Only the agent-device failed request sets them.
+   */
+  commandMetricTags?: DeviceRunSessionCommandFailureTags;
 };
 
 /**
@@ -77,25 +82,32 @@ export type DeviceRunSessionEventSource = {
   /** Namespace component of the event ID derived from a tailed file path. */
   sourceKeyForFile: (eventFile: string) => string;
   /**
+   * Where a tailed file goes when the producer rotates it by rename (for example
+   * `events.ndjson.1`). When set, the unread tail of the rotated file is collected before the new
+   * file. Without it, a replaced file is read from its start.
+   */
+  rotatedFileForEventFile?: (eventFile: string) => string;
+  /**
    * Parse one raw NDJSON line. `sequenceNumber` is monotonic per file (kept
    * stable across truncations) and `sourceKey` namespaces the event ID so an ID
    * is never reused during collection. Blank lines should return an empty
-   * result so they neither emit an event nor count as a parse failure.
+   * result so they neither emit an event nor count as a parse failure. `eventFile` is the tailed
+   * file path, also for lines collected from its rotated file. Lines of one file are parsed one at
+   * a time, in order.
    */
   parseLine: (args: {
     line: string;
+    eventFile: string;
     sourceKey: string;
     sequenceNumber: number;
     deviceRunSessionId: string;
-  }) => DeviceRunSessionEventParseResult;
+  }) => DeviceRunSessionEventParseResult | Promise<DeviceRunSessionEventParseResult>;
 };
 
 type EventFileState = {
-  offset: number;
+  cursor: NdjsonTailCursor;
   nextSequenceNumber: number;
   nextLineNumber: number;
-  pending: string;
-  decoder: StringDecoder;
 };
 
 /**
@@ -282,11 +294,9 @@ export async function startDeviceRunSessionEventCollectionAsync({
     await Promise.all(
       eventFiles.map(async eventFile => {
         const state = states.get(eventFile) ?? {
-          offset: 0,
+          cursor: createNdjsonTailCursor(),
           nextSequenceNumber: 1,
           nextLineNumber: 1,
-          pending: '',
-          decoder: new StringDecoder('utf8'),
         };
         states.set(eventFile, state);
         await collectEventFileAsync({
@@ -295,10 +305,10 @@ export async function startDeviceRunSessionEventCollectionAsync({
           source,
           deviceRunSessionId,
           sessionStartedAtMs,
-          writeEvent: event => {
+          writeEvent: (event, commandMetricTags) => {
             lastEventObservedAt = new Date();
             fanOutEvent(event);
-            reportCommandMetrics({ event, platform, logger });
+            reportCommandMetrics({ event, platform, logger, failureTags: commandMetricTags });
           },
           onParseFailure: ({ failure, lineNumber }) => {
             parseFailureCount += 1;
@@ -555,69 +565,54 @@ async function collectEventFileAsync({
   source: DeviceRunSessionEventSource;
   deviceRunSessionId: string;
   sessionStartedAtMs?: number;
-  writeEvent: (event: DeviceRunSessionEvent) => void;
+  writeEvent: (
+    event: DeviceRunSessionEvent,
+    commandMetricTags: DeviceRunSessionCommandFailureTags | undefined
+  ) => void;
   onParseFailure: (failure: {
     failure: DeviceRunSessionEventParseFailure;
     lineNumber: number;
   }) => void;
 }): Promise<void> {
-  let fileSize: number;
-  try {
-    fileSize = (await fs.promises.stat(eventFile)).size;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return;
-    }
-    throw err;
-  }
-
-  if (fileSize < state.offset) {
-    state.offset = 0;
-    state.pending = '';
-    state.decoder = new StringDecoder('utf8');
-  }
-  if (fileSize === state.offset) {
+  // A rename rotation gives the file a new inode: the unread tail of the rotated file is read
+  // first, then the new file from 0. Sequence numbers continue, so event IDs are never reused.
+  const { lines, cursor } = await readNdjsonTailAsync({
+    filePath: eventFile,
+    cursor: state.cursor,
+    rotatedFilePath: source.rotatedFileForEventFile?.(eventFile),
+  });
+  state.cursor = cursor;
+  if (lines.length === 0) {
     return;
   }
 
   const sourceKey = source.sourceKeyForFile(eventFile);
-  const handle = await fs.promises.open(eventFile, 'r');
-  try {
-    const buffer = new Uint8Array(new ArrayBuffer(fileSize - state.offset));
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, state.offset);
-    state.offset += bytesRead;
-    const text = state.decoder.write(buffer.subarray(0, bytesRead));
-    const lines = `${state.pending}${text}`.split('\n');
-    state.pending = lines.pop() ?? '';
-
-    for (const line of lines) {
-      const lineNumber = state.nextLineNumber++;
-      const sequenceNumber = state.nextSequenceNumber++;
-      const { event, failure } = source.parseLine({
-        line,
-        sourceKey,
-        sequenceNumber,
-        deviceRunSessionId,
-      });
-      if (failure) {
-        onParseFailure({ failure, lineNumber });
-      }
-      if (!event) {
+  for (const line of lines) {
+    const lineNumber = state.nextLineNumber++;
+    const sequenceNumber = state.nextSequenceNumber++;
+    const { event, failure, commandMetricTags } = await source.parseLine({
+      line,
+      eventFile,
+      sourceKey,
+      sequenceNumber,
+      deviceRunSessionId,
+    });
+    if (failure) {
+      onParseFailure({ failure, lineNumber });
+    }
+    if (!event) {
+      continue;
+    }
+    // The warm claim and the event producers use the same VM clock.
+    if (sessionStartedAtMs !== undefined) {
+      if (!EventTimestampSchema.safeParse(event.ts).success) {
+        onParseFailure({ failure: 'invalid-timestamp', lineNumber });
         continue;
       }
-      // The warm claim and the event producers use the same VM clock.
-      if (sessionStartedAtMs !== undefined) {
-        if (!EventTimestampSchema.safeParse(event.ts).success) {
-          onParseFailure({ failure: 'invalid-timestamp', lineNumber });
-          continue;
-        }
-        if (Date.parse(event.ts) < sessionStartedAtMs) {
-          continue;
-        }
+      if (Date.parse(event.ts) < sessionStartedAtMs) {
+        continue;
       }
-      writeEvent(event);
     }
-  } finally {
-    await handle.close();
+    writeEvent(event, commandMetricTags);
   }
 }

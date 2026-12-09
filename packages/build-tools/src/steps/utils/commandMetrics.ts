@@ -3,6 +3,12 @@ import { BuildRuntimePlatform } from '@expo/steps';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import { Datadog } from '../../datadog';
+import {
+  type AgentDeviceErrorCodeTag,
+  type AgentDeviceFailingPhaseTag,
+  toAgentDeviceErrorCodeTag,
+  toAgentDeviceFailingPhaseTag,
+} from './agentDeviceTrace';
 import { type DeviceRunSessionEvent } from './deviceRunSessionEvents';
 
 /**
@@ -30,6 +36,16 @@ export const DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES = [
   'tunnel.connection_errors',
   /** Records that the health event channel or the tunnel dropped, as one aggregate. */
   'health_events.dropped',
+  // agent-device daemon diagnostics (daemon.log).
+  'agent_device.daemon_fatal',
+  'agent_device.rpc_flow_failed',
+  'agent_device.metadata_lost',
+  'agent_device.png_worker_unavailable',
+  'agent_device.shutdown_issue',
+  // agent-device shutdown report counters. The value is the number of entries.
+  'agent_device.shutdown_orphaned_claims',
+  'agent_device.shutdown_unattributable_claims',
+  'agent_device.shutdown_pending_releases',
 ] as const;
 
 export type DeviceRunSessionHealthEventType =
@@ -44,6 +60,15 @@ export function isDeviceRunSessionHealthEventType(
 }
 
 export type DeviceRunSessionMetricPlatform = 'ios' | 'android' | 'unknown';
+
+/**
+ * Failure tags of an agent-device command metric. Only the collector's own read of the request
+ * trace gives them, out of band from the event; `event.data` is never read for tags.
+ */
+export type DeviceRunSessionCommandFailureTags = {
+  errorCode: AgentDeviceErrorCodeTag;
+  failingPhase: AgentDeviceFailingPhaseTag;
+};
 export type DeviceRunSessionCommandOutcome = 'success' | 'failure' | 'unknown';
 
 /** Device sessions on macOS run iOS simulators, and sessions on Linux run Android emulators. */
@@ -69,24 +94,35 @@ export function getDeviceRunSessionMetricPlatform(
 /**
  * Reports one accepted session event as a command metric. Only `operation.completed` records of
  * the three tool producers count. The duration is reported only when it is finite and not negative.
+ *
+ * `failureTags` adds `error_code` and `failing_phase` to both metrics of a failed agent-device
+ * command. They come only from this argument (checked again against the allowlists), never from
+ * the event, whose `data` can hold an upstream `trace` object.
  */
 export function reportCommandMetrics({
   event,
   platform,
   logger,
+  failureTags,
 }: {
   event: DeviceRunSessionEvent;
   platform: DeviceRunSessionMetricPlatform;
   logger: bunyan;
+  failureTags?: DeviceRunSessionCommandFailureTags;
 }): void {
   if (event.type !== 'operation.completed' || !COMMAND_PRODUCERS.has(event.producer)) {
     return;
   }
-  const tags = {
+  const outcome = toCommandOutcome(event.outcome);
+  const tags: Record<string, string> = {
     producer: event.producer,
     platform,
-    outcome: toCommandOutcome(event.outcome),
+    outcome,
   };
+  if (failureTags && event.producer === 'agent-device' && outcome === 'failure') {
+    tags.error_code = toAgentDeviceErrorCodeTag(failureTags.errorCode);
+    tags.failing_phase = toAgentDeviceFailingPhaseTag(failureTags.failingPhase);
+  }
   reportMetric(logger, 'command.observed', 1, tags);
   if (
     typeof event.durationMs === 'number' &&
