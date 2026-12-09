@@ -3,7 +3,6 @@ import { type bunyan } from '@expo/logger';
 import { type Result, asyncResult } from '@expo/results';
 import {
   BuildFunction,
-  BuildRuntimePlatform,
   type BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
@@ -16,6 +15,7 @@ import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
@@ -144,8 +144,10 @@ export function createStartArgentRemoteSessionBuildFunction(
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const maxDurationSeconds = inputs.max_duration_seconds?.value as number | undefined;
       const { runtimePlatform } = global;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, env) === 'ios';
       const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
         runtimePlatform,
+        env,
       });
       const startupStop = new AbortController();
       const watchSignal = signal
@@ -208,7 +210,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             networkCapture: inputs.network_capture?.value,
             networkCaptureFields: inputs.network_capture_fields?.value,
           },
-          { runtimePlatform }
+          { runtimePlatform, env }
         );
         logger.info(
           `Starting argent remote session (version: ${versionSpec}, runtime: ${runtimePlatform}).`
@@ -524,11 +526,11 @@ export function createStartArgentRemoteSessionBuildFunction(
         }
       };
       try {
-        if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
+        if (isIos) {
           await selectXcodeDeveloperDirectoryAsync({ env, logger });
         }
         watchSignal.throwIfAborted();
-        if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {
+        if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(
             {
               engine: 'argent',

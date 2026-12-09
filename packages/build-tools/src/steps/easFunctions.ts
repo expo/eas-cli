@@ -52,6 +52,7 @@ import { createRunAgentBuildFunction } from './functions/runAgent';
 import { createSaveCacheFunction } from './functions/saveCache';
 import { createSendSlackMessageFunction } from './functions/sendSlackMessage';
 import { createStartAgentDeviceSessionBuildFunction } from './functions/startAgentDeviceSession';
+import { createStartAimAndroidBuildFunction } from './functions/startAimAndroid';
 import { createStartAndroidEmulatorBuildFunction } from './functions/startAndroidEmulator';
 import { createStartArgentRemoteSessionBuildFunction } from './functions/startArgentRemoteSession';
 import { createStartAppiumRemoteSessionBuildFunction } from './functions/startAppiumRemoteSession';
@@ -125,6 +126,7 @@ export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
     createStartAppiumRemoteSessionBuildFunction(ctx),
     createStartAppiumRemoteSessionBuildFunction(ctx, { warm: true }),
     createStartAndroidEmulatorBuildFunction(),
+    createStartAimAndroidBuildFunction(ctx),
     createStartCuttlefishDeviceBuildFunction(),
     createStartIosSimulatorBuildFunction(),
     createStartLocalEgressBuildFunction(),

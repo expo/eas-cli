@@ -26,7 +26,10 @@ function createStep(callInputs: Record<string, unknown> = {}) {
 
 it('collects captured logs without a second source selection', async () => {
   const { ctx, global, fn, step } = createStep();
-  expect(fn.supportedRuntimePlatforms).toEqual([BuildRuntimePlatform.LINUX]);
+  expect(fn.supportedRuntimePlatforms).toEqual([
+    BuildRuntimePlatform.LINUX,
+    BuildRuntimePlatform.DARWIN,
+  ]);
   await step.executeAsync();
   expect(collectAndroidEmulatorLogsAsync).toHaveBeenCalledWith(ctx, {
     global,

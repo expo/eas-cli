@@ -1,6 +1,6 @@
 import { type bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
-import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
+import { type BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import spawn, { type SpawnOptions } from '@expo/turtle-spawn';
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -10,6 +10,7 @@ import path from 'node:path';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import { uploadContentWithSignedUrl } from '../../storage/uploadWithSignedUrl';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { killProcessGroup } from '../../utils/processes';
 import {
   type ImageSize,
@@ -176,7 +177,7 @@ export async function captureDeviceRunSessionPreviewAsync({
   try {
     const options = { env, signal, timeout: 30_000, stdio: 'pipe' as const };
     const preview = path.join(directory, 'preview.webp');
-    if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
+    if (getDeviceSessionPlatform(runtimePlatform, env) === 'ios') {
       if (!captureIosScreenshotAsync) {
         throw new Error(
           'Cannot capture the iOS session preview: serve-sim screenshot capture is not configured.'

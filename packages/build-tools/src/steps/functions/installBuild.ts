@@ -2,7 +2,7 @@ import { UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
-  BuildRuntimePlatform,
+  type BuildRuntimePlatform,
   BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { classifySimctlInstallError, getSpawnOutputDetail } from '../utils/simctlErrors';
 
 export function createInstallBuildFunction(): BuildFunction {
@@ -73,7 +74,7 @@ export async function installBuildAsync({
     );
   });
 
-  if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
+  if (getDeviceSessionPlatform(runtimePlatform, env) === 'ios') {
     if (path.extname(artifactPath) !== '.app' || !artifactStat.isDirectory()) {
       throw new UserError(
         'EAS_INSTALL_BUILD_INVALID_ARTIFACT',

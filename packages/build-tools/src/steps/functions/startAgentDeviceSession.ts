@@ -1,10 +1,5 @@
 import { UserError, validateAndroidLaunchOptions } from '@expo/eas-build-job';
-import {
-  BuildFunction,
-  BuildRuntimePlatform,
-  BuildStepInput,
-  BuildStepInputValueTypeName,
-} from '@expo/steps';
+import { BuildFunction, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +10,10 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
+import {
+  AIM_ANDROID_SERIAL_ENV,
+  getDeviceSessionPlatform,
+} from '../../utils/deviceSessionPlatform';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
@@ -152,7 +151,7 @@ export function createStartAgentDeviceSessionBuildFunction(
     fn: withLocalEgressSession(async (stepsCtx, { inputs, env: stepEnv, signal }) => {
       const { logger, global } = stepsCtx;
       const { runtimePlatform } = global;
-      const isIos = runtimePlatform === BuildRuntimePlatform.DARWIN;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, stepEnv) === 'ios';
 
       // Validate everything before any expensive work starts.
       const sessionEnv = getAgentDeviceRemoteSessionEnvOrThrow(stepEnv);
@@ -201,17 +200,19 @@ export function createStartAgentDeviceSessionBuildFunction(
       }
       const logSources = parseLogSourcesInput(inputs.log_sources.value, {
         runtimePlatform,
+        env,
         fallback: isIos ? [] : ['emulator-output'],
       });
       const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier.value, {
         runtimePlatform,
+        env,
       });
       const capture = parseNetworkCaptureInputs(
         {
           networkCapture: inputs.network_capture.value,
           networkCaptureFields: inputs.network_capture_fields.value,
         },
-        { runtimePlatform }
+        { runtimePlatform, env }
       );
 
       const startup = new AbortController();
@@ -259,26 +260,27 @@ export function createStartAgentDeviceSessionBuildFunction(
             logger.info(`Selected iOS Simulator: ${iosSimulatorUdid}.`);
           }
 
-          booted = iosSimulatorUdid
-            ? Promise.resolve()
-            : tasks.run('Android Emulator boot', async taskLogger => {
-                const logcatDirectory = await fs.promises.mkdtemp(
-                  path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
-                );
-                tasks.signal.throwIfAborted();
-                await startAndroidEmulatorAsync({
-                  deviceName: ANDROID_DEVICE_NAME,
-                  systemImagePackage: `${inputs.system_image_package.value}`,
-                  deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
-                  lcdWidth: inputs.lcd_width.value as number | undefined,
-                  lcdHeight: inputs.lcd_height.value as number | undefined,
-                  lcdDensity: inputs.lcd_density.value as number | undefined,
-                  logcatDirectory,
-                  logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
-                  env,
-                  logger: taskLogger,
+          booted =
+            iosSimulatorUdid || env[AIM_ANDROID_SERIAL_ENV]
+              ? Promise.resolve()
+              : tasks.run('Android Emulator boot', async taskLogger => {
+                  const logcatDirectory = await fs.promises.mkdtemp(
+                    path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
+                  );
+                  tasks.signal.throwIfAborted();
+                  await startAndroidEmulatorAsync({
+                    deviceName: ANDROID_DEVICE_NAME,
+                    systemImagePackage: `${inputs.system_image_package.value}`,
+                    deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
+                    lcdWidth: inputs.lcd_width.value as number | undefined,
+                    lcdHeight: inputs.lcd_height.value as number | undefined,
+                    lcdDensity: inputs.lcd_density.value as number | undefined,
+                    logcatDirectory,
+                    logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
+                    env,
+                    logger: taskLogger,
+                  });
                 });
-              });
 
           downloaded = download
             ? tasks.run('build download', async taskLogger => {

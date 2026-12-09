@@ -247,6 +247,51 @@ afterEach(async () => {
   );
 });
 
+it('waits for Hub to discover the exact AIM device on a Mac before exposing the session', async () => {
+  const serial = '127.0.0.1:5641';
+  let discoveryCalls = 0;
+  jest.mocked(turtleFetch).mockImplementation(async (url, _method, options) => {
+    let json: unknown = { status: 'ready', device: 'no-device-id' };
+    if (url.endsWith('/api/devices')) {
+      expect(options?.headers).toEqual({ Authorization: 'Bearer hub-preview-token' });
+      discoveryCalls++;
+      json = {
+        emulators: [
+          {
+            platform: 'android',
+            booted: true,
+            id: discoveryCalls === 1 ? 'emulator-5554' : serial,
+          },
+        ],
+        errors: [],
+      };
+    }
+    return { ok: true, json: async () => json } as Awaited<ReturnType<typeof turtleFetch>>;
+  });
+  const host = await startDeviceSessionHostAsync(ctx, {
+    runtimePlatform: BuildRuntimePlatform.DARWIN,
+    env: { ...env, EAS_AIM_ANDROID_SERIAL: serial, ANDROID_SERIAL: serial },
+    logger,
+    timeoutMs: 10000,
+    preview: { baseDomain, authtoken },
+  });
+  try {
+    expect(discoveryCalls).toBe(2);
+    const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
+    for (const [flag, value] of [
+      ['--single-device', serial],
+      ['--platform', 'android'],
+      ['--stream-source', 'scrcpy'],
+      ['--transport', 'webrtc'],
+    ]) {
+      expect(args[args.indexOf(flag) + 1]).toBe(value);
+    }
+    expect(args).toContain('expo-device-hub@0.26.2');
+  } finally {
+    await host.finishAsync();
+  }
+});
+
 it.each([undefined, '', 'invalid serial', 'all', 'booted'])(
   'starts Hub without adding a device restriction for %j',
   async previewDeviceId => {

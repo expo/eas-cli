@@ -244,6 +244,27 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
     }
   );
+  it('installs an APK on the already booted AIM guest on macOS', async () => {
+    const env = { EAS_AIM_ANDROID_SERIAL: '127.0.0.1:5641', ANDROID_SERIAL: '127.0.0.1:5641' };
+    await runStep(
+      BuildRuntimePlatform.DARWIN,
+      { install_app_path: '/tmp/App.apk' },
+      undefined,
+      ctx,
+      false,
+      env
+    );
+    expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
+    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
+    expect(installBuildAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ artifactPath: '/tmp/App.apk', env: expect.objectContaining(env) })
+    );
+    expect(launchApplicationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ env: expect.objectContaining(env) })
+    );
+    expect(sessionDevice()).toHaveProperty('booted');
+  });
+
   it('hands guarded iOS boot to serve-sim and starts reporting before host startup', async () => {
     const bootEnv = {
       SERVE_SIM_ADDITIONAL_DYLIBS: '/w/bin/egress-guard.dylib',

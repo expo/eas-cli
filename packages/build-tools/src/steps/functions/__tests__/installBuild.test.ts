@@ -64,33 +64,42 @@ describe(installBuildAsync, () => {
     ]);
   });
 
-  it('installs an Android Emulator .apk', async () => {
-    const temporaryDirectory = await makeTemporaryDirectoryAsync();
-    const artifactPath = path.join(temporaryDirectory, 'example.apk');
-    await fs.promises.writeFile(artifactPath, 'apk');
-    const logger = createMockLogger();
-    mockedSpawn.mockResolvedValueOnce({
-      stdout:
-        "package: name='com.example.app'\nlaunchable-activity: name='com.example.app.MainActivity'\n",
-      stderr: '',
-    } as any);
+  it.each([
+    [BuildRuntimePlatform.LINUX, {}],
+    [
+      BuildRuntimePlatform.DARWIN,
+      { EAS_AIM_ANDROID_SERIAL: '127.0.0.1:5641', ANDROID_SERIAL: '127.0.0.1:5641' },
+    ],
+  ] as const)(
+    'installs an Android APK on %s using the selected transport',
+    async (runtimePlatform, env) => {
+      const temporaryDirectory = await makeTemporaryDirectoryAsync();
+      const artifactPath = path.join(temporaryDirectory, 'example.apk');
+      await fs.promises.writeFile(artifactPath, 'apk');
+      const logger = createMockLogger();
+      mockedSpawn.mockResolvedValueOnce({
+        stdout:
+          "package: name='com.example.app'\nlaunchable-activity: name='com.example.app.MainActivity'\n",
+        stderr: '',
+      } as any);
 
-    const result = await installBuildAsync({
-      artifactPath,
-      runtimePlatform: BuildRuntimePlatform.LINUX,
-      env: {},
-      logger,
-    });
+      const result = await installBuildAsync({
+        artifactPath,
+        runtimePlatform,
+        env,
+        logger,
+      });
 
-    expect(result).toEqual({
-      applicationIdentifier: 'com.example.app',
-      activityName: 'com.example.app.MainActivity',
-    });
-    expect(mockedSpawn.mock.calls).toEqual([
-      ['aapt2', ['dump', 'badging', artifactPath], { stdio: 'pipe', env: {} }],
-      ['adb', ['install', '-r', artifactPath], { env: {}, logger }],
-    ]);
-  });
+      expect(result).toEqual({
+        applicationIdentifier: 'com.example.app',
+        activityName: 'com.example.app.MainActivity',
+      });
+      expect(mockedSpawn.mock.calls).toEqual([
+        ['aapt2', ['dump', 'badging', artifactPath], { stdio: 'pipe', env }],
+        ['adb', ['install', '-r', artifactPath], { env, logger }],
+      ]);
+    }
+  );
 
   it.each([
     [BuildRuntimePlatform.DARWIN, 'example.ipa'],
