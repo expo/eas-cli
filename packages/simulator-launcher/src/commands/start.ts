@@ -3,6 +3,7 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 import { prefetchAsync } from './prefetch';
 import { createAgentDeviceTool } from '../utils/agentDevice';
+import { warmWebDriverAgentAsync } from '../utils/appiumWarmup';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { readPreparedExpoGoAsync } from '../utils/preparedExpoGo';
@@ -293,6 +294,9 @@ export function createWarmSimulatorSession({
   let launcherCachePriming: Promise<void> = Promise.resolve();
   let simulatorPreparation: Promise<void> = Promise.resolve();
   let toolRetirement: Promise<PromiseSettledResult<void>[]> = Promise.resolve([]);
+  // Never rejects. A claim that does not use XCTest on the default device cancels it.
+  let wdaWarmup: Promise<void> = Promise.resolve();
+  const wdaWarmupCancellation = new AbortController();
 
   /**
    * Sets up each device once `ready` settles and the device booted: disable apsd and preinstall
@@ -402,8 +406,25 @@ export function createWarmSimulatorSession({
     if (process.env.EXPO_SIMULATOR_PREINSTALL_EXPO_GO !== '0') {
       expoGo = startExpoGoPreinstall(signal, preparedExpoGo, warmup);
     }
+    if (!warmup && process.env.EXPO_SIMULATOR_WARM_WDA !== '0') {
+      const wdaSignal = AbortSignal.any([signal, wdaWarmupCancellation.signal]);
+      wdaWarmup = ready.then(
+        async () => {
+          try {
+            await warmWebDriverAgentAsync(first.udid, wdaSignal);
+          } catch (error) {
+            if (!wdaSignal.aborted) {
+              process.stderr.write(`Could not warm WebDriverAgent on ${first.udid}: ${error}\n`);
+            }
+          }
+        },
+        () => {}
+      );
+    }
     for (const tool of warmTools) {
-      startedTools.set(tool, startTool(tool, first.udid, ready, signal, onPreparationFailure));
+      // Two XCTest runners conflict, so the agent-device runner starts after WDA has stopped.
+      const toolReady = tool.name === 'agent-device' ? ready.then(() => wdaWarmup) : ready;
+      startedTools.set(tool, startTool(tool, first.udid, toolReady, signal, onPreparationFailure));
     }
     simulatorPreparation = startSimulatorsSetupAsync(
       warmDevices.map(device => device.udid),
@@ -476,6 +497,9 @@ export function createWarmSimulatorSession({
       ownedDevices.add(selected.udid);
       const requestedTool = warmTools.find(tool => tool.name === input.engine);
       const sameDevice = selected.udid === warmDevices[0].udid;
+      if (!sameDevice || (input.engine !== 'appium' && input.engine !== 'agent-device')) {
+        wdaWarmupCancellation.abort();
+      }
       toolRetirement = Promise.allSettled(
         [...startedTools]
           .filter(
@@ -527,6 +551,8 @@ export function createWarmSimulatorSession({
           throw failed.reason;
         }
       }
+      // The job's Appium must not start WDA while the warm-up session still owns it.
+      await wdaWarmup;
       await throwIfStoppingAsync();
       let tools: ToolServer | void = undefined;
       if (tool) {
@@ -556,6 +582,7 @@ export function createWarmSimulatorSession({
       lifetime.abort();
       await Promise.allSettled(cancellations);
       await preparation?.catch(() => {});
+      await wdaWarmup;
       await Promise.allSettled(simulatorSetups.values());
       const preinstall = await Promise.allSettled(
         warmDevices.map(device => expoGo?.stopAsync(device.udid))

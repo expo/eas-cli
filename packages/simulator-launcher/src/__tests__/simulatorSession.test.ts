@@ -1,6 +1,7 @@
 import { type ChildProcess } from 'node:child_process';
 
 import { createWarmSimulatorSession } from '../commands/start';
+import { warmWebDriverAgentAsync } from '../utils/appiumWarmup';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { readPreparedExpoGoAsync } from '../utils/preparedExpoGo';
@@ -18,6 +19,7 @@ import {
 } from '../utils/simulator';
 import { deferred, until } from './helpers';
 
+jest.mock('../utils/appiumWarmup');
 jest.mock('../utils/expoGo');
 jest.mock('../utils/preparedExpoGo');
 jest.mock('../utils/packageSpecs');
@@ -75,6 +77,7 @@ function mockDefaultExpoGoInstall(install: Promise<void>) {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(readPreparedExpoGoAsync).mockResolvedValue(undefined);
+  jest.mocked(warmWebDriverAgentAsync).mockResolvedValue();
   jest.mocked(getConfiguredToolVersions).mockReturnValue({
     serveSimVersion: '0.13.3',
     agentDeviceVersion: '0.21.36',
@@ -686,4 +689,121 @@ it('stop joins a pending manifest read and never starts a late native process', 
   await expect(preparing).rejects.toThrow();
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(startServeSim).not.toHaveBeenCalled();
+});
+
+/** Holds the WDA warm-up until `finish` resolves or its signal aborts. */
+function mockPendingWdaWarmup() {
+  const finish = deferred();
+  let warmSignal: AbortSignal | undefined;
+  jest.mocked(warmWebDriverAgentAsync).mockImplementation(async (_udid, signal) => {
+    warmSignal = signal;
+    await new Promise<void>((resolve, reject) => {
+      void finish.promise.then(resolve);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  return { finish, signal: () => warmSignal };
+}
+
+it('starts the default agent-device runner only after the WDA warm-up settles', async () => {
+  const warm = mockPendingWdaWarmup();
+  const session = createSession();
+  try {
+    await session.prepareAsync();
+    await until(() => jest.mocked(warmWebDriverAgentAsync).mock.calls.length === 1);
+    expect(warmWebDriverAgentAsync).toHaveBeenCalledWith('DUO', expect.any(AbortSignal));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(starts('prepare')).toHaveLength(0);
+    warm.finish.resolve();
+    await until(() => starts('prepare').length === 1);
+  } finally {
+    warm.finish.resolve();
+    await session.stopAsync();
+  }
+});
+
+it('a failed WDA warm-up only warns and still starts the default agent-device runner', async () => {
+  jest.mocked(warmWebDriverAgentAsync).mockRejectedValue(new Error('WDA did not start'));
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const session = createSession();
+  try {
+    await session.prepareAsync();
+    await until(() => starts('prepare').length === 1);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('WDA did not start'));
+    expect(onPreparationFailure).not.toHaveBeenCalled();
+  } finally {
+    await session.stopAsync();
+  }
+});
+
+it('an Appium claim on the default device waits for the WDA warm-up', async () => {
+  const warm = mockPendingWdaWarmup();
+  const session = createSession();
+  try {
+    await session.prepareAsync();
+    await until(() => warm.signal() !== undefined);
+    await session.claimAsync({ engine: 'appium' });
+    let finished = false;
+    const tools = session.prepareToolsAsync().then(() => {
+      finished = true;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(finished).toBe(false);
+    expect(warm.signal()?.aborted).toBe(false);
+    warm.finish.resolve();
+    await tools;
+  } finally {
+    warm.finish.resolve();
+    await session.stopAsync();
+  }
+});
+
+it.each([
+  { engine: 'serve-sim' as const },
+  { engine: 'argent' as const },
+  { engine: 'appium' as const, requestedDevice: 'PHONE18' },
+])('a claim that does not use WDA on the default device cancels the warm-up: %o', async claim => {
+  const warm = mockPendingWdaWarmup();
+  const session = createSession();
+  try {
+    await session.prepareAsync();
+    await until(() => warm.signal() !== undefined);
+    await session.claimAsync(claim);
+    expect(warm.signal()?.aborted).toBe(true);
+    await session.prepareToolsAsync();
+    expect(onPreparationFailure).not.toHaveBeenCalled();
+  } finally {
+    await session.stopAsync();
+  }
+});
+
+it('stop cancels and joins a running WDA warm-up', async () => {
+  const warm = mockPendingWdaWarmup();
+  const session = createSession();
+  await session.prepareAsync();
+  await until(() => warm.signal() !== undefined);
+  await session.stopAsync();
+  expect(warm.signal()?.aborted).toBe(true);
+});
+
+it.each([
+  ['image warmup', { warmup: true }, undefined],
+  ['EXPO_SIMULATOR_WARM_WDA=0', {}, '0'],
+])('does not warm WDA during %s', async (_name, options, setting) => {
+  if (setting !== undefined) {
+    process.env.EXPO_SIMULATOR_WARM_WDA = setting;
+  }
+  const session = createWarmSimulatorSession({
+    signal: controller.signal,
+    throwIfStoppingAsync: async () => controller.signal.throwIfAborted(),
+    onPreparationFailure,
+    ...options,
+  });
+  try {
+    await session.prepareAsync();
+    await until(() => starts('prepare').length === 1);
+    expect(warmWebDriverAgentAsync).not.toHaveBeenCalled();
+  } finally {
+    await session.stopAsync();
+  }
 });
