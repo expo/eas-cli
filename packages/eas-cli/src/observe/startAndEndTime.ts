@@ -75,14 +75,20 @@ export async function resolveObserveErrorTimeRangeAsync(
   }
   const cutoff = new Date(access.earliestAccessibleTime);
   if (new Date(range.endTime) <= cutoff) {
-    throw new EasCommandError(
-      `The Free plan includes the last ${access.maxLookbackDays} days of Observe errors and crashes. Choose a more recent time range or upgrade to access older retained data.`
-    );
+    // Let the query return the server's rejection, including the account's billing link.
+    return range;
   }
   if (new Date(range.startTime) < cutoff) {
-    Log.warnToStderr(
-      `Showing Observe errors and crashes from ${cutoff.toISOString()}. The Free plan includes the last ${access.maxLookbackDays} days; upgrade to access older retained data.`
-    );
+    // Request latency can move the cutoff past the start of an allowed --days range.
+    if (
+      range.daysBack === undefined ||
+      access.maxLookbackDays === null ||
+      range.daysBack > access.maxLookbackDays
+    ) {
+      Log.warnToStderr(
+        `Showing Observe errors and crashes from ${cutoff.toISOString()}. The Free plan includes the last ${access.maxLookbackDays} days; upgrade to access older retained data.`
+      );
+    }
     return { ...range, startTime: cutoff.toISOString(), daysBack: undefined };
   }
   return range;

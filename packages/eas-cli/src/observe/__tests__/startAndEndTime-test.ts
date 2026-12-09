@@ -80,13 +80,40 @@ describe('Observe query window', () => {
     expect(Log.warnToStderr).toHaveBeenCalledWith(expect.stringContaining('last 3 days'));
   });
 
-  it('rejects wholly unavailable ranges', async () => {
-    await expect(
-      resolveObserveErrorTimeRangeAsync(graphqlClient, 'app', {
-        start: '2026-11-01',
-        end: '2026-11-02',
-      })
-    ).rejects.toThrow('Choose a more recent time range or upgrade');
+  it.each(['2026-11-02', cutoff])(
+    'leaves ranges ending at %s unchanged for the server to reject',
+    async end => {
+      const flags = { start: '2026-11-01', end };
+      expect(await resolveObserveErrorTimeRangeAsync(graphqlClient, 'app', flags)).toEqual(
+        resolveTimeRange(flags)
+      );
+      expect(Log.warnToStderr).not.toHaveBeenCalled();
+    }
+  );
+
+  it('clamps --days 3 without warning when request latency advances the cutoff', async () => {
+    const delayedCutoff = '2026-11-22T12:00:00.500Z';
+    jest.mocked(ObserveQuery.errorQueryAccessAsync).mockImplementation(async () => {
+      jest.advanceTimersByTime(500);
+      return { maxLookbackDays: 3, earliestAccessibleTime: delayedCutoff };
+    });
+
+    expect(await resolveObserveErrorTimeRangeAsync(graphqlClient, 'app', { days: 3 })).toEqual({
+      startTime: delayedCutoff,
+      endTime: '2026-11-25T12:00:00.000Z',
+      daysBack: undefined,
+    });
+    expect(Log.warnToStderr).not.toHaveBeenCalled();
+  });
+
+  it('warns when an explicit date range overlaps the cutoff', async () => {
+    const range = await resolveObserveErrorTimeRangeAsync(graphqlClient, 'app', {
+      start: '2026-11-20',
+      end: '2026-11-24',
+    });
+    expect(range.startTime).toBe(cutoff);
+    expect(range.endTime).toBe('2026-11-24');
+    expect(Log.warnToStderr).toHaveBeenCalledWith(expect.stringContaining('last 3 days'));
   });
 
   it('leaves allowed and paid ranges unchanged', async () => {
