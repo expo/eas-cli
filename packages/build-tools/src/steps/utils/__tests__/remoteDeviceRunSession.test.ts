@@ -2118,14 +2118,17 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
     const ctx = createCtxMock();
     let markRequested!: () => void;
     const requested = new Promise<void>(resolve => (markRequested = resolve));
-    jest.mocked(turtleFetch).mockImplementation(async (_url, _method, options) => {
-      markRequested();
-      return await new Promise((_resolve, reject) => {
-        options!.signal!.addEventListener('abort', () => reject(new Error('request aborted')), {
-          once: true,
+    jest
+      .mocked(turtleFetch)
+      .mockImplementationOnce(async (_url, _method, options) => {
+        markRequested();
+        return await new Promise((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(new Error('request aborted')), {
+            once: true,
+          });
         });
-      });
-    });
+      })
+      .mockResolvedValueOnce(workerApiResponse({ id: 'drs-id', status: 'in-progress' }));
     const waiting = waitForDeviceRunSessionStoppedAsync({
       ctx,
       deviceRunSessionId: 'drs-id',
@@ -2152,8 +2155,65 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
     expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
   });
 
+  it('ends normally when an Android Emulator of the job exits after the session was stopped', async () => {
+    const ctx = createCtxMock();
+    let markRequested!: () => void;
+    const requested = new Promise<void>(resolve => (markRequested = resolve));
+    jest
+      .mocked(turtleFetch)
+      .mockImplementationOnce(async (_url, _method, options) => {
+        markRequested();
+        return await new Promise((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(new Error('request aborted')), {
+            once: true,
+          });
+        });
+      })
+      .mockResolvedValueOnce(workerApiResponse({ id: 'drs-id', status: 'stopped' }));
+    const waiting = waitForDeviceRunSessionStoppedAsync({
+      ctx,
+      deviceRunSessionId: 'drs-id',
+      logger: createLoggerMock(),
+      maxDurationSeconds: 30,
+    });
+    await requested;
+
+    recordUnexpectedAndroidEmulatorExit(ctx, {
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGSEGV',
+      exitedAt: new Date(),
+    });
+
+    await expect(waiting).resolves.toBeUndefined();
+    expect(workerApiCallCount('session')).toBe(2);
+    expect(workerApiCallCount('stop')).toBe(0);
+    expect(clearTimeoutCallback).toHaveBeenCalledWith(durationTimeout);
+  });
+
+  it('ends with a system error when the status read after an Android Emulator exit fails', async () => {
+    const ctx = createStatusCtxMock([{ error: new Error('network down') }]);
+    recordUnexpectedAndroidEmulatorExit(ctx, {
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGSEGV',
+      exitedAt: new Date(),
+    });
+
+    await expect(
+      waitForDeviceRunSessionStoppedAsync({
+        ctx,
+        deviceRunSessionId: 'drs-id',
+        logger: createLoggerMock(),
+      })
+    ).rejects.toThrow(
+      'Android Emulator emulator-5554 exited unexpectedly (exit code: none, signal: SIGSEGV).'
+    );
+  });
+
   it('ends at once when an Android Emulator of the job exited before the wait', async () => {
-    // Without the exit, the wait would poll twice and resolve.
+    // Without the exit, the wait would poll twice and resolve. The one status read finds the
+    // session still in progress.
     const ctx = createStatusCtxMock([{ status: 'in-progress' }, { status: 'stopped' }]);
     recordUnexpectedAndroidEmulatorExit(ctx, {
       emulator: 'EasAndroidDevice01',
@@ -2171,7 +2231,7 @@ describe(waitForDeviceRunSessionStoppedAsync, () => {
     ).rejects.toThrow(
       'Android Emulator EasAndroidDevice01 exited unexpectedly (exit code: 1, signal: none).'
     );
-    expect(workerApiCallCount('session')).toBe(0);
+    expect(workerApiCallCount('session')).toBe(1);
   });
 
   it('ignores an Android Emulator exit of another job', async () => {

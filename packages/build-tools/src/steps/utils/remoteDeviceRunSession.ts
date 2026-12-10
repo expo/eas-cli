@@ -223,8 +223,16 @@ export async function waitForDeviceRunSessionStoppedAsync({
       }
       await sleepUntilAbortedAsync(DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS, signal);
     }
-    // The job fails with this error, so www ends the session as errored instead of stopped.
-    emulatorExitAbortController.signal.throwIfAborted();
+    if (emulatorExitAbortController.signal.aborted) {
+      // The emulator can exit while the session ends. When www already stopped the session, the
+      // exit is part of that end and the job ends normally.
+      if (await isDeviceRunSessionStoppedAsync(ctx, deviceRunSessionId, cancelSignal)) {
+        logger.info(`Device run session ${deviceRunSessionId} was stopped.`);
+        return;
+      }
+      // The job fails with this error, so www ends the session as errored instead of stopped.
+      emulatorExitAbortController.signal.throwIfAborted();
+    }
     // Stop through the worker route so www records the reason; a canceled step is not a max-duration end.
     if (durationAbortController.signal.aborted && !cancelSignal?.aborted) {
       await ensureDeviceRunSessionStoppedSafelyAsync({
@@ -254,6 +262,22 @@ async function fetchDeviceRunSessionStatusAsync(
       timeoutMs: DEVICE_RUN_SESSION_WORKER_REQUEST_TIMEOUT_MS,
     })
   ).status;
+}
+
+// One request; when it fails, the session counts as not stopped.
+async function isDeviceRunSessionStoppedAsync(
+  ctx: CustomBuildContext,
+  deviceRunSessionId: string,
+  signal: AbortSignal | undefined
+): Promise<boolean> {
+  const status = await asyncResult(
+    fetchDeviceRunSessionStatusAsync(
+      ctx,
+      deviceRunSessionId,
+      signal ?? new AbortController().signal
+    )
+  );
+  return status.ok && status.value === 'stopped';
 }
 
 // Best effort: when this fails, the caller still tears the session down and the
