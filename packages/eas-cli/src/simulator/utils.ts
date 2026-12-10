@@ -117,11 +117,7 @@ export type LocalEgressConfig = {
 export type LocalEgressOptions = {
   egressAllow?: readonly string[];
   platform?: AppPlatform;
-  /**
-   * Link to the session on expo.dev. Its Logs section lists every connection
-   * the local egress guard refused inside the simulator, with the process and
-   * the calling frameworks, so the banner points readers there.
-   */
+  /** Link to the session on expo.dev, where Android egress refusal logs are available. */
   sessionUrl?: string;
   /**
    * Whether the calling command runs the egress client itself in the current
@@ -507,15 +503,17 @@ export function formatRemoteSessionInstructions(
   }
   const egressCommand =
     configType === 'env' ? 'eas simulator:egress --config-type env' : 'eas simulator:egress';
+  const isAndroid = egress.platform === AppPlatform.Android;
+  const traffic = isAndroid
+    ? "the emulator's outbound TCP traffic"
+    : 'proxied traffic from the iOS Simulator';
   const summary =
-    "🔀 Local egress: the simulator's HTTP(S) traffic exits from this machine." +
+    `🔀 Local egress routes ${traffic} through the egress client.` +
     (egress.allow.length > 0 ? ` It can also reach ${egress.allow.join(', ')}.` : '');
-  const guardNotice =
-    egress.platform === AppPlatform.Android
-      ? 'Traffic that cannot use the tunnel, such as UDP, is refused on the device host. The Logs ' +
-        `section of the session page lists what was refused${sessionUrl ? `: ${link(sessionUrl)}` : '.'}`
-      : 'Connections that bypass the proxy are refused inside the simulator. The Logs section of the ' +
-        `session page lists what was refused and which library tried${sessionUrl ? `: ${link(sessionUrl)}` : '.'}`;
+  const guardNotice = isAndroid
+    ? 'Traffic that cannot use the tunnel, such as UDP, is refused on the device host. See the Logs ' +
+      `section of the session page for refusal details${sessionUrl ? ` at ${link(sessionUrl)}` : '.'}`
+    : 'Apps that bypass the proxy may fail to connect. Existing connections can continue.';
   return [
     instructions,
     '',

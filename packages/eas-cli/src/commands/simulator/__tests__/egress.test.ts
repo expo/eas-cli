@@ -4,6 +4,7 @@ import Log from '../../../log';
 import { runLocalEgressAsync } from '../../../simulator/egress';
 import { loadSimulatorEnvAsync } from '../../../simulator/env';
 import SimulatorEgress from '../egress';
+import Simulator from '../index';
 
 jest.mock('../../../log');
 jest.mock('../../../simulator/env', () => ({
@@ -40,6 +41,42 @@ function createCommand(argv: string[]): SimulatorEgress {
   jest.spyOn(command, 'getContextAsync').mockResolvedValue({ projectDir: '/test/project' });
   return command;
 }
+
+describe('starting a session with local egress', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const unsupportedHost = 'Local egress is not supported on win32';
+  const reachedContext = new Error('Reached session setup');
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform);
+  });
+
+  it.each([
+    { args: ['--egress', 'local'], expected: unsupportedHost, reachesContext: false },
+    {
+      args: ['--egress', 'local', '--non-interactive'],
+      expected: reachedContext,
+      reachesContext: true,
+    },
+    { args: [], expected: reachedContext, reachesContext: true },
+  ])(
+    'checks client support before session setup for $args',
+    async ({ args, expected, reachesContext }) => {
+      const config = new Config({ root: __dirname });
+      config.runHook = async () => ({ failures: [], successes: [] });
+      const command = new Simulator(['--platform', 'ios', ...args], config);
+      // @ts-expect-error getContextAsync is protected
+      const getContext = jest.spyOn(command, 'getContextAsync').mockRejectedValue(reachedContext);
+
+      await expect(command.runAsync()).rejects.toThrow(expected);
+      expect(getContext).toHaveBeenCalledTimes(reachesContext ? 1 : 0);
+    }
+  );
+});
 
 describe(SimulatorEgress, () => {
   const previousEnv = Object.fromEntries(

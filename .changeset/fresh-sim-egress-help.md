@@ -2,4 +2,4 @@
 'eas-cli': patch
 ---
 
-Update Simulator local egress help to explain which traffic uses the proxy on iOS and Android.
+Check local egress client support before starting an interactive Simulator session. Explain which traffic uses local egress on Android and iOS.
