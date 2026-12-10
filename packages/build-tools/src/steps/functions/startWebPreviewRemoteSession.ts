@@ -1,11 +1,7 @@
-import {
-  BuildFunction,
-  BuildRuntimePlatform,
-  BuildStepInput,
-  BuildStepInputValueTypeName,
-} from '@expo/steps';
+import { BuildFunction, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
 
 import { CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { startDeviceSessionHostAsync } from '../utils/deviceSessionHost';
 import {
@@ -88,8 +84,10 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
       const maxDurationSeconds = inputs.max_duration_seconds?.value as number | undefined;
       const packageVersion = inputs.package_version?.value as string | undefined;
       const { runtimePlatform } = global;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, env) === 'ios';
       const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
         runtimePlatform,
+        env,
       });
       const startupStop = new AbortController();
       const watchSignal = signal
@@ -124,7 +122,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             networkCapture: inputs.network_capture?.value,
             networkCaptureFields: inputs.network_capture_fields?.value,
           },
-          { runtimePlatform }
+          { runtimePlatform, env }
         );
 
         logger.info(`Starting web preview remote session (runtime: ${runtimePlatform}).`);
@@ -221,7 +219,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
       };
       try {
         watchSignal.throwIfAborted();
-        if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {
+        if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(
             {
               engine: 'serve-sim',

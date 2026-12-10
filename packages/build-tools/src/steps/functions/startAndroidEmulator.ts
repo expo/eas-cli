@@ -34,6 +34,7 @@ import {
   installEmulatorCaptureAsync,
   parseExperimentalEmulatorCaptureVersionInput,
 } from '../utils/emulatorCapture';
+import { bootAimAndroidDeviceSessionAsync, createUseAimInputProvider } from './startAimAndroid';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 
 const ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS = [60_000, 120_000, 180_000];
@@ -224,13 +225,18 @@ async function installAndroidSystemImageAsync({
   );
 }
 
-export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext): BuildFunction {
+export function createStartAndroidEmulatorBuildFunction(
+  ctx: CustomBuildContext,
+  version: 1 | 2 = 1
+): BuildFunction {
+  const id = version === 1 ? 'start_android_emulator' : 'start_android_emulator_v2';
   return new BuildFunction({
     namespace: 'eas',
-    id: 'start_android_emulator',
+    id,
     name: 'Start Android Emulator',
-    __metricsId: 'eas/start_android_emulator',
+    __metricsId: `eas/${id}`,
     inputProviders: [
+      ...(version === 2 ? [createUseAimInputProvider()] : []),
       BuildStepInput.createProvider({
         id: 'log_sources',
         required: false,
@@ -251,7 +257,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
       BuildStepInput.createProvider({
         id: 'system_image_package',
         required: false,
-        defaultValue: AndroidEmulatorUtils.defaultSystemImagePackage,
+        defaultValue: version === 1 ? AndroidEmulatorUtils.defaultSystemImagePackage : undefined,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
       BuildStepInput.createProvider({
@@ -288,11 +294,27 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         required: true,
       }),
     ],
-    fn: async ({ logger, global }, { inputs, outputs, env }) => {
+    fn: async (step, { inputs, outputs, env, signal }) => {
+      const { logger, global } = step;
       const count = Number(inputs.count.value ?? 1);
       const emulatorCaptureVersion = parseExperimentalEmulatorCaptureVersionInput(
         inputs.experimental_emulator_capture_version.value
       );
+      if (inputs.use_aim?.value === true) {
+        if (count !== 1 || emulatorCaptureVersion) {
+          throw new UserError(
+            'EAS_AIM_ANDROID_INVALID_OPTIONS',
+            'Native Android sessions support one device and cannot inject emulator capture libraries.'
+          );
+        }
+        const { logDirectory } = await bootAimAndroidDeviceSessionAsync(ctx, step, {
+          inputs,
+          env,
+          signal,
+        });
+        outputs.logcat_directory.set(logDirectory);
+        return;
+      }
       if (emulatorCaptureVersion && count > 1) {
         throw new UserError(
           'EAS_EMULATOR_CAPTURE_INVALID_INPUT',
@@ -303,7 +325,9 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         runtimePlatform: global.runtimePlatform,
         fallback: ALL_ANDROID_EMULATOR_LOG_SOURCES,
       });
-      const systemImagePackage = `${inputs.system_image_package.value}`;
+      const systemImagePackage = String(
+        inputs.system_image_package.value ?? AndroidEmulatorUtils.defaultSystemImagePackage
+      );
       validateAndroidSystemImagePackage(systemImagePackage);
       if (emulatorCaptureVersion) {
         // Marks the request for the session step, which rejects session types that cannot use

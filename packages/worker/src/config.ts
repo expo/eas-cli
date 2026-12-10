@@ -65,6 +65,10 @@ export default {
       defaultValue: null,
     }),
   },
+  aimAndroidArtifactUrls: env<Record<string, string> | null>('WORKER_RUNTIME_CONFIG_BASE64', {
+    transform: createBase64EnvTransformer('aimAndroidArtifactUrls'),
+    defaultValue: null,
+  }),
   workingdir: env('WORKINGDIR', { defaultValue: path.join(__dirname, '../workingdir') }),
   sentry: {
     dsn: env('SENTRY_DSN', { defaultValue: '' }),

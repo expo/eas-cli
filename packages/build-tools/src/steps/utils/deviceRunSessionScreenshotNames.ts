@@ -1,7 +1,7 @@
 import type { bunyan } from '@expo/logger';
-import { BuildRuntimePlatform } from '@expo/steps';
 
 import type { CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { requireDeviceRunSessionWorkerApi } from './deviceRunSessionWorkerApi';
 
 const SHORT_COMMIT_HASH_LENGTH = 7;
@@ -35,9 +35,8 @@ export async function loadScreenshotSessionAsync(
       signal,
     });
     return {
-      // www runs iOS sessions only on macOS workers and Android sessions only on Linux workers,
-      // so the worker API does not return the platform.
-      platform: ctx.runtimePlatform === BuildRuntimePlatform.DARWIN ? 'IOS' : 'ANDROID',
+      platform:
+        getDeviceSessionPlatform(ctx.runtimePlatform, ctx.env) === 'ios' ? 'IOS' : 'ANDROID',
       app: null,
       build: application.build
         ? {

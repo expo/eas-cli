@@ -8,6 +8,25 @@ describe('config', () => {
     jest.resetModules();
   });
 
+  it('reads object-scoped artifact URLs from the private runner configuration', () => {
+    const urls = { ['a'.repeat(64)]: 'https://storage.example.test/object' };
+    const previous = process.env.WORKER_RUNTIME_CONFIG_BASE64;
+    try {
+      process.env.WORKER_RUNTIME_CONFIG_BASE64 = Buffer.from(
+        JSON.stringify({ aimAndroidArtifactUrls: urls })
+      ).toString('base64');
+      jest.isolateModules(() =>
+        expect(require('../config').default.aimAndroidArtifactUrls).toEqual(urls)
+      );
+    } finally {
+      if (previous === undefined) {
+        delete process.env.WORKER_RUNTIME_CONFIG_BASE64;
+      } else {
+        process.env.WORKER_RUNTIME_CONFIG_BASE64 = previous;
+      }
+    }
+  });
+
   it.each([
     [Environment.DEVELOPMENT, 'http://localhost:4999/logs/'],
     [Environment.STAGING, 'https://staging-logs.expo.dev/logs/'],

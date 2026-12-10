@@ -4,10 +4,12 @@ import { BuildStepGlobalContext, StepsConfigParser } from '@expo/steps';
 import { runGenericJobAsync } from '../generic';
 import { CustomBuildContext } from '../customBuildContext';
 import { uploadJobOutputsToWwwAsync } from '../utils/outputs';
+import { stopAimAndroidAsync } from '../steps/utils/aimAndroid';
 import { stopLocalEgressResourcesAsync } from '../steps/utils/localEgress';
 
 jest.mock('../customBuildContext');
 jest.mock('../utils/outputs');
+jest.mock('../steps/utils/aimAndroid', () => ({ stopAimAndroidAsync: jest.fn() }));
 jest.mock('../steps/utils/localEgress', () => ({ stopLocalEgressResourcesAsync: jest.fn() }));
 jest.mock('../common/projectSources');
 jest.mock('../steps/easFunctions', () => ({ getEasFunctions: jest.fn().mockReturnValue([]) }));
@@ -70,8 +72,16 @@ describe(runGenericJobAsync, () => {
       (StepsConfigParser as unknown as jest.Mock).mockImplementation(() => ({
         parseAsync: jest.fn().mockResolvedValue({ executeAsync }),
       }));
+      const cleanup = jest.mocked(stopAimAndroidAsync);
+      if (outcome === 'success') {
+        cleanup.mockRejectedValueOnce(new Error('mount busy')).mockResolvedValueOnce(undefined);
+      }
       const { runResult } = await runGenericJobAsync(mockCtx);
       expect(runResult.ok).toBe(outcome === 'success');
+      expect(cleanup).toHaveBeenCalledTimes(outcome === 'success' ? 2 : 1);
+      expect(cleanup.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        mockUploadJobOutputsToWwwAsync.mock.invocationCallOrder[0]
+      );
       expect(stopLocalEgressResourcesAsync).toHaveBeenCalledWith(mockCtx.logger);
       expect(jest.mocked(stopLocalEgressResourcesAsync).mock.invocationCallOrder[0]).toBeLessThan(
         mockUploadJobOutputsToWwwAsync.mock.invocationCallOrder[0]

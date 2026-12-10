@@ -66,6 +66,30 @@ describe('AndroidEmulatorUtils', () => {
     );
   });
 
+  it('selects only the owned loopback device from ADB and never substitutes another emulator', async () => {
+    const serial = '127.0.0.1:5641';
+    mockedSpawn.mockResolvedValue({
+      stdout: [
+        'List of devices attached',
+        'emulator-5554 device product:sdk_gphone',
+        '127.0.0.1:56410 device product:other',
+        serial + ' device product:aim',
+      ].join('\n'),
+      stderr: '',
+    } as Awaited<ReturnType<typeof spawn>>);
+    await expect(
+      AndroidEmulatorUtils.getAttachedDevicesAsync({ env: { EAS_AIM_ANDROID_SERIAL: serial } })
+    ).resolves.toEqual([{ serialId: serial, state: 'device' }]);
+    await expect(
+      AndroidEmulatorUtils.getAttachedDevicesAsync({
+        env: { EAS_AIM_ANDROID_SERIAL: '127.0.0.1:6001' },
+      })
+    ).resolves.toEqual([]);
+    await expect(AndroidEmulatorUtils.getAttachedDevicesAsync({ env: {} })).resolves.toEqual([
+      { serialId: 'emulator-5554', state: 'device' },
+    ]);
+  });
+
   describe(AndroidEmulatorUtils.createAsync, () => {
     it('applies an explicit LCD configuration after screen scaling', async () => {
       const deviceName = 'eas-simulator' as AndroidVirtualDeviceName;

@@ -125,6 +125,9 @@ export async function createBuildContext<TJob extends Job>({
     metadata,
     expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
     mcpServerUrl: config.mcpServerUrl,
+    ...(!job.platform &&
+      getDeviceRunSessionTokenFromEnvironmentSecrets(job.secrets?.environmentSecrets) &&
+      config.aimAndroidArtifactUrls && { aimAndroidArtifactUrls: config.aimAndroidArtifactUrls }),
     addBuildLogMask,
   });
   setDeviceRunSessionSentryTags(ctx, buildId);

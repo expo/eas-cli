@@ -16,6 +16,7 @@ import { BuildContext } from './context';
 import { CustomBuildContext } from './customBuildContext';
 import { getEasFunctionGroups } from './steps/easFunctionGroups';
 import { getEasFunctions } from './steps/easFunctions';
+import { stopAimAndroidAsync } from './steps/utils/aimAndroid';
 import { stopLocalEgressResourcesAsync } from './steps/utils/localEgress';
 import { uploadJobOutputsToWwwAsync } from './utils/outputs';
 import { retryAsync } from './utils/retry';
@@ -90,7 +91,14 @@ export async function runGenericJobAsync(
       } finally {
         // The session-owning step may never run if simulator boot/setup fails,
         // or may time out while resource acquisition is still in flight.
-        await stopLocalEgressResourcesAsync(ctx.logger);
+        try {
+          await stopLocalEgressResourcesAsync(ctx.logger);
+        } finally {
+          await retryAsync(() => stopAimAndroidAsync(globalContext), {
+            retryOptions: { retries: 1, retryIntervalMs: 1_000 },
+            logger: ctx.logger,
+          });
+        }
       }
     })()
   );

@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import { Sentry } from '../sentry';
 import { type AndroidEmulatorLogCapture } from './androidEmulatorLogCapture';
+import { AIM_ANDROID_SERIAL_ENV } from './deviceSessionPlatform';
 import { retryAsync } from './retry';
 
 /** Android Virtual Device is the device we run. */
@@ -386,7 +387,11 @@ export namespace AndroidEmulatorUtils {
     return result.stdout
       .replace(/\r\n/g, '\n')
       .split('\n')
-      .filter(line => line.startsWith('emulator'))
+      .filter(line =>
+        env[AIM_ANDROID_SERIAL_ENV]
+          ? line.split(/\s+/, 1)[0] === env[AIM_ANDROID_SERIAL_ENV]
+          : line.startsWith('emulator')
+      )
       .map(line => {
         const [serialId, state] = line.split(/\s+/) as [
           AndroidDeviceSerialId,

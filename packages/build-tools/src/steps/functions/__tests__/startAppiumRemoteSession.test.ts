@@ -190,24 +190,35 @@ describe(resolveAppiumDeviceAsync, () => {
     });
   });
 
-  it('returns UiAutomator2 capabilities for the booted Android emulator', async () => {
-    jest
-      .mocked(AndroidEmulatorUtils.getAttachedDevicesAsync)
-      .mockResolvedValue([{ serialId: 'emulator-5554', state: 'device' } as never]);
+  it.each([
+    [BuildRuntimePlatform.LINUX, {}, 'emulator-5554'],
+    [
+      BuildRuntimePlatform.DARWIN,
+      { EAS_AIM_ANDROID_SERIAL: '127.0.0.1:5641', ANDROID_SERIAL: '127.0.0.1:5641' },
+      '127.0.0.1:5641',
+    ],
+  ] as const)(
+    'returns UiAutomator2 capabilities for Android on %s',
+    async (runtimePlatform, env, serial) => {
+      jest
+        .mocked(AndroidEmulatorUtils.getAttachedDevicesAsync)
+        .mockResolvedValue([{ serialId: serial, state: 'device' } as never]);
 
-    await expect(
-      resolveAppiumDeviceAsync({
-        runtimePlatform: BuildRuntimePlatform.LINUX,
-        env: {},
-      })
-    ).resolves.toEqual({
-      platformName: 'Android',
-      automationName: 'UiAutomator2',
-      driverName: 'uiautomator2',
-      udid: 'emulator-5554',
-    });
-    expect(AndroidEmulatorUtils.getAttachedDevicesAsync).toHaveBeenCalledWith({ env: {} });
-  });
+      await expect(
+        resolveAppiumDeviceAsync({
+          runtimePlatform,
+          env,
+        })
+      ).resolves.toEqual({
+        platformName: 'Android',
+        automationName: 'UiAutomator2',
+        driverName: 'uiautomator2',
+        udid: serial,
+      });
+      expect(AndroidEmulatorUtils.getAttachedDevicesAsync).toHaveBeenCalledWith({ env });
+      expect(IosSimulatorUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe(installAppiumAsync, () => {

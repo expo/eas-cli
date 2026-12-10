@@ -166,6 +166,27 @@ describe(createBuildContext.name, () => {
     );
   });
 
+  it.each([true, false])(
+    'keeps object URLs in private runtime configuration for a session job: %s',
+    async isSession => {
+      const urls = { ['a'.repeat(64)]: 'https://storage.example.test/object' };
+      jest.replaceProperty(config, 'aimAndroidArtifactUrls', urls);
+      const ctx = await createBuildContext({
+        ...baseOptions,
+        job: {
+          secrets: {
+            environmentSecrets: isSession
+              ? [{ name: 'EAS_DEVICE_RUN_SESSION_TOKEN', type: 'string', value: 'session-token' }]
+              : [],
+          },
+          builderEnvironment: { env: {} },
+        } as any,
+      });
+      expect(ctx.aimAndroidArtifactUrls).toEqual(isSession ? urls : undefined);
+      expect(Object.values(ctx.env)).not.toContain(Object.values(urls)[0]);
+    }
+  );
+
   it('adds the MCP server URL to the build context', async () => {
     const ctx = await createBuildContext({
       ...baseOptions,

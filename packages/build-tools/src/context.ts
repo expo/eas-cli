@@ -69,6 +69,7 @@ export interface BuildContextOptions {
   metadata?: Metadata;
   expoApiV2BaseUrl?: string;
   mcpServerUrl?: string;
+  aimAndroidArtifactUrls?: Readonly<Record<string, string>>;
   addBuildLogMask?: (secret: string) => void;
 }
 
@@ -87,6 +88,7 @@ export class BuildContext<TJob extends Job = Job> {
   public readonly skipNativeBuild?: boolean;
   public readonly expoApiV2BaseUrl?: string;
   public readonly mcpServerUrl?: string;
+  public readonly aimAndroidArtifactUrls?: BuildContextOptions['aimAndroidArtifactUrls'];
   public readonly addBuildLogMask?: (secret: string) => void;
   public artifacts: Artifacts = {};
 
@@ -117,6 +119,7 @@ export class BuildContext<TJob extends Job = Job> {
     this.skipNativeBuild = options.skipNativeBuild;
     this.expoApiV2BaseUrl = options.expoApiV2BaseUrl;
     this.mcpServerUrl = options.mcpServerUrl;
+    this.aimAndroidArtifactUrls = options.aimAndroidArtifactUrls;
     this.addBuildLogMask = options.addBuildLogMask;
 
     const environmentSecrets = this.getEnvironmentSecrets(job);
