@@ -20,18 +20,19 @@ const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval'
 const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
 // Match recognizable diagnostic/exception lines only so echoed `Starting: Intent { ... }` output
 // containing exception-like action names or extra values cannot trigger misclassification.
-const ANDROID_AM_START_INTENT_ECHO_PATTERN = /^\s*Starting: Intent \{/m;
 const ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN =
   /^(?:(?:[\w.$]*\.)?(?:IllegalArgumentException|NumberFormatException)(?::|$|\s)|(?:Error:\s*)?(?:Unknown option:|Invalid argument\b|Missing argument\b|Argument expected after\b|Can't start (?:activity|service) with user\b))/i;
 const ANDROID_AM_START_UNRESOLVED_INTENT_LINE_PATTERN =
   /^(?:Error:\s*|[\w.$]+Exception:\s*)(?:Activity not started,\s*)?(?:unable to resolve Intent|No Activity found to handle Intent)\b/i;
 const ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN =
   /^Error:\s*(?:Activity class\b|Activity not started,\s*|Not allowed to start background user activity\b)/i;
-// `am start -W` prints a trailing WaitResult block ending in `Complete` when the activity launches.
-// Matching the complete trailing block avoids letting a decoded multiline URI line like
-// `Status: ok` inside Android 11's `Starting: Intent` echo mask a real launch failure.
-const ANDROID_AM_START_WAIT_COMPLETE_BLOCK_PATTERN =
-  /(?:^|\r?\n)Status:\s*(?:ok|timeout)(?:\r?\nLaunchState:\s*[^\r\n]+)?(?:\r?\nActivity:\s*[^\r\n]+)?(?:\r?\nThisTime:\s*\d+)?(?:\r?\nTotalTime:\s*\d+)?\r?\nWaitTime:\s*\d+\r?\nComplete$/;
+const ANDROID_AM_START_WAIT_STATUS_PATTERN = /^Status:\s*(?:ok|timeout)$/;
+const ANDROID_AM_START_WAIT_LAUNCH_STATE_PATTERN = /^LaunchState:\s*\S/;
+const ANDROID_AM_START_WAIT_ACTIVITY_PATTERN = /^Activity:\s*\S/;
+const ANDROID_AM_START_WAIT_THIS_TIME_PATTERN = /^ThisTime:\s*\d+$/;
+const ANDROID_AM_START_WAIT_TOTAL_TIME_PATTERN = /^TotalTime:\s*\d+$/;
+const ANDROID_AM_START_WAIT_TIME_PATTERN = /^WaitTime:\s*\d+$/;
+const ANDROID_AM_START_DEBUG_LINK_PREAMBLE = '--- App Link Resolution Debug ---';
 
 export function createLaunchApplicationFunction(): BuildFunction {
   return new BuildFunction({
@@ -152,9 +153,11 @@ export async function launchApplicationAsync({
     const streams = getSpawnStreams(err);
     const detail =
       findMatchingOutputLine(streams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
-      (streams.stderr.trim().length === 0 &&
-      !ANDROID_AM_START_INTENT_ECHO_PATTERN.test(streams.stdout)
-        ? findMatchingOutputLine(streams.stdout, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN)
+      (streams.stderr.trim().length === 0
+        ? findMatchingOutputLineInLines(
+            getStdoutLinesBeforeEchoOrDebug(streams.stdout),
+            ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN
+          )
         : undefined);
     if (detail) {
       throw createAndroidInvalidLaunchInputError(applicationIdentifier, launchArgs, detail, err);
@@ -165,13 +168,18 @@ export async function launchApplicationAsync({
   // Older Android images (such as API 30 / Android 11) print `am start` launch errors (e.g.
   // missing activity class) to stderr (or stdout when `-W` is passed) and still exit with status 0.
   const launchStreams = getSpawnStreams(launchResult);
-  const checkMainStdout =
-    hasAndroidLaunchOption(launchArgs, '-W') &&
-    !ANDROID_AM_START_WAIT_COMPLETE_BLOCK_PATTERN.test(launchStreams.stdout.trimEnd());
+  const maskedMainStdout = maskAndroidRenderedIntentValues(launchStreams.stdout, launchArgs);
+  const maskedMainStderr = maskAndroidRenderedIntentValues(launchStreams.stderr, launchArgs);
+  const incompleteMainWaitLines = hasAndroidLaunchOption(launchArgs, '-W')
+    ? getIncompleteAndroidWaitLines(maskedMainStdout, getAndroidLaunchRepeatCount(launchArgs))
+    : [];
   const launchInvalidInputDetail =
-    findMatchingOutputLine(launchStreams.stderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
-    (checkMainStdout && !ANDROID_AM_START_INTENT_ECHO_PATTERN.test(launchStreams.stdout)
-      ? findMatchingOutputLine(launchStreams.stdout, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN)
+    findMatchingOutputLine(maskedMainStderr, ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN) ??
+    (incompleteMainWaitLines.length > 0 && launchStreams.stderr.trim().length === 0
+      ? findMatchingOutputLineInLines(
+          getStdoutLinesBeforeEchoOrDebug(maskedMainStdout),
+          ANDROID_AM_START_INVALID_INPUT_LINE_PATTERN
+        )
       : undefined);
   if (launchInvalidInputDetail) {
     throw createAndroidInvalidLaunchInputError(
@@ -181,10 +189,11 @@ export async function launchApplicationAsync({
     );
   }
   const launchFailureDetail =
-    findMatchingOutputLine(launchStreams.stderr, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN) ??
-    (checkMainStdout
-      ? findMatchingOutputLine(launchStreams.stdout, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN)
-      : undefined);
+    findMatchingOutputLine(maskedMainStderr, ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN) ??
+    findLastMatchingOutputLine(
+      incompleteMainWaitLines,
+      ANDROID_AM_START_LAUNCH_FAILURE_LINE_PATTERN
+    );
   if (launchFailureDetail) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_FAILED',
@@ -312,14 +321,340 @@ function getSpawnStreams(source: unknown): { stdout: string; stderr: string } {
   };
 }
 
-function findMatchingOutputLine(stream: string, pattern: RegExp): string | undefined {
-  for (const rawLine of stream.split(/\r?\n/)) {
-    const entry = rawLine.trim();
+function splitTrimmedLines(stream: string): string[] {
+  return stream.split(/\r?\n/).map(line => line.trim());
+}
+
+function trimTrailingEmptyLines(lines: readonly string[]): string[] {
+  let end = lines.length;
+  while (end > 0 && lines[end - 1].length === 0) {
+    end--;
+  }
+  return lines.slice(0, end);
+}
+
+function truncateDiagnosticLine(line: string): string {
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
+function findMatchingOutputLineInLines(
+  lines: readonly string[],
+  pattern: RegExp
+): string | undefined {
+  for (const entry of lines) {
     if (pattern.test(entry)) {
-      return entry.length > 200 ? `${entry.slice(0, 197)}...` : entry;
+      return truncateDiagnosticLine(entry);
     }
   }
   return undefined;
+}
+
+function findMatchingOutputLine(stream: string, pattern: RegExp): string | undefined {
+  return findMatchingOutputLineInLines(splitTrimmedLines(stream), pattern);
+}
+
+function findLastMatchingOutputLine(lines: readonly string[], pattern: RegExp): string | undefined {
+  let match: string | undefined;
+  for (const entry of lines) {
+    if (pattern.test(entry)) {
+      match = truncateDiagnosticLine(entry);
+    }
+  }
+  return match;
+}
+
+const ANDROID_INTENT_OPTION_RENDER_PREFIXES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['-a', ['act=']],
+  ['-d', ['dat=']],
+  ['-t', ['typ=']],
+  ['-i', ['id=']],
+  ['-p', ['pkg=']],
+  ['-c', ['cat=[', ',']],
+]);
+const UTF8_LOSSY_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+
+function hexCharToValue(codeUnit: number): number {
+  if (codeUnit >= 0x30 && codeUnit <= 0x39) {
+    return codeUnit - 0x30;
+  }
+  if (codeUnit >= 0x61 && codeUnit <= 0x66) {
+    return 10 + codeUnit - 0x61;
+  }
+  if (codeUnit >= 0x41 && codeUnit <= 0x46) {
+    return 10 + codeUnit - 0x41;
+  }
+  return -1;
+}
+
+/**
+ * Port of Android 11's `android.net.UriCodec.appendDecoded(..., convertPlus=false, UTF_8,
+ * throwOnFailure=false)` so masked `dat=` values match `Uri.toSafeString()` verbatim, including
+ * BOM preservation (`ignoreBOM: true`), UTF-8 replacement (`\uFFFD`), and malformed `%` escapes.
+ */
+function decodeAndroidUriComponent(value: string): string {
+  let result = '';
+  const bytes: number[] = [];
+  const flushBytes = (): void => {
+    if (bytes.length === 0) {
+      return;
+    }
+    result += UTF8_LOSSY_DECODER.decode(Uint8Array.from(bytes));
+    bytes.length = 0;
+  };
+
+  let index = 0;
+  while (index < value.length) {
+    const ch = value[index];
+    index++;
+    if (ch !== '%') {
+      flushBytes();
+      result += ch;
+      continue;
+    }
+    let hexValue = 0;
+    for (let j = 0; j < 2; j++) {
+      if (index >= value.length) {
+        flushBytes();
+        result += '\uFFFD';
+        return result;
+      }
+      const nextCodeUnit = value.charCodeAt(index);
+      index++;
+      const digit = hexCharToValue(nextCodeUnit);
+      if (digit < 0) {
+        flushBytes();
+        result += '\uFFFD';
+        break;
+      }
+      hexValue = hexValue * 0x10 + digit;
+    }
+    bytes.push(hexValue);
+  }
+  flushBytes();
+  return result;
+}
+
+/**
+ * Collapse multiline `Intent` field values (`act=`, `dat=`, `typ=`, `id=`, `pkg=`, `cat=[...`)
+ * rendered inside Android's `Intent.toString()` output before splitting `-W -R` attempts or
+ * matching diagnostic lines. Only values containing embedded newlines (raw or percent-decoded for
+ * `-d`) are masked, and only when preceded by their exact `Intent.toShortString()` field prefix.
+ */
+function maskAndroidRenderedIntentValues(output: string, launchArgs: readonly string[]): string {
+  if (!output) {
+    return output;
+  }
+  const replacements = new Map<string, string>();
+  let index = 0;
+  while (index < launchArgs.length) {
+    const token = launchArgs[index];
+    const arity = ANDROID_AM_START_OPTION_ARITIES.get(token);
+    if (arity === undefined) {
+      break;
+    }
+    const prefixes = ANDROID_INTENT_OPTION_RENDER_PREFIXES.get(token);
+    if (prefixes && index + 1 < launchArgs.length) {
+      const rawValue = launchArgs[index + 1];
+      const candidates = [rawValue];
+      if (token === '-d') {
+        const hashIndex = rawValue.indexOf('#');
+        const withoutFragment = hashIndex !== -1 ? rawValue.slice(0, hashIndex) : rawValue;
+        candidates.push(decodeAndroidUriComponent(rawValue));
+        if (withoutFragment !== rawValue) {
+          candidates.push(decodeAndroidUriComponent(withoutFragment));
+        }
+      }
+      for (const candidate of candidates) {
+        if (!/[\r\n]/.test(candidate)) {
+          continue;
+        }
+        const normalizedCandidate = candidate.replace(/\r\n/g, '\n');
+        for (const prefix of prefixes) {
+          replacements.set(`${prefix}${candidate}`, `${prefix}REDACTED`);
+          if (normalizedCandidate !== candidate) {
+            replacements.set(`${prefix}${normalizedCandidate}`, `${prefix}REDACTED`);
+          }
+        }
+      }
+    }
+    index += 1 + arity;
+  }
+
+  if (replacements.size === 0) {
+    return output;
+  }
+  let masked = output.replace(/\r\n/g, '\n');
+  const sortedTargets = [...replacements.entries()].sort(([a], [b]) => b.length - a.length);
+  for (const [target, replacement] of sortedTargets) {
+    masked = masked.replaceAll(target, replacement);
+  }
+  return masked;
+}
+
+function getStdoutLinesBeforeEchoOrDebug(stdout: string): string[] {
+  const result: string[] = [];
+  for (const entry of splitTrimmedLines(stdout)) {
+    if (entry.startsWith('Starting: Intent {') || entry === ANDROID_AM_START_DEBUG_LINK_PREAMBLE) {
+      break;
+    }
+    result.push(entry);
+  }
+  return result;
+}
+
+/**
+ * Check whether `lines[0..endIndex]` ends with a complete `am start -W` WaitResult block
+ * (`Status:` -> optional `LaunchState:`/`Activity:`/`ThisTime:`/`TotalTime:` -> `WaitTime:` ->
+ * `Complete`). Runs in O(1) time (at most 7 lines checked backwards) with no multiline regexes.
+ */
+function matchAndroidWaitResultBlockEndingAt(
+  lines: readonly string[],
+  endIndex: number
+): number | undefined {
+  if (endIndex < 2 || lines[endIndex] !== 'Complete') {
+    return undefined;
+  }
+  if (!ANDROID_AM_START_WAIT_TIME_PATTERN.test(lines[endIndex - 1])) {
+    return undefined;
+  }
+  let cursor = endIndex - 2;
+  if (cursor >= 0 && ANDROID_AM_START_WAIT_TOTAL_TIME_PATTERN.test(lines[cursor])) {
+    cursor--;
+  }
+  if (cursor >= 0 && ANDROID_AM_START_WAIT_THIS_TIME_PATTERN.test(lines[cursor])) {
+    cursor--;
+  }
+  if (cursor >= 0 && ANDROID_AM_START_WAIT_ACTIVITY_PATTERN.test(lines[cursor])) {
+    cursor--;
+  }
+  if (cursor >= 0 && ANDROID_AM_START_WAIT_LAUNCH_STATE_PATTERN.test(lines[cursor])) {
+    cursor--;
+  }
+  if (cursor >= 0 && ANDROID_AM_START_WAIT_STATUS_PATTERN.test(lines[cursor])) {
+    return cursor;
+  }
+  return undefined;
+}
+
+/**
+ * Return the `am start -W` stdout lines that belong to incomplete launch attempts so callers only
+ * inspect failure diagnostics from attempts that did not finish with a complete `WaitResult` block.
+ * Returns an empty array when every requested attempt (`-R`) completed cleanly.
+ */
+function getIncompleteAndroidWaitLines(
+  stdout: string,
+  expectedCompletions: number | undefined
+): string[] {
+  const lines = trimTrailingEmptyLines(splitTrimmedLines(stdout));
+  if (lines.length === 0) {
+    return [];
+  }
+  if (expectedCompletions === undefined) {
+    return lines;
+  }
+  if (expectedCompletions <= 1) {
+    return matchAndroidWaitResultBlockEndingAt(lines, lines.length - 1) !== undefined ? [] : lines;
+  }
+
+  // Split multi-attempt `-W -R <N>` output into one chunk per `Starting: Intent {` echo, ignoring
+  // any leading preamble (`--debug-link` or initial `Stopping:`) and any trailing `Stopping:` line
+  // emitted right before the next attempt's `Starting: Intent {`.
+  const attemptChunks: string[][] = [];
+  let currentChunk: string[] | undefined;
+  for (const line of lines) {
+    if (line.startsWith('Starting: Intent {')) {
+      if (currentChunk) {
+        attemptChunks.push(stripTrailingStoppingLines(currentChunk));
+      }
+      currentChunk = [line];
+    } else if (currentChunk) {
+      currentChunk.push(line);
+    }
+  }
+  if (currentChunk) {
+    attemptChunks.push(stripTrailingStoppingLines(currentChunk));
+  }
+
+  if (attemptChunks.length === 0) {
+    return lines;
+  }
+
+  const incompleteChunks = attemptChunks.filter(
+    chunk => matchAndroidWaitResultBlockEndingAt(chunk, chunk.length - 1) === undefined
+  );
+  if (incompleteChunks.length === 0 && attemptChunks.length >= expectedCompletions) {
+    return [];
+  }
+  return incompleteChunks.length > 0 ? incompleteChunks.flat() : lines;
+}
+
+function stripTrailingStoppingLines(chunk: readonly string[]): string[] {
+  let end = chunk.length;
+  while (end > 0 && (chunk[end - 1].length === 0 || chunk[end - 1].startsWith('Stopping: '))) {
+    end--;
+  }
+  return chunk.slice(0, end);
+}
+
+/**
+ * Parse a Java `Integer.parseInt` decimal integer, including non-ASCII BMP Unicode decimal digits
+ * (`\p{Nd}`, such as full-width digits) and signed 32-bit range bounds.
+ */
+function parseJavaInt(value: string): number | undefined {
+  if (value.length === 0) {
+    return undefined;
+  }
+  let negative = false;
+  let index = 0;
+  if (value[0] === '-') {
+    negative = true;
+    index = 1;
+  } else if (value[0] === '+') {
+    index = 1;
+  }
+  if (index === value.length) {
+    return undefined;
+  }
+  const limit = negative ? 0x80000000 : 0x7fffffff;
+  let result = 0;
+  for (; index < value.length; index++) {
+    const codeUnit = value.charCodeAt(index);
+    let digit: number;
+    if (codeUnit >= 0x30 && codeUnit <= 0x39) {
+      digit = codeUnit - 0x30;
+    } else if (/^\p{Nd}$/u.test(value[index])) {
+      let blockStart = codeUnit;
+      while (blockStart > 0 && /^\p{Nd}$/u.test(String.fromCharCode(blockStart - 1))) {
+        blockStart--;
+      }
+      digit = (codeUnit - blockStart) % 10;
+    } else {
+      return undefined;
+    }
+    result = result * 10 + digit;
+    if (result > limit) {
+      return undefined;
+    }
+  }
+  return negative ? -result : result;
+}
+
+function getAndroidLaunchRepeatCount(launchArgs: readonly string[]): number | undefined {
+  let repeatCount: number | undefined = 1;
+  let index = 0;
+  while (index < launchArgs.length) {
+    const token = launchArgs[index];
+    const arity = ANDROID_AM_START_OPTION_ARITIES.get(token);
+    if (arity === undefined) {
+      break;
+    }
+    if (token === '-R' && index + 1 < launchArgs.length) {
+      const parsed = parseJavaInt(launchArgs[index + 1]);
+      repeatCount = parsed === undefined ? undefined : Math.max(1, parsed);
+    }
+    index += 1 + arity;
+  }
+  return repeatCount;
 }
 
 function hasAndroidLaunchOption(launchArgs: readonly string[], option: string): boolean {
