@@ -46,6 +46,14 @@ const INTRO_MS = 650;
 // Emoji widths differ between terminals, so keep a margin.
 const ROW_MARGIN = 2;
 
+// Signals that stop the process without an `exit` event, for example when the terminal tab
+// closes or the user runs `kill`.
+const TERMINATION_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
+const SIGNAL_EXIT_CODES: Record<(typeof TERMINATION_SIGNALS)[number], number> = {
+  SIGTERM: 143,
+  SIGHUP: 129,
+};
+
 type ConsoleMethod = 'log' | 'info' | 'warn' | 'error';
 const CONSOLE_METHODS: readonly ConsoleMethod[] = ['log', 'info', 'warn', 'error'];
 
@@ -101,8 +109,13 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
   private mode: ScreenMode = 'banner';
   private currentText = '';
   private spinning = false;
-  /** Finished step rows and console output, already wrapped to the terminal width. */
+  /**
+   * Finished step rows and console output, one entry for each logical line. The lines are not
+   * cut, so that a long URL or an `export KEY='…'` line stays one line when the user copies it.
+   */
   private readonly historyRows: string[] = [];
+  /** The number of terminal rows that `historyRows` uses after the terminal wraps them. */
+  private historyRowCount = 0;
   private readonly startedAtMs = Date.now();
   private timer: ReturnType<typeof setInterval> | null = null;
   private drawnRows = 0;
@@ -119,6 +132,9 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
   ) {
     this.stream.write('\x1b[?25l');
     process.once('exit', this.onExit);
+    for (const signal of TERMINATION_SIGNALS) {
+      process.once(signal, this.onTerminationSignal);
+    }
     this.stream.on('resize', this.onResize);
     this.wrapConsole();
     this.draw();
@@ -230,6 +246,9 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
       this.timer = null;
     }
     process.off('exit', this.onExit);
+    for (const signal of TERMINATION_SIGNALS) {
+      process.off(signal, this.onTerminationSignal);
+    }
     this.stream.off('resize', this.onResize);
     this.unwrapConsole();
   }
@@ -239,11 +258,21 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
   }
 
   private pushHistory(text: string): void {
-    const width = Math.max(10, this.columns - ROW_MARGIN);
     for (const row of text.split('\n')) {
-      this.historyRows.push(...wrapAnsi(row, width, { hard: true, trim: false }).split('\n'));
+      this.historyRows.push(row);
+      this.historyRowCount += this.countTerminalRows(row);
     }
     this.layoutChanged = true;
+  }
+
+  /**
+   * Counts the rows that the terminal uses for one line when it wraps the line at the last
+   * column. Cutting at the column limit, not at word boundaries, matches the terminal, and a
+   * wide character that does not fit at the end of a row goes to the next row.
+   */
+  private countTerminalRows(row: string): number {
+    return wrapAnsi(row, this.columns, { hard: true, wordWrap: false, trim: false }).split('\n')
+      .length;
   }
 
   private renderBanner({ settled }: { settled: boolean }): string[] {
@@ -290,7 +319,8 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     const banner = this.renderBanner({ settled: false });
     // One blank row above and below the logo keeps it apart from the command line and the rows.
     const below = ['', ...this.historyRows, ...(this.spinning ? [this.renderStatusRow()] : [])];
-    const totalRows = 1 + banner.length + below.length;
+    // History lines can use more than one terminal row each. The status row is cut to one row.
+    const totalRows = 1 + banner.length + 1 + this.historyRowCount + (this.spinning ? 1 : 0);
     // Cursor-up cannot reach rows that scrolled off the top. Before that happens, leave the
     // settled logo in the scrollback and continue without the banner.
     if (totalRows >= (this.stream.rows ?? 24)) {
@@ -303,12 +333,12 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     }
     const moveToTop =
       this.drawnRows > 0 ? `\r${this.drawnRows > 1 ? `\x1b[${this.drawnRows - 1}A` : ''}` : '';
-    const body = ['', ...banner, ...below].map(row => `\x1b[2K${row}`).join('\n');
-    // When the region gets shorter, clear the rows that are left below it.
-    const clearBelow = totalRows < this.drawnRows ? '\x1b[0J' : '';
+    // Clear the old region first. `\x1b[2K` clears only the first row of a wrapped line, so old
+    // text could stay in the rows that the wrapped part does not cover.
+    const body = ['', ...banner, ...below].join('\n');
     this.drawnRows = totalRows;
     this.layoutChanged = false;
-    this.writeRaw(moveToTop + body + clearBelow);
+    this.writeRaw(`${moveToTop}\x1b[0J${body}`);
   }
 
   /**
@@ -362,6 +392,21 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
   // For example, process.exit after Ctrl+C. Leave the rows and the cursor in a clean state.
   private readonly onExit = (): void => {
     this.close({ keepLogo: false, continueSpinner: false });
+  };
+
+  // Node does not emit `exit` for these signals. Restore the cursor and the rows, then stop the
+  // process as the signal would have, unless another part of the CLI handles the signal.
+  private readonly onTerminationSignal = (signal: NodeJS.Signals): void => {
+    this.close({ keepLogo: false, continueSpinner: false });
+    if (process.listenerCount(signal) > 0) {
+      return;
+    }
+    try {
+      process.kill(process.pid, signal);
+    } catch {
+      // Some platforms cannot send this signal to the process. Exit with the same code instead.
+      process.exit(SIGNAL_EXIT_CODES[signal as (typeof TERMINATION_SIGNALS)[number]] ?? 1);
+    }
   };
 
   // After a resize, rows can wrap and the cursor-up count is no longer reliable. Clear the

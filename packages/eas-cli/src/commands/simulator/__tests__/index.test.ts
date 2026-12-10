@@ -38,6 +38,7 @@ import {
 import { resolveExpoGoSdkVersionAsync } from '../../../simulator/expoGo';
 import { applyStartConfigAsync } from '../../../simulator/startSetup';
 import { ControlConfigExecutionError } from '../../../simulator/controlConfig';
+import * as logoBannerLoader from '../../../utils/logoBannerLoader';
 import * as promiseUtils from '../../../utils/promise';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../../utils/json';
 import { maybeWarnAboutEasOutagesAsync } from '../../../utils/statuspageService';
@@ -1361,6 +1362,52 @@ describe(Simulator, () => {
     } finally {
       // Drop the pending stop if this test failed before using it, so later tests do not hang.
       mockEnsureDeviceRunSessionStoppedAsync.mockReset();
+      processExitSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('ends the banner wait screen on Ctrl+C before it stops a session that the create request returns', async () => {
+    useFakeTimersWithRealSleep();
+    const processExitSpy = jest.spyOn(process, 'exit').mockImplementation(code => {
+      throw new Error(`process.exit(${code})`);
+    });
+    const events: string[] = [];
+    const waitScreenSpy = jest
+      .spyOn(logoBannerLoader, 'startBannerWaitScreenAsync')
+      .mockResolvedValue({
+        start: text => {
+          events.push(`start: ${text}`);
+          return ora(text).start();
+        },
+        end: ({ keepLogo }) => {
+          events.push(`end: keepLogo=${keepLogo}`);
+        },
+      });
+    try {
+      mockEnsureDeviceRunSessionStoppedAsync.mockImplementationOnce(async () => {
+        events.push('stop session');
+        return { id: 'session-123', status: DeviceRunSessionStatus.Stopped } as any;
+      });
+      const { createStarted, resolveCreate } = mockCreateThatAnswersLater();
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      const exited = expect(command.runAsync()).rejects.toThrow('process.exit(130)');
+      await createStarted;
+      process.emit('SIGINT');
+      await jest.advanceTimersByTimeAsync(0);
+      resolveCreate(makeCreatedDeviceRunSession());
+      await exited;
+
+      // The mocked process.exit throws, so the outer error handler ends the screen again later.
+      expect(events.slice(0, 3)).toEqual([
+        'start: 🚀 Creating simulator session',
+        'end: keepLogo=false',
+        'stop session',
+      ]);
+    } finally {
+      mockEnsureDeviceRunSessionStoppedAsync.mockReset();
+      waitScreenSpy.mockRestore();
       processExitSpy.mockRestore();
       jest.useRealTimers();
     }

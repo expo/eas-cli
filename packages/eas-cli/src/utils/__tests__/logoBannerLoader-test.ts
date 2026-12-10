@@ -99,15 +99,15 @@ describe(startBannerWaitScreenAsync, () => {
     const pollSpinner = screen.start('Waiting for session');
     pollSpinner.text = 'Session queued';
 
-    // The last frame: banner rows, a blank row, the finished step, then the active step.
-    const lastFrame = stream
-      .output()
-      .split('\x1b[2K')
-      .slice(-(BANNER_ROWS + 3));
-    const text = lastFrame.map(row => row.replace(ANSI_PATTERN, '').replace(/\n$/, ''));
-    expect(text[BANNER_ROWS]).toBe('');
-    expect(text[BANNER_ROWS + 1]).toBe('✔ Session created');
-    expect(text[BANNER_ROWS + 2]).toMatch(/^. Waiting for session$/);
+    // The last frame: a blank row, the banner rows, a blank row, the finished step, then the
+    // active step. Each full frame starts with a clear to the end of the screen.
+    const output = stream.output();
+    const text = output.slice(output.lastIndexOf('\x1b[0J')).replace(ANSI_PATTERN, '').split('\n');
+    expect(text).toHaveLength(BANNER_ROWS + 4);
+    expect(text[0]).toBe('');
+    expect(text[BANNER_ROWS + 1]).toBe('');
+    expect(text[BANNER_ROWS + 2]).toBe('✔ Session created');
+    expect(text[BANNER_ROWS + 3]).toMatch(/^. Waiting for session$/);
     expect(ora).not.toHaveBeenCalled();
 
     pollSpinner.succeed('Session is ready');
@@ -158,6 +158,57 @@ describe(startBannerWaitScreenAsync, () => {
     console.warn('Network capture %s', 'was requested');
     screen.end({ keepLogo: false });
     expect(rowsAfterLastErase(stream.output())).toEqual(['Network capture was requested']);
+  });
+
+  it('keeps a long log line as one line and counts the rows that the terminal wraps it to', async () => {
+    jest.useFakeTimers();
+    try {
+      const stream = createFakeTty();
+      const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+      screen.start('Simulator session active');
+      // 160 columns in a 100-column terminal: the terminal wraps this line to 2 rows.
+      const exportLine = `export EAS_SIMULATOR_TOKEN='${'x'.repeat(131)}'`;
+      // eslint-disable-next-line no-console
+      console.log(exportLine);
+      const before = stream.output().length;
+      jest.advanceTimersByTime(100);
+      const frames = stream.output().slice(before);
+      // The rows: a blank row, the logo, a blank row, 2 rows for the line, and the spinner row.
+      // From the spinner row up to the first logo row:
+      expect(frames).toContain(`\x1b[${BANNER_ROWS + 3}A`);
+      // From the last logo row down to the spinner row:
+      expect(frames).toContain('\x1b[4B');
+
+      screen.end({ keepLogo: false });
+      const output = stream.output();
+      expect(output).toContain(`${exportLine}\n`);
+      expect(rowsAfterLastErase(output)).toEqual([exportLine]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('restores the cursor and stops the process when it gets SIGTERM during the wait', async () => {
+    const killSpy = jest.spyOn(process, 'kill').mockImplementation(() => true);
+    const otherListeners = process.listeners('SIGTERM');
+    process.removeAllListeners('SIGTERM');
+    const sighupListenerCount = process.listenerCount('SIGHUP');
+    try {
+      const stream = createFakeTty();
+      const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+      screen.start('Creating session').succeed('Session created');
+      process.emit('SIGTERM', 'SIGTERM');
+      expect(rowsAfterLastErase(stream.output())).toEqual(['✔ Session created']);
+      expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
+      expect(killSpy).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+      expect(process.listenerCount('SIGTERM')).toBe(0);
+      expect(process.listenerCount('SIGHUP')).toBe(sighupListenerCount);
+    } finally {
+      for (const listener of otherListeners) {
+        process.on('SIGTERM', listener);
+      }
+      killSpy.mockRestore();
+    }
   });
 
   it('prints later result rows after it ended, like ora', async () => {

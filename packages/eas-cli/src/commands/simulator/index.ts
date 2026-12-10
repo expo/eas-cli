@@ -485,7 +485,7 @@ With local egress, actions wait for the connection and require interactive mode.
       const session = await withSimulatorRequestAnalyticsAsync(
         analytics,
         requestProperties,
-        createSpinner,
+        { waitScreen, spinner: createSpinner },
         () =>
           DeviceRunSessionMutation.createDeviceRunSessionAsync(graphqlClient, {
             appId: projectId,
@@ -1333,7 +1333,7 @@ class SimulatorRequestCancelledError extends Error {}
 async function withSimulatorRequestAnalyticsAsync<T>(
   analytics: AnalyticsWithOrchestration,
   properties: AnalyticsEventProperties,
-  spinner: WaitIndicator,
+  { waitScreen, spinner }: { waitScreen: WaitScreen; spinner: WaitIndicator },
   createAsync: () => Promise<T>,
   stopCreatedAsync: (created: T) => Promise<void>
 ): Promise<T> {
@@ -1359,6 +1359,9 @@ async function withSimulatorRequestAnalyticsAsync<T>(
     if (error instanceof SimulatorRequestCancelledError) {
       analytics.logEvent(SimulatorEvent.REQUEST_CANCELLED, { ...properties, reason: 'user_abort' });
       spinner.fail('Simulator session request canceled');
+      // The rows below, and the spinner that stops a session created after Ctrl+C, write to the
+      // same stream as the banner. End the banner first, so that they do not write over it.
+      waitScreen.end({ keepLogo: false });
       const flushTimeout = new AbortController();
       await Promise.race([
         analytics.flushAsync(),

@@ -281,20 +281,33 @@ export function parseColorFgBg(value: string | undefined): TerminalThemeColors |
     : { fg: [244, 244, 246], bg: [18, 18, 20] };
 }
 
+// The reply to the DA1 query (`\x1b[c`), for example `\x1b[?62;22c`.
+// eslint-disable-next-line no-control-regex
+const DA1_REPLY_PATTERN = /\x1b\[\?[0-9;]*c/;
+
 /**
- * Actively queries the terminal's foreground (OSC 10) and background (OSC 11) RGB colors
- * with a tight timeout. Never hangs on terminals that ignore OSC queries.
+ * Actively queries the terminal's foreground (OSC 10) and background (OSC 11) RGB colors.
+ * A DA1 query follows the OSC queries. Almost all terminals answer DA1, and terminals answer in
+ * order, so the DA1 reply shows that no OSC reply will come after it. Then no late reply is
+ * echoed on the screen or left in the input for the shell. The timeout is only for terminals
+ * that answer nothing. Over SSH, a slow link can make the replies arrive after the timeout, so
+ * the probe is skipped and the caller uses `COLORFGBG`.
  */
 export async function probeTerminalThemeAsync({
   stdout = process.stdout,
   stdin = process.stdin,
-  timeoutMs = 40,
+  env = process.env,
+  timeoutMs = 250,
 }: {
   stdout?: NodeJS.WriteStream;
   stdin?: NodeJS.ReadStream;
+  env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
 } = {}): Promise<TerminalThemeColors | null> {
   if (!stdout.isTTY || !stdin.isTTY) {
+    return null;
+  }
+  if (env.SSH_CONNECTION || env.SSH_TTY) {
     return null;
   }
 
@@ -328,10 +341,11 @@ export async function probeTerminalThemeAsync({
 
     const onData = (chunk: Buffer | string): void => {
       buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      const parsed = parseOscColorResponses(buffer);
-      if (parsed.fg && parsed.bg) {
-        finish({ fg: parsed.fg, bg: parsed.bg });
+      if (!DA1_REPLY_PATTERN.test(buffer)) {
+        return;
       }
+      const parsed = parseOscColorResponses(buffer);
+      finish(parsed.fg && parsed.bg ? { fg: parsed.fg, bg: parsed.bg } : null);
     };
 
     const timer = setTimeout(() => {
@@ -344,7 +358,7 @@ export async function probeTerminalThemeAsync({
     }, timeoutMs);
 
     stdin.on('data', onData);
-    stdout.write('\x1b]10;?\x07\x1b]11;?\x07');
+    stdout.write('\x1b]10;?\x07\x1b]11;?\x07\x1b[c');
   });
 }
 
@@ -387,6 +401,6 @@ export async function resolveShadingModeAsync({
   if (colorTier !== 'truecolor') {
     return selectShadingMode({ colorTier, probedTheme: null, env });
   }
-  const probedTheme = await probeTerminalThemeAsync({ stdout, stdin });
+  const probedTheme = await probeTerminalThemeAsync({ stdout, stdin, env });
   return selectShadingMode({ colorTier, probedTheme, env });
 }
