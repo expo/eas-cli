@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -204,6 +205,10 @@ describe(parseGcsXmlError, () => {
         'storage.googleapis.com/b/o?<redacted> /b/o?<redacted> https://h/p?<redacted> X-Goog-Signature=<redacted>',
     });
   });
+
+  it('returns null when an Error block has no Code, Message, or Details', () => {
+    expect(parseGcsXmlError('<Error><Other>ignored</Other></Error>')).toBeNull();
+  });
 });
 
 describe(parseGcsJsonError, () => {
@@ -227,6 +232,57 @@ describe(parseGcsJsonError, () => {
       message: 'Access denied.',
       details: 'The Cloud Storage JSON API is restricted in this region.',
     });
+  });
+
+  it('returns null for malformed, primitive, missing-error, or empty JSON payloads', () => {
+    expect(parseGcsJsonError('not valid json')).toBeNull();
+    expect(parseGcsJsonError('null')).toBeNull();
+    expect(parseGcsJsonError('42')).toBeNull();
+    expect(parseGcsJsonError('{}')).toBeNull();
+    expect(parseGcsJsonError('{"error":[]}')).toBeNull();
+    expect(parseGcsJsonError('{"error":{}}')).toBeNull();
+  });
+
+  it('deduplicates identical error entry message and handles missing errors array', () => {
+    expect(
+      parseGcsJsonError(
+        JSON.stringify({
+          error: {
+            message: 'Access denied.',
+            errors: [{ reason: 'forbidden', message: 'Access denied.' }],
+          },
+        })
+      )
+    ).toEqual({
+      code: 'forbidden',
+      message: 'Access denied.',
+    });
+
+    expect(
+      parseGcsJsonError(
+        JSON.stringify({
+          error: {
+            message: 'Service unavailable.',
+          },
+        })
+      )
+    ).toEqual({
+      message: 'Service unavailable.',
+    });
+  });
+});
+
+describe(formatGcsErrorSummary, () => {
+  it('formats partial field combinations and deduplicates matching details', () => {
+    expect(formatGcsErrorSummary({ details: 'Only details' })).toBe('Only details');
+    expect(formatGcsErrorSummary({ message: 'Access denied.' })).toBe('Access denied.');
+    expect(
+      formatGcsErrorSummary({
+        code: 'AccessDenied',
+        message: 'Access denied.',
+        details: 'Access denied',
+      })
+    ).toBe('AccessDenied: Access denied.');
   });
 });
 
@@ -608,6 +664,84 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(util.inspect(reqErr, { depth: 5 })).not.toContain('path-secret');
     expect(String(debugSpy.mock.calls[0][0])).not.toContain('path-secret');
   });
+
+  it('enriches application/json 403 errors and handles malformed upload URLs without throwing', async () => {
+    const debugSpy = jest.spyOn(Log, 'debug').mockImplementation(() => {});
+    mockCreateUploadSessionAsync.mockResolvedValue({
+      url: 'not-a-valid-url?X-Goog-Signature=bad-url-secret',
+      headers: {},
+      bucketKey: 'prod/actor/key',
+    });
+
+    const jsonBody = JSON.stringify({
+      error: {
+        message: 'Access denied.',
+        errors: [{ reason: 'countryBlocked', message: 'Restricted region.' }],
+      },
+    });
+    const response = new Response(jsonBody, {
+      status: 403,
+      statusText: 'Forbidden',
+      headers: new Headers({ 'content-type': 'application/json; charset=utf-8' }),
+    });
+    mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
+
+    let caughtError: unknown;
+    try {
+      await uploadFileAtPathToGCSAsync(
+        {} as ExpoGraphqlClient,
+        UploadSessionType.EasBuildGcsProjectSources,
+        testFile
+      );
+    } catch (err) {
+      caughtError = err;
+    }
+
+    expect(caughtError).toBeInstanceOf(RequestError);
+    const reqErr = caughtError as RequestError;
+    expect(reqErr.message).toContain(
+      'Request failed: 403 (Forbidden) - countryBlocked: Access denied. (Restricted region.)'
+    );
+    expect(reqErr.message).toContain('URL not-a-valid-url');
+    expect(reqErr.message).not.toContain('bad-url-secret');
+    expect(String(debugSpy.mock.calls[0][0])).toContain('"url": "not-a-valid-url"');
+    expect(String(debugSpy.mock.calls[0][0])).not.toContain('bad-url-secret');
+  });
+
+  it('logs and rethrows non-Error strings and plain network Errors unchanged', async () => {
+    const debugSpy = jest.spyOn(Log, 'debug').mockImplementation(() => {});
+    mockCreateUploadSessionAsync.mockResolvedValue({
+      url: 'https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=secret',
+      headers: {},
+      bucketKey: 'prod/actor/key',
+    });
+
+    mockFetch.mockRejectedValueOnce('socket closed unexpectedly');
+    await expect(
+      uploadFileAtPathToGCSAsync(
+        {} as ExpoGraphqlClient,
+        UploadSessionType.EasBuildGcsProjectSources,
+        testFile
+      )
+    ).rejects.toBe('socket closed unexpectedly');
+    expect(String(debugSpy.mock.calls[0][0])).toContain('"message": "socket closed unexpectedly"');
+
+    debugSpy.mockClear();
+    const plainError = new Error('network unreachable');
+    mockFetch.mockRejectedValueOnce(plainError);
+    let caughtPlain: unknown;
+    try {
+      await uploadFileAtPathToGCSAsync(
+        {} as ExpoGraphqlClient,
+        UploadSessionType.EasBuildGcsProjectSources,
+        testFile
+      );
+    } catch (err) {
+      caughtPlain = err;
+    }
+    expect(caughtPlain).toBe(plainError);
+    expect(String(debugSpy.mock.calls[0][0])).toContain('"message": "network unreachable"');
+  });
 });
 
 describe(readResponseTextSafelyAsync, () => {
@@ -615,6 +749,43 @@ describe(readResponseTextSafelyAsync, () => {
     const response = new Response(undefined, { status: 403, statusText: 'Forbidden' });
     expect(response.body).toBeNull();
     await expect(readResponseTextSafelyAsync(response)).resolves.toEqual({ text: '' });
+  });
+
+  it('handles bodyUsed, string bodies, and missing bodies safely', async () => {
+    await expect(
+      readResponseTextSafelyAsync({ bodyUsed: true } as unknown as Response)
+    ).resolves.toEqual({ text: null, readError: 'Response body already used' });
+
+    await expect(
+      readResponseTextSafelyAsync({ body: 'abcdef' } as unknown as Response, 1000, 4)
+    ).resolves.toEqual({ text: 'abcd' });
+
+    await expect(
+      readResponseTextSafelyAsync({ body: undefined } as unknown as Response)
+    ).resolves.toEqual({ text: null, readError: 'Response body stream unavailable' });
+  });
+
+  it('falls back to pause when a stream lacks destroy and settles when a stream emits close without end', async () => {
+    const pauseMock = jest.fn();
+    const pauseOnlyStream = Object.assign(new EventEmitter(), { pause: pauseMock });
+    const cappedPromise = readResponseTextSafelyAsync(
+      { body: pauseOnlyStream } as unknown as Response,
+      1000,
+      4
+    );
+    pauseOnlyStream.emit('data', '123456');
+    await expect(cappedPromise).resolves.toEqual({ text: '1234' });
+    expect(pauseMock).toHaveBeenCalledTimes(1);
+
+    const closeOnlyStream = new EventEmitter();
+    const closePromise = readResponseTextSafelyAsync(
+      { body: closeOnlyStream } as unknown as Response,
+      1000,
+      1024
+    );
+    closeOnlyStream.emit('data', Buffer.from('partial', 'utf8'));
+    closeOnlyStream.emit('close');
+    await expect(closePromise).resolves.toEqual({ text: 'partial' });
   });
 
   it('stops reading and destroys stream when response body exceeds maxBytes', async () => {
@@ -905,6 +1076,49 @@ describe('loopback HTTP upload error handling', () => {
       code: 'AccessDenied',
       message: 'Access denied.',
     });
+    await expect(socketClosedPromise).resolves.toBeUndefined();
+  });
+
+  it('aborts presigned POST request and closes peer socket when error body exceeds byte cap', async () => {
+    jest.spyOn(Log, 'debug').mockImplementation(() => {});
+    let socketClosedPromise: Promise<void> | undefined;
+
+    server = http.createServer((req, res) => {
+      req.resume();
+      socketClosedPromise = new Promise<void>(resolve => {
+        req.socket.once('close', () => {
+          resolve();
+        });
+      });
+      res.writeHead(403, { 'content-type': 'application/xml' });
+      res.write('<Error><Code>AccessDenied</Code><Message>Access denied.</Message>');
+      res.write('Z'.repeat(32_768));
+    });
+    await new Promise<void>(resolve => {
+      server!.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Unexpected server address');
+    }
+
+    let caughtError: unknown;
+    try {
+      await uploadWithPresignedPostWithRetryAsync(
+        testFile,
+        {
+          url: `http://127.0.0.1:${address.port}/post-upload?X-Goog-Signature=post-cap-secret`,
+          fields: { key: 'asset' },
+        },
+        jest.fn()
+      );
+    } catch (err) {
+      caughtError = err;
+    }
+
+    expect(caughtError).toBeInstanceOf(RequestError);
+    expect((caughtError as RequestError).message).toContain('AccessDenied: Access denied.');
+    expect((caughtError as RequestError).message).not.toContain('post-cap-secret');
     await expect(socketClosedPromise).resolves.toBeUndefined();
   });
 });
