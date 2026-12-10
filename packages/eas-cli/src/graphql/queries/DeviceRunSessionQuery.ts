@@ -108,6 +108,7 @@ export const DeviceRunSessionQuery = {
                   name
                   tags
                   publicPreview
+                  hasEmbedOrigins
                   status
                   type
                   platform

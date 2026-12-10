@@ -504,7 +504,7 @@ describe(sanitizeRemoteConfigForJson, () => {
     expect(sanitized).toMatchObject({ webPreviewUrl: null });
   });
 
-  it('includes the tokenized preview API address for a session with frame ancestors', () => {
+  it('includes the tokenized preview API address for a device session with embed origins', () => {
     const sanitized = sanitizeRemoteConfigForJson(
       {
         __typename: 'AgentDeviceRunSessionRemoteConfig' as const,
@@ -516,7 +516,7 @@ describe(sanitizeRemoteConfigForJson, () => {
       },
       PRIVATE_URL,
       false,
-      { frameAncestors: ['https://embed.example.test'] }
+      { hasEmbedOrigins: true }
     );
 
     expect(sanitized).toMatchObject({
@@ -525,7 +525,7 @@ describe(sanitizeRemoteConfigForJson, () => {
     });
   });
 
-  it('includes the tokenized preview API address for a session with CORS origins', () => {
+  it('includes the tokenized preview API address for a web preview session with embed origins', () => {
     const sanitized = sanitizeRemoteConfigForJson(
       {
         __typename: 'WebPreviewOnlyRunSessionRemoteConfig' as const,
@@ -535,7 +535,7 @@ describe(sanitizeRemoteConfigForJson, () => {
       },
       PRIVATE_URL,
       false,
-      { corsOrigins: ['https://app.example.test'] }
+      { hasEmbedOrigins: true }
     );
 
     expect(sanitized).toMatchObject({
