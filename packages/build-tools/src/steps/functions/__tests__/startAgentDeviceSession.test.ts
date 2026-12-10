@@ -35,6 +35,7 @@ import { bootIosSimulatorAsync } from '../startIosSimulator';
 jest.mock('../../utils/aim/session');
 jest.mock('../../utils/endDeviceApps');
 jest.mock('../../utils/localEgress', () => ({
+  readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
   stopLocalEgressResourcesAsync: jest.fn().mockResolvedValue(undefined),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
 }));
