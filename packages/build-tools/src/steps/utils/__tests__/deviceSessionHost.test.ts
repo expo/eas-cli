@@ -3601,17 +3601,72 @@ it('skips Android video recording, ffmpeg setup, and preview thumbnails when scr
   expect(uploadDeviceRunSessionScreenRecordingsAsync).not.toHaveBeenCalled();
 });
 
-it('skips iOS preview thumbnails and encoder install when screenRecording is false', async () => {
-  const host = await startDeviceSessionHostAsync(ctx, {
-    preview: { baseDomain, authtoken },
-    runtimePlatform: BuildRuntimePlatform.DARWIN,
-    env,
-    logger,
-    timeoutMs: 10_000,
-    screenRecording: false,
-  });
-  await new Promise(resolve => setImmediate(resolve));
-  expect(ensureMacosPreviewEncoderInstalledAsync).not.toHaveBeenCalled();
-  expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
-  await host.finishAsync();
+it('skips iOS recording package, preview thumbnails, and encoder install when screenRecording is false', async () => {
+  const recording = jest.spyOn(IosSimulatorRecordingUtils, 'useServeSimPackage');
+  try {
+    const host = await startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env,
+      logger,
+      timeoutMs: 10_000,
+      screenRecording: false,
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(recording).not.toHaveBeenCalled();
+    expect(ensureMacosPreviewEncoderInstalledAsync).not.toHaveBeenCalled();
+    expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
+    await host.finishAsync();
+  } finally {
+    recording.mockRestore();
+  }
+});
+
+it('forwards screenRecording: false to a warm providedServer and skips iOS recording registration', async () => {
+  jest
+    .mocked(readServeSimServersAsync)
+    .mockResolvedValue([
+      { udid: 'emulator-5554', token: 'preview-token', url: 'http://127.0.0.1:3200' },
+    ]);
+  const recording = jest.spyOn(IosSimulatorRecordingUtils, 'useServeSimPackage');
+  const startAsync = jest.fn(async () => ({
+    pid: undefined,
+    getOutput: () => '',
+    getExitError: () => undefined,
+    stopAsync: stopServer,
+  }));
+  const host = await startDeviceSessionHostAsync(
+    ctx,
+    {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env: { ...env, EAS_OVERRIDE_PACKAGE_MANAGER: 'bun' },
+      logger,
+      iosSimulatorUdid: 'emulator-5554',
+      timeoutMs: 1000,
+      screenRecording: false,
+    },
+    {
+      port: 3200,
+      serveSimVersion: '0.13.3',
+      turnArgs: Promise.resolve([]),
+      requiresPreviewRetirement: true,
+      startAsync,
+      stopAsync: stopServer,
+    }
+  );
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    expect(startAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        screenRecording: false,
+      })
+    );
+    expect(recording).not.toHaveBeenCalled();
+    expect(ensureMacosPreviewEncoderInstalledAsync).not.toHaveBeenCalled();
+    expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
+  } finally {
+    recording.mockRestore();
+    await host.finishAsync();
+  }
 });

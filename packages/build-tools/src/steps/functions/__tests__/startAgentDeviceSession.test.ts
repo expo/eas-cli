@@ -709,6 +709,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       'network_capture',
       'network_capture_fields',
       'public_preview',
+      'screen_recording',
       'private_preview_url',
       'frame_ancestors',
       'cors_origins',
@@ -730,6 +731,21 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         expect.objectContaining({
           disableShare: publicPreview === false,
           privatePreviewUrl: 'https://expo.dev/private-preview',
+        })
+      );
+    }
+  );
+
+  it.each([undefined, true, false])(
+    'passes screen_recording=%s to the session host',
+    async screenRecording => {
+      await runStep(BuildRuntimePlatform.DARWIN, {
+        screen_recording: screenRecording,
+      });
+      expect(runAgentDeviceRemoteSessionAsync).toHaveBeenCalledWith(
+        ctx,
+        expect.objectContaining({
+          screenRecording: screenRecording !== false,
         })
       );
     }

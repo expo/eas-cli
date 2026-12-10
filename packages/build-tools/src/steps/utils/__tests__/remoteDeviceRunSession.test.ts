@@ -41,6 +41,7 @@ import {
   createIosSessionStartupInputProviders,
   createPrivatePreviewUrlInputProvider,
   createPublicPreviewInputProvider,
+  createScreenRecordingInputProvider,
   createServeSimLaunchInputProviders,
   describeServeSimLaunch,
   ensureFfmpegInstalledOnceAsync,
@@ -521,6 +522,18 @@ describe(createPublicPreviewInputProvider, () => {
     const input = createPublicPreviewInputProvider()(createGlobalContextMock(), 'Test step');
     expect(input).toMatchObject({
       id: 'public_preview',
+      required: false,
+      defaultValue: true,
+      allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+    });
+  });
+});
+
+describe(createScreenRecordingInputProvider, () => {
+  it('defaults to true for legacy jobs without the input', () => {
+    const input = createScreenRecordingInputProvider()(createGlobalContextMock(), 'Test step');
+    expect(input).toMatchObject({
+      id: 'screen_recording',
       required: false,
       defaultValue: true,
       allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
