@@ -68,6 +68,7 @@ export default class ObserveEvents extends EasCommand {
       details:
         'Without an event name, lists matching events. Put the event name before this flag. Also available as --attribute.',
       aliases: ['attribute'],
+      flagName: '--property/--attribute',
     }),
     'all-events': Flags.boolean({
       description:
