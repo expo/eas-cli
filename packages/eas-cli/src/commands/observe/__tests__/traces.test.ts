@@ -149,6 +149,7 @@ describe(ObserveTraces, () => {
     ['--http-status', '500'],
     ['--min-duration', '100'],
     ['--session-id', 'session-1'],
+    ['--attribute', 'http.route=/home'],
   ])('lists spans when %s is given', async (flag, value) => {
     const command = createCommand([flag, value]);
     await command.runAsync();
@@ -222,6 +223,30 @@ describe(ObserveTraces, () => {
         environment: 'prod',
       })
     );
+  });
+
+  it('passes repeated --attribute flags as attribute filters', async () => {
+    await createCommand(['--attribute', 'http.route=/home', '--attribute', 'token=a=b']).runAsync();
+
+    expect(mockFetchObserveSpansAsync.mock.calls[0][2].attributeFilters).toEqual([
+      { key: 'http.route', value: '/home' },
+      { key: 'token', value: 'a=b' },
+    ]);
+  });
+
+  it.each([
+    [['--attribute', 'novalue'], /Expected key=value/],
+    [['--attribute', '=value'], /Expected key=value/],
+    [['--attribute', 'key='], /value cannot be empty/],
+    [['--attribute', 'a=1', '--attribute', 'a=2'], /--attribute key "a" is used more than once/],
+    [
+      ['a', 'b', 'c', 'd', 'e', 'f'].flatMap(key => ['--attribute', `${key}=1`]),
+      /--attribute can be used up to 5 times, but got 6/,
+    ],
+  ])('rejects invalid --attribute input %j', async (argv, message) => {
+    await expect(createCommand(argv).runAsync()).rejects.toThrow(message);
+    expect(mockFetchObserveSpansAsync).not.toHaveBeenCalled();
+    expect(mockSpanNamesAsync).not.toHaveBeenCalled();
   });
 
   it('defaults the span list limit to 20 and caps it at 100', async () => {
