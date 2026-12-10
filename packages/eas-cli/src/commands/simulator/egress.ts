@@ -16,8 +16,7 @@ import {
 export default class SimulatorEgress extends EasCommand {
   static override aliases = getSimulatorCommandAliases('egress');
   static override hiddenAliases = getSimulatorCommandHiddenAliases('egress');
-  static override description =
-    'run the local egress client for a simulator session on macOS or Linux (arm64 or x64)';
+  static override description = `run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine`;
 
   static override flags = {
     'config-type': Flags.option({
@@ -46,11 +45,11 @@ export default class SimulatorEgress extends EasCommand {
     Log.log(
       `Starting the local egress client${
         deviceRunSessionId ? ` for simulator session ${deviceRunSessionId}` : ''
-      }. When connected, proxied traffic can use this machine's network.`
+      }. When connected, proxied HTTP(S) requests can use this machine's network.`
     );
     Log.log(
-      'Press Ctrl+C to stop the egress client. The simulator session keeps running. ' +
-        `Proxied requests fail while the client is stopped. Stop the session with \`eas simulator:stop${deviceRunSessionId ? ` --id ${deviceRunSessionId}` : ''}\`.`
+      'Press Ctrl+C to stop the egress client. The simulator session keeps running; ' +
+        `proxied HTTP(S) requests are unavailable until the tunnel reconnects. Stop the session with \`eas simulator:stop${deviceRunSessionId ? ` --id ${deviceRunSessionId}` : ''}\`.`
     );
     Log.newLine();
 
@@ -68,7 +67,7 @@ export default class SimulatorEgress extends EasCommand {
         },
         onDisconnected: () => {
           Log.warn(
-            'Egress tunnel disconnected. Proxied requests are unavailable while it reconnects.'
+            'Egress tunnel disconnected; reconnecting. Proxied HTTP(S) requests are unavailable until it reconnects.'
           );
         },
       });

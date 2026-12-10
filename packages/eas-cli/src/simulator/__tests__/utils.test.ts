@@ -72,14 +72,14 @@ describe('local egress configuration', () => {
     });
     const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv');
     expect(instructions).toContain(
-      '🔀 Local egress routes proxied traffic from the iOS Simulator through the egress client.\n'
+      "🔀 Local egress: the simulator's HTTP(S) traffic exits from this machine.\n"
     );
     expect(instructions).toContain('Run the egress client to connect the tunnel');
     expect(instructions).toContain('eas simulator:egress');
     expect(instructions).toContain('Keep it running for the life of the session.');
     expect(instructions).not.toContain('It can also reach');
     expect(instructions).toContain(
-      'Apps that bypass the proxy may fail to connect. Existing connections can continue.'
+      'Connections that bypass the proxy are refused inside the simulator. The Logs section of the session page lists what was refused and which library tried.'
     );
     expect(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env')).toContain(
       "export EAS_SIMULATOR_EGRESS_ALLOW=''"
@@ -113,22 +113,13 @@ describe('local egress configuration', () => {
     ).toBe(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env'));
   });
 
-  it('describes egress coverage and links to the session page', () => {
-    const sessionUrl = 'https://expo.dev/accounts/a/projects/p/simulator-sessions/s';
+  it('links the session page when it is known, so refusals can be found', () => {
     const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
-      platform: AppPlatform.Android,
-      sessionUrl,
+      sessionUrl: 'https://expo.dev/accounts/a/projects/p/simulator-sessions/s',
     });
-    expect(instructions).toContain("routes the emulator's outbound TCP traffic");
-    expect(instructions).toContain('section of the session page for refusal details');
-    expect(instructions).toContain(sessionUrl);
-    const iosInstructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
-      platform: AppPlatform.Ios,
-      sessionUrl,
-    });
-    expect(iosInstructions).toContain('View the session at ');
-    expect(iosInstructions).toContain(sessionUrl);
-    expect(iosInstructions).not.toContain('refusal details');
+    // The link is rendered with terminal styling, so check the phrase and the URL apart.
+    expect(instructions).toContain('lists what was refused and which library tried: ');
+    expect(instructions).toContain('https://expo.dev/accounts/a/projects/p/simulator-sessions/s');
     expect(
       formatRemoteSessionInstructions(agentDeviceConfig, 'dotenv', {
         sessionUrl: 'https://expo.dev/x',
@@ -146,7 +137,7 @@ describe('local egress configuration', () => {
         }
       );
       expect(instructions).toContain(
-        '🔀 Local egress routes proxied traffic from the iOS Simulator through the egress client.'
+        "🔀 Local egress: the simulator's HTTP(S) traffic exits from this machine."
       );
       expect(instructions).not.toContain('eas simulator:egress');
       expect(instructions).not.toContain('Run the egress client');
@@ -169,7 +160,9 @@ describe('local egress configuration', () => {
     const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
       egressAllow,
     });
-    expect(instructions).toContain('It can also reach localhost:3000, 192.168.1.20:8080.');
+    expect(instructions).toContain(
+      "🔀 Local egress: the simulator's HTTP(S) traffic exits from this machine. It can also reach localhost:3000, 192.168.1.20:8080."
+    );
     expect(instructions).not.toContain('reachable by name only');
   });
 

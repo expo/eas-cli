@@ -44,11 +44,7 @@ import {
 } from '../../simulator/controlConfig';
 import { resolveStartConfigAsync } from '../../simulator/startConfig';
 import { applyStartConfigAsync } from '../../simulator/startSetup';
-import {
-  getChiselAssetName,
-  parseEgressAllowList,
-  runLocalEgressAsync,
-} from '../../simulator/egress';
+import { parseEgressAllowList, runLocalEgressAsync } from '../../simulator/egress';
 import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/frameAncestors';
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
@@ -243,7 +239,7 @@ With local egress, actions wait for the connection and require interactive mode.
     })(),
     egress: Flags.option({
       description:
-        'With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is disconnected.',
+        'With "local", the simulator\'s network traffic exits from this machine and fails while the egress client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of the session.',
       options: EGRESS_FLAG_VALUES,
     })(),
     'egress-allow': Flags.string({
@@ -296,17 +292,6 @@ With local egress, actions wait for the connection and require interactive mode.
     const imported = await resolveStartConfigAsync(this.argv, Simulator.flags);
     const { flags } = await this.parse(Simulator, imported.argv);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
-    const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
-    if (egress && !nonInteractive) {
-      try {
-        getChiselAssetName({ platform: process.platform, arch: process.arch });
-      } catch (error) {
-        throw new EasCommandError(
-          `${error instanceof Error ? error.message : String(error)} ` +
-            'Start with --non-interactive, then run eas simulator:egress on a supported computer.'
-        );
-      }
-    }
 
     const {
       projectId,
@@ -385,6 +370,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }
 
     const platform = await resolvePlatformAsync(flags.platform, nonInteractive);
+    const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
     if (logSources && platform !== AppPlatform.Android) {
       throw new EasCommandError(
         '--log-source selects Android emulator logs. Pass --platform android.'
@@ -704,7 +690,7 @@ With local egress, actions wait for the connection and require interactive mode.
           },
           onDisconnected: () => {
             Log.warn(
-              'Egress tunnel disconnected. Proxied requests are unavailable while it reconnects.'
+              'Egress tunnel disconnected; reconnecting. Proxied HTTP(S) requests are unavailable until it reconnects.'
             );
           },
         }).catch(err => {

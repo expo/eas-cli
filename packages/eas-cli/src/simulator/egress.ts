@@ -959,7 +959,7 @@ export function classifyChiselClientLogLine(line: string): 'connected' | 'discon
 
 /**
  * Run the egress client until `signal` aborts. Rejects if the tunnel client exits
- * on its own, which means proxied traffic has lost its tunnel.
+ * on its own, which means proxied HTTP(S) requests have lost their tunnel.
  */
 export async function runLocalEgressAsync({
   url,
