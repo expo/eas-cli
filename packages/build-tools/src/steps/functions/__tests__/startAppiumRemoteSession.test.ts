@@ -1033,6 +1033,16 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       expect(startDeviceSessionHostAsync).not.toHaveBeenCalled();
     }
   );
+  it('gives the preview host the job cancellation for its screenshot copies', async () => {
+    stopAppium.mockResolvedValue(undefined);
+    const job = new AbortController();
+    await runSessionAsync(logger, undefined, BuildRuntimePlatform.LINUX, {}, false, job.signal);
+    const [[, options]] = jest.mocked(startDeviceSessionHostAsync).mock.calls;
+    expect(options.jobSignal).toBe(job.signal);
+    // Appium aborts the startup signal at a normal stop, so the copies do not use it.
+    expect(options.signal).not.toBe(job.signal);
+  });
+
   it('passes the existing Android selection to the preview host', async () => {
     stopAppium.mockResolvedValue(undefined);
     await runSessionAsync(logger);

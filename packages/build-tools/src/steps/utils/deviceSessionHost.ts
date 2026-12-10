@@ -35,6 +35,7 @@ import {
   startDeviceRunSessionPreview,
 } from './deviceRunSessionPreview';
 import { startDeviceRunSessionScreenshotsAsync } from './deviceRunSessionScreenshots';
+import type { ScreenshotThumbnails } from './deviceRunSessionScreenshotThumbnails';
 import {
   type DetachedProcessHandle,
   type ServeSimApplicationOptions,
@@ -529,6 +530,16 @@ export type DeviceSessionHostOptions = {
    * Only web preview sets it; the host rejects a capture request from any other session type.
    */
   emulatorCapture?: boolean;
+  /**
+   * The session owner's screenshot copy queue, shared with its other screenshot producers. The
+   * owner closes it. Without it, the host makes and closes its own queue.
+   */
+  thumbnails?: ScreenshotThumbnails;
+  /**
+   * The job cancellation. It cancels the copies of the host's own queue at once. It is separate
+   * from `signal`, which a session can abort at a normal stop.
+   */
+  jobSignal?: AbortSignal;
 } & ServeSimLaunchOptions;
 
 export type DeviceSessionServerLaunch = {
@@ -694,6 +705,8 @@ async function startDeviceSessionHostInternalAsync(
     bootEnv = {},
     preview,
     emulatorCapture = false,
+    thumbnails,
+    jobSignal,
   }: DeviceSessionHostOptions,
   onFinished: (successful: boolean) => void,
   artifactLogger: bunyan,
@@ -786,6 +799,9 @@ async function startDeviceSessionHostInternalAsync(
   const screenshots = await startDeviceRunSessionScreenshotsAsync(ctx, {
     deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
     logger: artifactLogger,
+    ...(thumbnails
+      ? { thumbnails }
+      : { thumbnailEncoder: { runtimePlatform, env }, ...(jobSignal ? { jobSignal } : {}) }),
   });
   let stagedAppDirectory: string | undefined;
   let simulatorSetup: ReturnType<typeof asyncResult<void>> | undefined;

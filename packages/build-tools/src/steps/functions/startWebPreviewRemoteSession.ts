@@ -141,6 +141,8 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             timeoutMs: STARTUP_TIMEOUT_MS,
             preview: { baseDomain: ngrokTunnelDomain, authtoken: ngrokAuthtoken },
             signal: startupSignal,
+            // The host's screenshot copies stop at once on a job cancellation.
+            ...(signal ? { jobSignal: signal } : {}),
             onStartupError: error => startupAbortController.abort(error),
             packageVersion: resolvedPackageVersion,
             emulatorCapture: true,
