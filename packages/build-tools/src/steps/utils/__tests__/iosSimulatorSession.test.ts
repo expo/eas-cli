@@ -133,6 +133,18 @@ describe('serve-sim Simulator preparation', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it('does not run cold preparation for a warm adoption', async () => {
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
+    const { iosStartup } = await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      bootSimulator: true,
+      adoptWarmSimulator: true,
+    });
+    expect(iosStartup?.iosSimulatorUdid).toBe('SELECTED-UDID');
+    expect(iosStartup?.bootEnv).toBeUndefined();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it.each(['Booted', 'Booting', 'Shutdown'])(
     'uses the exact release selected from latest for cold resident egress on a %s device',
     async state => {
