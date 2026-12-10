@@ -134,7 +134,9 @@ function getDeployCommand({
   if (prod) {
     deployCommand.push('--prod');
   }
-  if (sourceMaps) {
+  if (sourceMaps === false) {
+    deployCommand.push('--no-source-maps');
+  } else if (sourceMaps) {
     deployCommand.push('--source-maps');
   }
   return deployCommand;

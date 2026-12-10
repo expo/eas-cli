@@ -50,7 +50,7 @@ describe(createEasDeployBuildFunction, () => {
     await buildStep.executeAsync();
 
     expect(buildStep.ctx.logger.info).toHaveBeenCalledWith(
-      'Running deploy command: eas deploy --non-interactive --json --export-dir dist --alias preview-link --prod'
+      'Running deploy command: eas deploy --non-interactive --json --export-dir dist --alias preview-link --prod --no-source-maps'
     );
     expect(runEasCliCommand).toHaveBeenCalledWith({
       args: [
@@ -62,6 +62,7 @@ describe(createEasDeployBuildFunction, () => {
         '--alias',
         'preview-link',
         '--prod',
+        '--no-source-maps',
       ],
       options: expect.objectContaining({
         cwd: buildStep.ctx.workingDirectory,
@@ -171,7 +172,7 @@ describe(createEasDeployBuildFunction, () => {
     );
   });
 
-  it('does not pass --source-maps when source_maps is false', async () => {
+  it('passes --no-source-maps when source_maps is false', async () => {
     jest.mocked(runEasCliCommand).mockResolvedValue({
       stdout: Buffer.from(mockDeployStdout),
       stderr: Buffer.from(''),
@@ -194,6 +195,7 @@ describe(createEasDeployBuildFunction, () => {
     await buildStep.executeAsync();
 
     const { args } = jest.mocked(runEasCliCommand).mock.calls[0][0];
+    expect(args).toContain('--no-source-maps');
     expect(args).not.toContain('--source-maps');
   });
 
@@ -217,6 +219,9 @@ describe(createEasDeployBuildFunction, () => {
     const buildStep = createEasDeployBuildFunction().createBuildStepFromFunctionCall(globalCtx, {});
     await buildStep.executeAsync();
 
+    const { args } = jest.mocked(runEasCliCommand).mock.calls[0][0];
+    expect(args).not.toContain('--source-maps');
+    expect(args).not.toContain('--no-source-maps');
     expect(buildStep.outputById.deploy_json.value).toBe('not-json');
     expect(buildStep.ctx.logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ err: expect.anything() }),
