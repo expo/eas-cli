@@ -77,6 +77,12 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** A fixed value from 0 to 1 per dot, not related to the Bayer matrix. */
+function scatterAt(gx: number, gy: number): number {
+  const h = Math.imul(gx ^ Math.imul(gy, 0x27d4eb2d), 0x165667b1) >>> 0;
+  return (((h ^ (h >>> 15)) >>> 0) % 1024) / 1024;
+}
+
 function bayerAt(gx: number, gy: number): number {
   return BAYER_4X4[((gy & 3) << 2) | (gx & 3)];
 }
@@ -194,9 +200,10 @@ export interface BannerRenderOptions {
   readonly shading?: ShadingMode;
   readonly backdrop?: BannerBackdropStyle;
   /**
-   * Intro progress from 0 to 1, drawn in the rest pose. First the Expo mark grows in, then the
-   * orbit lines are drawn out from the top vertex like a cage, then the backdrop spreads out from
-   * the logo. Each edge glows as it moves. 1 draws the full frame.
+   * Intro progress from 0 to 1, drawn in the rest pose. The Expo mark grows out from its center
+   * while the orbit lines are drawn out from the top vertex like a cage, and both finish
+   * together. The backdrop fades in softly, a little earlier near the logo. 1 draws the full
+   * frame.
    */
   readonly reveal?: number;
 }
@@ -233,12 +240,15 @@ export function renderLogoBannerFrame({
   const maxDotY = Math.max(1, rows * 4 - 1);
   const maxDist = Math.max(1, (maxDotX - cxDot) / radiusDotX);
   const intro = settled ? 1 : clamp(reveal, 0, 1);
-  const markReveal = easeOutCubic(clamp(intro / 0.25, 0, 1));
-  const orbitFront = easeOutCubic(clamp((intro - 0.2) / 0.55, 0, 1)) * 1.12;
-  const backdropFront = 1.2 + easeOutCubic(clamp((intro - 0.65) / 0.35, 0, 1)) * maxDist * 1.1;
+  // The mark and the orbit lines share one timeline, so they are drawn together.
+  const logoDraw = easeOutCubic(clamp(intro / 0.55, 0, 1));
+  const markReveal = logoDraw;
+  const orbitFront = logoDraw * 1.12;
+  const backdropFade = smoothstep(0.25, 1, intro);
 
   const isDitherOnly = shading.kind === 'dither_only';
   const isNativeDim = shading.kind === 'native_dim';
+  const isTruecolor = shading.kind === 'truecolor_theme';
   const usesAnsi = !isDitherOnly;
 
   const lines: string[] = [];
@@ -309,18 +319,14 @@ export function renderLogoBannerFrame({
           }
         } else if (backdrop === 'bayer-silk') {
           const xFrac = gx / maxDotX;
-          // Intro: the field spreads out from the logo, with a brighter leading edge.
-          const backdropVisible = dist < backdropFront;
-          // Like the field, the edge glow keeps out of the clear ring and fades on the right.
-          const leadingEdge =
-            intro < 1 && backdropVisible
-              ? smoothstep(backdropFront - 0.8, backdropFront, dist) *
-                smoothstep(1.18, 1.36, dist) *
-                (1 - smoothstep(0.5, 0.98, xFrac))
-              : 0;
-          const bgVal = backdropVisible
-            ? sampleFlowBackdrop({ xFrac, yFrac: gy / maxDotY, dist, spin, velocity }) +
-              0.2 * leadingEdge
+          // Intro: the field fades in, a little earlier near the logo, with a wide soft gradient
+          // instead of a moving edge. With truecolor, the dots brighten from the background color.
+          // Without it, the dots are added one by one in a fixed scattered order.
+          const fadeIn =
+            intro < 1 ? clamp(backdropFade * 1.6 - ((dist - 1.2) / maxDist) * 0.6, 0, 1) : 1;
+          const fadeGate = fadeIn > 0 && (isTruecolor || fadeIn > scatterAt(gx, gy));
+          const bgVal = fadeGate
+            ? sampleFlowBackdrop({ xFrac, yFrac: gy / maxDotY, dist, spin, velocity })
             : 0;
           const threshold = isDitherOnly
             ? 0.14 + bayer * 0.62
@@ -329,7 +335,7 @@ export function renderLogoBannerFrame({
               : 0.04 + bayer * 0.44;
           if (bgVal > threshold) {
             dotOn = true;
-            lum = clamp(0.14 + bgVal * 0.82, 0.14, 0.78);
+            lum = clamp(0.14 + bgVal * 0.82, 0.14, 0.78) * (isTruecolor ? fadeIn : 1);
           }
         }
 
@@ -342,7 +348,8 @@ export function renderLogoBannerFrame({
 
       if (mask > 0 && count > 0) {
         const boost = maxHero > 0.65 ? 1.12 : 1.0;
-        const avgLum = clamp((sumLum / count) * boost, 0.14, 1);
+        // Backdrop cells can go down to the background color, so they can fade in from nothing.
+        const avgLum = clamp((sumLum / count) * boost, hasHeroDot ? 0.14 : 0, 1);
         const style = shadeStyle(shading, avgLum, hasHeroDot);
         if (style !== prevStyle) {
           line += style;

@@ -165,32 +165,35 @@ describe('renderLogoBannerFrame', () => {
     expect(text).not.toMatch(/[01]{4,}/);
   });
 
-  it('draws the Expo mark first, then the orbit lines from the top vertex, then the backdrop', () => {
+  it('draws the Expo mark and the orbit lines together, then fades in the backdrop', () => {
     const render = (reveal: number): string[] =>
       renderLogoBannerFrame({ frameIndex: 0, cols: 120, reveal }).map(stripAnsi);
     const hasDots = (line: string): boolean => /[\u2801-\u28ff]/.test(line);
+    const backdropDots = (reveal: number): number =>
+      render(reveal)
+        .map(line => line.slice(40))
+        .join('')
+        .replace(/[^\u2801-\u28ff]/g, '').length;
     const middleRow = Math.floor(BANNER_ROWS / 2);
 
     expect(render(0).some(hasDots)).toBe(false);
 
-    // Only the Expo mark: the middle rows have dots, the top and bottom rows (orbit lines) do not.
-    const markOnly = render(0.15);
-    expect(hasDots(markOnly[middleRow])).toBe(true);
-    expect(hasDots(markOnly[0])).toBe(false);
-    expect(hasDots(markOnly[BANNER_ROWS - 1])).toBe(false);
+    // Early on, the mark (middle rows) and the orbit lines from the top vertex (top row) are both
+    // drawn, and the bottom of the orbit lines is not yet.
+    const early = render(0.08);
+    expect(hasDots(early[middleRow])).toBe(true);
+    expect(hasDots(early[0])).toBe(true);
+    expect(hasDots(early[BANNER_ROWS - 1])).toBe(false);
 
-    // The orbit lines start at the top vertex: the top row is drawn before the bottom row.
-    const linesStarted = render(0.26);
-    expect(hasDots(linesStarted[0])).toBe(true);
-    expect(hasDots(linesStarted[BANNER_ROWS - 1])).toBe(false);
+    // The logo is complete while the backdrop is still fading in.
+    const logoDone = render(0.6);
+    expect(hasDots(logoDone[BANNER_ROWS - 1])).toBe(true);
 
-    // The lines are complete before the backdrop starts.
-    const linesDone = render(0.6);
-    expect(hasDots(linesDone[BANNER_ROWS - 1])).toBe(true);
-    expect(linesDone.some(line => hasDots(line.slice(40)))).toBe(false);
-
-    const done = render(1);
-    expect(done.some(line => hasDots(line.slice(60)))).toBe(true);
+    // The backdrop fades in step by step instead of appearing at once.
+    expect(backdropDots(0.3)).toBe(0);
+    expect(backdropDots(0.5)).toBeGreaterThan(0);
+    expect(backdropDots(0.5)).toBeLessThan(backdropDots(0.75));
+    expect(backdropDots(0.75)).toBeLessThan(backdropDots(1));
   });
 
   it('moves the backdrop with the logo spin, in the same frame', () => {

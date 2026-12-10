@@ -41,7 +41,7 @@ const FRAME_INTERVAL_MS = Math.round(ORBIT_ATLAS_PERIOD_MS / ORBIT_ATLAS_FRAMES)
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SPINNER_INTERVAL_MS = 80;
 // When the wait screen opens, the logo is drawn in over this time, and then it starts to spin.
-const INTRO_MS = 1300;
+const INTRO_MS = 1600;
 // Rows must not wrap by surprise, or the cursor-up count no longer matches the drawn rows.
 // Emoji widths differ between terminals, so keep a margin.
 const ROW_MARGIN = 2;
