@@ -165,6 +165,33 @@ describe('renderLogoBannerFrame', () => {
     expect(text).not.toMatch(/[01]{4,}/);
   });
 
+  it('fills in the logo from the bottom up, then the backdrop from left to right', () => {
+    const render = (reveal: number): string[] =>
+      renderLogoBannerFrame({ frameIndex: 0, cols: 120, reveal }).map(stripAnsi);
+    const hasDots = (line: string): boolean => /[\u2801-\u28ff]/.test(line);
+
+    expect(render(0).some(hasDots)).toBe(false);
+
+    const early = render(0.2);
+    expect(hasDots(early[BANNER_ROWS - 1].slice(0, 40))).toBe(true);
+    expect(hasDots(early[0])).toBe(false);
+    // The backdrop on the right has not started yet.
+    expect(early.some(line => hasDots(line.slice(60)))).toBe(false);
+
+    const done = render(1);
+    expect(hasDots(done[0].slice(0, 40))).toBe(true);
+    expect(done.some(line => hasDots(line.slice(60)))).toBe(true);
+  });
+
+  it('fills the backdrop from the left edge and fades it out before the right edge', () => {
+    const lines = renderLogoBannerFrame({ frameIndex: 0, cols: 120, settled: true }).map(stripAnsi);
+    const middle = lines[Math.floor(BANNER_ROWS / 2)];
+    // Left of the logo.
+    expect(middle.slice(0, 4)).toMatch(/[\u2801-\u28ff]/);
+    // The last columns are empty.
+    expect(lines.every(line => line.slice(-3).trim() === '')).toBe(true);
+  });
+
   it('emits zero ANSI escape codes in dither_only (NO_COLOR) mode', () => {
     const lines = renderLogoBannerFrame({
       frameIndex: 18,

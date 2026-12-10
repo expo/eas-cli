@@ -10,7 +10,10 @@ import { type Rgb, type ShadingMode } from './logoBannerTheme';
 
 export const BANNER_ROWS = 11;
 export const MIN_BANNER_COLS = 44;
-const MAX_BANNER_COLS = 84;
+// Wide enough to fill most terminals. The backdrop fades out before the right edge.
+const MAX_BANNER_COLS = 160;
+// Truecolor shades are rounded to this many steps, so neighbor cells share one SGR code.
+const SHADE_STEPS = 24;
 
 export type BannerBackdropStyle = 'bayer-silk' | 'none';
 
@@ -102,7 +105,7 @@ function sampleAtlasBilinear(atlas: Uint8Array, frameIdx: number, u: number, v: 
 }
 
 function lerpThemeAnsi(bg: Rgb, fg: Rgb, t: number): string {
-  const k = clamp(t, 0, 1);
+  const k = Math.round(clamp(t, 0, 1) * SHADE_STEPS) / SHADE_STEPS;
   const r = Math.round(bg[0] + (fg[0] - bg[0]) * k);
   const g = Math.round(bg[1] + (fg[1] - bg[1]) * k);
   const b = Math.round(bg[2] + (fg[2] - bg[2]) * k);
@@ -130,23 +133,38 @@ function shadeStyle(shading: ShadingMode, luminance: number, isCore: boolean): s
   }
 }
 
-function sampleBayerSilkBackdrop(
-  nx: number,
-  ny: number,
-  xFrac: number,
-  u: number,
-  speed: number,
-  nxSpan: number,
-  settled: boolean
-): number {
-  // Ordered 4x4 Bayer silk equatorial taper (zero noise, zero hard top/bottom edges)
-  const vertEnv = Math.exp(-ny * ny * 1.65);
-  const horizEnv = smoothstep(-0.9, 0.1, nx) * Math.pow(1 - xFrac * 0.92, 1.65);
-  const pulseX = 0.2 + u * nxSpan;
+/**
+ * Ordered-Bayer dot field behind the logo. It fills every row from the left edge, keeps a clear
+ * ring around the logo, and fades to the background toward the right edge so the logo stays the
+ * focus. It is brighter near the logo. While the logo moves, a soft swell and a faint shimmer
+ * travel left to right with the orbit loop.
+ */
+function sampleBayerSilkBackdrop({
+  xFrac,
+  yFrac,
+  dist,
+  u,
+  speed,
+  settled,
+}: {
+  xFrac: number;
+  yFrac: number;
+  dist: number;
+  u: number;
+  speed: number;
+  settled: boolean;
+}): number {
+  const clearance = smoothstep(1.18, 1.36, dist);
+  const vertical = smoothstep(0, 0.1, yFrac) * smoothstep(0, 0.1, 1 - yFrac);
+  const rightFade = 1 - smoothstep(0.5, 0.98, xFrac);
+  // Brighter and denser near the logo, dimmer farther away.
+  const proximity = Math.exp(-Math.max(0, dist - 1.3) / 2.2);
+  const base = 0.17 + 0.13 * proximity;
+  const shimmer = settled ? 0 : 0.05 * Math.sin(xFrac * 18 + yFrac * 4 - u * Math.PI * 4);
   const swell = settled
     ? 0
-    : Math.exp(-Math.pow((nx - pulseX) / 0.95, 2)) * Math.sin(u * Math.PI) * (0.3 + speed * 0.18);
-  return clamp((0.28 + swell) * vertEnv * horizEnv, 0, 0.62);
+    : Math.exp(-Math.pow((xFrac - (u * 1.3 - 0.15)) / 0.14, 2)) * (0.12 + speed * 0.08);
+  return clamp((base + shimmer + swell) * vertical * rightFade * clearance, 0, 0.62);
 }
 
 export function resolveBackdropStyle(env: NodeJS.ProcessEnv = process.env): BannerBackdropStyle {
@@ -164,6 +182,11 @@ export interface BannerRenderOptions {
   readonly settled?: boolean;
   readonly shading?: ShadingMode;
   readonly backdrop?: BannerBackdropStyle;
+  /**
+   * Intro progress from 0 to 1. The logo fills from the bottom up, then the backdrop fills from
+   * left to right, each with a dithered edge. 1 draws the full frame.
+   */
+  readonly reveal?: number;
 }
 
 export function renderLogoBannerFrame({
@@ -173,6 +196,7 @@ export function renderLogoBannerFrame({
   settled = false,
   shading = { kind: 'native_dim' },
   backdrop = 'bayer-silk',
+  reveal = 1,
 }: BannerRenderOptions): string[] {
   const atlas = getDecodedAtlas();
   const width = clamp(cols, MIN_BANNER_COLS, MAX_BANNER_COLS);
@@ -188,12 +212,15 @@ export function renderLogoBannerFrame({
   const sizeDotX = sizeDotY;
   const radiusDotY = sizeDotY * 0.48;
   const radiusDotX = sizeDotX * 0.48;
+  // With a backdrop, leave room for it on the left of the logo too.
   const logoCxCol =
-    backdrop === 'none' ? Math.ceil(sizeDotX * 0.25) + 0.6 : Math.ceil(sizeDotX * 0.25) + 2.4;
+    backdrop === 'none' ? Math.ceil(sizeDotX * 0.25) + 0.6 : Math.ceil(sizeDotX * 0.25) + 7;
   const cxDot = (logoCxCol + 0.5) * 2;
   const cyDot = rows * 2;
   const maxDotX = Math.max(1, width * 2 - 1);
-  const nxSpan = Math.max(4.8, (width * 2 - cxDot) / radiusDotX);
+  const maxDotY = Math.max(1, rows * 4 - 1);
+  const logoReveal = settled ? 1 : smoothstep(0, 0.55, reveal);
+  const backdropReveal = settled ? 1 : smoothstep(0.3, 1, reveal);
 
   const isDitherOnly = shading.kind === 'dither_only';
   const isNativeDim = shading.kind === 'native_dim';
@@ -233,9 +260,14 @@ export function renderLogoBannerFrame({
           const su = (gx + 0.5 - cxDot) / sizeDotX + 0.5;
           const sv = (gy + 0.5 - cyDot) / sizeDotY + 0.5;
           const val = sampleAtlasBilinear(atlas, f, su, sv);
-          dotOn = isDitherOnly
-            ? val > 0.34 || (val > 0.12 && val > bayer * 0.46)
-            : val > 0.28 || (val > 0.08 && val > bayer * 0.36);
+          // Intro: fill from the bottom of the logo up, with a dithered edge.
+          const heightFromBottom = 1 - sv;
+          const logoVisible = heightFromBottom < logoReveal * 1.25 - 0.25 * bayer;
+          dotOn =
+            logoVisible &&
+            (isDitherOnly
+              ? val > 0.34 || (val > 0.12 && val > bayer * 0.46)
+              : val > 0.28 || (val > 0.08 && val > bayer * 0.36));
           if (dotOn) {
             lum = Math.pow(clamp(val, 0, 1), 0.92);
             hasHeroDot = true;
@@ -246,7 +278,11 @@ export function renderLogoBannerFrame({
         } else if (backdrop === 'bayer-silk') {
           // Cohesive zero-noise ordered Bayer silk sweep (D6)
           const xFrac = gx / maxDotX;
-          const bgVal = sampleBayerSilkBackdrop(nx, ny, xFrac, u, speed, nxSpan, settled);
+          // Intro: fill from left to right, with a dithered edge.
+          const backdropVisible = xFrac < backdropReveal * 1.3 - 0.3 * bayer;
+          const bgVal = backdropVisible
+            ? sampleBayerSilkBackdrop({ xFrac, yFrac: gy / maxDotY, dist, u, speed, settled })
+            : 0;
           const threshold = isDitherOnly
             ? 0.14 + bayer * 0.62
             : isNativeDim

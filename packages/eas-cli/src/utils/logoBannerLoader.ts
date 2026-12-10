@@ -40,6 +40,8 @@ export interface WaitScreen {
 const FRAME_INTERVAL_MS = Math.round(ORBIT_ATLAS_PERIOD_MS / ORBIT_ATLAS_FRAMES);
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SPINNER_INTERVAL_MS = 80;
+// The logo fills in over this time when the wait screen opens, instead of appearing at once.
+const INTRO_MS = 1100;
 // Rows must not wrap by surprise, or the cursor-up count no longer matches the drawn rows.
 // Emoji widths differ between terminals, so keep a margin.
 const ROW_MARGIN = 2;
@@ -254,6 +256,7 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
       settled,
       shading: this.shading,
       backdrop: this.backdrop,
+      reveal: Math.min(1, elapsedMs / INTRO_MS),
     });
   }
 
