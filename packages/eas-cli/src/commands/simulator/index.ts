@@ -44,7 +44,11 @@ import {
 } from '../../simulator/controlConfig';
 import { resolveStartConfigAsync } from '../../simulator/startConfig';
 import { applyStartConfigAsync } from '../../simulator/startSetup';
-import { parseEgressAllowList, runLocalEgressAsync } from '../../simulator/egress';
+import {
+  getChiselAssetName,
+  parseEgressAllowList,
+  runLocalEgressAsync,
+} from '../../simulator/egress';
 import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/frameAncestors';
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
@@ -292,6 +296,17 @@ With local egress, actions wait for the connection and require interactive mode.
     const imported = await resolveStartConfigAsync(this.argv, Simulator.flags);
     const { flags } = await this.parse(Simulator, imported.argv);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
+    const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
+    if (egress && !nonInteractive) {
+      try {
+        getChiselAssetName({ platform: process.platform, arch: process.arch });
+      } catch (error) {
+        throw new EasCommandError(
+          `${error instanceof Error ? error.message : String(error)} ` +
+            'Start with --non-interactive, then run eas simulator:egress on a supported computer.'
+        );
+      }
+    }
 
     const {
       projectId,
@@ -370,7 +385,6 @@ With local egress, actions wait for the connection and require interactive mode.
     }
 
     const platform = await resolvePlatformAsync(flags.platform, nonInteractive);
-    const egress = flags.egress === 'local' ? DeviceRunSessionEgress.Local : undefined;
     if (logSources && platform !== AppPlatform.Android) {
       throw new EasCommandError(
         '--log-source selects Android emulator logs. Pass --platform android.'
@@ -690,7 +704,7 @@ With local egress, actions wait for the connection and require interactive mode.
           },
           onDisconnected: () => {
             Log.warn(
-              'Egress tunnel disconnected; reconnecting. Proxied HTTP(S) requests are unavailable until it reconnects.'
+              'Egress tunnel disconnected. Proxied requests are unavailable while it reconnects.'
             );
           },
         }).catch(err => {
