@@ -38,7 +38,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   validateServeSimLaunchOptions,
 } from '../utils/remoteDeviceRunSession';
 import {
@@ -50,6 +49,7 @@ import { createStartupTasks } from '../utils/startupTasks';
 import { downloadBuildAsync } from './downloadBuild';
 import { installBuildAsync } from './installBuild';
 import {
+  getAndroidLaunchOptionValue,
   launchApplicationAsync,
   parseLaunchArgsInput,
   parseOpenUrlInput,
@@ -235,10 +235,6 @@ export function createStartAgentDeviceSessionBuildFunction(
         let installedAndroidApplication: Promise<string> | undefined;
 
         try {
-          if (isIos) {
-            // Select Xcode before serve-sim boots the device or any Simulator tools run.
-            await selectXcodeDeveloperDirectoryAsync({ env, logger });
-          }
           tasks.signal.throwIfAborted();
           const { launch, iosStartup } = isIos
             ? await resolveIosSessionStartupAsync({
@@ -339,6 +335,7 @@ export function createStartAgentDeviceSessionBuildFunction(
               const { applicationIdentifier, activityName } = await installBuildAsync({
                 artifactPath,
                 runtimePlatform,
+                androidUser: getAndroidLaunchOptionValue(launchArgs, '--user'),
                 env,
                 logger: taskLogger,
               });
@@ -346,6 +343,7 @@ export function createStartAgentDeviceSessionBuildFunction(
               await launchApplicationAsync({
                 applicationIdentifier,
                 activityName,
+                isLauncherActivity: true,
                 launchArgs,
                 openUrl,
                 runtimePlatform,

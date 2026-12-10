@@ -18,6 +18,10 @@ import {
   uploadDeviceRunSessionArtifactAsync,
 } from './deviceRunSessionArtifacts';
 import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
+import {
+  type ScreenshotThumbnails,
+  uploadDeviceRunSessionScreenshotAsync,
+} from './deviceRunSessionScreenshotThumbnails';
 
 const AGENT_DEVICE_ARTIFACT_UPLOAD_POLL_INTERVAL_MS = 5_000;
 const AGENT_DEVICE_ARTIFACT_CLEANUP_TIMEOUT_MS = 30_000;
@@ -53,6 +57,7 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
     logger,
     signal,
     stopPollingSignal,
+    thumbnails,
   }: {
     deviceRunSessionId: string;
     daemonUrl: string;
@@ -60,6 +65,8 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
     logger: bunyan;
     signal?: AbortSignal;
     stopPollingSignal?: AbortSignal;
+    /** The session's shared copy queue. The session owner closes it. */
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
   logger.info('Started polling agent-device daemon for artifacts.');
@@ -112,6 +119,7 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
               request,
               logger,
               signal: transferSignal,
+              ...(thumbnails ? { thumbnails } : {}),
             });
             finishedArtifactIds.add(artifact.id);
             uploadRequests.delete(artifact.id);
@@ -168,6 +176,11 @@ export async function pollAgentDeviceArtifactsForUploadAsync(
         'Timed out draining agent-device artifacts; some session artifacts may not have been uploaded.'
       );
     }
+    if (transferSignal?.aborted) {
+      // The copies are optional, so they get no time after a canceled or timed-out drain. The
+      // queue is shared, so its owner closes it after the other screenshot drain.
+      thumbnails?.skipCloseWait();
+    }
   }
 }
 
@@ -209,6 +222,7 @@ export async function uploadAgentDeviceArtifactAsync(
     request,
     logger,
     signal,
+    thumbnails,
   }: {
     deviceRunSessionId: string;
     daemonUrl: string;
@@ -217,6 +231,7 @@ export async function uploadAgentDeviceArtifactAsync(
     request: ArtifactUploadRequest;
     logger: bunyan;
     signal?: AbortSignal;
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
   signal?.throwIfAborted();
@@ -235,26 +250,38 @@ export async function uploadAgentDeviceArtifactAsync(
     const display = artifact.displayRotation
       ? { displayRotation: artifact.displayRotation }
       : undefined;
-    request.metadata ??=
-      artifact.artifactType === 'screenshot'
-        ? await createScreenshotMetadataAsync(temporaryArtifactPath, {
-            source: 'agent-device',
-            ...display,
-            logger,
-          })
-        : display;
-    logger.info(`Uploading artifact ${artifact.filename} (${formatBytes(size)}).`);
-    await uploadDeviceRunSessionArtifactAsync(ctx, {
+    const upload = {
       deviceRunSessionId,
       artifactId: artifact.id,
       name: `${artifact.filename} (${artifact.id})`,
       filename: artifact.filename,
       kind: artifact.artifactType ?? undefined,
-      ...(request.metadata ? { metadata: request.metadata } : {}),
       size,
+      ...(signal ? { signal } : {}),
+    };
+    if (artifact.artifactType === 'screenshot') {
+      logger.info(`Uploading artifact ${artifact.filename} (${formatBytes(size)}).`);
+      await uploadDeviceRunSessionScreenshotAsync(ctx, {
+        ...upload,
+        file: temporaryArtifactPath,
+        createMetadataAsync: () =>
+          createScreenshotMetadataAsync(temporaryArtifactPath, {
+            source: 'agent-device',
+            ...display,
+            logger,
+          }),
+        request,
+        ...(thumbnails ? { thumbnails } : {}),
+      });
+      return;
+    }
+    request.metadata ??= display;
+    logger.info(`Uploading artifact ${artifact.filename} (${formatBytes(size)}).`);
+    await uploadDeviceRunSessionArtifactAsync(ctx, {
+      ...upload,
+      ...(request.metadata ? { metadata: request.metadata } : {}),
       openStream: () => createReadStream(temporaryArtifactPath),
       idempotencyKey: request.idempotencyKey,
-      ...(signal ? { signal } : {}),
     });
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });

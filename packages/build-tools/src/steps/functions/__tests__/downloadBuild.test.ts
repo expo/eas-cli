@@ -421,6 +421,323 @@ describe('downloadBuild', () => {
     expect(await fs.promises.readFile(artifactPath, 'utf-8')).toBe('hello');
   });
 
+  it('preserves the original download URL extension when redirecting to an extensionless URL', async () => {
+    const archiveFilename = `${randomUUID()}.aab`;
+    const applicationArchiveUrl = `https://expo.dev/artifacts/eas/${archiveFilename}`;
+    const redirectedUrl = `https://storage.googleapis.com/eas-artifacts/${randomUUID()}?X-Goog-Signature=abc`;
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('aab-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      buildId: randomUUID(),
+      graphqlClient: createMockGraphqlClient({ applicationArchiveUrl }),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe(archiveFilename);
+    expect(await fs.promises.readFile(artifactPath, 'utf-8')).toBe('aab-content');
+  });
+
+  it('preserves the original download URL extension when Content-Disposition and redirected URL lack an extension', async () => {
+    const applicationArchiveUrl = 'https://expo.dev/artifacts/eas/store-build.aab';
+    const redirectedUrl = 'https://storage.googleapis.com/eas-artifacts/12345';
+    jest.mocked(fetch).mockResolvedValue(
+      createSuccessfulResponse({
+        body: Buffer.from('aab-content'),
+        url: redirectedUrl,
+        headers: { 'content-disposition': 'attachment; filename="12345"' },
+      })
+    );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('12345.aab');
+  });
+
+  it('keeps the Content-Disposition filename with .apk fallback when redirecting to a generic .zip CDN URL', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/start.apk';
+    const redirectedUrl = 'https://cdn.example.test/cdn.zip';
+    jest.mocked(fetch).mockResolvedValue(
+      createSuccessfulResponse({
+        body: Buffer.from('apk-content'),
+        url: redirectedUrl,
+        headers: { 'content-disposition': 'attachment; filename="Demo"' },
+      })
+    );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('Demo.apk');
+  });
+
+  it('keeps an extensionless Content-Disposition filename with .apk fallback when served from a generic .zip path', async () => {
+    const applicationArchiveUrl = 'https://cdn.example.test/releases/object.zip';
+    jest.mocked(fetch).mockResolvedValue(
+      createSuccessfulResponse({
+        body: Buffer.from('apk-content'),
+        url: applicationArchiveUrl,
+        headers: { 'content-disposition': 'attachment; filename="release"' },
+      })
+    );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('release.apk');
+  });
+
+  it('preserves explicit .aab from the original URL over a generic .zip redirect when Content-Disposition lacks an extension', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/start.aab';
+    const redirectedUrl = 'https://cdn.example.test/cdn.zip';
+    jest.mocked(fetch).mockResolvedValue(
+      createSuccessfulResponse({
+        body: Buffer.from('aab-content'),
+        url: redirectedUrl,
+        headers: { 'content-disposition': 'attachment; filename="Demo"' },
+      })
+    );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('Demo.aab');
+  });
+
+  it('caps the basename to 255 bytes when appending an inferred extension to a long Content-Disposition filename', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/download.apk';
+    const longHeaderName = 'a'.repeat(255);
+    jest.mocked(fetch).mockResolvedValue(
+      createSuccessfulResponse({
+        body: Buffer.from('apk-content'),
+        url: applicationArchiveUrl,
+        headers: { 'content-disposition': `attachment; filename="${longHeaderName}"` },
+      })
+    );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk', 'aab', 'ipa', 'app'],
+    });
+
+    const filename = path.basename(artifactPath);
+    expect(filename).toBe(`${'a'.repeat(251)}.apk`);
+    expect(Buffer.byteLength(filename)).toBeLessThanOrEqual(255);
+    expect(await fs.promises.readFile(artifactPath, 'utf-8')).toBe('apk-content');
+  });
+
+  it('caps an overlong original URL filename to 255 bytes while preserving its extension on redirect', async () => {
+    const applicationArchiveUrl = `https://artifacts.example.test/${'a'.repeat(252)}.apk`;
+    const redirectedUrl = 'https://cdn.example.test/42';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('apk-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    const filename = path.basename(artifactPath);
+    expect(filename).toBe(`${'a'.repeat(251)}.apk`);
+    expect(Buffer.byteLength(filename)).toBeLessThanOrEqual(255);
+    expect(await fs.promises.readFile(artifactPath, 'utf-8')).toBe('apk-content');
+  });
+
+  it('appends the single expected extension for an extensionless URL without Content-Disposition', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/builds/2123268320665243870';
+    const redirectedUrl = 'https://storage.example.test/blobs/2123268320665243870';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('hello'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('2123268320665243870.apk');
+  });
+
+  it('ignores a trailing dot on the redirected URL when falling back to the original download URL extension', async () => {
+    const applicationArchiveUrl = 'https://expo.dev/artifacts/eas/store-build.aab';
+    const redirectedUrl = 'https://storage.googleapis.com/eas-artifacts/build.';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('aab-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('store-build.aab');
+  });
+
+  it('preserves a known archive suffix from the original URL on a headerless extensionless redirect', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/bundle.zip';
+    const redirectedUrl = 'https://cdn.example.test/blob/42';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('zip-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('bundle.zip');
+  });
+
+  it('does not adopt non-artifact endpoint extensions from the original download URL on redirect', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/download.php?id=42';
+    const redirectedUrl = 'https://cdn.example.test/blob/42';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('apk-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('42.apk');
+  });
+
+  it('preserves an extensionless Content-Disposition filename when the final URL is a download endpoint', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/download.php?id=42';
+    jest.mocked(fetch).mockResolvedValue(
+      createSuccessfulResponse({
+        body: Buffer.from('apk-content'),
+        url: applicationArchiveUrl,
+        headers: { 'content-disposition': 'attachment; filename="release"' },
+      })
+    );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('release.apk');
+  });
+
+  it('decodes percent-encoded extensions on the original download URL when redirecting to an extensionless URL', async () => {
+    const applicationArchiveUrl = 'https://expo.dev/artifacts/eas/build%2Eaab';
+    const redirectedUrl = 'https://cdn.example.test/blob/42';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('aab-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('build.aab');
+  });
+
+  it('keeps the .apk fallback when percent-decoding only reveals a non-artifact suffix like a version dot', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/release-v1%2E2';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('apk-content'), url: applicationArchiveUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('release-v1_2E2.apk');
+  });
+
+  it('preserves an uppercase .APK extension from the original download URL on redirect', async () => {
+    const applicationArchiveUrl = 'https://artifacts.example.test/release.APK';
+    const redirectedUrl = 'https://cdn.example.test/blob/42';
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        createSuccessfulResponse({ body: Buffer.from('apk-content'), url: redirectedUrl })
+      );
+
+    const { artifactPath } = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      applicationArchiveUrl,
+      graphqlClient: createMockGraphqlClient({}),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    });
+
+    expect(path.basename(artifactPath)).toBe('release.APK');
+  });
+
   it('passes the abort signal to the build lookup', async () => {
     const graphqlClient = createMockGraphqlClient({
       applicationArchiveUrl: APPLICATION_ARCHIVE_URL,
