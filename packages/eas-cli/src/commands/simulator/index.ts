@@ -30,7 +30,7 @@ import { DeviceRunSessionMutation } from '../../graphql/mutations/DeviceRunSessi
 import { DeviceRunSessionAvailabilityQuery } from '../../graphql/queries/DeviceRunSessionAvailabilityQuery';
 import { DeviceRunSessionQuery } from '../../graphql/queries/DeviceRunSessionQuery';
 import Log, { link } from '../../log';
-import { Ora, ora } from '../../ora';
+import { ora } from '../../ora';
 import { promptAsync } from '../../prompts';
 import {
   SIMULATOR_HIDDEN_TOPIC_ALIASES,
@@ -85,6 +85,7 @@ import {
   sanitizeRemoteConfigForJson,
 } from '../../simulator/utils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import { type WaitIndicator, startBannerWaitScreenAsync } from '../../utils/logoBannerLoader';
 import { sleepAsync } from '../../utils/promise';
 import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 
@@ -439,7 +440,9 @@ With local egress, actions wait for the connection and require interactive mode.
       StatuspageServiceName.EasWorkflows,
     ]);
 
-    const createSpinner = ora('🚀 Creating simulator session').start();
+    // One wait screen covers the create request and the wait until the session is ready.
+    const waitScreen = await startBannerWaitScreenAsync({ enabled: !nonInteractive && !jsonFlag });
+    const createSpinner = waitScreen.start('🚀 Creating simulator session');
     let deviceRunSessionId: string;
     let deviceRunSessionUrl: string;
     let deviceRunSessionPreviewUrl: string;
@@ -541,11 +544,12 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       createSpinner.fail('Failed to create simulator session');
+      waitScreen.end({ keepLogo: false });
       sessionInterrupt?.dispose();
       throw err;
     }
 
-    const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
+    const pollSpinner = waitScreen.start(`⏳ Waiting for ${flags.type} session to be ready`);
     let startupDeadline: number | undefined = Date.now() + STARTUP_TIMEOUT_MS;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
     let jobRunEnded = false;
@@ -585,6 +589,7 @@ With local egress, actions wait for the connection and require interactive mode.
         if (session.remoteConfig) {
           remoteConfig = session.remoteConfig;
           pollSpinner.succeed(`🎉 ${flags.type} session is ready`);
+          waitScreen.end({ keepLogo: true });
           break;
         }
 
@@ -603,6 +608,7 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
+      waitScreen.end({ keepLogo: false });
       if (
         await ensureDeviceRunSessionStoppedSafelyAsync(
           graphqlClient,
@@ -630,6 +636,7 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (!remoteConfig) {
       pollSpinner.fail(`Timed out waiting for ${flags.type} session to start`);
+      waitScreen.end({ keepLogo: false });
       if (
         await ensureDeviceRunSessionStoppedSafelyAsync(
           graphqlClient,
@@ -1141,7 +1148,7 @@ async function stopDeviceRunSessionAfterInterruptAsync({
   graphqlClient: ExpoGraphqlClient;
   deviceRunSessionId: string;
   projectDir: string;
-  spinner: ReturnType<typeof ora>;
+  spinner: WaitIndicator;
   sessionInterrupt: SessionInterrupt;
 }): Promise<void> {
   try {
@@ -1271,7 +1278,7 @@ class SimulatorRequestCancelledError extends Error {}
 async function withSimulatorRequestAnalyticsAsync<T>(
   analytics: AnalyticsWithOrchestration,
   properties: AnalyticsEventProperties,
-  spinner: Ora,
+  spinner: WaitIndicator,
   createAsync: () => Promise<T>,
   stopCreatedAsync: (created: T) => Promise<void>
 ): Promise<T> {

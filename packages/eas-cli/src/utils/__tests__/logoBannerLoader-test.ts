@@ -1,0 +1,170 @@
+import { ora } from '../../ora';
+import { BANNER_ROWS } from '../logoBanner';
+import { startBannerWaitScreenAsync } from '../logoBannerLoader';
+
+jest.mock('../../ora', () => ({
+  ora: jest.fn((text: string) => {
+    const spinner = {
+      text,
+      start: jest.fn(),
+      succeed: jest.fn(),
+      fail: jest.fn(),
+      stop: jest.fn(),
+    };
+    spinner.start.mockReturnValue(spinner);
+    return spinner;
+  }),
+}));
+
+const HUMAN_ENV = { TERM: 'xterm-256color', COLORTERM: '' } as NodeJS.ProcessEnv;
+
+// eslint-disable-next-line no-control-regex
+const ANSI_PATTERN = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
+function createFakeTty(rows = 40): NodeJS.WriteStream & { output: () => string } {
+  const chunks: string[] = [];
+  const stream = {
+    isTTY: true,
+    columns: 100,
+    rows,
+    write: (chunk: string) => {
+      chunks.push(chunk);
+      return true;
+    },
+    on: jest.fn(),
+    off: jest.fn(),
+    output: () => chunks.join(''),
+  };
+  return stream as unknown as NodeJS.WriteStream & { output: () => string };
+}
+
+/** The rows written after the last full erase, which is what stays on the screen. */
+function rowsAfterLastErase(output: string): string[] {
+  return output
+    .slice(output.lastIndexOf('\x1b[0J'))
+    .replace(ANSI_PATTERN, '')
+    .split('\n')
+    .slice(0, -1);
+}
+
+describe(startBannerWaitScreenAsync, () => {
+  const originalStdinIsTTY = process.stdin.isTTY;
+  const originalStdoutIsTTY = process.stdout.isTTY;
+
+  beforeEach(() => {
+    jest.mocked(ora).mockClear();
+    process.stdin.isTTY = true;
+    process.stdout.isTTY = true;
+  });
+
+  afterEach(() => {
+    process.stdin.isTTY = originalStdinIsTTY;
+    process.stdout.isTTY = originalStdoutIsTTY;
+  });
+
+  it('uses one plain spinner per step when disabled', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ enabled: false, env: HUMAN_ENV, stream });
+    screen.start('Creating').succeed('Created');
+    screen.start('Waiting');
+    screen.end({ keepLogo: true });
+    expect(jest.mocked(ora).mock.calls).toEqual([['Creating'], ['Waiting']]);
+    expect(stream.output()).toBe('');
+  });
+
+  it('uses plain spinners for agents and CI', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ env: { ...HUMAN_ENV, CI: '1' }, stream });
+    screen.start('Waiting');
+    expect(ora).toHaveBeenCalledWith('Waiting');
+    expect(stream.output()).toBe('');
+  });
+
+  it('uses plain spinners when the user prefers reduced motion', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({
+      env: { ...HUMAN_ENV, REDUCE_MOTION: '1' },
+      stream,
+    });
+    screen.start('Waiting');
+    expect(ora).toHaveBeenCalledWith('Waiting');
+    expect(stream.output()).toBe('');
+  });
+
+  it('draws the banner first and puts the step rows below it', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+    const createSpinner = screen.start('Creating session');
+    createSpinner.succeed('Session created');
+    const pollSpinner = screen.start('Waiting for session');
+    pollSpinner.text = 'Session queued';
+
+    // The last frame: banner rows, a blank row, the finished step, then the active step.
+    const lastFrame = stream
+      .output()
+      .split('\x1b[2K')
+      .slice(-(BANNER_ROWS + 3));
+    const text = lastFrame.map(row => row.replace(ANSI_PATTERN, '').replace(/\n$/, ''));
+    expect(text[BANNER_ROWS]).toBe('');
+    expect(text[BANNER_ROWS + 1]).toBe('✔ Session created');
+    expect(text[BANNER_ROWS + 2]).toMatch(/^. Waiting for session$/);
+    expect(ora).not.toHaveBeenCalled();
+
+    pollSpinner.succeed('Session is ready');
+    screen.end({ keepLogo: true });
+    const finalRows = rowsAfterLastErase(stream.output());
+    expect(finalRows).toHaveLength(BANNER_ROWS + 3);
+    expect(finalRows.slice(-3)).toEqual(['', '✔ Session created', '✔ Session is ready']);
+    expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
+  });
+
+  it('erases the banner and keeps the step rows when the wait fails', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+    screen.start('Creating session').succeed('Session created');
+    screen.start('Waiting').fail('Failed');
+    screen.end({ keepLogo: false });
+    expect(rowsAfterLastErase(stream.output())).toEqual(['✔ Session created', '✖ Failed']);
+  });
+
+  it('puts console output below the banner with the step rows', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+    screen.start('Creating session');
+    // eslint-disable-next-line no-console
+    console.warn('Network capture %s', 'was requested');
+    screen.end({ keepLogo: false });
+    expect(rowsAfterLastErase(stream.output())).toEqual(['Network capture was requested']);
+  });
+
+  it('prints later result rows after it ended, like ora', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+    const spinner = screen.start('Waiting');
+    spinner.succeed('Ready');
+    screen.end({ keepLogo: true });
+    spinner.text = 'Stopping simulator session...';
+    spinner.succeed('Simulator session stopped');
+    expect(stream.output().endsWith('Simulator session stopped\n')).toBe(true);
+  });
+
+  it('keeps the settled logo and continues with a plain spinner before rows scroll away', async () => {
+    const stream = createFakeTty(BANNER_ROWS + 4);
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+    screen.start('Step 1').succeed('Step 1 done');
+    screen.start('Step 2').succeed('Step 2 done');
+    expect(ora).not.toHaveBeenCalled();
+    screen.start('Step 3');
+    expect(ora).toHaveBeenCalledWith('Step 3');
+    expect(rowsAfterLastErase(stream.output())).toHaveLength(BANNER_ROWS + 3);
+  });
+
+  it('cleans up the screen when the process exits during the wait', async () => {
+    const stream = createFakeTty();
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+    screen.start('Creating session').fail('Simulator session request canceled');
+    process.emit('exit', 130);
+    expect(rowsAfterLastErase(stream.output())).toEqual(['✖ Simulator session request canceled']);
+    expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
+  });
+});

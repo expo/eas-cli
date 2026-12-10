@@ -1,0 +1,343 @@
+import chalk from 'chalk';
+import logSymbols from 'log-symbols';
+import { format } from 'node:util';
+import wrapAnsi from 'wrap-ansi';
+
+import { ORBIT_ATLAS_FRAMES, ORBIT_ATLAS_PERIOD_MS } from './logoBannerAtlas';
+import {
+  type BannerBackdropStyle,
+  MIN_BANNER_COLS,
+  renderLogoBannerFrame,
+  resolveBackdropStyle,
+} from './logoBanner';
+import {
+  type BannerPolicy,
+  type ShadingMode,
+  resolveBannerPolicy,
+  resolveShadingModeAsync,
+} from './logoBannerTheme';
+import Log from '../log';
+import { ora } from '../ora';
+
+/** The part of an ora spinner that callers of a long wait use. A real `Ora` satisfies it. */
+export interface WaitIndicator {
+  text: string;
+  succeed(text?: string): unknown;
+  fail(text?: string): unknown;
+  stop(): unknown;
+}
+
+/**
+ * A wait screen with one or more steps. Each `start` begins a step and returns its spinner.
+ * `end` closes the screen when the wait is over.
+ */
+export interface WaitScreen {
+  start(text: string): WaitIndicator;
+  /** `keepLogo: true` leaves the settled logo above the step rows. Otherwise the logo is erased. */
+  end(options: { keepLogo: boolean }): void;
+}
+
+const FRAME_INTERVAL_MS = Math.round(ORBIT_ATLAS_PERIOD_MS / ORBIT_ATLAS_FRAMES);
+const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const SPINNER_INTERVAL_MS = 80;
+// Rows must not wrap by surprise, or the cursor-up count no longer matches the drawn rows.
+// Emoji widths differ between terminals, so keep a margin.
+const ROW_MARGIN = 2;
+
+type ConsoleMethod = 'log' | 'info' | 'warn' | 'error';
+const CONSOLE_METHODS: readonly ConsoleMethod[] = ['log', 'info', 'warn', 'error'];
+
+/**
+ * Starts a wait screen that loops the Expo orbit banner. The rows of each step go below the
+ * banner, and the active step's spinner row is last. It uses the same human-only policy as the
+ * other banner surfaces. When the policy skips the banner, or when `enabled` is false, each step
+ * is a plain ora spinner, so automation output does not change.
+ */
+export async function startBannerWaitScreenAsync({
+  enabled = true,
+  argv = process.argv.slice(2),
+  env = process.env,
+  stream = process.stderr,
+}: {
+  enabled?: boolean;
+  argv?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  stream?: NodeJS.WriteStream;
+} = {}): Promise<WaitScreen> {
+  const policy: BannerPolicy = enabled
+    ? resolveBannerPolicy({
+        stdout: process.stdout,
+        stdin: process.stdin,
+        env,
+        argv,
+        isDebug: Log.isDebug,
+        minCols: MIN_BANNER_COLS + 2,
+      })
+    : { kind: 'skip', reason: 'disabled' };
+
+  // Reduced motion gets the plain spinner: a looping banner is the motion the user opted out of.
+  if (policy.kind !== 'animate' || !stream.isTTY) {
+    return new OraWaitScreen();
+  }
+
+  const shading = await resolveShadingModeAsync({ colorTier: policy.colorTier, env });
+  return new BannerWaitScreen(stream, shading, resolveBackdropStyle(env));
+}
+
+/** Each step is its own ora spinner, as without the banner. */
+class OraWaitScreen implements WaitScreen {
+  start(text: string): WaitIndicator {
+    return ora(text).start();
+  }
+
+  end(): void {}
+}
+
+type ScreenMode = 'banner' | 'ended';
+
+class BannerWaitScreen implements WaitScreen, WaitIndicator {
+  private mode: ScreenMode = 'banner';
+  private currentText = '';
+  private spinning = false;
+  /** Finished step rows and console output, already wrapped to the terminal width. */
+  private readonly historyRows: string[] = [];
+  private readonly startedAtMs = Date.now();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private drawnRows = 0;
+  /** After `end`, a new step runs as a plain ora spinner. */
+  private fallback: WaitIndicator | null = null;
+  private readonly originalConsole = new Map<ConsoleMethod, (...args: unknown[]) => void>();
+
+  constructor(
+    private readonly stream: NodeJS.WriteStream,
+    private readonly shading: ShadingMode,
+    private readonly backdrop: BannerBackdropStyle
+  ) {
+    this.stream.write('\x1b[?25l');
+    process.once('exit', this.onExit);
+    this.stream.on('resize', this.onResize);
+    this.wrapConsole();
+    this.draw();
+    this.timer = setInterval(() => {
+      this.draw();
+    }, FRAME_INTERVAL_MS);
+    this.timer.unref?.();
+  }
+
+  start(text: string): WaitIndicator {
+    if (this.mode !== 'banner') {
+      this.fallback = ora(text).start();
+      return this;
+    }
+    this.fallback = null;
+    this.currentText = text;
+    this.spinning = true;
+    this.draw();
+    return this;
+  }
+
+  end({ keepLogo }: { keepLogo: boolean }): void {
+    this.close({ keepLogo, continueSpinner: true });
+  }
+
+  get text(): string {
+    return this.fallback ? this.fallback.text : this.currentText;
+  }
+
+  set text(value: string) {
+    if (this.fallback) {
+      this.fallback.text = value;
+      return;
+    }
+    this.currentText = value;
+  }
+
+  succeed(text?: string): this {
+    this.finishStep(`${chalk.green(logSymbols.success)} ${text ?? this.text}`, f =>
+      f.succeed(text)
+    );
+    return this;
+  }
+
+  fail(text?: string): this {
+    this.finishStep(`${chalk.red(logSymbols.error)} ${text ?? this.text}`, f => f.fail(text));
+    return this;
+  }
+
+  stop(): this {
+    this.finishStep(null, f => f.stop());
+    return this;
+  }
+
+  private finishStep(resultRow: string | null, onFallback: (f: WaitIndicator) => unknown): void {
+    if (this.fallback) {
+      onFallback(this.fallback);
+      return;
+    }
+    if (this.mode === 'ended') {
+      // Matches ora: a finished spinner still prints later succeed/fail rows.
+      if (resultRow !== null) {
+        this.writeRaw(`${resultRow}\n`);
+      }
+      return;
+    }
+    this.spinning = false;
+    if (resultRow !== null) {
+      this.pushHistory(resultRow);
+    }
+    this.draw();
+  }
+
+  /**
+   * Stops the animation and leaves the step rows on the screen. With `continueSpinner`, a step
+   * that is still running continues as a plain ora spinner.
+   */
+  private close({
+    keepLogo,
+    continueSpinner,
+  }: {
+    keepLogo: boolean;
+    continueSpinner: boolean;
+  }): void {
+    if (this.mode !== 'banner') {
+      return;
+    }
+    this.mode = 'ended';
+    this.teardown();
+    let output = this.eraseRegion();
+    if (keepLogo) {
+      output += this.renderBanner({ settled: true }).join('\n') + '\n\n';
+    }
+    if (this.historyRows.length > 0) {
+      output += this.historyRows.join('\n') + '\n';
+    }
+    this.writeRaw(`${output}\x1b[?25h`);
+    if (continueSpinner && this.spinning) {
+      this.spinning = false;
+      this.fallback = ora(this.currentText).start();
+    }
+  }
+
+  private teardown(): void {
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    process.off('exit', this.onExit);
+    this.stream.off('resize', this.onResize);
+    this.unwrapConsole();
+  }
+
+  private get columns(): number {
+    return this.stream.columns ?? 80;
+  }
+
+  private pushHistory(text: string): void {
+    const width = Math.max(10, this.columns - ROW_MARGIN);
+    for (const row of text.split('\n')) {
+      this.historyRows.push(...wrapAnsi(row, width, { hard: true, trim: false }).split('\n'));
+    }
+  }
+
+  private renderBanner({ settled }: { settled: boolean }): string[] {
+    const elapsedMs = Date.now() - this.startedAtMs;
+    const frameIndex =
+      Math.floor((elapsedMs / ORBIT_ATLAS_PERIOD_MS) * ORBIT_ATLAS_FRAMES) % ORBIT_ATLAS_FRAMES;
+    return renderLogoBannerFrame({
+      frameIndex,
+      cols: this.columns - 2,
+      settled,
+      shading: this.shading,
+      backdrop: this.backdrop,
+    });
+  }
+
+  private renderStatusRow(): string {
+    const elapsedMs = Date.now() - this.startedAtMs;
+    const glyph =
+      SPINNER_FRAMES[Math.floor(elapsedMs / SPINNER_INTERVAL_MS) % SPINNER_FRAMES.length];
+    const row = `${chalk.cyan(glyph)} ${this.currentText}`;
+    // The status row changes every frame, so cut it to one row instead of wrapping it.
+    const width = Math.max(10, this.columns - ROW_MARGIN);
+    const [firstRow] = wrapAnsi(row, width - 1, { hard: true, trim: false }).split('\n');
+    return firstRow === row ? row : `${firstRow}…`;
+  }
+
+  /** Moves the cursor to the first drawn row and clears from there down. */
+  private eraseRegion(): string {
+    if (this.drawnRows === 0) {
+      return '';
+    }
+    const rowsUp = this.drawnRows - 1;
+    this.drawnRows = 0;
+    return `\r${rowsUp > 0 ? `\x1b[${rowsUp}A` : ''}\x1b[0J`;
+  }
+
+  private draw(): void {
+    if (this.mode !== 'banner') {
+      return;
+    }
+    const rows = [
+      ...this.renderBanner({ settled: false }),
+      '',
+      ...this.historyRows,
+      ...(this.spinning ? [this.renderStatusRow()] : []),
+    ];
+    // Cursor-up cannot reach rows that scrolled off the top. Before that happens, leave the
+    // settled logo in the scrollback and continue without the banner.
+    if (rows.length >= (this.stream.rows ?? 24)) {
+      this.close({ keepLogo: true, continueSpinner: true });
+      return;
+    }
+    const moveToTop =
+      this.drawnRows > 0 ? `\r${this.drawnRows > 1 ? `\x1b[${this.drawnRows - 1}A` : ''}` : '';
+    const body = rows.map(row => `\x1b[2K${row}`).join('\n');
+    // When the region gets shorter, clear the rows that are left below it.
+    const clearBelow = rows.length < this.drawnRows ? '\x1b[0J' : '';
+    this.drawnRows = rows.length;
+    this.writeRaw(moveToTop + body + clearBelow);
+  }
+
+  private writeRaw(data: string): void {
+    const corkable = this.stream as Partial<Pick<NodeJS.WriteStream, 'cork' | 'uncork'>>;
+    corkable.cork?.();
+    try {
+      this.stream.write(data);
+    } finally {
+      corkable.uncork?.();
+    }
+  }
+
+  private wrapConsole(): void {
+    for (const method of CONSOLE_METHODS) {
+      // eslint-disable-next-line no-console
+      const original = console[method].bind(console) as (...args: unknown[]) => void;
+      this.originalConsole.set(method, original);
+      // eslint-disable-next-line no-console
+      console[method] = (...args: unknown[]): void => {
+        // Log rows go below the banner with the step rows.
+        this.pushHistory(format(...args));
+        this.draw();
+      };
+    }
+  }
+
+  private unwrapConsole(): void {
+    for (const [method, original] of this.originalConsole) {
+      // eslint-disable-next-line no-console
+      console[method] = original;
+    }
+    this.originalConsole.clear();
+  }
+
+  // For example, process.exit after Ctrl+C. Leave the rows and the cursor in a clean state.
+  private readonly onExit = (): void => {
+    this.close({ keepLogo: false, continueSpinner: false });
+  };
+
+  // After a resize, rows can wrap and the cursor-up count is no longer reliable. Clear the
+  // screen below the cursor as well as we can, and continue without the banner.
+  private readonly onResize = (): void => {
+    this.close({ keepLogo: false, continueSpinner: true });
+  };
+}
