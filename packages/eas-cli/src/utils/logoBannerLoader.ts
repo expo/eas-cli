@@ -206,7 +206,7 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     this.teardown();
     let output = this.eraseRegion();
     if (keepLogo) {
-      output += this.renderBanner({ settled: true }).join('\n') + '\n\n';
+      output += ['', ...this.renderBanner({ settled: true })].join('\n') + '\n\n';
     }
     if (this.historyRows.length > 0) {
       output += this.historyRows.join('\n') + '\n';
@@ -277,7 +277,9 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     if (this.mode !== 'banner') {
       return;
     }
+    // One blank row above and below the logo keeps it apart from the command line and the rows.
     const rows = [
+      '',
       ...this.renderBanner({ settled: false }),
       '',
       ...this.historyRows,

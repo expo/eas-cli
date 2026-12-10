@@ -113,7 +113,9 @@ describe(startBannerWaitScreenAsync, () => {
     pollSpinner.succeed('Session is ready');
     screen.end({ keepLogo: true });
     const finalRows = rowsAfterLastErase(stream.output());
-    expect(finalRows).toHaveLength(BANNER_ROWS + 3);
+    // A blank row, the settled logo, a blank row, and the step rows.
+    expect(finalRows).toHaveLength(BANNER_ROWS + 4);
+    expect(finalRows[0]).toBe('');
     expect(finalRows.slice(-3)).toEqual(['', '✔ Session created', '✔ Session is ready']);
     expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
   });
@@ -149,14 +151,14 @@ describe(startBannerWaitScreenAsync, () => {
   });
 
   it('keeps the settled logo and continues with a plain spinner before rows scroll away', async () => {
-    const stream = createFakeTty(BANNER_ROWS + 4);
+    const stream = createFakeTty(BANNER_ROWS + 5);
     const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
     screen.start('Step 1').succeed('Step 1 done');
     screen.start('Step 2').succeed('Step 2 done');
     expect(ora).not.toHaveBeenCalled();
     screen.start('Step 3');
     expect(ora).toHaveBeenCalledWith('Step 3');
-    expect(rowsAfterLastErase(stream.output())).toHaveLength(BANNER_ROWS + 3);
+    expect(rowsAfterLastErase(stream.output())).toHaveLength(BANNER_ROWS + 4);
   });
 
   it('cleans up the screen when the process exits during the wait', async () => {
