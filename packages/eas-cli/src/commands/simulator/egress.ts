@@ -16,7 +16,7 @@ import {
 export default class SimulatorEgress extends EasCommand {
   static override aliases = getSimulatorCommandAliases('egress');
   static override hiddenAliases = getSimulatorCommandHiddenAliases('egress');
-  static override description = `[EXPERIMENTAL] run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine`;
+  static override description = 'run the local egress client for a simulator session';
 
   static override flags = {
     'config-type': Flags.option({
