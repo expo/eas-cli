@@ -80,8 +80,7 @@ describe(buildObserveErrorGroupsTable, () => {
 describe(buildObserveErrorOccurrencesTable, () => {
   it('renders a placeholder when there are no occurrences', () => {
     const output = buildObserveErrorOccurrencesTable([], noNextPage, { fingerprint: 'fp-1' });
-    expect(output).toContain('No occurrences found');
-    expect(output).toContain('fp-1');
+    expect(output).toContain('No occurrences found for fingerprint "fp-1" matching the filters.');
   });
 
   it('renders occurrence details including the stack trace', () => {
