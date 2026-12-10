@@ -319,7 +319,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(await reqErr.response.text()).toBe('');
     expect(reqErr.message).toBe(
       "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)\n" +
-        'Details for support: upload ID upload-id-123, time 2026-12-10T21:04:05Z, bucket example-bucket'
+        'GCS details for support: upload ID upload-id-123, time 2026-12-10T21:04:05Z, URL https://storage.googleapis.com/example-bucket/prod/actor/key'
     );
     // Analytics groups failures by reason, so the reason leaves out the per-request support details.
     expect((reqErr as RequestError & { analyticsReason?: string }).analyticsReason).toBe(
@@ -391,14 +391,14 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(reqErr.message).not.toContain('\u001b');
     expect(reqErr.message).not.toContain('Corporate Proxy Blocked Upload');
     expect(reqErr.message).toMatch(
-      /\nDetails for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, bucket example-bucket$/
+      /\nGCS details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/storage\.googleapis\.com\/example-bucket\/prod\/actor\/key$/
     );
     expect(String(debugSpy.mock.calls[0][0])).not.toContain('Corporate Proxy Blocked Upload');
   });
 
   // Date.parse reads the asctime format as local time, so only IMF-fixdate headers are used.
   it.each(['not-a-date', 'Thu Dec 10 21:04:05 2020', '0'])(
-    'uses the local clock for Date header %p and reads the bucket from a virtual-hosted URL',
+    'uses the local clock for Date header %p and prints a virtual-hosted URL without the query string',
     async dateHeader => {
       jest.spyOn(Log, 'debug').mockImplementation(() => {});
       mockCreateUploadSessionAsync.mockResolvedValue({
@@ -440,7 +440,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
       expect(firstLine).toBe('Request failed: 403 (Forbidden) - AccessDenied: Access denied.');
       expect(otherLines).toEqual([]);
       const match = supportLine.match(
-        /^Details for support: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), bucket example-bucket$/
+        /^GCS details for support: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), URL https:\/\/example-bucket\.storage\.googleapis\.com\/prod\/actor\/key$/
       );
       expect(match).not.toBeNull();
       const reportedTimeMs = Date.parse(match![1]);
@@ -488,7 +488,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
 
     expect(caughtError).toBeInstanceOf(RequestError);
     expect((caughtError as RequestError).message).toMatch(
-      /^Request failed: 403 \(Forbidden\)\nDetails for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, bucket example-bucket$/
+      /^Request failed: 403 \(Forbidden\)\nGCS details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/storage\.googleapis\.com\/example-bucket\/prod\/actor\/key$/
     );
     expect(debugSpy).toHaveBeenCalledTimes(1);
     const debugText = String(debugSpy.mock.calls[0][0]);
@@ -794,9 +794,13 @@ describe('loopback HTTP upload error handling', () => {
     expect(reqErr.message).not.toContain('leak-status');
     expect(reqErr.message).toContain('?<redacted>');
     expect(reqErr.message).toContain('AccessDenied: Access denied.');
-    // The loopback host is not Cloud Storage and sends no upload ID, so the line has only the time.
+    // The loopback server sends no upload ID, so the line has only the time and the URL.
     const [, supportLine, ...otherLines] = reqErr.message.split('\n');
-    expect(supportLine).toMatch(/^Details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(supportLine).toMatch(
+      new RegExp(
+        `^GCS details for support: time \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z, URL http://127\\.0\\.0\\.1:${address.port}/prod/actor/key$`
+      )
+    );
     expect(otherLines).toEqual([]);
     expect(util.inspect(reqErr, { depth: 5 })).not.toContain('leak-url');
     expect(util.inspect(reqErr, { depth: 5 })).not.toContain('leak-status');
@@ -945,7 +949,7 @@ describe(uploadWithPresignedPostWithRetryAsync, () => {
         onBegin
       )
     ).rejects.toThrow(
-      /^Request failed: 403 \(Forbidden\) - AccessDenied: Access denied\. \(We're sorry, but this service is not available in your location\)\nDetails for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, bucket example-bucket$/
+      /^Request failed: 403 \(Forbidden\) - AccessDenied: Access denied\. \(We're sorry, but this service is not available in your location\)\nGCS details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/example-bucket\.storage\.googleapis\.com\/$/
     );
     expect(onBegin).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);

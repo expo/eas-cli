@@ -26,7 +26,6 @@ const SAFE_RESPONSE_HEADERS = [
   'via',
   'date',
 ] as const;
-const GCS_HOSTNAME = 'storage.googleapis.com';
 // The HTTP date format that Cloud Storage sends (RFC 9110 IMF-fixdate), for example "Thu, 10 Dec 2026 21:04:05 GMT".
 const IMF_FIXDATE_REGEX =
   /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
@@ -462,34 +461,9 @@ function sanitizeUrlForDebug(rawUrl: string): string {
   }
 }
 
-/**
- * Returns the bucket name from a path-style (`storage.googleapis.com/<bucket>/...`) or
- * virtual-hosted-style (`<bucket>.storage.googleapis.com`) Cloud Storage URL.
- */
-function getGcsBucketNameFromUrl(rawUrl: string): string | undefined {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return undefined;
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  let bucket: string | undefined;
-  if (hostname === GCS_HOSTNAME) {
-    bucket = parsed.pathname.split('/').find(segment => segment.length > 0);
-    if (bucket) {
-      try {
-        bucket = decodeURIComponent(bucket);
-      } catch {
-        // Keep the raw path segment if it is not valid percent-encoding.
-      }
-    }
-  } else if (hostname.endsWith(`.${GCS_HOSTNAME}`)) {
-    bucket = hostname.slice(0, -(GCS_HOSTNAME.length + 1));
-  }
-
-  return bucket ? sanitizeDiagnosticField(bucket, 222) || undefined : undefined;
+/** Returns the request URL without its query string, which holds the signature. */
+function formatUrlForSupport(rawUrl: string): string | undefined {
+  return sanitizeDiagnosticField(sanitizeUrlForDebug(rawUrl), 512) || undefined;
 }
 
 /**
@@ -505,24 +479,24 @@ function formatFailureTimestamp(dateHeader: string | undefined): string {
 }
 
 /**
- * Formats the identifiers that Google Cloud support needs to trace a failed upload request:
- * the `x-guploader-uploadid` response header, the time, and the bucket.
+ * Formats the details that Google Cloud support needs to trace a failed upload request:
+ * the `x-guploader-uploadid` response header, the time, and the request URL.
  */
 function formatSupportDetails({
   uploadId,
   time,
-  bucket,
+  url,
 }: {
   uploadId?: string;
   time: string;
-  bucket?: string;
+  url?: string;
 }): string {
   const parts = [
     ...(uploadId ? [`upload ID ${uploadId}`] : []),
     `time ${time}`,
-    ...(bucket ? [`bucket ${bucket}`] : []),
+    ...(url ? [`URL ${url}`] : []),
   ];
-  return `Details for support: ${parts.join(', ')}`;
+  return `GCS details for support: ${parts.join(', ')}`;
 }
 
 function collectSafeResponseHeaders(response: Response): Record<string, string> {
@@ -745,7 +719,7 @@ async function enrichGcsUploadErrorAsync(
     const supportDetails = formatSupportDetails({
       uploadId: headers['x-guploader-uploadid'],
       time: formatFailureTimestamp(headers.date),
-      bucket: getGcsBucketNameFromUrl(context.url),
+      url: formatUrlForSupport(context.url),
     });
 
     Log.debug(
