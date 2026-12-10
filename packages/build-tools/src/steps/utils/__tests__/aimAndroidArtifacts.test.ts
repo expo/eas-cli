@@ -29,6 +29,8 @@ beforeEach(async () => {
       res.writeHead(404).end();
     } else if (req.url === '/corrupt') {
       res.end(Buffer.alloc(bytes.length));
+    } else if (req.url === '/truncated') {
+      res.end(bytes.subarray(0, -1));
     } else {
       res.end(bytes);
     }
@@ -91,10 +93,13 @@ it('replaces a same-size corrupt cache entry and refreshes an expired URL', asyn
   expect(await fs.readdir(cache)).toEqual([pin.sha256]);
 });
 
-it.each(['/gone', '/corrupt'])('never publishes a missing or invalid object (%s)', async route => {
-  await expect(resolveArtifact(async () => baseUrl + route)).rejects.toThrow(
-    'workflow artifact retention'
-  );
-  expect(requests).toEqual([route, route]);
-  expect(await fs.readdir(path.join(dir, 'cache'))).toEqual([]);
-});
+it.each(['/gone', '/corrupt', '/truncated'])(
+  'never publishes a missing or invalid object (%s)',
+  async route => {
+    await expect(resolveArtifact(async () => baseUrl + route)).rejects.toThrow(
+      'workflow artifact retention'
+    );
+    expect(requests).toEqual([route, route]);
+    expect(await fs.readdir(path.join(dir, 'cache'))).toEqual([]);
+  }
+);
