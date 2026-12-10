@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import promiseRetry from 'promise-retry';
 
 import { ExpoGraphqlClient } from './commandUtils/context/contextUtils/createGraphqlClient';
-import fetch, { RequestError, Response } from './fetch';
+import fetch, { Headers, RequestError, RequestInit, Response } from './fetch';
 import {
   AccountUploadSessionType,
   AppUploadSessionType,
@@ -26,6 +26,8 @@ const SAFE_RESPONSE_HEADERS = [
   'via',
   'date',
 ] as const;
+const URL_WITH_QUERY_REGEX = /(https?:\/\/[^\s'"<>?]+)\?[^\s'"<>]+/i;
+const URL_WITH_QUERY_GLOBAL_REGEX = /(https?:\/\/[^\s'"<>?]+)\?[^\s'"<>]+/gi;
 
 export interface GcsErrorDetails {
   code?: string;
@@ -163,6 +165,11 @@ async function uploadWithPresignedPostAsync(
   }
   form.append('file', fs.createReadStream(file), { knownLength: fileSize });
   const formHeaders = form.getHeaders();
+  const abortController = new AbortController();
+  const abortRequest = (): void => {
+    form.on('error', () => {});
+    abortController.abort();
+  };
   try {
     return await fetch(presignedPost.url, {
       method: 'POST',
@@ -170,12 +177,14 @@ async function uploadWithPresignedPostAsync(
       headers: {
         ...formHeaders,
       },
+      signal: abortController.signal as RequestInit['signal'],
     });
   } catch (error: any) {
     throw await enrichGcsUploadErrorAsync(error, {
       url: presignedPost.url,
       method: 'POST',
       fileSize,
+      onAbort: abortRequest,
     });
   }
 }
@@ -196,6 +205,11 @@ async function uploadWithSignedUrlWithProgressAsync(
   const contentMd5 = await computeFileMd5Base64Async(file);
 
   const readStream = fs.createReadStream(file);
+  const abortController = new AbortController();
+  const abortRequest = (): void => {
+    readStream.on('error', () => {});
+    abortController.abort();
+  };
   const uploadPromise = fetch(signedUrl.url, {
     method: 'PUT',
     body: readStream,
@@ -204,6 +218,7 @@ async function uploadWithSignedUrlWithProgressAsync(
       'Content-Length': String(fileSize), // make GCS reject the request if the file size changes during the upload
       'Content-MD5': contentMd5, // make GCS reject the request if the uploaded bytes do not match this checksum
     },
+    signal: abortController.signal as RequestInit['signal'],
   });
 
   let currentSize = 0;
@@ -227,12 +242,18 @@ async function uploadWithSignedUrlWithProgressAsync(
     handleProgressEvent({ isComplete: true });
     return response;
   } catch (error: any) {
+    const bytesReadFromFile = currentSize;
     const enrichedError = await enrichGcsUploadErrorAsync(error, {
       url: signedUrl.url,
       method: 'PUT',
       fileSize,
-      bytesReadFromFile: currentSize,
+      bytesReadFromFile,
+      onAbort: abortRequest,
     });
+    if (!readStream.destroyed) {
+      readStream.on('error', () => {});
+      readStream.destroy();
+    }
     handleProgressEvent({ isComplete: true, error: enrichedError as Error });
     throw enrichedError;
   }
@@ -260,11 +281,11 @@ function decodeXmlEntities(value: string): string {
 
 function sanitizeDiagnosticField(value: string, maxLength: number): string {
   const cleaned = value
-    // Strip C0/C1 control characters except tab/newline/CR before collapsing whitespace.
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
+    // Strip C0/C1 control characters (except tab/newline/CR) and Unicode format characters before collapsing whitespace.
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/(https?:\/\/[^\s'"<>]+?)\?[^\s'"<>]+/g, '$1?<redacted>');
+    .replace(URL_WITH_QUERY_GLOBAL_REGEX, '$1?<redacted>');
   if (cleaned.length <= maxLength) {
     return cleaned;
   }
@@ -403,7 +424,8 @@ function getProxyDebugInfo(): { httpsProxyConfigured: boolean; uppercaseHttpsPro
 async function readStreamBoundedAsync(
   stream: NodeJS.ReadableStream & { destroy?: () => void; pause?: () => void },
   timeoutMs: number,
-  maxBytes: number
+  maxBytes: number,
+  onAbort?: () => void
 ): Promise<{ text: string | null; readError?: string }> {
   return await new Promise(resolve => {
     const chunks: Buffer[] = [];
@@ -423,8 +445,9 @@ async function readStreamBoundedAsync(
 
     const destroyStream = (): void => {
       cleanup();
-      // Ignore late stream teardown errors after bounding or timing out.
+      // Ignore late stream teardown errors (including node-fetch AbortError) after bounding or timing out.
       stream.on('error', () => {});
+      onAbort?.();
       if (typeof stream.destroy === 'function') {
         stream.destroy();
       } else if (typeof stream.pause === 'function') {
@@ -474,20 +497,21 @@ async function readStreamBoundedAsync(
         return;
       }
       settled = true;
-      cleanup();
+      destroyStream();
       const message = err instanceof Error ? err.message : String(err);
       resolve({ text: null, readError: sanitizeDiagnosticField(message, 300) });
     };
 
+    // Keep the timer referenced so Node does not exit early if node-fetch leaves the body stream open on socket drop.
     timer = setTimeout(() => {
       if (settled) {
         return;
       }
       settled = true;
       destroyStream();
-      resolve({ text: null, readError: 'Timed out reading response body' });
+      const partialText = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : null;
+      resolve({ text: partialText, readError: 'Timed out reading response body' });
     }, timeoutMs);
-    timer.unref?.();
 
     stream.on('data', onData);
     stream.on('end', onEnd);
@@ -498,18 +522,22 @@ async function readStreamBoundedAsync(
 
 /**
  * Reads up to `maxBytes` of an HTTP error response body within `timeoutMs`,
- * destroying the underlying stream when the limit or deadline is reached.
+ * destroying the underlying stream and invoking `onAbort` when the limit or deadline is reached.
  */
 export async function readResponseTextSafelyAsync(
   response: Response,
   timeoutMs = RESPONSE_BODY_READ_TIMEOUT_MS,
-  maxBytes = MAX_RESPONSE_BODY_BYTES
+  maxBytes = MAX_RESPONSE_BODY_BYTES,
+  onAbort?: () => void
 ): Promise<{ text: string | null; readError?: string }> {
   if ((response as { bodyUsed?: boolean })?.bodyUsed) {
     return { text: null, readError: 'Response body already used' };
   }
 
   const body = (response as { body?: unknown })?.body;
+  if (body === null) {
+    return { text: '' };
+  }
   if (Buffer.isBuffer(body)) {
     return { text: body.subarray(0, maxBytes).toString('utf8') };
   }
@@ -520,37 +548,34 @@ export async function readResponseTextSafelyAsync(
     return await readStreamBoundedAsync(
       body as NodeJS.ReadableStream & { destroy?: () => void; pause?: () => void },
       timeoutMs,
-      maxBytes
+      maxBytes,
+      onAbort
     );
   }
 
-  if (typeof response?.text !== 'function') {
-    return { text: null, readError: 'Response body reader unavailable' };
-  }
+  return { text: null, readError: 'Response body stream unavailable' };
+}
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new Error('Timed out reading response body'));
-      }, timeoutMs);
-      timer.unref?.();
-    });
-    const textPromise = response.text();
-    // Prevent unhandled rejection if the underlying stream errors after the timeout wins the race.
-    textPromise.catch(() => {});
-    const text = await Promise.race([textPromise, timeoutPromise]);
-    return { text: text.slice(0, maxBytes) };
-  } catch (err: any) {
-    return {
-      text: null,
-      readError: sanitizeDiagnosticField(err?.message ?? String(err), 300),
-    };
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
+function createSanitizedErrorResponse(
+  response: Response,
+  fallbackUrl: string,
+  sanitizedStatusText: string,
+  safeHeadersMap: Record<string, string>
+): Response {
+  const safeHeaders = new Headers();
+  for (const [key, value] of Object.entries(safeHeadersMap)) {
+    try {
+      safeHeaders.set(key, value);
+    } catch {
+      // Ignore values rejected by node-fetch Headers validation (e.g. non-ASCII characters).
     }
   }
+  return new Response(undefined, {
+    url: sanitizeUrlForDebug(response.url || fallbackUrl),
+    status: response.status,
+    statusText: sanitizedStatusText,
+    headers: safeHeaders,
+  });
 }
 
 async function enrichGcsUploadErrorAsync(
@@ -560,10 +585,16 @@ async function enrichGcsUploadErrorAsync(
     method: 'PUT' | 'POST';
     fileSize?: number;
     bytesReadFromFile?: number;
+    onAbort?: () => void;
   }
 ): Promise<unknown> {
   if (error instanceof RequestError) {
-    const { text, readError } = await readResponseTextSafelyAsync(error.response);
+    const { text, readError } = await readResponseTextSafelyAsync(
+      error.response,
+      RESPONSE_BODY_READ_TIMEOUT_MS,
+      MAX_RESPONSE_BODY_BYTES,
+      context.onAbort
+    );
     const headers = collectSafeResponseHeaders(error.response);
     const contentType = headers['content-type']?.toLowerCase();
 
@@ -572,11 +603,16 @@ async function enrichGcsUploadErrorAsync(
       gcsError = parseGcsJsonError(text);
     }
 
-    let enrichedMessage = error.message;
+    const sanitizedStatusText = sanitizeDiagnosticField(error.response.statusText ?? '', 100);
+    const baseMessage = `Request failed: ${error.response.status}${
+      sanitizedStatusText ? ` (${sanitizedStatusText})` : ''
+    }`;
+
+    let enrichedMessage = baseMessage;
     if (gcsError) {
-      enrichedMessage = `${error.message} - ${formatGcsErrorSummary(gcsError)}`;
+      enrichedMessage = `${baseMessage} - ${formatGcsErrorSummary(gcsError)}`;
     } else if (contentType?.includes('text/html')) {
-      enrichedMessage = `${error.message} - Received an HTML response${
+      enrichedMessage = `${baseMessage} - Received an HTML response${
         headers.server ? ` (server: ${headers.server})` : ''
       } instead of a Google Cloud Storage response, which may indicate a proxy or firewall intercepted the upload.`;
     }
@@ -592,7 +628,7 @@ async function enrichGcsUploadErrorAsync(
             : {}),
           proxy: getProxyDebugInfo(),
           status: error.response.status,
-          statusText: error.response.statusText,
+          statusText: sanitizedStatusText,
           ...(Object.keys(headers).length > 0 ? { headers } : {}),
           ...(gcsError ? { gcsError } : {}),
           ...(readError ? { bodyReadError: readError } : {}),
@@ -602,7 +638,10 @@ async function enrichGcsUploadErrorAsync(
       )}`
     );
 
-    return new RequestError(enrichedMessage, error.response);
+    return new RequestError(
+      enrichedMessage,
+      createSanitizedErrorResponse(error.response, context.url, sanitizedStatusText, headers)
+    );
   }
 
   const errorObj =
@@ -636,7 +675,7 @@ async function enrichGcsUploadErrorAsync(
     )}`
   );
 
-  if (error instanceof Error && /(https?:\/\/[^\s'"<>]+?)\?[^\s'"<>]+/.test(error.message)) {
+  if (error instanceof Error && URL_WITH_QUERY_REGEX.test(error.message)) {
     const sanitizedError = new Error(sanitizeDiagnosticField(error.message, 500));
     sanitizedError.name = error.name;
     for (const field of ['code', 'type', 'errno', 'syscall'] as const) {
