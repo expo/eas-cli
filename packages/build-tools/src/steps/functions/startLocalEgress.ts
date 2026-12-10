@@ -224,10 +224,9 @@ export function createStartLocalEgressBuildFunction(): BuildFunction {
         logger.info(
           `Local egress is configured on network service "${service}". HTTP(S) and WebSocket ` +
             'requests that honor the system proxy (WebKit, URLSession and other CFNetwork clients) ' +
-            'fail until the EAS CLI egress client connects, then exit from that machine. Once the ' +
-            'Simulator boots, proxy environment variables are set inside it for clients that read ' +
-            'them (gRPC, libcurl), and the local egress guard is installed so that connections which ' +
-            'ignore both are refused in the process that makes them and reported here.'
+            'fail until the EAS CLI egress client connects, then exit from that machine. When the ' +
+            'Simulator session starts, build-tools sets proxy environment variables for clients ' +
+            'such as gRPC and libcurl. The egress guard refuses covered direct connections.'
         );
       } catch (error) {
         finishSetup();

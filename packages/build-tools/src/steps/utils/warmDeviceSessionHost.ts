@@ -2,20 +2,39 @@ import type { bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
 
 import { type CustomBuildContext } from '../../customBuildContext';
+import type { IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
 import { stopWarmSimulatorAsync } from '../../utils/warmSimulator';
 import { IosSimulatorRecordingUtils } from './IosSimulatorRecordingUtils';
 import { type DeviceSessionServer } from './deviceSessionHost';
+import { configureRequiredSimulatorProxyEnvironmentAsync } from './localEgress';
 import { fetchWebPreviewTurnArgsAsync } from './remoteDeviceRunSession';
 import { type WarmIosSession, tryClaimWarmIosSessionAsync } from './warmIosSession';
 
 /** Adoption failed before app actions, so the caller can stop warmup and start cold. */
 export class WarmSessionAdoptionError extends Error {
-  constructor() {
+  constructor(
+    message = 'Could not connect to the warm iOS Simulator. Retry the job.',
+    readonly rejectedBeforeClaim = false
+  ) {
     // The adoption command line includes TURN credentials, so the cause stays out of the message.
-    super('Could not adopt the warm Simulator for this job.');
+    super(message);
     this.name = 'WarmSessionAdoptionError';
   }
+}
+
+/** serve-sim --quiet reports this when the private adoption preflight finds no guard. */
+function refusedUnenrolledWarmBoot(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    error.status === 1 &&
+    'stdout' in error &&
+    typeof error.stdout === 'string' &&
+    error.stdout.trim() ===
+      JSON.stringify({ error: 'No compatible resident egress enrollment; use a cold start' })
+  );
 }
 
 /** A session server that adopts the warm serve-sim for the job's device instead of launching one. */
@@ -52,15 +71,31 @@ export function createWarmDeviceSessionServer(
           ? ['--recording-output', recording.output, '--recording-id', recording.recordingId]
           : [];
         const timeout = AbortSignal.timeout(360_000);
-        await spawn(command, [...args, '--single-device', udid, '--adopt', ...recordingArgs], {
+        const egressArgs = warm.localEgress ? ['--quiet', '--enable', 'egressGuard'] : [];
+        await spawn(
+          command,
+          [...args, '--single-device', udid, '--adopt', ...recordingArgs, ...egressArgs],
+          { env, stdio: 'pipe', signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw new WarmSessionAdoptionError(undefined, refusedUnenrolledWarmBoot(error));
+      }
+      if (warm.localEgress) {
+        await configureRequiredSimulatorProxyEnvironmentAsync({
+          udid: udid as IosSimulatorUuid,
           env,
-          stdio: 'pipe',
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          handoff: warm.localEgress,
+          signal,
         });
+      }
+      try {
         await warm.prepareToolsAsync(signal);
       } catch {
         signal?.throwIfAborted();
-        throw new WarmSessionAdoptionError();
+        throw new WarmSessionAdoptionError(
+          'Could not start the controller for the warm iOS Simulator. Retry the job.'
+        );
       }
       return { ...warm.process, stopAsync };
     },
@@ -110,7 +145,10 @@ export async function runOnWarmIosSimulatorAsync<T>(
         'Could not stop the warm Simulator after failure.'
       );
     }
-    if (!(error instanceof WarmSessionAdoptionError)) {
+    if (
+      !(error instanceof WarmSessionAdoptionError) ||
+      (warm.localEgress && !error.rejectedBeforeClaim)
+    ) {
       throw error;
     }
     claim.logger.warn('Could not adopt the warm Simulator; starting a cold Simulator.');

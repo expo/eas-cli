@@ -10,13 +10,9 @@ import {
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
-import {
-  PackageManager,
-  resolveConfiguredPackageManager,
-  resolvePackageExec,
-} from '../../utils/packageManager';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
 import { buildLocalEgressSimulatorEnvironment, readLocalEgressHandoffAsync } from './localEgress';
+import { serveSimSupportsLocalEgressAsync } from './residentEgressSupport';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
@@ -71,6 +67,7 @@ export async function resolveIosSessionStartupAsync({
   signal,
   resolveBootLibrariesAsync,
   serveSimPackageVersion,
+  adoptWarmSimulator = false,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -91,6 +88,7 @@ export async function resolveIosSessionStartupAsync({
    */
   resolveBootLibrariesAsync?: () => Promise<string[]>;
   serveSimPackageVersion?: string;
+  adoptWarmSimulator?: boolean;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if ((bootSimulator || installAppPath) && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
@@ -133,6 +131,9 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
+  if (adoptWarmSimulator) {
+    return { launch, iosStartup: { iosSimulatorUdid, installAppPath } };
+  }
   const handoff = await readLocalEgressHandoffAsync();
   signal?.throwIfAborted();
   const localEgress = handoff?.platform !== 'android' ? handoff : null;
@@ -204,13 +205,7 @@ async function tryResolveServeSimVersionForLocalEgressAsync(
       env,
       signal,
     });
-    const { command, args } = resolvePackageExec(
-      resolveConfiguredPackageManager(env, PackageManager.NPM),
-      [`@expo/serve-sim@${version}`, '--egress-guard-support']
-    );
-    const { stdout } = await spawn(command, args, { env, signal, stdio: 'pipe', timeout: 30_000 });
-    signal?.throwIfAborted();
-    return stdout.trim() === 'resident-egress-v1' ? version : undefined;
+    return (await serveSimSupportsLocalEgressAsync(version, { env, signal })) ? version : undefined;
   } catch {
     signal?.throwIfAborted();
     return undefined;
