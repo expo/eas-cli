@@ -37,11 +37,15 @@ import {
   installArgentAsync,
 } from '../startArgentRemoteSession';
 import { PackageManager } from '../../../utils/packageManager';
-import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
-import { resolveLocalEgressServeSimBootEnvironmentAsync } from '../../utils/localEgressGuard';
-import * as localEgress from '../../utils/localEgress';
+import { readLocalEgressHandoffAsync } from '../../utils/localEgress';
 import * as warmSimulator from '../../../utils/warmSimulator';
+import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
 
+jest.mock('../../utils/localEgress', () => ({
+  ...jest.requireActual('../../utils/localEgress'),
+  readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
+  monitorLocalEgressAsync: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock('../../utils/endDeviceApps');
 // Redirect ~/.argent (where the tool-server writes its state file and event log) to a temp
 // home so waitForArgentToolServerStateAsync — which lives in the module under test and cannot
@@ -79,11 +83,6 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
       .mockResolvedValue([{ name: 'iPhone 17', udid: 'selected-ios-udid' }]),
     getDeviceAsync: jest.fn().mockResolvedValue({ state: 'Shutdown' }),
   },
-}));
-jest.mock('../../utils/localEgressGuard', () => ({
-  resolveLocalEgressServeSimBootEnvironmentAsync: jest.fn().mockResolvedValue(null),
-  startLocalEgressGuardRelayAsync: jest.fn(),
-  rebindLocalEgressGuardRelays: jest.fn(),
 }));
 
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
@@ -1505,29 +1504,24 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
   it.each([false, true])(
     'inserts the Argent bootstrap and reuses its install for local egress (warm fallback: %s)',
     async warmFallback => {
-      const readHandoff = jest.spyOn(localEgress, 'readLocalEgressHandoffAsync');
-      const monitorEgress = jest
-        .spyOn(localEgress, 'monitorLocalEgressAsync')
-        .mockResolvedValue(undefined);
+      const handoff = {
+        url: 'https://egress.example',
+        port: 8090,
+        token: 'test',
+        fingerprint: 'fp',
+      };
       const stopWarm = jest.spyOn(warmSimulator, 'stopWarmSimulatorAsync');
       if (warmFallback) {
-        readHandoff.mockResolvedValue({
-          port: 8899,
-          url: 'https://proxy.example',
-          token: 'test',
-          fingerprint: 'test',
-        });
+        jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
         stopWarm.mockResolvedValue(undefined);
         jest
           .mocked(runOnWarmIosSimulatorAsync)
           .mockImplementationOnce(
             jest.requireActual('../../utils/warmDeviceSessionHost').runOnWarmIosSimulatorAsync
           );
+      } else {
+        jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce(handoff);
       }
-      const guardPath = '/w/bin/egress-guard.dylib';
-      jest
-        .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-        .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: guardPath });
       let installDir: string | undefined;
       jest.mocked(spawn).mockImplementation((async (
         command: string,
@@ -1584,7 +1578,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
           expect.anything(),
           expect.objectContaining({
             iosSimulatorUdid: 'SELECTED-IOS-UDID',
-            bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: `${guardPath}:${bootstrap}` },
+            bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: bootstrap },
           })
         );
         expect(spawn).toHaveBeenCalledWith(
@@ -1604,8 +1598,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
             .mock.calls.filter(([command]) => command === 'bun' || command === 'npx')
         ).toHaveLength(1);
       } finally {
-        readHandoff.mockRestore();
-        monitorEgress.mockRestore();
+        jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(null);
         stopWarm.mockRestore();
         if (installDir) {
           await fs.promises.rm(installDir, { recursive: true, force: true });
@@ -1615,9 +1608,12 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
   );
 
   it('reports Stop, not the killed install, when the session stops during the Argent install', async () => {
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: '/w/bin/egress-guard.dylib' });
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+      url: 'https://egress.example',
+      port: 8090,
+      token: 'test',
+      fingerprint: 'fp',
+    });
     let installDir: string | undefined;
     let rejectInstall!: (error: Error) => void;
     let installStarted!: () => void;
@@ -1698,11 +1694,13 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
     expect(fs.existsSync(installDir!)).toBe(false);
   });
 
-  it('keeps the guard-only boot list and warns when Argent has no bootstrap library', async () => {
-    const guardPath = '/w/bin/egress-guard.dylib';
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValueOnce({ SERVE_SIM_ADDITIONAL_DYLIBS: guardPath });
+  it('warns when Argent has no bootstrap library', async () => {
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+      url: 'https://egress.example',
+      port: 8090,
+      token: 'test',
+      fingerprint: 'fp',
+    });
     let installDir: string | undefined;
     jest.mocked(spawn).mockImplementationOnce((async (
       _command: string,
@@ -1729,7 +1727,7 @@ describe('createStartArgentRemoteSessionBuildFunction orchestration', () => {
       );
       expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: guardPath } })
+        expect.not.objectContaining({ bootEnv: expect.anything() })
       );
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('has no native devtools bootstrap library')

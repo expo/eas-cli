@@ -132,7 +132,6 @@ export async function runAgentDeviceRemoteSessionAsync(
       | {
           iosSimulatorUdid: string;
           bootEnv?: Record<string, string>;
-          residentEgressVersion?: string;
           application?: Promise<ServeSimApplicationOptions | void>;
         };
   }
@@ -182,7 +181,6 @@ export async function runAgentDeviceRemoteSessionAsync(
         networkCaptureFields: capture.networkCaptureFields,
         iosSimulatorUdid: hostBootedDevice?.iosSimulatorUdid,
         bootEnv: hostBootedDevice?.bootEnv,
-        residentEgressVersion: hostBootedDevice?.residentEgressVersion,
         application: hostBootedDevice?.application,
       },
       ...(warm ? [createWarmDeviceSessionServer(ctx, taskLogger, warm)] : [])

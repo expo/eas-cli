@@ -5,7 +5,7 @@ import type { CustomBuildContext } from '../../customBuildContext';
 import { IosSimulatorUtils, type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import type { DeviceSessionServer } from './deviceSessionHost';
-import { assertServeSimSupportsLocalEgressAsync } from './residentEgressSupport';
+import { resolveServeSimVersionForLocalEgressAsync } from './residentEgressSupport';
 import {
   fetchWebPreviewTurnArgsAsync,
   findAvailablePortAsync,
@@ -21,7 +21,6 @@ export async function createColdIosSessionAsync(
     iosSimulatorUdid,
     attachedUdid,
     packageVersion,
-    residentEgressVersion,
     localEgress = false,
     signal,
   }: {
@@ -30,7 +29,6 @@ export async function createColdIosSessionAsync(
     iosSimulatorUdid?: string;
     attachedUdid?: string;
     packageVersion?: string;
-    residentEgressVersion?: string;
     localEgress?: boolean;
     signal?: AbortSignal;
   }
@@ -48,14 +46,20 @@ export async function createColdIosSessionAsync(
       `The iOS Simulator was prepared with serve-sim ${retiredVersion}. Set package_version to ${retiredVersion} to reuse it, or start a new Simulator with the requested version.`
     );
   }
-  if (retiredVersion && localEgress && !residentEgressVersion) {
-    await assertServeSimSupportsLocalEgressAsync(retiredVersion, { env, signal });
-  }
+  const serveSimVersion = localEgress
+    ? await resolveServeSimVersionForLocalEgressAsync(
+        retiredVersion ?? packageVersion ?? 'latest',
+        {
+          env,
+          signal,
+        }
+      )
+    : retiredVersion;
   const turnArgs = await fetchWebPreviewTurnArgsAsync(ctx, { logger });
   const port = await findAvailablePortAsync();
   return {
     port,
-    serveSimVersion: retiredVersion,
+    serveSimVersion,
     turnArgs: Promise.resolve(turnArgs),
     requiresPreviewRetirement: false,
     async startAsync({ command, args, env, logger, signal, secrets, stopGracePeriodMs }) {
@@ -64,10 +68,11 @@ export async function createColdIosSessionAsync(
         await waitForWarmSimulatorCleanupAsync(env, { signal });
       }
       signal?.throwIfAborted();
-      if (retiredVersion && localEgress && attachedUdid) {
+      if (localEgress && attachedUdid) {
         const device = await IosSimulatorUtils.getDeviceAsync({
           udid: attachedUdid as IosSimulatorUuid,
           env,
+          signal,
         });
         signal?.throwIfAborted();
         if (device?.state !== 'Booted') {

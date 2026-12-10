@@ -9,10 +9,6 @@ import {
 } from '../iosSimulatorSession';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
 import { readLocalEgressHandoffAsync } from '../localEgress';
-import {
-  resolveLocalEgressServeSimBootEnvironmentAsync,
-  startLocalEgressGuardRelayAsync,
-} from '../localEgressGuard';
 
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../../utils/IosSimulatorUtils');
@@ -20,10 +16,6 @@ jest.mock('../iosAppArtifact', () => ({ readIosApplicationIdentifierAsync: jest.
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn(),
-}));
-jest.mock('../localEgressGuard', () => ({
-  resolveLocalEgressServeSimBootEnvironmentAsync: jest.fn(),
-  startLocalEgressGuardRelayAsync: jest.fn(),
 }));
 
 const mockedSpawn = jest.mocked(spawn);
@@ -47,7 +39,6 @@ describe('serve-sim Simulator preparation', () => {
       },
     ] as never);
     mockedUtils.resolveUdidAsync.mockResolvedValue('selected-udid' as IosSimulatorUuid);
-    jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue(null);
     jest.mocked(readLocalEgressHandoffAsync).mockReset().mockResolvedValue(null);
     mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as never);
     jest.mocked(readIosApplicationIdentifierAsync).mockResolvedValue('dev.example.app');
@@ -68,7 +59,6 @@ describe('serve-sim Simulator preparation', () => {
     ).rejects.toThrow('iOS launch_args');
     expect(mockedUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
     expect(mockedUtils.resolveUdidAsync).not.toHaveBeenCalled();
-    expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -85,7 +75,6 @@ describe('serve-sim Simulator preparation', () => {
     ).rejects.toThrow('iOS open_url');
     expect(mockedUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
     expect(mockedUtils.resolveUdidAsync).not.toHaveBeenCalled();
-    expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
   });
 
   it('keeps an explicit launch identifier independent of the installed app', async () => {
@@ -129,7 +118,6 @@ describe('serve-sim Simulator preparation', () => {
     expect(startup.iosStartup).toBeUndefined();
     expect(startup.launch.launchAppIdentifier).toBe('previously.installed.app');
     expect(mockedUtils.resolveUdidAsync).not.toHaveBeenCalled();
-    expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -145,90 +133,15 @@ describe('serve-sim Simulator preparation', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.each(['Booted', 'Booting', 'Shutdown'])(
-    'uses the exact release selected from latest for cold resident egress on a %s device',
-    async state => {
-      mockedUtils.getDeviceAsync.mockResolvedValue({ state } as never);
-      jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
-      mockedSpawn
-        .mockResolvedValueOnce({ stdout: '"0.20.0"' } as never)
-        .mockResolvedValueOnce({ stdout: 'resident-egress-v1' } as never);
-      const { iosStartup } = await resolveIosSessionStartupAsync({
-        ...hostOptions,
-        bootSimulator: true,
-        resolveBootLibrariesAsync: async () => ['/tools/bootstrap.dylib'],
-      });
-      expect(iosStartup).toMatchObject({
-        residentEgressVersion: '0.20.0',
-        bootEnv: {
-          SIMCTL_CHILD_HTTP_PROXY: 'http://127.0.0.1:8899',
-          SERVE_SIM_ADDITIONAL_DYLIBS: '/tools/bootstrap.dylib',
-        },
-      });
-      expect(spawn).toHaveBeenNthCalledWith(
-        1,
-        'npm',
-        expect.arrayContaining(['view', '@expo/serve-sim@latest', 'version']),
-        expect.anything()
-      );
-      expect(spawn).toHaveBeenNthCalledWith(
-        2,
-        'npx',
-        ['--yes', '@expo/serve-sim@0.20.0', '--egress-guard-support'],
-        expect.anything()
-      );
-      expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
-      expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
-      if (state === 'Shutdown') {
-        expect(spawn).toHaveBeenCalledTimes(2);
-      } else {
-        expect(spawn).toHaveBeenNthCalledWith(
-          3,
-          'xcrun',
-          ['simctl', 'shutdown', 'SELECTED-UDID'],
-          expect.anything()
-        );
-      }
-    }
-  );
-
-  it('keeps legacy injection when the requested release lacks resident support', async () => {
+  it('passes the tool bootstrap library to a local-egress boot', async () => {
     jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
-    mockedSpawn.mockRejectedValueOnce(new Error('Unknown option'));
-    jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue({
-      SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib',
-    });
-    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
     const { iosStartup } = await resolveIosSessionStartupAsync({
       ...hostOptions,
       bootSimulator: true,
-      serveSimPackageVersion: '0.14.7',
+      resolveBootLibrariesAsync: async () => ['/tools/bootstrap.dylib'],
     });
-    expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn).toHaveBeenCalledWith(
-      'npx',
-      ['--yes', '@expo/serve-sim@0.14.7', '--egress-guard-support'],
-      expect.anything()
-    );
-    expect(iosStartup?.residentEgressVersion).toBeUndefined();
-    expect(iosStartup?.bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS).toBe('/guard.dylib');
-    expect(startLocalEgressGuardRelayAsync).toHaveBeenCalledTimes(1);
-  });
-
-  it('inserts the boot libraries after the libraries the boot already inserts', async () => {
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib', SIMCTL_CHILD_A: '1' });
-    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
-    const startup = await resolveIosSessionStartupAsync({
-      ...hostOptions,
-      bootSimulator: true,
-      resolveBootLibrariesAsync: async () => ['/argent/bootstrap.dylib'],
-    });
-    expect(startup.iosStartup?.bootEnv).toEqual({
-      SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib:/argent/bootstrap.dylib',
-      SIMCTL_CHILD_A: '1',
-    });
+    expect(iosStartup?.bootEnv).toEqual({ SERVE_SIM_ADDITIONAL_DYLIBS: '/tools/bootstrap.dylib' });
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it('does not resolve boot libraries when the boot inserts no libraries', async () => {
@@ -246,79 +159,6 @@ describe('serve-sim Simulator preparation', () => {
     const startup = await resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true });
     expect(startup.iosStartup?.iosSimulatorUdid).toBe('SELECTED-UDID');
     expect(startup.launch.launchAppIdentifier).toBeUndefined();
-  });
-
-  it.each(['Booted', 'Booting', 'Shutdown'])(
-    'prepares guarded startup on a %s device',
-    async state => {
-      const bootEnv = { SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' };
-      jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue(bootEnv);
-      mockedUtils.getDeviceAsync.mockResolvedValue({ state } as never);
-      const startup = await resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true });
-      expect(startup.iosStartup).toEqual({
-        iosSimulatorUdid: 'SELECTED-UDID',
-        bootEnv,
-        installAppPath: undefined,
-      });
-      if (state === 'Shutdown') {
-        expect(spawn).not.toHaveBeenCalled();
-      } else {
-        expect(spawn).toHaveBeenCalledWith(
-          'xcrun',
-          ['simctl', 'shutdown', 'SELECTED-UDID'],
-          expect.anything()
-        );
-      }
-      expect(startLocalEgressGuardRelayAsync).toHaveBeenCalled();
-      expect(mockedUtils.bootAsync).not.toHaveBeenCalled();
-    }
-  );
-
-  it('preserves the Stop reason when Simulator shutdown rejects after cancellation', async () => {
-    const controller = new AbortController();
-    const stopped = new Error('Session stopped');
-    const wrapped = new Error('Shutdown process aborted', { cause: stopped });
-    let shutdownEntered!: () => void;
-    const entered = new Promise<void>(resolve => {
-      shutdownEntered = resolve;
-    });
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
-    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as never);
-    mockedSpawn.mockImplementationOnce((_command, _args, options) => {
-      shutdownEntered();
-      return new Promise((_resolve, reject) =>
-        options!.signal!.addEventListener('abort', () => reject(wrapped), { once: true })
-      ) as ReturnType<typeof spawn>;
-    });
-    const running = resolveIosSessionStartupAsync({
-      ...hostOptions,
-      bootSimulator: true,
-      signal: controller.signal,
-    });
-    running.catch(() => {});
-    await entered;
-    controller.abort(stopped);
-    await expect(running).rejects.toBe(stopped);
-    expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
-  });
-
-  it('preserves a genuine Simulator shutdown failure', async () => {
-    const failure = new Error('Could not shut down Simulator');
-    jest
-      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
-      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
-    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as never);
-    mockedSpawn.mockRejectedValueOnce(failure);
-    await expect(
-      resolveIosSessionStartupAsync({
-        ...hostOptions,
-        bootSimulator: true,
-        signal: new AbortController().signal,
-      })
-    ).rejects.toBe(failure);
-    expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
   });
 
   it('resolves an explicit Simulator without booting or configuring it', async () => {
