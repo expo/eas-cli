@@ -5,12 +5,14 @@ import path from 'node:path';
 
 import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../../utils/warmSimulator';
 import { readLocalEgressHandoffAsync } from '../localEgress';
+import { serveSimSupportsLocalEgressAsync } from '../residentEgressSupport';
 import { runOnWarmIosSimulatorAsync } from '../warmDeviceSessionHost';
 import { followWarmLog } from '../warmLogReader';
 import { tryClaimWarmIosSessionAsync } from '../warmIosSession';
 
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../localEgress');
+jest.mock('../residentEgressSupport');
 jest.mock('../warmLogReader');
 
 const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
@@ -29,6 +31,7 @@ const claim = {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(stopWarmSimulatorAsync).mockResolvedValue();
+  jest.mocked(serveSimSupportsLocalEgressAsync).mockResolvedValue(true);
   jest
     .mocked(runSimulatorLauncherAsync)
     .mockImplementation(async ([command]) => (command === 'claim' ? JSON.stringify(claim) : '{}'));
@@ -150,7 +153,7 @@ it.each([
   ],
   ['a job Simulator setting', { env: { ...env, SIMCTL_CHILD_FOO: '1' } }, () => {}],
   [
-    'a local egress session',
+    'a local egress session without an exact serve-sim version',
     {},
     () => jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({ port: 1 } as never),
   ],
@@ -159,6 +162,73 @@ it.each([
   await expect(
     tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger, ...options })
   ).resolves.toBeUndefined();
+  expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+});
+
+const localEgress = {
+  port: 8899,
+  url: 'https://tunnel.example',
+  token: 'test',
+  fingerprint: 'test',
+};
+const pinnedClaim = {
+  ...claim,
+  server: { ...claim.server, startupDevice: 'udid' },
+  serveSimVersion: '0.20.0',
+};
+
+it('uses the existing launcher claim for local egress on the prepared device', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
+  jest.mocked(runSimulatorLauncherAsync).mockResolvedValueOnce(JSON.stringify(pinnedClaim));
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger })
+  ).resolves.toMatchObject({ localEgress, serveSimVersion: '0.20.0' });
+  expect(runSimulatorLauncherAsync).toHaveBeenCalledWith(['claim', 'serve-sim'], {
+    env,
+    signal: undefined,
+  });
+  expect(serveSimSupportsLocalEgressAsync).toHaveBeenCalledWith('0.20.0', {
+    env,
+    signal: undefined,
+  });
+  expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+});
+
+it('uses cold startup for local egress if the launcher selected a different device', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
+  jest
+    .mocked(runSimulatorLauncherAsync)
+    .mockResolvedValueOnce(
+      JSON.stringify({ ...pinnedClaim, device: { ...claim.device, udid: 'OTHER-UDID' } })
+    );
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger })
+  ).resolves.toBeUndefined();
+  expect(serveSimSupportsLocalEgressAsync).not.toHaveBeenCalled();
+  expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+});
+
+it('stops a claimed Simulator that uses a serve-sim release without local egress support', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
+  jest.mocked(runSimulatorLauncherAsync).mockResolvedValueOnce(JSON.stringify(pinnedClaim));
+  jest.mocked(serveSimSupportsLocalEgressAsync).mockResolvedValue(false);
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger })
+  ).resolves.toBeUndefined();
+  expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+});
+
+it('starts Argent cold when local egress needs its native bootstrap', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({
+    port: 8899,
+    url: 'https://tunnel.example',
+    token: 'test',
+    fingerprint: 'test',
+  });
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'argent', env, logger })
+  ).resolves.toBeUndefined();
+  expect(runSimulatorLauncherAsync).not.toHaveBeenCalled();
   expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
 });
 
