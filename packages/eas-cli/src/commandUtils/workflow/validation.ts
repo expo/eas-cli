@@ -56,7 +56,9 @@ export async function validateWorkflowFileAsync(
   });
 
   Log.debug(`Validating workflow local composite functions...`);
-  await validateWorkflowLocalCompositeFunctionsAsync(parsedYaml, projectDir);
+  await runLocalCheckAsync('local composite functions', () =>
+    validateWorkflowLocalCompositeFunctionsAsync(parsedYaml, projectDir)
+  );
 
   // Check for other errors using the server-side validation
   Log.debug(`Validating workflow on server...`);
@@ -76,8 +78,9 @@ async function runLocalCheckAsync(
       error instanceof RangeError
     ) {
       throw new Error(
-        `EAS CLI hit an internal error while checking the ${checkName} of this workflow (${error.message}). ` +
-          'This is a bug in EAS CLI. Please report it at https://github.com/expo/eas-cli/issues.',
+        `Could not check the ${checkName} of this workflow: ${error.message}\n` +
+          'Make sure that the workflow file matches the documented format. ' +
+          'If the file is correct, this is a bug in EAS CLI. Report it at https://github.com/expo/eas-cli/issues.',
         { cause: error }
       );
     }
