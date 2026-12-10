@@ -99,6 +99,17 @@ it('adopts the warm device on the warm port with its recording, then prepares to
   expect(warm.process.stopAsync).toHaveBeenCalledTimes(1);
 });
 
+it('skips adopting a recording when screenRecording is false', async () => {
+  const server = createWarmDeviceSessionServer(ctx, logger, warm);
+  await server.startAsync({ ...launch(), screenRecording: false });
+  expect(IosSimulatorRecordingUtils.prepareAdoptedRecordingAsync).not.toHaveBeenCalled();
+  expect(spawn).toHaveBeenCalledWith(
+    'bunx',
+    ['serve-sim', '--port', '3200', '--single-device', 'UDID', '--adopt'],
+    expect.objectContaining({ stdio: 'pipe' })
+  );
+});
+
 it.each([
   ['adoption', () => jest.mocked(spawn).mockRejectedValue(new Error('adopt --turn creds failed'))],
   [

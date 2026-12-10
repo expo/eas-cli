@@ -38,16 +38,26 @@ export function createWarmDeviceSessionServer(
     },
     requiresPreviewRetirement: true,
     stopAsync,
-    async startAsync({ command, args, env, signal, secrets, logger: previewLogger }) {
+    async startAsync({
+      command,
+      args,
+      env,
+      signal,
+      secrets,
+      logger: previewLogger,
+      screenRecording = true,
+    }) {
       warm.redactLogs?.(secrets);
       warm.forwardServerLogs?.(previewLogger);
       try {
         // serve-sim starts this job's recording when it adopts the device.
-        const recording = await IosSimulatorRecordingUtils.prepareAdoptedRecordingAsync({
-          udid,
-          deviceName: name,
-          serverToken: warm.server.token,
-        });
+        const recording = screenRecording
+          ? await IosSimulatorRecordingUtils.prepareAdoptedRecordingAsync({
+              udid,
+              deviceName: name,
+              serverToken: warm.server.token,
+            })
+          : undefined;
         const recordingArgs = recording
           ? ['--recording-output', recording.output, '--recording-id', recording.recordingId]
           : [];

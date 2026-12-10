@@ -34,6 +34,7 @@ import {
   createFrameAncestorsInputProvider,
   createPrivatePreviewUrlInputProvider,
   createPublicPreviewInputProvider,
+  createScreenRecordingInputProvider,
   createServeSimLaunchInputProviders,
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
@@ -131,6 +132,7 @@ export function createStartAgentDeviceSessionBuildFunction(
       // Session.
       ...createNetworkCaptureInputProviders(),
       createPublicPreviewInputProvider(),
+      createScreenRecordingInputProvider(),
       createPrivatePreviewUrlInputProvider(),
       createFrameAncestorsInputProvider(),
       createCorsOriginsInputProvider(),
@@ -366,6 +368,7 @@ export function createStartAgentDeviceSessionBuildFunction(
             maxIdleTimeMinutes: inputs.max_idle_time_minutes.value as number | undefined,
             maxDurationSeconds: inputs.max_duration_seconds.value as number | undefined,
             capture,
+            screenRecording: inputs.screen_recording?.value !== false,
             disableShare: inputs.public_preview?.value === false,
             privatePreviewUrl: inputs.private_preview_url?.value as string | undefined,
             frameAncestors: parseFrameAncestorsInput(inputs.frame_ancestors?.value),

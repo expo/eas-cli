@@ -921,6 +921,18 @@ export function createPublicPreviewInputProvider(): ReturnType<
   });
 }
 
+/** Older session jobs omit this input and keep recording screen video and previews. */
+export function createScreenRecordingInputProvider(): ReturnType<
+  typeof BuildStepInput.createProvider
+> {
+  return BuildStepInput.createProvider({
+    id: 'screen_recording',
+    required: false,
+    defaultValue: true,
+    allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+  });
+}
+
 export function createPrivatePreviewUrlInputProvider(): ReturnType<
   typeof BuildStepInput.createProvider
 > {

@@ -56,6 +56,7 @@ import {
   createIosSessionStartupInputProviders,
   createPrivatePreviewUrlInputProvider,
   createPublicPreviewInputProvider,
+  createScreenRecordingInputProvider,
   createServeSimLaunchInputProviders,
   describeServeSimLaunch,
   ensureFfmpegInstalledOnceAsync,
@@ -110,6 +111,7 @@ export function createStartArgentRemoteSessionBuildFunction(
       ...createIosSessionStartupInputProviders(),
       ...createNetworkCaptureInputProviders(),
       createPublicPreviewInputProvider(),
+      createScreenRecordingInputProvider(),
       createPrivatePreviewUrlInputProvider(),
       createFrameAncestorsInputProvider(),
       createCorsOriginsInputProvider(),
@@ -268,6 +270,7 @@ export function createStartArgentRemoteSessionBuildFunction(
               networkCapture,
               networkCaptureFields,
               thumbnails,
+              screenRecording: inputs.screen_recording?.value !== false,
             },
             ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
           ).catch(error => {

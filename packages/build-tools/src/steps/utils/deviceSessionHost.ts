@@ -476,6 +476,7 @@ export type DeviceSessionHostOptions = {
    * from `signal`, which a session can abort at a normal stop.
    */
   jobSignal?: AbortSignal;
+  screenRecording?: boolean;
 } & ServeSimLaunchOptions;
 
 export type DeviceSessionServerLaunch = {
@@ -487,6 +488,7 @@ export type DeviceSessionServerLaunch = {
   /** Redacted from server output. The host adds the preview token after launch. */
   secrets: string[];
   stopGracePeriodMs: number;
+  screenRecording?: boolean;
 };
 
 /**
@@ -636,6 +638,7 @@ async function startDeviceSessionHostInternalAsync(
     openUrl,
     networkCapture = false,
     networkCaptureFields = [],
+    screenRecording = true,
     bootEnv = {},
     preview,
     emulatorCapture = false,
@@ -685,21 +688,24 @@ async function startDeviceSessionHostInternalAsync(
   if (application && (isAndroid || !iosSimulatorUdid)) {
     throw new SystemError('Deferred startup requires an explicit iOS Simulator.');
   }
-  if (isAndroid) {
+  if (isAndroid && screenRecording) {
     await ensureFfmpegInstalledOnceAsync({ runtimePlatform, env, logger });
   }
   const deviceIdPattern = isAndroid ? ANDROID_DEVICE_SERIAL : IOS_SIMULATOR_UDID_PATTERN;
   const validPreviewDevice =
     previewDeviceId && deviceIdPattern.test(previewDeviceId) ? previewDeviceId : undefined;
   const previewDevice = isAndroid ? validPreviewDevice : (iosSimulatorUdid ?? validPreviewDevice);
-  const recording: AndroidSessionRecording | null = isAndroid
-    ? {
-        deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
-        directory: await fs.promises.mkdtemp(path.join(os.tmpdir(), 'android-session-recordings-')),
-        controlToken: randomBytes(32).toString('hex'),
-        env,
-      }
-    : null;
+  const recording: AndroidSessionRecording | null =
+    isAndroid && screenRecording
+      ? {
+          deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
+          directory: await fs.promises.mkdtemp(
+            path.join(os.tmpdir(), 'android-session-recordings-')
+          ),
+          controlToken: randomBytes(32).toString('hex'),
+          env,
+        }
+      : null;
   startupTimeoutMs ??= iosSimulatorUdid ? 30 * 60_000 : undefined;
   const startup = createStartupTasks(logger, signal);
   const serveSimTmpdir = env.TMPDIR ?? os.tmpdir();
@@ -935,6 +941,7 @@ async function startDeviceSessionHostInternalAsync(
       ...launchOptions,
       signal: startup.signal,
       secrets,
+      screenRecording,
       // Only an Android host records through expo-device-hub; serve-sim records on iOS.
       stopGracePeriodMs: recording
         ? RECORDING_STOP_GRACE_PERIOD_MS
@@ -1156,7 +1163,7 @@ async function startDeviceSessionHostInternalAsync(
       );
     }
     secrets.push(previewToken);
-    if (!isAndroid) {
+    if (!isAndroid && screenRecording) {
       IosSimulatorRecordingUtils.useServeSimPackage(packageSpec);
     }
     if (!finishTask) {
@@ -1167,48 +1174,50 @@ async function startDeviceSessionHostInternalAsync(
         logger,
       });
     }
-    // Android installed FFmpeg before launching the host. The optional thumbnail must not delay
-    // readiness on macOS, so it starts after its encoder is installed there.
-    previewSetupTask = (async () => {
-      if (!isAndroid) {
-        iosPreviewCapture = createServeSimPreviewCapture({
-          port,
-          token: previewToken!,
-          device,
-          tmpdir: serveSimTmpdir,
-        });
-        if (!(await iosPreviewCapture.isSupportedAsync(previewSetupController.signal))) {
-          logger.warn(
-            'This serve-sim version does not support automated screenshots; skipping session previews.'
-          );
-          return;
+    if (screenRecording) {
+      // Android installed FFmpeg before launching the host. The optional thumbnail must not delay
+      // readiness on macOS, so it starts after its encoder is installed there.
+      previewSetupTask = (async () => {
+        if (!isAndroid) {
+          iosPreviewCapture = createServeSimPreviewCapture({
+            port,
+            token: previewToken!,
+            device,
+            tmpdir: serveSimTmpdir,
+          });
+          if (!(await iosPreviewCapture.isSupportedAsync(previewSetupController.signal))) {
+            logger.warn(
+              'This serve-sim version does not support automated screenshots; skipping session previews.'
+            );
+            return;
+          }
+          await ensureMacosPreviewEncoderInstalledAsync({
+            env,
+            logger,
+            signal: previewSetupController.signal,
+          });
         }
-        await ensureMacosPreviewEncoderInstalledAsync({
-          env,
-          logger,
-          signal: previewSetupController.signal,
-        });
-      }
-      if (!finishTask) {
-        sessionPreview = startDeviceRunSessionPreview({
-          ctx,
-          deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
-          logger,
-          captureAsync: signal =>
-            captureDeviceRunSessionPreviewAsync({
-              captureIosScreenshotAsync: iosPreviewCapture?.captureAsync,
-              runtimePlatform,
-              device: previewDevice ?? device,
-              env,
-              signal,
-            }),
-        });
-      }
-    })().catch(err => {
-      if (!previewSetupController.signal.aborted) {
-        logger.warn({ err }, 'Could not start refreshing the session preview.');
-      }
-    });
+        if (!finishTask) {
+          sessionPreview = startDeviceRunSessionPreview({
+            ctx,
+            deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
+            logger,
+            captureAsync: signal =>
+              captureDeviceRunSessionPreviewAsync({
+                captureIosScreenshotAsync: iosPreviewCapture?.captureAsync,
+                runtimePlatform,
+                device: previewDevice ?? device,
+                env,
+                signal,
+              }),
+          });
+        }
+      })().catch(err => {
+        if (!previewSetupController.signal.aborted) {
+          logger.warn({ err }, 'Could not start refreshing the session preview.');
+        }
+      });
+    }
     (await earlyPreview).enforceValue();
     signal?.throwIfAborted();
     return host;

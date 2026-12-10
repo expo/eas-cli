@@ -3576,3 +3576,42 @@ describe('cold startup port collision handling', () => {
     expect(onStartupError).toHaveBeenCalledTimes(1);
   });
 });
+
+it('skips Android video recording, ffmpeg setup, and preview thumbnails when screenRecording is false', async () => {
+  const host = await startDeviceSessionHostAsync(ctx, {
+    preview: { baseDomain, authtoken },
+    runtimePlatform: BuildRuntimePlatform.LINUX,
+    env,
+    logger,
+    timeoutMs: 10_000,
+    screenRecording: false,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
+  expect(ensureFfmpegInstalledOnceAsync).not.toHaveBeenCalled();
+  expect(spawned.args).not.toContain('--android-recording-directory');
+  expect(spawned.env.EXPO_DEVICE_HUB_RECORDING_CONTROL_TOKEN).toBeUndefined();
+  expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
+  await host.finishAsync();
+  expect(turtleFetch).not.toHaveBeenCalledWith(
+    expect.stringContaining('/_eas/android-recording/stop'),
+    'POST',
+    expect.anything()
+  );
+  expect(uploadDeviceRunSessionScreenRecordingsAsync).not.toHaveBeenCalled();
+});
+
+it('skips iOS preview thumbnails and encoder install when screenRecording is false', async () => {
+  const host = await startDeviceSessionHostAsync(ctx, {
+    preview: { baseDomain, authtoken },
+    runtimePlatform: BuildRuntimePlatform.DARWIN,
+    env,
+    logger,
+    timeoutMs: 10_000,
+    screenRecording: false,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(ensureMacosPreviewEncoderInstalledAsync).not.toHaveBeenCalled();
+  expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
+  await host.finishAsync();
+});

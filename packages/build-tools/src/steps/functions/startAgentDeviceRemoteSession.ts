@@ -98,6 +98,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     maxIdleTimeMinutes,
     maxDurationSeconds,
     capture,
+    screenRecording = true,
     disableShare = false,
     privatePreviewUrl,
     frameAncestors,
@@ -116,6 +117,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     maxIdleTimeMinutes: number | undefined;
     maxDurationSeconds: number | undefined;
     capture: ReturnType<typeof parseNetworkCaptureInputs>;
+    screenRecording?: boolean;
     disableShare?: boolean;
     privatePreviewUrl?: string;
     frameAncestors?: string[];
@@ -187,6 +189,7 @@ export async function runAgentDeviceRemoteSessionAsync(
         onStartupError: tasks.abort,
         networkCapture: capture.networkCapture,
         networkCaptureFields: capture.networkCaptureFields,
+        screenRecording,
         iosSimulatorUdid: hostBootedDevice?.iosSimulatorUdid,
         bootEnv: hostBootedDevice?.bootEnv,
         application: hostBootedDevice?.application,

@@ -31,6 +31,7 @@ import {
   createIosSessionStartupInputProviders,
   createPrivatePreviewUrlInputProvider,
   createPublicPreviewInputProvider,
+  createScreenRecordingInputProvider,
   createServeSimLaunchInputProviders,
   describeServeSimLaunch,
   getDeviceRunSessionIdOrThrow,
@@ -60,6 +61,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
       ...createIosSessionStartupInputProviders(),
       ...createNetworkCaptureInputProviders(),
       createPublicPreviewInputProvider(),
+      createScreenRecordingInputProvider(),
       createPrivatePreviewUrlInputProvider(),
       createFrameAncestorsInputProvider(),
       createCorsOriginsInputProvider(),
@@ -157,6 +159,7 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             openUrl: launch.openUrl,
             networkCapture,
             networkCaptureFields,
+            screenRecording: inputs.screen_recording?.value !== false,
           },
           ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
         ).catch(error => {
