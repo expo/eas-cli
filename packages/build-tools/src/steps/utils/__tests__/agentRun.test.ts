@@ -413,6 +413,38 @@ describe(runAgentAsync, () => {
     }
   );
 
+  it('registers the URLs and header values of the user MCP servers with the build log secrets filter before starting the agent', async () => {
+    leaseMock.mockResolvedValue(anthropicLease);
+    const addBuildLogMask = jest.fn();
+    const invocations = mockSpawn({
+      onAgent: agent => {
+        expect(addBuildLogMask.mock.calls).toEqual([
+          ['https://mcp.linear.test/mcp?token=url-token'],
+          ['Bearer linear-token'],
+          ['linear-team'],
+          ['https://docs.example.test/mcp'],
+          ['anthropic-access-token'],
+        ]);
+        agent.exit(0);
+      },
+    });
+
+    await runAgentAsync(
+      createOptions({
+        addBuildLogMask,
+        userMcpServers: {
+          linear: {
+            url: 'https://mcp.linear.test/mcp?token=url-token',
+            headers: { Authorization: 'Bearer linear-token', 'X-Team': 'linear-team' },
+          },
+          docs: { url: 'https://docs.example.test/mcp', headers: {} },
+        },
+      })
+    );
+
+    expect(invocations).toHaveLength(1);
+  });
+
   it('registers renewed credentials before resuming the agent', async () => {
     leaseMock
       .mockResolvedValueOnce(anthropicLease)

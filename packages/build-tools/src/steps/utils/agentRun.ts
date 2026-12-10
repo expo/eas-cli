@@ -109,6 +109,11 @@ export async function runAgentAsync({
       url: mcpUrl,
       headers: { Authorization: `Bearer ${expoToken}`, 'X-Expo-Agent-Run-Id': agentRunId },
     };
+    for (const { url, headers } of Object.values(userMcpServers)) {
+      for (const secret of [url, ...Object.values(headers)]) {
+        addBuildLogMask(secret);
+      }
+    }
     const systemPrompt = createProjectContextPrompt(appId);
     logger.info('Starting the agent.');
     for (let isResuming = false; ; isResuming = true) {
