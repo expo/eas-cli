@@ -38,6 +38,7 @@ export async function runAgentAsync({
   model,
   effort,
   expoToken,
+  agentRunWorkerToken,
   expoApiV2BaseUrl,
   mcpUrl,
   pathEnv,
@@ -53,6 +54,7 @@ export async function runAgentAsync({
   model?: string;
   effort?: string;
   expoToken: string;
+  agentRunWorkerToken: string;
   expoApiV2BaseUrl: string;
   /** The Expo MCP server's streamable HTTP endpoint. */
   mcpUrl: string;
@@ -62,7 +64,7 @@ export async function runAgentAsync({
   addBuildLogMask: (secret: string) => void;
   signal: AbortSignal;
 }): Promise<void> {
-  const leaseOptions = { expoApiV2BaseUrl, expoToken, agentRunId, signal };
+  const leaseOptions = { expoApiV2BaseUrl, agentRunWorkerToken, signal };
   let credentials = await leaseAgentRunProviderCredentialsAsync(leaseOptions);
 
   const runDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-agent-run-'));
