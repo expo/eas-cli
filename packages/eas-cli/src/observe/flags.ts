@@ -9,22 +9,24 @@ import { allowedPlatformFlagValues } from './platforms';
 
 const repeatableAttributeFlag = Flags.custom<ObserveAttributeFilter>({
   multiple: true,
-  parse: parseObserveAttributeFilterAsync,
 });
 
 export function observeAttributeFlag({
   subject,
   details,
   aliases,
+  flagName = '--attribute',
 }: {
   subject: string;
   details?: string;
   aliases?: string[];
+  flagName?: string;
 }): Interfaces.OptionFlag<ObserveAttributeFilter[] | undefined> {
   const description = `Filter by ${subject} (key=value, exact match). Repeat up to ${MAX_OBSERVE_ATTRIBUTE_FILTERS} times to require all (each key may be used once).`;
   return repeatableAttributeFlag({
     description: details ? `${description} ${details}` : description,
     aliases,
+    parse: input => parseObserveAttributeFilterAsync(input, flagName),
   });
 }
 

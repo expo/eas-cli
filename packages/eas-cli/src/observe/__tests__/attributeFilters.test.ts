@@ -5,41 +5,47 @@ import {
 
 describe(parseObserveAttributeFilterAsync, () => {
   it('splits key and value on "="', async () => {
-    await expect(parseObserveAttributeFilterAsync('analytics.session_id=abc')).resolves.toEqual({
+    await expect(
+      parseObserveAttributeFilterAsync('analytics.session_id=abc', '--attribute')
+    ).resolves.toEqual({
       key: 'analytics.session_id',
       value: 'abc',
     });
   });
 
   it('splits on the first "=" only, so the value may contain "="', async () => {
-    await expect(parseObserveAttributeFilterAsync('token=a=b==')).resolves.toEqual({
+    await expect(parseObserveAttributeFilterAsync('token=a=b==', '--attribute')).resolves.toEqual({
       key: 'token',
       value: 'a=b==',
     });
   });
 
   it('keeps whitespace as is', async () => {
-    await expect(parseObserveAttributeFilterAsync(' key = value ')).resolves.toEqual({
-      key: ' key ',
-      value: ' value ',
-    });
+    await expect(parseObserveAttributeFilterAsync(' key = value ', '--attribute')).resolves.toEqual(
+      {
+        key: ' key ',
+        value: ' value ',
+      }
+    );
   });
 
   it('rejects input without "="', async () => {
-    await expect(parseObserveAttributeFilterAsync('analytics.session_id')).rejects.toThrow(
-      'Invalid filter "analytics.session_id". Expected key=value format.'
+    await expect(
+      parseObserveAttributeFilterAsync('analytics.session_id', '--attribute')
+    ).rejects.toThrow(
+      'Invalid --attribute filter "analytics.session_id". Expected key=value format.'
     );
   });
 
   it('rejects an empty key', async () => {
-    await expect(parseObserveAttributeFilterAsync('=abc')).rejects.toThrow(
-      'Invalid filter "=abc". Expected key=value format.'
+    await expect(parseObserveAttributeFilterAsync('=abc', '--attribute')).rejects.toThrow(
+      'Invalid --attribute filter "=abc". Expected key=value format.'
     );
   });
 
   it('rejects an empty value', async () => {
-    await expect(parseObserveAttributeFilterAsync('key=')).rejects.toThrow(
-      'Invalid filter "key=". The value cannot be empty.'
+    await expect(parseObserveAttributeFilterAsync('key=', '--attribute')).rejects.toThrow(
+      'Invalid --attribute filter "key=". The value cannot be empty.'
     );
   });
 });

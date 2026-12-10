@@ -296,7 +296,7 @@ export function buildObserveErrorOccurrencesTable(
   if (occurrences.length === 0) {
     return chalk.yellow(
       options.fingerprint
-        ? `No occurrences found for fingerprint "${options.fingerprint}".`
+        ? `No occurrences found for fingerprint "${options.fingerprint}" matching the filters.`
         : 'No error occurrences found matching the filters.'
     );
   }

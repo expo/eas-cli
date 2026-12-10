@@ -412,6 +412,13 @@ describe(ObserveEvents, () => {
     ]);
   });
 
+  it('names both flag spellings when an attribute filter is invalid', async () => {
+    const command = createCommand(['my_event', '--attribute', 'foo']);
+    await expect(command.runAsync()).rejects.toThrow(
+      'Invalid --property/--attribute filter "foo". Expected key=value format.'
+    );
+  });
+
   it('applies the repeated-key check across --property and --attribute', async () => {
     const command = createCommand(['my_event', '--property', 'a=1', '--attribute', 'a=2']);
     await expect(command.runAsync()).rejects.toThrow(/key "a" is used more than once/);

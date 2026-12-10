@@ -44,7 +44,7 @@ const DEFAULT_OCCURRENCES_LIMIT = 10;
 
 export default class ObserveErrors extends EasCommand {
   static override description =
-    'display error and exception issue groups (grouped by fingerprint) for the app';
+    'display error and exception issue groups (grouped by fingerprint) for the app. Pass --fingerprint or --attribute to list individual occurrences instead';
 
   static override flags = {
     ...ObservePlatformFlag,
