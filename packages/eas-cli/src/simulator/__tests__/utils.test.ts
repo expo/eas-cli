@@ -113,7 +113,7 @@ describe('local egress configuration', () => {
     ).toBe(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env'));
   });
 
-  it('describes Android TCP egress and links to the refusal logs', () => {
+  it('describes egress coverage and links to the session page', () => {
     const sessionUrl = 'https://expo.dev/accounts/a/projects/p/simulator-sessions/s';
     const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
       platform: AppPlatform.Android,
@@ -122,12 +122,13 @@ describe('local egress configuration', () => {
     expect(instructions).toContain("routes the emulator's outbound TCP traffic");
     expect(instructions).toContain('section of the session page for refusal details');
     expect(instructions).toContain(sessionUrl);
-    expect(
-      formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
-        platform: AppPlatform.Ios,
-        sessionUrl,
-      })
-    ).not.toContain('refusal details');
+    const iosInstructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
+      platform: AppPlatform.Ios,
+      sessionUrl,
+    });
+    expect(iosInstructions).toContain('View the session at ');
+    expect(iosInstructions).toContain(sessionUrl);
+    expect(iosInstructions).not.toContain('refusal details');
     expect(
       formatRemoteSessionInstructions(agentDeviceConfig, 'dotenv', {
         sessionUrl: 'https://expo.dev/x',
