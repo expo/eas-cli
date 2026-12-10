@@ -310,7 +310,7 @@ export async function prepareArtifactsForUploadAsync(
       artifactPaths[0]
     );
     const relativePathsToArchive = artifactPaths.map(absolute =>
-      path.relative(parentDir, absolute)
+      toLiteralTarPath(path.relative(parentDir, absolute))
     );
 
     logger.info('Archiving artifacts');
@@ -327,6 +327,10 @@ export async function prepareArtifactsForUploadAsync(
     const stats = await fs.stat(localPath);
     return { localPath, suffix, filename: path.basename(localPath), size: stats.size };
   }
+}
+
+function toLiteralTarPath(relativePath: string): string {
+  return relativePath.startsWith('@') ? `./${relativePath}` : relativePath;
 }
 
 function getCommonParentDir(path1: string, path2: string): string {

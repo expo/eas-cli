@@ -22,7 +22,7 @@ export async function prepareArtifacts(
       artifactPaths[0]
     );
     const relativePathsToArchive = artifactPaths.map(absolute =>
-      path.relative(parentDir, absolute)
+      toLiteralTarPath(path.relative(parentDir, absolute))
     );
 
     const archivePath = path.join(config.workingdir, 'artifacts.tar.gz');
@@ -42,6 +42,10 @@ export async function prepareArtifacts(
   await fs.copy(localPath, destPath);
   l?.info({ phase: 'PREPARE_ARTIFACTS' }, `Writing artifacts to ${destPath}`);
   return { filename: destPath };
+}
+
+function toLiteralTarPath(relativePath: string): string {
+  return relativePath.startsWith('@') ? `./${relativePath}` : relativePath;
 }
 
 function getCommonParentDir(path1: string, path2: string): string {

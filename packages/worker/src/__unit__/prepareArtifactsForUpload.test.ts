@@ -87,6 +87,18 @@ describe(prepareArtifactsForUploadAsync, () => {
     }
   );
 
+  it('archives a path that starts with @ as a file', async () => {
+    const archiveEntries = await archiveAsync({
+      files: ['@scope/app/a.apk', '@scope/wear/b.apk', '@scope/app/c.apk'],
+    });
+
+    expect(archiveEntries).toEqual([
+      './@scope/app/a.apk',
+      './@scope/wear/b.apk',
+      './@scope/app/c.apk',
+    ]);
+  });
+
   it('keeps a directory as the root of the archive when it is listed after a file inside it', async () => {
     const archiveEntries = await archiveAsync({
       files: ['out/nested/log.txt'],
