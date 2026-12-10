@@ -72,7 +72,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -460,9 +459,6 @@ export function createStartAppiumRemoteSessionBuildFunction(
         }
       };
       try {
-        if (isIos) {
-          await selectXcodeDeveloperDirectoryAsync({ env, logger });
-        }
         watchSignal.throwIfAborted();
         if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(

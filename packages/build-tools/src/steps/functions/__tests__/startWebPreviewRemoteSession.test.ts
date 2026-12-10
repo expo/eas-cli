@@ -8,7 +8,6 @@ import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import {
   getDeviceRunSessionIdOrThrow,
   getNgrokTunnelDomainOrThrow,
-  selectXcodeDeveloperDirectoryAsync,
   uploadRemoteSessionConfigAsync,
   waitForDeviceRunSessionStoppedAsync,
 } from '../../utils/remoteDeviceRunSession';
@@ -43,7 +42,6 @@ jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
   getDeviceRunSessionIdOrThrow: jest.fn(),
   getNgrokTunnelDomainOrThrow: jest.fn(),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   uploadRemoteSessionConfigAsync: jest.fn(),
   waitForDeviceRunSessionStoppedAsync: jest.fn(),
 }));
@@ -86,7 +84,6 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     jest.clearAllMocks();
     jest.mocked(getDeviceRunSessionIdOrThrow).mockReturnValue('device-run-session-id');
     jest.mocked(getNgrokTunnelDomainOrThrow).mockReturnValue('tunnel.example.com');
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockResolvedValue(undefined);
     jest.mocked(startDeviceSessionHostAsync).mockResolvedValue({
       openPreviewAsync: jest.fn().mockResolvedValue({
         previewPageUrl: 'https://expo.dev/simulator-preview/preview-id',
@@ -113,12 +110,13 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     expect(startDeviceSessionHostAsync).not.toHaveBeenCalled();
   });
 
-  it('does not start a host when the parent aborts during Xcode selection', async () => {
+  it('does not start a host when the parent aborts before startup', async () => {
     const controller = new AbortController();
     const failure = new Error('parent step cancelled');
-    jest
-      .mocked(selectXcodeDeveloperDirectoryAsync)
-      .mockImplementationOnce(async () => controller.abort(failure));
+    jest.mocked(watchDeviceRunSessionStartup).mockImplementationOnce(options => {
+      controller.abort(failure);
+      return createStartupWatchMock(options);
+    });
     await expect(runAsync(BuildRuntimePlatform.DARWIN, {}, controller.signal)).rejects.toBe(
       failure
     );
@@ -490,8 +488,8 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
   it.each([
     [BuildRuntimePlatform.DARWIN, true],
     [BuildRuntimePlatform.LINUX, false],
-  ])('starts the web preview for %s', async (runtimePlatform, selectsXcode) => {
-    await runAsync(runtimePlatform, selectsXcode ? { boot_simulator: { value: true } } : {});
+  ])('starts the web preview for %s', async (runtimePlatform, isDarwin) => {
+    await runAsync(runtimePlatform, isDarwin ? { boot_simulator: { value: true } } : {});
 
     expect(
       jest
@@ -502,7 +500,6 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
             'Preview URL: https://expo.dev/simulator-preview/preview-id (server: https://web-preview.example.test).'
         )
     ).toHaveLength(1);
-    expect(selectXcodeDeveloperDirectoryAsync).toHaveBeenCalledTimes(selectsXcode ? 1 : 0);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(ctx, {
       runtimePlatform,
       env: childEnv,
@@ -511,7 +508,7 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       preview: { baseDomain: 'tunnel.example.com', authtoken: 'ngrok-token' },
       signal: expect.any(AbortSignal),
       onStartupError: expect.any(Function),
-      ...(selectsXcode
+      ...(isDarwin
         ? {
             iosSimulatorUdid: 'SELECTED-IOS-UDID',
             installAppPath: undefined,
@@ -605,9 +602,6 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       launch_args: { value: ['--literal', 'value with spaces'] },
       open_url: { value: 'example://home' },
     });
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(jest.mocked(IosSimulatorUtils.resolveUdidAsync).mock.invocationCallOrder[0]);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
       ctx,
       expect.objectContaining({

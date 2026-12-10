@@ -35,7 +35,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   waitForDeviceRunSessionStoppedAsync,
 } from '../utils/remoteDeviceRunSession';
 
@@ -217,9 +216,6 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
         }
       };
       try {
-        if (isIos) {
-          await selectXcodeDeveloperDirectoryAsync({ env, logger });
-        }
         watchSignal.throwIfAborted();
         if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(

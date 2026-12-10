@@ -27,7 +27,6 @@ import {
 import * as warmIosSession from '../../utils/warmIosSession';
 import {
   ensureFfmpegInstalledOnceAsync,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -59,7 +58,6 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
 }));
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   ensureFfmpegInstalledOnceAsync: jest.fn(),
   spawnDetached: jest.fn(),
   startNgrokTunnelAsync: jest.fn(),
@@ -218,7 +216,7 @@ describe(resolveAppiumDeviceAsync, () => {
         udid: serial,
       });
       expect(AndroidEmulatorUtils.getAttachedDevicesAsync).toHaveBeenCalledWith({ env });
-      expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
+      expect(IosSimulatorUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
     }
   );
 });
@@ -909,12 +907,10 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     );
   });
 
-  it('does not allocate Appium or a host after parent cancellation during Xcode selection', async () => {
+  it('does not allocate Appium or a host after parent cancellation before startup', async () => {
     const controller = new AbortController();
     const failure = new Error('parent step cancelled');
-    jest
-      .mocked(selectXcodeDeveloperDirectoryAsync)
-      .mockImplementationOnce(async () => controller.abort(failure));
+    controller.abort(failure);
     await expect(
       runSessionAsync(logger, undefined, BuildRuntimePlatform.DARWIN, {}, false, controller.signal)
     ).rejects.toBe(failure);
@@ -1595,9 +1591,8 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(spawnDetached).not.toHaveBeenCalled();
   });
 
-  it('selects Xcode only once for an already-prepared iOS session', async () => {
+  it('prepares WDA for an already-prepared iOS session', async () => {
     stopAppium.mockResolvedValue(undefined);
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockClear();
     jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockResolvedValue([
       {
         udid: 'chosen-ios-udid',
@@ -1623,12 +1618,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       'appium:usePreinstalledWDA': true,
       'appium:prebuiltWDAPath': '/tmp/legacy-wda.app',
     });
-    expect(selectXcodeDeveloperDirectoryAsync).toHaveBeenCalledTimes(1);
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(
-      jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mock.invocationCallOrder[0]
-    );
   });
 
   it('a Darwin session uses the prepared Appium home and keeps it', async () => {
@@ -1658,7 +1647,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
 
   it('starts serve-sim on the selected iOS device while Appium installation is pending', async () => {
     stopAppium.mockResolvedValue(undefined);
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockClear();
     jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockClear();
     jest.mocked(preparePreinstalledWdaAsync).mockResolvedValue({
       'appium:usePreinstalledWDA': true,
@@ -1698,9 +1686,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       } as never
     );
     await installEntered;
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(jest.mocked(IosSimulatorUtils.resolveUdidAsync).mock.invocationCallOrder[0]);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -1735,7 +1720,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       'appium:usePreinstalledWDA': true,
       'appium:prebuiltWDAPath': '/tmp/selected-wda.app',
     });
-    expect(selectXcodeDeveloperDirectoryAsync).toHaveBeenCalledTimes(1);
     expect(stopAppium).toHaveBeenCalledTimes(1);
   });
 
