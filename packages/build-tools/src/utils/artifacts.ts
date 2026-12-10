@@ -19,12 +19,15 @@ export async function findArtifacts({
   /** If provided, will log error suggesting possible files to upload. */
   logger: bunyan | null;
 }): Promise<string[]> {
-  const files =
+  let files =
     path.isAbsolute(patternOrPath) && !fg.isDynamicPattern(patternOrPath)
       ? (await fs.pathExists(patternOrPath))
         ? [patternOrPath]
         : []
       : await fg(patternOrPath, { cwd: rootDir, onlyFiles: false });
+  if (files.length === 0 && (await isExistingPathWithoutParentSegments(rootDir, patternOrPath))) {
+    files = [patternOrPath];
+  }
   if (files.length === 0) {
     if (fg.isDynamicPattern(patternOrPath)) {
       throw new FindArtifactsError(`There are no files matching pattern "${patternOrPath}"`);
@@ -47,6 +50,18 @@ export async function findArtifacts({
     // fg will return a path relative to rootDir.
     return path.join(rootDir, filePath);
   });
+}
+
+async function isExistingPathWithoutParentSegments(
+  rootDir: string,
+  patternOrPath: string
+): Promise<boolean> {
+  if (patternOrPath.split(/[\\/]/).includes('..')) {
+    return false;
+  }
+  return await fs.pathExists(
+    path.isAbsolute(patternOrPath) ? patternOrPath : path.join(rootDir, patternOrPath)
+  );
 }
 
 async function logMissingFileError(artifactPath: string, buildLogger: bunyan): Promise<void> {

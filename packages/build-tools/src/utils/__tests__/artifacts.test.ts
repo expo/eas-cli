@@ -91,6 +91,70 @@ describe(findArtifacts, () => {
     ]);
   });
 
+  test('with a path that has parentheses', async () => {
+    await fs.mkdirp('/dir1/build');
+    await fs.writeFile('/dir1/build/App (1).ipa', new Uint8Array(Buffer.from('some content')));
+    const loggerMock = {
+      info: jest.fn(),
+      error: jest.fn(),
+    };
+    const paths = await findArtifacts({
+      rootDir: '/dir1',
+      patternOrPath: 'build/App (1).ipa',
+      logger: loggerMock as any,
+    });
+    expect(loggerMock.error).toHaveBeenCalledTimes(0);
+    expect(paths).toEqual(['/dir1/build/App (1).ipa']);
+  });
+
+  test('with a path that has braces', async () => {
+    await fs.mkdirp('/dir1/build');
+    await fs.writeFile('/dir1/build/app{x,y}.apk', new Uint8Array(Buffer.from('some content')));
+    const loggerMock = {
+      info: jest.fn(),
+      error: jest.fn(),
+    };
+    const paths = await findArtifacts({
+      rootDir: '/dir1',
+      patternOrPath: 'build/app{x,y}.apk',
+      logger: loggerMock as any,
+    });
+    expect(loggerMock.error).toHaveBeenCalledTimes(0);
+    expect(paths).toEqual(['/dir1/build/app{x,y}.apk']);
+  });
+
+  test('with a glob pattern that matches a file and is also the path of another file', async () => {
+    await fs.mkdirp('/dir1/build');
+    await fs.writeFile('/dir1/build/app{x,y}.apk', new Uint8Array(Buffer.from('some content')));
+    await fs.writeFile('/dir1/build/appx.apk', new Uint8Array(Buffer.from('some content')));
+    const loggerMock = {
+      info: jest.fn(),
+      error: jest.fn(),
+    };
+    const paths = await findArtifacts({
+      rootDir: '/dir1',
+      patternOrPath: 'build/app{x,y}.apk',
+      logger: loggerMock as any,
+    });
+    expect(loggerMock.error).toHaveBeenCalledTimes(0);
+    expect(paths).toEqual(['/dir1/build/appx.apk']);
+  });
+
+  test('with a glob pattern that matches nothing and resolves to the root directory through ".."', async () => {
+    await fs.mkdirp('/dir1');
+    const loggerMock = {
+      info: jest.fn(),
+      error: jest.fn(),
+    };
+    await expect(
+      findArtifacts({
+        rootDir: '/dir1',
+        patternOrPath: 'missing-*/..',
+        logger: loggerMock as any,
+      })
+    ).rejects.toThrow('There are no files matching pattern "missing-*/.."');
+  });
+
   test('with missing file in empty directory', async () => {
     await fs.mkdirp('/dir1/dir2/dir3');
     let errMsg = '';
