@@ -22,6 +22,8 @@ export namespace Worker {
   }
 
   type JobRunWorkerRuntimeConfig = {
+    /** Short-lived object URLs for the two release digests, issued when a native session gets a VM. */
+    aimAndroidArtifactUrls?: Record<string, string>;
     gcsSignedUploadUrlForLogs: SignedUrl;
 
     runMetricsServer: boolean;
@@ -31,6 +33,7 @@ export namespace Worker {
   };
 
   type BuildWorkerRuntimeConfig = {
+    aimAndroidArtifactUrls?: never;
     gcsSignedUploadUrlForLogs: SignedUrl;
     gcsSignedUploadUrlForXcodeBuildLogs?: SignedUrl;
     gcsSignedUploadUrlForBuildCache?: SignedUrl;

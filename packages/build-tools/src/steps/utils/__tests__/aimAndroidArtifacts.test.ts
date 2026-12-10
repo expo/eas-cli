@@ -25,6 +25,8 @@ beforeEach(async () => {
     requests.push(req.url!);
     if (req.url === '/expired') {
       res.writeHead(403).end();
+    } else if (req.url === '/transient' && requests.length === 1) {
+      res.writeHead(503).end();
     } else if (req.url === '/gone') {
       res.writeHead(404).end();
     } else if (req.url === '/corrupt') {
@@ -79,21 +81,26 @@ it('uses an exact pre-provisioned copy without requesting a signed URL', async (
   expect(getUrl).not.toHaveBeenCalled();
 });
 
-it('replaces a same-size corrupt cache entry and refreshes an expired URL', async () => {
+it('replaces a same-size corrupt cache entry when a retried job gets a fresh URL', async () => {
   const cache = path.join(dir, 'cache');
   await fs.mkdir(cache);
   await fs.writeFile(path.join(cache, pin.sha256), Buffer.alloc(bytes.length));
-  const getUrl = jest
-    .fn<Promise<string>, []>()
-    .mockResolvedValueOnce(baseUrl + '/expired')
-    .mockResolvedValueOnce(baseUrl + '/valid');
-  const file = await resolveArtifact(getUrl);
+  await expect(resolveArtifact(async () => baseUrl + '/expired')).rejects.toThrow(
+    'fresh artifact URLs'
+  );
+  const file = await resolveArtifact(async () => baseUrl + '/valid');
   expect(await fs.readFile(file)).toEqual(bytes);
-  expect(requests).toEqual(['/expired', '/valid']);
+  expect(requests).toEqual(['/expired', '/expired', '/valid']);
   expect(await fs.readdir(cache)).toEqual([pin.sha256]);
 });
 
-it.each(['/gone', '/corrupt', '/truncated'])(
+it('retries a transient response using the object URL issued to this job', async () => {
+  const file = await resolveArtifact(async () => baseUrl + '/transient');
+  expect(requests).toEqual(['/transient', '/transient']);
+  expect(await fs.readFile(file)).toEqual(bytes);
+});
+
+it.each(['/gone', '/expired', '/corrupt', '/truncated'])(
   'never publishes a missing or invalid object (%s)',
   async route => {
     await expect(resolveArtifact(async () => baseUrl + route)).rejects.toThrow(

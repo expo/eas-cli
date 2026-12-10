@@ -43,7 +43,7 @@ export async function stopAimAndroidAsync(global: BuildStepGlobalContext): Promi
 export async function startAimAndroidAsync(
   global: BuildStepGlobalContext,
   { release, deviceIdentifier, display, env, signal, logger, logCapture }: BootOptions
-): Promise<void> {
+): Promise<{ logDirectory: string; deviceEnv: BuildStepEnv }> {
   if (sessions.has(global)) {
     throw new Error('This job already owns an AIM Android session.');
   }
@@ -262,13 +262,14 @@ export async function startAimAndroidAsync(
   );
   await boot;
   bootSignal.throwIfAborted();
-  global.updateEnv({
-    ...global.env,
+  const deviceEnv = {
     ...(!legacyRoot && {
       ...sdkEnv,
       [AIM_ANDROID_VIDEO_SOCKET_ENV]: `${data}.aimctl/display.h264`,
     }),
     ANDROID_SERIAL: serial,
     [AIM_ANDROID_SERIAL_ENV]: serial,
-  });
+  };
+  global.updateEnv({ ...global.env, ...deviceEnv });
+  return { logDirectory: work, deviceEnv };
 }

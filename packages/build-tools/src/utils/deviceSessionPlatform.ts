@@ -4,7 +4,7 @@ import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 // may also be set on ordinary macOS jobs.
 export const AIM_ANDROID_SERIAL_ENV = 'EAS_AIM_ANDROID_SERIAL';
 export const AIM_ANDROID_VIDEO_SOCKET_ENV = 'EAS_AIM_ANDROID_VIDEO_SOCKET';
-export const AIM_ANDROID_HUB_VERSION_ENV = 'EAS_AIM_ANDROID_HUB_VERSION';
+export const AIM_ANDROID_HUB_VERSION = '0.27.1-canary-20261210-97ac024';
 
 export function getDeviceSessionPlatform(
   host: BuildRuntimePlatform,

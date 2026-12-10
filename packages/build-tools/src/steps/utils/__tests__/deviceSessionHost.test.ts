@@ -247,15 +247,15 @@ afterEach(async () => {
   );
 });
 
-const testedHub = '1.2.3-canary.test';
+const testedHub = '0.27.1-canary-20261210-97ac024';
 it.each([
-  [undefined, undefined, '0.26.2', false],
-  [testedHub, undefined, testedHub, true],
-  [testedHub, testedHub, testedHub, true],
-  [testedHub, '0.26.2', '0.26.2', false],
+  [false, undefined, testedHub, false],
+  [true, undefined, testedHub, true],
+  [true, testedHub, testedHub, true],
+  [true, '0.26.2', '0.26.2', false],
 ] as const)(
-  'discovers the owned AIM device with Hub default %s and request %s',
-  async (defaultVersion, requested, selected, native) => {
+  'discovers the AIM device with socket present %s and requested Hub %s',
+  async (hasSocket, requested, selected, native) => {
     const serial = '127.0.0.1:5641';
     const socket = '/private/tmp/fixture/data.aimctl/display.h264';
     let discoveryCalls = 0;
@@ -283,8 +283,7 @@ it.each([
         ...env,
         EAS_AIM_ANDROID_SERIAL: serial,
         ANDROID_SERIAL: serial,
-        ...(defaultVersion && {
-          EAS_AIM_ANDROID_HUB_VERSION: defaultVersion,
+        ...(hasSocket && {
           EAS_AIM_ANDROID_VIDEO_SOCKET: socket,
         }),
       },

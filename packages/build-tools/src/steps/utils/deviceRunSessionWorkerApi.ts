@@ -90,19 +90,6 @@ export class DeviceRunSessionWorkerApi {
     return await this.client.requestAsync('GET', 'session', DeviceRunSessionStatusSchema, options);
   }
 
-  public async getAimArtifactUrlAsync(
-    kind: 'runtime' | 'image',
-    options: WorkerApiRequestOptions
-  ): Promise<string> {
-    const { url } = await this.client.requestAsync(
-      'GET',
-      `aim-artifacts/${kind}`,
-      z.object({ url: z.url({ protocol: /^https$/ }) }),
-      options
-    );
-    return url;
-  }
-
   public async startAsync(
     { remoteConfig }: { remoteConfig: Record<string, unknown> },
     options: WorkerApiRequestOptions = {}

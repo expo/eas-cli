@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import {
-  AIM_ANDROID_HUB_VERSION_ENV,
+  AIM_ANDROID_HUB_VERSION,
   AIM_ANDROID_SERIAL_ENV,
   AIM_ANDROID_VIDEO_SOCKET_ENV,
   getDeviceSessionPlatform,
@@ -779,16 +779,13 @@ async function startDeviceSessionHostInternalAsync(
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
-  const aimHubVersion =
-    aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN
-      ? env[AIM_ANDROID_HUB_VERSION_ENV]
-      : undefined;
-  packageVersion = aimSerial
-    ? (packageVersion ?? aimHubVersion ?? '0.26.2')
+  const isAimAndroid = Boolean(aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN);
+  packageVersion = isAimAndroid
+    ? (packageVersion ?? AIM_ANDROID_HUB_VERSION)
     : (server.serveSimVersion ?? packageVersion);
   // Only the pinned Hub is known to accept the native socket. Explicit older versions use scrcpy.
   const aimVideoSocket =
-    aimHubVersion && aimHubVersion === packageVersion
+    isAimAndroid && packageVersion === AIM_ANDROID_HUB_VERSION
       ? env[AIM_ANDROID_VIDEO_SOCKET_ENV]
       : undefined;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
@@ -944,7 +941,7 @@ async function startDeviceSessionHostInternalAsync(
         ? createExpoDeviceHubArgs({
             port,
             device: previewDevice,
-            aimAndroid: Boolean(aimSerial),
+            aimAndroid: isAimAndroid,
             aimVideoSocket,
             turnArgs,
             packageVersion,

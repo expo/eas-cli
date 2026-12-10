@@ -10,7 +10,6 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 
 import type { CustomBuildContext } from '../../customBuildContext';
-import { requireDeviceRunSessionWorkerApi } from './deviceRunSessionWorkerApi';
 
 const artifact = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -18,6 +17,18 @@ const artifact = z.object({
 });
 export const AimAndroidArtifactsSchema = z.object({ runtime: artifact, image: artifact });
 export type AimAndroidArtifacts = z.infer<typeof AimAndroidArtifactsSchema>;
+// The release is selected by the worker. Only public integrity metadata belongs in this package.
+export const AIM_ANDROID_ARTIFACTS: AimAndroidArtifacts = {
+  runtime: {
+    bytes: 30_945_496,
+    sha256: 'cf9b1bc4da2549ca57a8834c33dfbb02b775a4be27f302861553af2d05b32a09',
+  },
+  image: {
+    bytes: 1_033_588_143,
+    sha256: 'befc9f489a5b77608bba0772aa5bcf63f9c2777635b89485ab91fd165783f772',
+  },
+};
+export const AIM_ANDROID_SYSTEM_IMAGE = 'system-images;android-35;default;arm64-v8a';
 type ArtifactPin = z.infer<typeof artifact>;
 type ArtifactKind = keyof AimAndroidArtifacts | 'platform-tools' | 'command-line tools';
 export const AIM_IMAGE_CACHE = '/opt/expo/aim/artifacts';
@@ -39,12 +50,15 @@ export async function prepareAimAndroidReleaseAsync(
       workerCache: AIM_WORKER_CACHE,
       signal: downloadSignal,
       logger,
-      getUrlAsync: () =>
-        requireDeviceRunSessionWorkerApi(ctx).getAimArtifactUrlAsync(kind, {
-          signal: downloadSignal,
-          timeoutMs: 20_000,
-          retries: 1,
-        }),
+      getUrlAsync: async () => {
+        const url = ctx.aimAndroidArtifactUrls?.[artifacts[kind].sha256];
+        if (!url || !z.url({ protocol: /^https$/ }).safeParse(url).success) {
+          throw new Error(
+            `The runner needs a fresh HTTPS workflow artifact URL for the pinned AIM ${kind}. Supply it in this session's aimAndroidArtifactUrls runtime configuration.`
+          );
+        }
+        return url;
+      },
     })
   );
   try {
@@ -146,14 +160,14 @@ export async function resolveAimArtifactAsync({
       );
       return target;
     } catch {
-      // Storage errors may include the signed URL. Resolve a fresh URL once and keep it out of logs.
+      // Storage errors can contain the signed URL. Report the failed artifact without the URL.
       signal.throwIfAborted();
       if (attempt === 2) {
         throw new Error(
-          `Could not download and verify the pinned AIM ${kind}. Check workflow artifact retention and the pin, or provision the verified bytes on the worker image.`
+          `Could not download and verify the pinned AIM ${kind}. Check workflow artifact retention and the pin. Retry the job with fresh artifact URLs.`
         );
       }
-      logger.warn(`Retrying AIM ${kind} with a fresh workflow artifact URL.`);
+      logger.warn(`Retrying AIM ${kind} download.`);
     } finally {
       await fs.rm(temp, { force: true });
     }

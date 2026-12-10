@@ -66,6 +66,7 @@ export class CustomBuildContext<TJob extends Job = Job> implements ExternalBuild
   public readonly runtimeApi: BuilderRuntimeApi;
   public readonly expoApiV2BaseUrl?: string;
   public readonly mcpServerUrl?: string;
+  public readonly aimAndroidArtifactUrls?: BuildContext['aimAndroidArtifactUrls'];
   public job: TJob;
   public metadata?: Metadata;
 
@@ -88,6 +89,7 @@ export class CustomBuildContext<TJob extends Job = Job> implements ExternalBuild
       addBuildLogMask: buildCtx.addBuildLogMask,
     };
     this.mcpServerUrl = buildCtx.mcpServerUrl;
+    this.aimAndroidArtifactUrls = buildCtx.aimAndroidArtifactUrls;
     this.expoApiV2BaseUrl = buildCtx.expoApiV2BaseUrl;
     this.startTime = new Date();
   }
