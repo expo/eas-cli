@@ -321,6 +321,72 @@ describe(SimulatorEvents, () => {
     await commandPromise;
   });
 
+  it('prints a hanging Appium session-creation request live across --follow polls without waiting for completion', async () => {
+    const actualEvents = jest.requireActual<typeof import('../../../simulator/events')>(
+      '../../../simulator/events'
+    );
+    mockProjectEvents.mockImplementation(actualEvents.projectDeviceRunSessionEventsForDisplay);
+    mockFormatEvent.mockImplementation(actualEvents.formatDeviceRunSessionEvent);
+
+    const startedEvent: DeviceRunSessionEvent = {
+      v: 1,
+      eventId: 'appium:session-id:appium-server:1',
+      ts: '2026-12-03T23:54:01.000Z',
+      producer: 'appium',
+      type: 'server.lifecycle',
+      summary: 'Appium server started',
+    };
+    const createRequestEvent: DeviceRunSessionEvent = {
+      v: 1,
+      eventId: 'appium:session-id:appium-server:2',
+      ts: '2026-12-03T23:54:02.000Z',
+      producer: 'appium',
+      type: 'server.request',
+      summary: 'Received a request to create a session',
+      data: { method: 'POST', route: '/session' },
+    };
+    const driverMilestoneEvent: DeviceRunSessionEvent = {
+      v: 1,
+      eventId: 'appium:session-id:appium-server:3',
+      ts: '2026-12-03T23:54:03.000Z',
+      producer: 'appium',
+      type: 'driver.milestone',
+      summary: 'Starting the iOS driver',
+    };
+
+    mockEventsByIdAsync
+      .mockResolvedValueOnce(createSession(DeviceRunSessionStatus.InProgress))
+      .mockResolvedValueOnce(createSession(DeviceRunSessionStatus.InProgress))
+      .mockResolvedValueOnce(createSession(DeviceRunSessionStatus.Stopped))
+      .mockResolvedValueOnce(createSession(DeviceRunSessionStatus.Stopped))
+      .mockResolvedValueOnce(createSession(DeviceRunSessionStatus.Stopped));
+    mockDownloadEventsAsync
+      .mockResolvedValueOnce([startedEvent, createRequestEvent])
+      .mockResolvedValueOnce([startedEvent, createRequestEvent, driverMilestoneEvent])
+      .mockResolvedValue([startedEvent, createRequestEvent, driverMilestoneEvent]);
+
+    const loggedAfterPoll: string[][] = [];
+    mockSleepAsync.mockImplementation(async () => {
+      loggedAfterPoll.push(mockLog.mock.calls.map(([line]) => String(line)));
+    });
+
+    const command = createCommand(['--id', 'session-id', '--follow']);
+    await command.runAsync();
+
+    // Poll 1 prints the hanging POST /session request immediately while the session is still running.
+    expect(loggedAfterPoll[0]).toEqual([
+      '2026-12-03T23:54:01.000Z  [appium] Appium server started',
+      '2026-12-03T23:54:02.000Z  [appium] Received a request to create a session',
+    ]);
+    // Poll 2 prints the new driver milestone live without duplicating earlier lines or showing a response.
+    expect(loggedAfterPoll[1]).toEqual([
+      '2026-12-03T23:54:01.000Z  [appium] Appium server started',
+      '2026-12-03T23:54:02.000Z  [appium] Received a request to create a session',
+      '2026-12-03T23:54:03.000Z  [appium] Starting the iOS driver',
+    ]);
+    expect(mockLog).toHaveBeenCalledTimes(3);
+  });
+
   it('rejects combining JSON and follow output', async () => {
     const command = new SimulatorEvents(
       ['--id', 'session-id', '--json', '--follow'],

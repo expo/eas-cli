@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { type CustomBuildContext } from '../../customBuildContext';
 import { turtleFetch } from '../../utils/turtleFetch';
 import { humanizeAppiumCommand } from './appiumCommandSummary';
+import { createAppiumServerLogEventSource } from './appiumServerLogEvents';
 import {
   type DeviceRunSessionEventCollection,
   type DeviceRunSessionEventSource,
@@ -37,23 +38,36 @@ const AppiumEventsResponseSchema = z.object({
 
 type AppiumCommand = z.infer<typeof AppiumCommandSchema>;
 
+export type AppiumEventCollection = DeviceRunSessionEventCollection & {
+  /**
+   * Stop polling Appium over HTTP and flush any remaining command events to the
+   * local NDJSON file while Appium is still running. Call {@link stopAsync}
+   * after Appium stops so the collection reads final server log lines and
+   * flushes uploads.
+   */
+  stopCommandPollingAsync?: () => Promise<void>;
+};
+
 export async function startAppiumEventCollectionAsync({
   ctx,
   deviceRunSessionId,
   appiumUrl,
+  serverLogFilePath,
   logger,
   pollIntervalMs = POLL_INTERVAL_MS,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
   appiumUrl: string;
+  serverLogFilePath?: string;
   logger: bunyan;
   pollIntervalMs?: number;
-}): Promise<DeviceRunSessionEventCollection> {
+}): Promise<AppiumEventCollection> {
   const eventDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eas-appium-events-'));
   const eventFile = path.join(eventDirectory, 'commands.ndjson');
   await fs.promises.writeFile(eventFile, '');
 
+  const commandSource = createAppiumEventSource(eventFile);
   let eventCollection: DeviceRunSessionEventCollection;
   try {
     eventCollection = await startDeviceRunSessionEventCollectionAsync({
@@ -61,7 +75,9 @@ export async function startAppiumEventCollectionAsync({
       deviceRunSessionId,
       logger,
       pollIntervalMs,
-      source: createAppiumEventSource(eventFile),
+      ...(serverLogFilePath
+        ? { sources: [commandSource, createAppiumServerLogEventSource(serverLogFilePath)] }
+        : { source: commandSource }),
     });
   } catch (error) {
     await fs.promises.rm(eventDirectory, { recursive: true, force: true });
@@ -102,12 +118,21 @@ export async function startAppiumEventCollectionAsync({
     logger.warn({ err: error }, 'Appium event collection poller failed.');
   });
 
-  return {
-    getLastEventObservedAt: eventCollection.getLastEventObservedAt,
-    stopAsync: async () => {
+  let commandPollingStopPromise: Promise<void> | undefined;
+  const stopCommandPollingAsync = (): Promise<void> => {
+    commandPollingStopPromise ??= (async () => {
       controller.abort();
       await pollingPromise;
       await collectSafelyAsync();
+    })();
+    return commandPollingStopPromise;
+  };
+
+  return {
+    getLastEventObservedAt: eventCollection.getLastEventObservedAt,
+    stopCommandPollingAsync,
+    stopAsync: async () => {
+      await stopCommandPollingAsync();
       try {
         await eventCollection.stopAsync();
       } finally {
