@@ -17,6 +17,23 @@ it.each(['1.2.3', 'v1.2.3', '1.2.3-beta.1', '1.2.3-beta.1+build.2', 'v1.2.3+buil
 );
 
 it.each([
+  'https://artifacts.example.com/serve-sim.tgz',
+  'https://artifacts.example.com/serve-sim.tgz?X-Amz-Signature=abc&x-id=GetObject',
+  'file:../serve-sim.tgz',
+  'github:example/serve-sim#main',
+  'git+https://github.com/example/serve-sim.git',
+  'npm:@example/serve-sim@1.2.3',
+])(
+  'passes a spec with no registry version through without a registry call (%s)',
+  async requested => {
+    await expect(
+      resolveSimulatorPackageVersionAsync('serve-sim', requested, { env: {} })
+    ).resolves.toBe(requested);
+    expect(spawn).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
   ['serve-sim', '@expo/serve-sim'],
   ['agent-device', 'agent-device'],
   ['argent', '@swmansion/argent'],

@@ -21,6 +21,12 @@ export async function resolveSimulatorPackageVersionAsync(
   if (exact) {
     return exact.version + (exact.build.length ? `+${exact.build.join('.')}` : '');
   }
+  // A tarball URL, file, git, or alias spec has no registry version, and `npm view` rejects it.
+  // Pass it through: it never matches a warm tool's version, so the session starts cold and
+  // installs it as given. Registry specs are ranges or dist-tags, which npm keeps URL-safe.
+  if (semver.validRange(requested) === null && encodeURIComponent(requested) !== requested) {
+    return requested;
+  }
   // Use npm's configured registry and revalidate metadata instead of trusting a cached dist-tag.
   const { stdout } = await spawn(
     'npm',
