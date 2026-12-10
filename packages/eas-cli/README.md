@@ -3064,7 +3064,7 @@ ALIASES
 
 ## `eas sim:egress`
 
-run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
+run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine
 
 ```
 USAGE
@@ -3076,7 +3076,7 @@ FLAGS
                           <options: dotenv|env>
 
 DESCRIPTION
-  run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
+  run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine
 
 ALIASES
   $ eas sim:egress
@@ -3283,10 +3283,13 @@ FLAGS
       devices Expo suggests.
 
   --egress=<option>
-      With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the
-      emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment
-      variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is
-      disconnected.
+      With "local", the simulator's network traffic exits from this machine and fails while the egress client is
+      disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor
+      it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections
+      that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of
+      the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine;
+      traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore
+      the system proxy resolves on the device host. The egress client must keep running for the life of the session.
       <options: local>
 
   --egress-allow=<value>...
@@ -3471,10 +3474,13 @@ FLAGS
       devices Expo suggests.
 
   --egress=<option>
-      With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the
-      emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment
-      variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is
-      disconnected.
+      With "local", the simulator's network traffic exits from this machine and fails while the egress client is
+      disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor
+      it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections
+      that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of
+      the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine;
+      traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore
+      the system proxy resolves on the device host. The egress client must keep running for the life of the session.
       <options: local>
 
   --egress-allow=<value>...
@@ -3787,7 +3793,7 @@ _See code: [packages/eas-cli/src/commands/simulator/devices.ts](https://github.c
 
 ## `eas simulator:egress`
 
-run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
+run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine
 
 ```
 USAGE
@@ -3799,7 +3805,7 @@ FLAGS
                           <options: dotenv|env>
 
 DESCRIPTION
-  run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
+  run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine
 
 ALIASES
   $ eas sim:egress
@@ -4020,10 +4026,13 @@ FLAGS
       devices Expo suggests.
 
   --egress=<option>
-      With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the
-      emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment
-      variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is
-      disconnected.
+      With "local", the simulator's network traffic exits from this machine and fails while the egress client is
+      disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor
+      it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections
+      that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of
+      the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine;
+      traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore
+      the system proxy resolves on the device host. The egress client must keep running for the life of the session.
       <options: local>
 
   --egress-allow=<value>...
