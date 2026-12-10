@@ -457,6 +457,7 @@ export type DeviceSessionHostOptions = {
   previewDeviceId?: string;
   installAppPath?: string;
   bootEnv?: Record<string, string>;
+  residentEgressVersion?: string;
   application?: Promise<ServeSimApplicationOptions | void>;
   onStartupError?: (error: unknown) => void;
   networkCapture?: boolean;
@@ -637,6 +638,7 @@ async function startDeviceSessionHostInternalAsync(
     networkCapture = false,
     networkCaptureFields = [],
     bootEnv = {},
+    residentEgressVersion,
     preview,
     emulatorCapture = false,
     thumbnails,
@@ -660,7 +662,7 @@ async function startDeviceSessionHostInternalAsync(
     );
   }
   if (
-    Object.keys(bootEnv).length > 0 &&
+    (residentEgressVersion || Object.keys(bootEnv).length > 0) &&
     (runtimePlatform !== BuildRuntimePlatform.DARWIN || !iosSimulatorUdid)
   ) {
     throw new UserError(
@@ -713,7 +715,7 @@ async function startDeviceSessionHostInternalAsync(
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
-  packageVersion = server.serveSimVersion ?? packageVersion;
+  packageVersion = server.serveSimVersion ?? residentEgressVersion ?? packageVersion;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid
     ? createExpoDeviceHubPackageSpec(packageVersion)
@@ -861,6 +863,11 @@ async function startDeviceSessionHostInternalAsync(
   try {
     const turnArgs = (await turnArgsResult).enforceValue();
     const localEgress = !isAndroid ? await readLocalEgressHandoffAsync() : null;
+    if (residentEgressVersion && (!localEgress || localEgress.platform === 'android')) {
+      throw new Error(
+        'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.'
+      );
+    }
     const previewExec = resolvePackageExec(
       resolveConfiguredPackageManager(env, PackageManager.NPM),
       isAndroid
@@ -907,7 +914,9 @@ async function startDeviceSessionHostInternalAsync(
     startup.signal.throwIfAborted();
     const launchOptions = {
       command: previewExec.command,
-      args: previewExec.args,
+      args: residentEgressVersion
+        ? [...previewExec.args, '--enable', 'egressGuard']
+        : previewExec.args,
       env: {
         ...env,
         ...bootEnv,
@@ -1061,7 +1070,7 @@ async function startDeviceSessionHostInternalAsync(
       });
       previewToken = token;
       secrets.push(token);
-      if (Object.keys(bootEnv).length > 0) {
+      if (!residentEgressVersion && Object.keys(bootEnv).length > 0) {
         await startup.untilAborted(
           verifyLocalEgressGuardAsync({ udid: iosSimulatorUdid as IosSimulatorUuid, env, logger })
         );
