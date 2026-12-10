@@ -3853,10 +3853,20 @@ describe(Simulator, () => {
       '--json',
     ]);
     await defaultCommand.runAsync();
-    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
-      graphqlClient,
-      expect.not.objectContaining({ screenRecording: expect.anything() })
-    );
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('screenRecording');
+
+    jest.clearAllMocks();
+    const { command: explicitEnabledCommand } = createCommand([
+      '--platform',
+      'ios',
+      '--screen-recording',
+      '--non-interactive',
+      '--json',
+    ]);
+    await explicitEnabledCommand.runAsync();
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('screenRecording');
 
     jest.clearAllMocks();
     mockByIdAsync.mockResolvedValue(makeDeviceRunSession({ screenRecording: false }));

@@ -19,14 +19,22 @@ export type Scalars = {
   Boolean: { input: boolean; output: boolean; }
   Int: { input: number; output: number; }
   Float: { input: number; output: number; }
+  /** A non-negative integer number of bytes. */
   ByteSize: { input: any; output: any; }
+  /** Date custom scalar type */
   DateTime: { input: any; output: any; }
+  /** A DevDomainName for a deployed serverless app */
   DevDomainName: { input: any; output: any; }
+  /** A name of an environment variable environment */
   EnvironmentVariableEnvironment: { input: any; output: any; }
+  /** The `JSON` scalar type represents JSON values as specified by [ECMA-404](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-404.pdf). */
   JSON: { input: any; output: any; }
+  /** The `JSONObject` scalar type represents JSON objects as specified by [ECMA-404](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-404.pdf). */
   JSONObject: { input: any; output: any; }
   SubmissionAndroidTrack: { input: any; output: any; }
+  /** A alias name for a serverless deployment */
   WorkerDeploymentIdentifier: { input: any; output: any; }
+  /** A Worker Deployment Request ID (also known as the CF Ray ID) */
   WorkerDeploymentRequestID: { input: any; output: any; }
 };
 
@@ -6872,8 +6880,8 @@ export type CreateDeviceRunSessionInput = {
   requestOrigin?: InputMaybe<DeviceRunSessionRequestOrigin>;
   resourceClass?: InputMaybe<DeviceRunSessionResourceClass>;
   /**
-   * Record the default session screen video and periodic preview thumbnails.
-   * Defaults to true. Set to false to disable automatic visual capture for the session.
+   * Record simulator screen video and periodic preview thumbnails for the session. Defaults to
+   * true. Set to false to disable automatic screen recording and preview thumbnails for privacy.
    */
   screenRecording?: InputMaybe<Scalars['Boolean']['input']>;
   /**

@@ -271,7 +271,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }),
     'screen-recording': Flags.boolean({
       description:
-        '[default: true] Record the default session screen video and periodic preview thumbnails. Pass --no-screen-recording to disable.',
+        '[default: true] Record simulator screen video and periodic preview thumbnails for the session. Pass --no-screen-recording to disable.',
       default: true,
       allowNo: true,
     }),

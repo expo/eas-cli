@@ -48484,7 +48484,7 @@
           },
           {
             "name": "screenRecording",
-            "description": "Record the default session screen video and periodic preview thumbnails.\nDefaults to true. Set to false to disable automatic visual capture for the session.",
+            "description": "Record simulator screen video and periodic preview thumbnails for the session. Defaults to\ntrue. Set to false to disable automatic screen recording and preview thumbnails for privacy.",
             "type": {
               "kind": "SCALAR",
               "name": "Boolean",
