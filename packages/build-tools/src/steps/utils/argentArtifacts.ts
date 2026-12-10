@@ -1,4 +1,4 @@
-import { SystemError } from '@expo/eas-build-job';
+import { SystemError, formatBytes } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
@@ -11,8 +11,12 @@ import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
-import { formatBytes } from '../../utils/artifacts';
 import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts';
+import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
+import {
+  type ScreenshotThumbnails,
+  uploadDeviceRunSessionScreenshotAsync,
+} from './deviceRunSessionScreenshotThumbnails';
 
 const ARGENT_ARTIFACT_UPLOAD_POLL_INTERVAL_MS = 5_000;
 const ARGENT_ARTIFACT_UPLOAD_CLEANUP_TIMEOUT_MS = 30_000;
@@ -68,12 +72,15 @@ export async function pollArgentArtifactsForUploadAsync(
     toolsAuthToken,
     logger,
     signal,
+    thumbnails,
   }: {
     deviceRunSessionId: string;
     toolsUrl: string;
     toolsAuthToken?: string;
     logger: bunyan;
     signal: AbortSignal;
+    /** The session's shared copy queue. The session owner closes it. */
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
   logger.info('Started polling Argent tool-server for artifacts.');
@@ -92,6 +99,7 @@ export async function pollArgentArtifactsForUploadAsync(
       toolsAuthToken,
       artifact,
       logger,
+      ...(thumbnails ? { thumbnails } : {}),
     }).catch(err => {
       const error = err instanceof Error ? err : new Error(String(err));
       Sentry.capture('Could not upload Argent remote session artifact', error);
@@ -147,12 +155,22 @@ export async function pollArgentArtifactsForUploadAsync(
   }
 
   logger.info('Argent artifact polling stopped; draining remaining artifacts.');
-  await listAndQueueArtifactUploadsAsync();
-  await waitForPendingUploadsAsync({
-    pendingUploads,
-    timeoutMs: ARGENT_ARTIFACT_UPLOAD_CLEANUP_TIMEOUT_MS,
-    logger,
-  });
+  let drained = false;
+  try {
+    await listAndQueueArtifactUploadsAsync();
+    await waitForPendingUploadsAsync({
+      pendingUploads,
+      timeoutMs: ARGENT_ARTIFACT_UPLOAD_CLEANUP_TIMEOUT_MS,
+      logger,
+    });
+    drained = true;
+  } finally {
+    if (!drained) {
+      // The copies are optional, so they get no time after a timed-out drain. The queue is shared,
+      // so its owner closes it after the other screenshot drain.
+      thumbnails?.skipCloseWait();
+    }
+  }
 }
 
 export async function listArgentArtifactsAsync({
@@ -188,12 +206,14 @@ export async function uploadArgentArtifactAsync(
     toolsAuthToken,
     artifact,
     logger,
+    thumbnails,
   }: {
     deviceRunSessionId: string;
     toolsUrl: string;
     toolsAuthToken?: string;
     artifact: ArgentArtifact;
     logger: bunyan;
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<void> {
   const filename = artifact.isDirectory ? `${artifact.filename}.tar.gz` : artifact.filename;
@@ -208,14 +228,29 @@ export async function uploadArgentArtifactAsync(
       destinationPath: temporaryArtifactPath,
     });
     const { size } = await stat(temporaryArtifactPath);
-    logger.info(`Uploading artifact ${filename} (${formatBytes(size)}).`);
-    await uploadDeviceRunSessionArtifactAsync(ctx, {
+    const kind = getArgentArtifactKind(artifact);
+    const upload = {
       deviceRunSessionId,
       artifactId: artifact.id,
       name: `${filename} (${artifact.id})`,
       filename,
-      kind: getArgentArtifactKind(artifact),
+      kind,
       size,
+    };
+    if ((kind === 'screenshot' || kind === 'screenshot-diff') && !artifact.isDirectory) {
+      logger.info(`Uploading artifact ${filename} (${formatBytes(size)}).`);
+      await uploadDeviceRunSessionScreenshotAsync(ctx, {
+        ...upload,
+        file: temporaryArtifactPath,
+        createMetadataAsync: () =>
+          createScreenshotMetadataAsync(temporaryArtifactPath, { source: 'argent', logger }),
+        ...(thumbnails ? { thumbnails } : {}),
+      });
+      return;
+    }
+    logger.info(`Uploading artifact ${filename} (${formatBytes(size)}).`);
+    await uploadDeviceRunSessionArtifactAsync(ctx, {
+      ...upload,
       openStream: () => createReadStream(temporaryArtifactPath),
     });
   } finally {

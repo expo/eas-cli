@@ -5,6 +5,7 @@ import {
   EasNonInteractiveAndJsonFlags,
   resolveNonInteractiveAndJsonFlags,
 } from '../../commandUtils/flags';
+import { DeviceRunSessionClientStopReason } from '../../graphql/generated';
 import { DeviceRunSessionMutation } from '../../graphql/mutations/DeviceRunSessionMutation';
 import { ora } from '../../ora';
 import {
@@ -14,11 +15,16 @@ import {
   resetSimulatorEnvAsync,
 } from '../../simulator/env';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import {
+  getSimulatorCommandAliases,
+  getSimulatorCommandHiddenAliases,
+} from '../../simulator/commandAliases';
 
 export default class SimulatorStop extends EasCommand {
-  static override aliases = ['sim:stop'];
+  static override aliases = getSimulatorCommandAliases('stop');
+  static override hiddenAliases = getSimulatorCommandHiddenAliases('stop');
   static override description =
-    '[EXPERIMENTAL] stop a remote simulator session on EAS by its simulator session ID';
+    'stop a remote simulator session on EAS by its simulator session ID';
 
   static override flags = {
     id: Flags.string({
@@ -60,7 +66,8 @@ export default class SimulatorStop extends EasCommand {
     try {
       session = await DeviceRunSessionMutation.ensureDeviceRunSessionStoppedAsync(
         graphqlClient,
-        flagId
+        flagId,
+        DeviceRunSessionClientStopReason.UserStopped
       );
       stopSpinner.succeed(`🎉 Simulator session ${session.id} is ${session.status.toLowerCase()}`);
     } catch (err) {

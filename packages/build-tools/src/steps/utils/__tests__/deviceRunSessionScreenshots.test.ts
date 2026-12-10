@@ -1,4 +1,5 @@
 import type { bunyan } from '@expo/logger';
+import { BuildRuntimePlatform } from '@expo/steps';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -7,26 +8,49 @@ import path from 'node:path';
 
 import type { CustomBuildContext } from '../../../customBuildContext';
 import { Sentry } from '../../../sentry';
-import { uploadDeviceRunSessionArtifactAsync } from '../deviceRunSessionArtifacts';
+import {
+  type ArtifactUploadRequest,
+  DeviceRunSessionArtifactRejectedError,
+  uploadDeviceRunSessionArtifactAsync,
+} from '../deviceRunSessionArtifacts';
+import { createScreenshotMetadataAsync } from '../deviceRunSessionScreenshotMetadata';
 import {
   startDeviceRunSessionScreenshotsAsync,
   uploadDeviceRunSessionScreenshotsAsync,
 } from '../deviceRunSessionScreenshots';
+import {
+  type ScreenshotThumbnails,
+  createScreenshotThumbnails,
+} from '../deviceRunSessionScreenshotThumbnails';
 
-jest.mock('../deviceRunSessionArtifacts');
+jest.mock('../deviceRunSessionArtifacts', () => ({
+  ...jest.requireActual('../deviceRunSessionArtifacts'),
+  uploadDeviceRunSessionArtifactAsync: jest.fn(),
+}));
+jest.mock('../deviceRunSessionScreenshotMetadata');
+jest.mock('../deviceRunSessionScreenshotThumbnails', () => ({
+  ...jest.requireActual('../deviceRunSessionScreenshotThumbnails'),
+  createScreenshotThumbnails: jest.fn(),
+}));
 jest.mock('../../../sentry');
 const ctx = {} as CustomBuildContext;
 const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
 const options = { deviceRunSessionId: 'session-id', logger };
 let directory: string;
 let uploaded: Buffer[];
-let failedUploads: Map<string, { attempts: number; lastError: Error }>;
+let failedUploads: Map<
+  string,
+  { attempts: number; lastError: Error; request: ArtifactUploadRequest }
+>;
 
 beforeEach(async () => {
   jest.clearAllMocks();
   directory = await mkdtemp(path.join(os.tmpdir(), 'screenshots-test-'));
   uploaded = [];
   failedUploads = new Map();
+  jest
+    .mocked(createScreenshotMetadataAsync)
+    .mockResolvedValue({ source: 'manual', width: 1179, height: 2556 });
   jest
     .mocked(uploadDeviceRunSessionArtifactAsync)
     .mockImplementation(async (_ctx, { openStream }) => {
@@ -68,9 +92,13 @@ it('uploads completed captures with their bytes and stable IDs, ignoring partial
       filename: 'screenshot-2026-09-24T08-45-59-123Z.png',
       kind: 'screenshot',
       size: 11,
-      metadata: { __eas_type: 'screenshot' },
+      metadata: { __eas_type: 'screenshot', source: 'manual', width: 1179, height: 2556 },
     })
   );
+  expect(createScreenshotMetadataAsync).toHaveBeenCalledWith(path.join(directory, filename), {
+    source: 'manual',
+    logger,
+  });
   expect(await readdir(directory)).not.toContain(filename);
   expect((await lstat(path.join(directory, link))).isSymbolicLink()).toBe(true);
 });
@@ -82,7 +110,11 @@ it('uploads captures that never failed first, oldest first, before retrying fail
   for (const name of [newer, failed, older]) {
     await writeFile(path.join(directory, name), name);
   }
-  failedUploads.set(failed, { attempts: 1, lastError: new Error('stalled') });
+  failedUploads.set(failed, {
+    attempts: 1,
+    lastError: new Error('stalled'),
+    request: { idempotencyKey: 'failed-key' },
+  });
   await flush();
   expect(
     jest
@@ -113,6 +145,57 @@ it('keeps failed uploads and retries the same artifact ID, logging the failed at
   );
   expect(failedUploads.size).toBe(0);
   expect(Sentry.capture).not.toHaveBeenCalled();
+});
+
+it('retries a screenshot with its first idempotency key and gives each screenshot its own key', async () => {
+  const first = 'screenshot-2026-09-24T08-45-00-000Z-aaaaaaaaaaaa.png';
+  const second = 'screenshot-2026-09-24T08-45-30-000Z-bbbbbbbbbbbb.png';
+  await writeFile(path.join(directory, first), 'png');
+  await writeFile(path.join(directory, second), 'png');
+  jest.mocked(uploadDeviceRunSessionArtifactAsync).mockRejectedValueOnce(new Error('offline'));
+  await flush();
+  await flush();
+  const calls = jest
+    .mocked(uploadDeviceRunSessionArtifactAsync)
+    .mock.calls.map(([, { artifactId, idempotencyKey }]) => ({ artifactId, idempotencyKey }));
+  expect(calls.map(call => call.artifactId)).toEqual(
+    [first, second, first].map(name => name.slice(0, -4))
+  );
+  expect(calls[0].idempotencyKey).toEqual(expect.any(String));
+  expect(calls[2].idempotencyKey).toBe(calls[0].idempotencyKey);
+  expect(calls[1].idempotencyKey).not.toBe(calls[0].idempotencyKey);
+});
+
+it('keeps a screenshot that EAS rejects without retrying it', async () => {
+  const filename = 'screenshot-2026-09-24T08-45-59-123Z-ffffffffffff.png';
+  await writeFile(path.join(directory, filename), 'png');
+  jest
+    .mocked(uploadDeviceRunSessionArtifactAsync)
+    .mockRejectedValueOnce(new DeviceRunSessionArtifactRejectedError('Rejected.'));
+  await flush();
+  await flush();
+  expect(uploadDeviceRunSessionArtifactAsync).toHaveBeenCalledTimes(1);
+  expect(await readdir(directory)).toEqual([filename]);
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ attempt: 1 }),
+    'EAS rejected the preview screenshot upload. Not retrying it.'
+  );
+});
+
+it('sends the first metadata again when it retries a screenshot', async () => {
+  const filename = 'screenshot-2026-09-24T08-45-59-123Z-ffffffffffff.png';
+  await writeFile(path.join(directory, filename), 'png');
+  jest.mocked(createScreenshotMetadataAsync).mockResolvedValueOnce({ source: 'manual' });
+  jest.mocked(uploadDeviceRunSessionArtifactAsync).mockRejectedValueOnce(new Error('offline'));
+  await flush();
+  await flush();
+  expect(
+    jest.mocked(uploadDeviceRunSessionArtifactAsync).mock.calls.map(([, { metadata }]) => metadata)
+  ).toEqual([
+    { __eas_type: 'screenshot', source: 'manual' },
+    { __eas_type: 'screenshot', source: 'manual' },
+  ]);
+  expect(createScreenshotMetadataAsync).toHaveBeenCalledTimes(1);
 });
 
 it('uploads atomic captures immediately, including a capture arriving during another upload', async () => {
@@ -235,6 +318,7 @@ it('warns for the first three attempts and every tenth after, without reporting 
   expect(failedUploads.get(filename)).toEqual({
     attempts: 12,
     lastError: expect.objectContaining({ message: 'offline' }),
+    request: expect.objectContaining({ idempotencyKey: expect.any(String) }),
   });
   expect(Sentry.capture).not.toHaveBeenCalled();
 });
@@ -288,6 +372,102 @@ it('warns with the files not uploaded and their last error, and reports them to 
     await rm(collector.directory, { recursive: true, force: true });
   }
 });
+
+function mockScreenshotThumbnails(): jest.Mocked<ScreenshotThumbnails> {
+  const thumbnails = {
+    addAsync: jest.fn().mockResolvedValue(undefined),
+    skipCloseWait: jest.fn(),
+    closeAsync: jest.fn().mockResolvedValue(undefined),
+  };
+  jest.mocked(createScreenshotThumbnails).mockReturnValue(thumbnails);
+  return thumbnails;
+}
+const thumbnailEncoder = { runtimePlatform: BuildRuntimePlatform.LINUX, env: {} };
+
+it('gives the screenshot copies the default wait after the screenshots drain', async () => {
+  const thumbnails = mockScreenshotThumbnails();
+  const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+    ...options,
+    thumbnailEncoder,
+  });
+  await collector.finishAsync(true);
+  expect(thumbnails.skipCloseWait).not.toHaveBeenCalled();
+  expect(thumbnails.closeAsync).toHaveBeenCalledWith();
+});
+
+it('gives its own copy queue the job cancellation', async () => {
+  mockScreenshotThumbnails();
+  const job = new AbortController();
+  const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+    ...options,
+    thumbnailEncoder,
+    jobSignal: job.signal,
+  });
+  await collector.finishAsync(true);
+  expect(createScreenshotThumbnails).toHaveBeenCalledWith(ctx, {
+    ...thumbnailEncoder,
+    logger,
+    signal: job.signal,
+  });
+});
+
+it('leaves a shared copy queue open for its owner after the screenshots drain', async () => {
+  const thumbnails = mockScreenshotThumbnails();
+  jest.mocked(createScreenshotThumbnails).mockClear();
+  const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+    ...options,
+    thumbnails,
+    thumbnailEncoder,
+  });
+  await collector.finishAsync(true);
+  expect(createScreenshotThumbnails).not.toHaveBeenCalled();
+  expect(thumbnails.closeAsync).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  'gives the screenshot copies no time after the shutdown deadline cuts off the drain (shared=%s)',
+  async shared => {
+    jest.useFakeTimers();
+    const thumbnails = mockScreenshotThumbnails();
+    const collector = await startDeviceRunSessionScreenshotsAsync(ctx, {
+      ...options,
+      ...(shared ? { thumbnails } : { thumbnailEncoder }),
+    });
+    let signalUploadStarted!: () => void;
+    const uploadStarted = new Promise<void>(resolve => {
+      signalUploadStarted = resolve;
+    });
+    jest
+      .mocked(uploadDeviceRunSessionArtifactAsync)
+      .mockImplementation(async (_ctx, { signal }) => {
+        signalUploadStarted();
+        await new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason));
+        });
+      });
+    try {
+      await writeFile(
+        path.join(collector.directory, 'screenshot-2026-09-24T08-45-59-123Z-aaaaaaaaaaaa.png'),
+        'png'
+      );
+      const finish = collector.finishAsync(true);
+      await uploadStarted;
+      jest.advanceTimersByTime(30_000);
+      await finish;
+      expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+      // Only the owner of a shared queue closes it, after the other screenshot drain.
+      if (shared) {
+        expect(thumbnails.closeAsync).not.toHaveBeenCalled();
+      } else {
+        expect(thumbnails.closeAsync).toHaveBeenCalledWith();
+      }
+      expect(thumbnails.addAsync).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+      await rm(collector.directory, { recursive: true, force: true });
+    }
+  }
+);
 
 it('reports a screenshot as not uploaded when the shutdown deadline cuts off its upload', async () => {
   jest.useFakeTimers();

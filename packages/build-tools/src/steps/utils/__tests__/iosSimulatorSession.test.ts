@@ -3,7 +3,10 @@ import spawn from '@expo/turtle-spawn';
 
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { IosSimulatorUtils, type IosSimulatorUuid } from '../../../utils/IosSimulatorUtils';
-import { resolveIosSessionStartupAsync } from '../iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../iosSimulatorSession';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
@@ -123,6 +126,33 @@ describe('serve-sim Simulator preparation', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it('inserts the boot libraries after the libraries the boot already inserts', async () => {
+    jest
+      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
+      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib', SIMCTL_CHILD_A: '1' });
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
+    const startup = await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      bootSimulator: true,
+      resolveBootLibrariesAsync: async () => ['/argent/bootstrap.dylib'],
+    });
+    expect(startup.iosStartup?.bootEnv).toEqual({
+      SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib:/argent/bootstrap.dylib',
+      SIMCTL_CHILD_A: '1',
+    });
+  });
+
+  it('does not resolve boot libraries when the boot inserts no libraries', async () => {
+    const resolveBootLibrariesAsync = jest.fn();
+    const startup = await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      bootSimulator: true,
+      resolveBootLibrariesAsync,
+    });
+    expect(resolveBootLibrariesAsync).not.toHaveBeenCalled();
+    expect(startup.iosStartup?.bootEnv).toBeUndefined();
+  });
+
   it('prepares a session without an app when the workflow requests owned startup', async () => {
     const startup = await resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true });
     expect(startup.iosStartup?.iosSimulatorUdid).toBe('SELECTED-UDID');
@@ -154,6 +184,53 @@ describe('serve-sim Simulator preparation', () => {
       expect(mockedUtils.bootAsync).not.toHaveBeenCalled();
     }
   );
+
+  it('preserves the Stop reason when Simulator shutdown rejects after cancellation', async () => {
+    const controller = new AbortController();
+    const stopped = new Error('Session stopped');
+    const wrapped = new Error('Shutdown process aborted', { cause: stopped });
+    let shutdownEntered!: () => void;
+    const entered = new Promise<void>(resolve => {
+      shutdownEntered = resolve;
+    });
+    jest
+      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
+      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as never);
+    mockedSpawn.mockImplementationOnce((_command, _args, options) => {
+      shutdownEntered();
+      return new Promise((_resolve, reject) =>
+        options!.signal!.addEventListener('abort', () => reject(wrapped), { once: true })
+      ) as ReturnType<typeof spawn>;
+    });
+    const running = resolveIosSessionStartupAsync({
+      ...hostOptions,
+      bootSimulator: true,
+      signal: controller.signal,
+    });
+    running.catch(() => {});
+    await entered;
+    controller.abort(stopped);
+    await expect(running).rejects.toBe(stopped);
+    expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
+  });
+
+  it('preserves a genuine Simulator shutdown failure', async () => {
+    const failure = new Error('Could not shut down Simulator');
+    jest
+      .mocked(resolveLocalEgressServeSimBootEnvironmentAsync)
+      .mockResolvedValue({ SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' });
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Booted' } as never);
+    mockedSpawn.mockRejectedValueOnce(failure);
+    await expect(
+      resolveIosSessionStartupAsync({
+        ...hostOptions,
+        bootSimulator: true,
+        signal: new AbortController().signal,
+      })
+    ).rejects.toBe(failure);
+    expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
+  });
 
   it('resolves an explicit Simulator without booting or configuring it', async () => {
     const startup = await resolveIosSessionStartupAsync({
@@ -187,5 +264,34 @@ describe('serve-sim Simulator preparation', () => {
     await expect(
       resolveIosSessionStartupAsync({ ...hostOptions, bootSimulator: true })
     ).rejects.toThrow('Could not find an iPhone');
+  });
+});
+
+describe(parseSessionDeviceIdentifierInput, () => {
+  it.each([
+    '8272DEB1-42B5-4F78-AB2D-0BC5F320B822',
+    '8272deb1-42b5-4f78-ab2d-0bc5f320b822',
+    ' 8272DEB1-42B5-4F78-AB2D-0BC5F320B822 ',
+  ])('rejects the iOS Simulator UDID %j', udid => {
+    expect(() =>
+      parseSessionDeviceIdentifierInput(udid, { runtimePlatform: BuildRuntimePlatform.DARWIN })
+    ).toThrow('iOS Simulator UDIDs are not supported');
+  });
+
+  it.each(['iPhone 17 Pro', 'iPad Pro 13-inch (M5)', undefined])(
+    'passes the iOS Simulator name %j through',
+    name => {
+      expect(
+        parseSessionDeviceIdentifierInput(name, { runtimePlatform: BuildRuntimePlatform.DARWIN })
+      ).toBe(name);
+    }
+  );
+
+  it('leaves Android device identifiers alone', () => {
+    expect(
+      parseSessionDeviceIdentifierInput('8272DEB1-42B5-4F78-AB2D-0BC5F320B822', {
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+      })
+    ).toBe('8272DEB1-42B5-4F78-AB2D-0BC5F320B822');
   });
 });

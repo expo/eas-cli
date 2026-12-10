@@ -11,6 +11,11 @@ import path from 'node:path';
 import { type CustomBuildContext } from '../../customBuildContext';
 import { uploadContentWithSignedUrl } from '../../storage/uploadWithSignedUrl';
 import { killProcessGroup } from '../../utils/processes';
+import {
+  type ImageSize,
+  type ScreenshotMetadata,
+  readImageSize,
+} from './deviceRunSessionScreenshotMetadata';
 import { requireDeviceRunSessionWorkerApi } from './deviceRunSessionWorkerApi';
 
 const PREVIEW_INTERVAL_MS = 60_000;
@@ -20,7 +25,6 @@ const MAX_PREVIEW_SIZE_BYTES = 5 * 1024 * 1024;
 
 export function startDeviceRunSessionPreview({
   ctx,
-  deviceRunSessionId,
   captureAsync,
   logger,
 }: {
@@ -32,6 +36,7 @@ export function startDeviceRunSessionPreview({
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   let uploadSession: { url: string; headers: Record<string, string> } | undefined;
+  let storedSize: ImageSize | undefined;
   let pending: Promise<void>;
 
   const uploadAsync = async (): Promise<void> => {
@@ -44,8 +49,10 @@ export function startDeviceRunSessionPreview({
       if (image.length === 0 || image.length > MAX_PREVIEW_SIZE_BYTES) {
         throw new Error('Session preview is empty or exceeds the 5 MiB upload limit.');
       }
+      const size = readImageSize(image);
       if (!uploadSession) {
-        uploadSession = await createPreviewUploadSessionAsync(ctx, deviceRunSessionId, signal);
+        uploadSession = await createPreviewUploadSessionAsync(ctx, size, signal);
+        storedSize = size;
       }
       if (controller.signal.aborted) {
         return;
@@ -54,6 +61,16 @@ export function startDeviceRunSessionPreview({
         { signedUrl: uploadSession, content: image },
         { signal, retries: 0, stallTimeoutMs: 30_000 }
       );
+      if (
+        controller.signal.aborted ||
+        !size ||
+        (size.width === storedSize?.width && size.height === storedSize.height)
+      ) {
+        return;
+      }
+      storedSize = undefined;
+      uploadSession = await createPreviewUploadSessionAsync(ctx, size, signal);
+      storedSize = size;
     } catch (err) {
       if (!controller.signal.aborted) {
         logger.warn({ err }, 'Could not refresh the session preview; retrying in 60 seconds.');
@@ -80,15 +97,28 @@ export function startDeviceRunSessionPreview({
 
 async function createPreviewUploadSessionAsync(
   ctx: CustomBuildContext,
-  deviceRunSessionId: string,
+  size: ImageSize | undefined,
   signal: AbortSignal
 ): Promise<{ url: string; headers: Record<string, string> }> {
-  return await requireDeviceRunSessionWorkerApi(ctx).createPreviewUploadSessionAsync({ signal });
+  const metadata: ScreenshotMetadata | undefined = size
+    ? { source: 'preview', ...size }
+    : undefined;
+  return await requireDeviceRunSessionWorkerApi(ctx).createPreviewUploadSessionAsync(
+    { metadata },
+    { signal }
+  );
 }
 
+type MacosEncoderSetup = { promise: Promise<void>; controller: AbortController; waiters: number };
+let macosEncoderSetup: MacosEncoderSetup | undefined;
+
 /**
- * Homebrew's FFmpeg is built without libwebp, so macOS encodes previews with `cwebp` from
- * Homebrew's webp package instead. Throws when it cannot be installed.
+ * Homebrew's FFmpeg is built without libwebp, so macOS encodes previews and screenshot copies with
+ * `cwebp` from Homebrew's webp package instead. Throws when it cannot be installed.
+ *
+ * Callers at the same time share one probe and install, so two `brew install` commands never run
+ * together. A canceled caller rejects at once. The install stops only when its last caller is
+ * canceled. A new install then starts only after the stopped command exits.
  */
 export async function ensureMacosPreviewEncoderInstalledAsync({
   env,
@@ -99,14 +129,101 @@ export async function ensureMacosPreviewEncoderInstalledAsync({
   logger: bunyan;
   signal?: AbortSignal;
 }): Promise<void> {
+  signal?.throwIfAborted();
+  // A stopped install can still hold the Homebrew lock, so wait until it exits before a new one.
+  while (macosEncoderSetup?.controller.signal.aborted) {
+    await waitUnlessAbortedAsync(
+      macosEncoderSetup.promise.catch(() => {}),
+      signal
+    );
+    signal?.throwIfAborted();
+  }
+  if (!macosEncoderSetup) {
+    const controller = new AbortController();
+    const created: MacosEncoderSetup = {
+      controller,
+      waiters: 0,
+      promise: installMacosPreviewEncoderAsync({ env, logger, signal: controller.signal }),
+    };
+    macosEncoderSetup = created;
+    // The install stays registered until its command exits, also after it is stopped.
+    const clear = (): void => {
+      if (macosEncoderSetup === created) {
+        macosEncoderSetup = undefined;
+      }
+    };
+    created.promise.then(clear, clear);
+  }
+  const setup = macosEncoderSetup;
+  setup.waiters++;
+  let waiting = true;
+  const leave = (): void => {
+    if (waiting) {
+      waiting = false;
+      setup.waiters--;
+    }
+  };
+  try {
+    await waitUnlessAbortedAsync(setup.promise, signal, () => {
+      leave();
+      if (setup.waiters === 0) {
+        setup.controller.abort(signal?.reason);
+      }
+    });
+  } finally {
+    leave();
+  }
+}
+
+/**
+ * Waits for `promise`. When `signal` aborts, it calls `onAbort` and rejects with the abort reason
+ * at once, also when the signal aborted before the call.
+ */
+async function waitUnlessAbortedAsync<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void
+): Promise<T> {
+  if (!signal) {
+    return await promise;
+  }
+  let removeAbortListener = (): void => {};
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const abort = (): void => {
+        onAbort?.();
+        reject(signal.reason);
+      };
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener('abort', abort, { once: true });
+      removeAbortListener = () => signal.removeEventListener('abort', abort);
+      promise.then(resolve, reject);
+    });
+  } finally {
+    removeAbortListener();
+  }
+}
+
+async function installMacosPreviewEncoderAsync({
+  env,
+  logger,
+  signal,
+}: {
+  env: BuildStepEnv;
+  logger: bunyan;
+  signal: AbortSignal;
+}): Promise<void> {
   const probe = await asyncResult(
     runEncoderCommandAsync('cwebp', ['-version'], { env, stdio: 'pipe' }, signal)
   );
   if (probe.ok) {
     return;
   }
-  signal?.throwIfAborted();
-  logger.info('Installing webp with Homebrew for the session preview.');
+  signal.throwIfAborted();
+  logger.info('Installing webp with Homebrew for the session preview and screenshot copies.');
   await runEncoderCommandAsync(
     'brew',
     ['install', 'webp'],
@@ -141,18 +258,25 @@ export async function captureDeviceRunSessionPreviewAsync({
   device,
   env,
   signal,
+  captureIosScreenshotAsync,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   device: string;
   env: BuildStepEnv;
   signal: AbortSignal;
+  captureIosScreenshotAsync?: (file: string, signal: AbortSignal) => Promise<void>;
 }): Promise<Buffer> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'session-preview-'));
   try {
     const options = { env, signal, timeout: 30_000, stdio: 'pipe' as const };
     const preview = path.join(directory, 'preview.webp');
     if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
-      await captureIosPreviewAsync({ device, directory, preview, options });
+      if (!captureIosScreenshotAsync) {
+        throw new Error(
+          'Cannot capture the iOS session preview: serve-sim screenshot capture is not configured.'
+        );
+      }
+      await captureIosPreviewAsync({ captureIosScreenshotAsync, directory, preview, options });
     } else {
       await captureAndroidPreviewAsync({ device, directory, preview, options });
     }
@@ -170,19 +294,20 @@ type CaptureOptions = {
 };
 
 async function captureIosPreviewAsync({
-  device,
+  captureIosScreenshotAsync,
   directory,
   preview,
   options,
 }: {
-  device: string;
+  captureIosScreenshotAsync: (file: string, signal: AbortSignal) => Promise<void>;
   directory: string;
   preview: string;
   options: CaptureOptions;
 }): Promise<void> {
   const screenshot = path.join(directory, 'screen.png');
   const resized = path.join(directory, 'resized.png');
-  await spawn('xcrun', ['simctl', 'io', device, 'screenshot', screenshot], options);
+  await captureIosScreenshotAsync(screenshot, options.signal);
+  options.signal.throwIfAborted();
   await spawn('sips', ['-Z', String(PREVIEW_MAX_DIMENSION), screenshot, '--out', resized], options);
   await spawn('cwebp', ['-quiet', '-q', String(PREVIEW_QUALITY), resized, '-o', preview], options);
 }

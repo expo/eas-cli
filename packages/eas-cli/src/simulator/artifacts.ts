@@ -1,12 +1,12 @@
+import { formatBytes } from '@expo/eas-build-job';
 import path from 'node:path';
 
 import { downloadSimulatorFileAsync } from './download';
+import { fetchSimulatorResponseAsync } from './http';
 import { stripTerminalControlCharacters } from './utils';
-import fetch from '../fetch';
 import { DeviceRunSessionByIdQuery, DeviceRunSessionStatus } from '../graphql/generated';
 import Log from '../log';
 import { ora } from '../ora';
-import { formatBytes } from '../utils/files';
 import { promptAsync, selectAsync } from '../prompts';
 import { printJsonOnlyOutput } from '../utils/json';
 
@@ -92,7 +92,11 @@ export async function downloadSimulatorArtifactAsync(
   try {
     filePath = await downloadSimulatorFileAsync(output, async signal => {
       try {
-        return await fetch(artifact.downloadUrl, { signal, timeout: 30_000 });
+        return await fetchSimulatorResponseAsync(artifact.downloadUrl, {
+          signal,
+          timeout: 30_000,
+          redirect: 'follow',
+        });
       } catch {
         throw new Error(
           'Could not download the session artifact. Check your internet connection and try again.'

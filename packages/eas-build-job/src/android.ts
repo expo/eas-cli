@@ -6,11 +6,14 @@ import {
   ArchiveSourceSchema,
   BuildMode,
   BuildTrigger,
+  Builder,
+  BuilderJobForbiddenKeys,
   Cache,
   CacheSchema,
   CustomBuildConfigSchema,
   Env,
   EnvSchema,
+  EnvWithEmptyValuesSchema,
   EnvironmentSecret,
   EnvironmentSecretsSchema,
   Hooks,
@@ -77,6 +80,7 @@ export interface BuildSecrets {
 
 export interface Job {
   mode: BuildMode;
+  builder?: Builder.GRADLE;
   type: Workflow;
   triggeredBy: BuildTrigger;
   projectArchive: ArchiveSource;
@@ -103,8 +107,12 @@ export interface Job {
   };
   buildArtifactPaths?: string[];
 
+  projectDirectory?: string;
   gradleCommand?: string;
   applicationArchivePath?: string;
+  appIdentifier?: string;
+  keystoreName?: string;
+  autoIncrement?: boolean;
 
   buildType?: BuildType;
   username?: string;
@@ -120,6 +128,7 @@ export interface Job {
   experimental?: {
     prebuildCommand?: string;
     uploadSourceMaps?: boolean;
+    uploadDebugSymbols?: boolean;
   };
   expoBuildUrl?: string;
   githubTriggerOptions?: {
@@ -142,7 +151,7 @@ const SecretsSchema = Joi.object({
   robotAccessToken: Joi.string(),
 });
 
-export const JobSchema = Joi.object({
+const BaseJobSchema = Joi.object({
   mode: Joi.string()
     .valid(BuildMode.BUILD, BuildMode.CUSTOM, BuildMode.REPACK)
     .default(BuildMode.BUILD),
@@ -188,6 +197,7 @@ export const JobSchema = Joi.object({
   experimental: Joi.object({
     prebuildCommand: Joi.string(),
     uploadSourceMaps: Joi.boolean(),
+    uploadDebugSymbols: Joi.boolean(),
   }),
   expoBuildUrl: Joi.string().uri().optional(),
   githubTriggerOptions: Joi.object({
@@ -204,4 +214,27 @@ export const JobSchema = Joi.object({
   workflowInterpolationContext: Joi.object().custom(workflowInterpolationContext =>
     StaticWorkflowInterpolationContextZ.optional().parse(workflowInterpolationContext)
   ),
-}).concat(CustomBuildConfigSchema);
+});
+
+const JobWithoutBuilderSchema = BaseJobSchema.concat(CustomBuildConfigSchema);
+
+const JobWithBuilderSchema = BaseJobSchema.keys({
+  ...BuilderJobForbiddenKeys,
+  mode: Joi.string().valid(BuildMode.BUILD).default(BuildMode.BUILD),
+  type: Joi.string().valid(Workflow.GENERIC).required(),
+  builder: Joi.string().valid(Builder.GRADLE).required(),
+  secrets: SecretsSchema.keys({ buildCredentials: Joi.forbidden() }).required(),
+  builderEnvironment: BuilderEnvironmentSchema.keys({ env: EnvWithEmptyValuesSchema }),
+  projectDirectory: Joi.string(),
+  appIdentifier: Joi.string(),
+  keystoreName: Joi.string(),
+  autoIncrement: Joi.boolean(),
+})
+  .fork('buildType', schema => schema.required())
+  .with('keystoreName', 'appIdentifier');
+
+export const JobSchema = Joi.object().when('.builder', {
+  is: Joi.exist(),
+  then: JobWithBuilderSchema,
+  otherwise: JobWithoutBuilderSchema,
+});

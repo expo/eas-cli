@@ -1,5 +1,7 @@
+import { formatBytes } from '@expo/eas-build-job';
 import type { bunyan } from '@expo/logger';
-import { type FSWatcher, createReadStream, watch } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { type FSWatcher, watch } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,13 +9,22 @@ import { z } from 'zod';
 
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
-import { formatBytes } from '../../utils/artifacts';
-import { uploadDeviceRunSessionArtifactAsync } from './deviceRunSessionArtifacts';
+import {
+  type ArtifactUploadRequest,
+  DeviceRunSessionArtifactRejectedError,
+} from './deviceRunSessionArtifacts';
+import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
 import {
   type ScreenshotSession,
   loadScreenshotSessionAsync,
   screenshotArtifactDetails,
 } from './deviceRunSessionScreenshotNames';
+import {
+  type ScreenshotThumbnailEncoder,
+  type ScreenshotThumbnails,
+  createScreenshotThumbnails,
+  uploadDeviceRunSessionScreenshotAsync,
+} from './deviceRunSessionScreenshotThumbnails';
 
 // The device-hub repository writes these files from
 // packages/serve-sim/packages/serve-sim/src/screenshot-artifacts.ts and
@@ -50,7 +61,10 @@ async function reportScreenshotFailureRecordAsync(file: string, logger: bunyan):
   await rm(file, { force: true });
 }
 
-type FailedUploads = Map<string, { attempts: number; lastError: Error }>;
+type FailedUploads = Map<
+  string,
+  { attempts: number; lastError: Error; request: ArtifactUploadRequest }
+>;
 
 type ScreenshotEntry = { kind: 'failureRecord' } | { kind: 'screenshot'; timestamp: string };
 
@@ -73,6 +87,8 @@ async function uploadScreenshotAsync(
     session,
     signal,
     failedUploads,
+    thumbnails,
+    request,
     logger,
   }: {
     file: string;
@@ -83,28 +99,35 @@ async function uploadScreenshotAsync(
     session: Promise<ScreenshotSession | null>;
     signal: AbortSignal;
     failedUploads: FailedUploads;
+    thumbnails?: ScreenshotThumbnails;
+    request: ArtifactUploadRequest;
     logger: bunyan;
   }
 ): Promise<void> {
   const artifactDetails = screenshotArtifactDetails(timestamp, await session);
   const startedAt = Date.now();
-  await uploadDeviceRunSessionArtifactAsync(ctx, {
+  await uploadDeviceRunSessionScreenshotAsync(ctx, {
+    file,
     deviceRunSessionId,
     artifactId: name.slice(0, -4),
     name: artifactDetails.name,
     filename: artifactDetails.filename,
-    metadata: artifactDetails.metadata,
+    createMetadataAsync: async () => ({
+      ...artifactDetails.metadata,
+      ...(await createScreenshotMetadataAsync(file, { source: 'manual', logger })),
+    }),
     kind: 'screenshot',
     size,
-    openStream: () => createReadStream(file),
     attempts: 3,
     signal,
+    request,
+    ...(thumbnails ? { thumbnails } : {}),
   });
   await rm(file);
   const previousFailures = failedUploads.get(name)?.attempts ?? 0;
   failedUploads.delete(name);
-  // Each earlier failed attempt may have left an artifact row without a file on the server.
-  // The API deletes such rows when the job run finishes (expo/universe#31539).
+  // An earlier failed attempt may have created the artifact row without uploading the file.
+  // The retry reuses that row through the Idempotency-Key.
   const retryNote =
     previousFailures > 0
       ? ` after ${previousFailures} failed attempt${previousFailures === 1 ? '' : 's'}`
@@ -123,6 +146,7 @@ function recordUploadFailure(
     size,
     signal,
     failedUploads,
+    request,
     logger,
   }: {
     file: string;
@@ -130,6 +154,7 @@ function recordUploadFailure(
     size: number | undefined;
     signal: AbortSignal;
     failedUploads: FailedUploads;
+    request: ArtifactUploadRequest;
     logger: bunyan;
   }
 ): 'aborted' | 'recorded' {
@@ -142,7 +167,14 @@ function recordUploadFailure(
   }
   const error = err instanceof Error ? err : new Error(String(err));
   const attempt = (failedUploads.get(name)?.attempts ?? 0) + 1;
-  failedUploads.set(name, { attempts: attempt, lastError: error });
+  failedUploads.set(name, { attempts: attempt, lastError: error, request });
+  if (error instanceof DeviceRunSessionArtifactRejectedError) {
+    logger.warn(
+      { err: error, file, attempt, size },
+      'EAS rejected the preview screenshot upload. Not retrying it.'
+    );
+    return 'recorded';
+  }
   // A sustained outage would otherwise warn for every waiting file on each 30 s scan.
   if (attempt <= 3 || attempt % 10 === 0) {
     logger.warn(
@@ -166,6 +198,7 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
     signal,
     failedUploads,
     session = Promise.resolve(null),
+    thumbnails,
   }: {
     directory: string;
     deviceRunSessionId: string;
@@ -173,6 +206,8 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
     signal: AbortSignal;
     failedUploads: FailedUploads;
     session?: Promise<ScreenshotSession | null>;
+    /** Makes small copies of the uploaded screenshots, separately from these uploads. */
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<{ uploaded: number; saveFailures: number }> {
   let uploadedCount = 0;
@@ -198,6 +233,11 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
       saveFailures++;
       continue;
     }
+    const failure = failedUploads.get(entry.name);
+    if (failure?.lastError instanceof DeviceRunSessionArtifactRejectedError) {
+      continue;
+    }
+    const request = failure?.request ?? { idempotencyKey: randomUUID() };
     let size: number | undefined;
     try {
       size = (await stat(file)).size;
@@ -210,6 +250,8 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
         session,
         signal,
         failedUploads,
+        request,
+        ...(thumbnails ? { thumbnails } : {}),
         logger,
       });
       uploadedCount++;
@@ -223,6 +265,7 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
         size,
         signal,
         failedUploads,
+        request,
         logger,
       });
       if (outcome === 'aborted') {
@@ -356,10 +399,29 @@ async function finishCollectionAsync({
 
 export async function startDeviceRunSessionScreenshotsAsync(
   ctx: CustomBuildContext,
-  options: { deviceRunSessionId: string; logger: bunyan }
+  options: {
+    deviceRunSessionId: string;
+    logger: bunyan;
+    /** The session owner's copy queue. The owner closes it. */
+    thumbnails?: ScreenshotThumbnails;
+    /** Without a shared queue, this function makes and closes its own queue with this encoder. */
+    thumbnailEncoder?: ScreenshotThumbnailEncoder;
+    /** The job cancellation. It cancels the copies of this function's own queue at once. */
+    jobSignal?: AbortSignal;
+  }
 ): Promise<{ directory: string; finishAsync: (hostStopped: boolean) => Promise<void> }> {
+  const { thumbnailEncoder, thumbnails: sharedThumbnails, jobSignal, ...uploadOptions } = options;
   const session = loadScreenshotSessionAsync(ctx, options.deviceRunSessionId, options.logger);
   const directory = await mkdtemp(path.join(os.tmpdir(), 'device-session-screenshots-'));
+  const ownThumbnails =
+    !sharedThumbnails && thumbnailEncoder
+      ? createScreenshotThumbnails(ctx, {
+          ...thumbnailEncoder,
+          logger: options.logger,
+          ...(jobSignal ? { signal: jobSignal } : {}),
+        })
+      : undefined;
+  const thumbnails = sharedThumbnails ?? ownThumbnails;
   const failedUploads: FailedUploads = new Map();
   const totals = { uploaded: 0, saveFailures: 0 };
   const controller = new AbortController();
@@ -371,7 +433,8 @@ export async function startDeviceRunSessionScreenshotsAsync(
       scanRequested = false;
       try {
         const { uploaded, saveFailures } = await uploadDeviceRunSessionScreenshotsAsync(ctx, {
-          ...options,
+          ...uploadOptions,
+          ...(thumbnails ? { thumbnails } : {}),
           session,
           directory,
           failedUploads,
@@ -406,6 +469,8 @@ export async function startDeviceRunSessionScreenshotsAsync(
   return {
     directory,
     finishAsync(hostStopped) {
+      // The copies run while the screenshots drain. The copies that remain then get a short wait,
+      // but no time after a timed-out drain. Only the owner of a shared queue closes it.
       finishTask ??= finishCollectionAsync({
         directory,
         hostStopped,
@@ -419,6 +484,11 @@ export async function startDeviceRunSessionScreenshotsAsync(
         },
         totals,
         failedUploads,
+      }).finally(() => {
+        if (controller.signal.aborted) {
+          thumbnails?.skipCloseWait();
+        }
+        return ownThumbnails?.closeAsync();
       });
       return finishTask;
     },

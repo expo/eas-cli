@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import Joi from 'joi';
 
 import * as Android from '../android';
-import { ArchiveSourceType, BuildMode, BuildTrigger, Platform, Workflow } from '../common';
+import { ArchiveSourceType, BuildMode, BuildTrigger, Builder, Platform, Workflow } from '../common';
 
 const joiOptions: Joi.ValidationOptions = {
   stripUnknown: true,
@@ -21,6 +21,27 @@ const secrets = {
     },
   },
 };
+
+function createGradleJob(overrides: object = {}): Record<string, unknown> {
+  return {
+    mode: BuildMode.BUILD,
+    builder: Builder.GRADLE,
+    type: Workflow.GENERIC,
+    triggeredBy: BuildTrigger.GIT_BASED_INTEGRATION,
+    platform: Platform.ANDROID,
+    projectArchive: {
+      type: ArchiveSourceType.GIT,
+      gitCommitHash: '0123456789abcdef0123456789abcdef01234567',
+      gitRef: 'refs/heads/main',
+    },
+    projectRootDirectory: '.',
+    buildType: Android.BuildType.APK,
+    secrets: { robotAccessToken: 'robot-access-token' },
+    initiatingUserId: randomUUID(),
+    appId: randomUUID(),
+    ...overrides,
+  };
+}
 
 describe('Android.JobSchema', () => {
   test('valid generic job', () => {
@@ -49,6 +70,7 @@ describe('Android.JobSchema', () => {
       expoBuildUrl: 'https://expo.dev/fake/build/url',
       experimental: {
         uploadSourceMaps: true,
+        uploadDebugSymbols: true,
       },
       initiatingUserId: randomUUID(),
       appId: randomUUID(),
@@ -490,5 +512,170 @@ describe('Android.JobSchema', () => {
     const { value, error } = Android.JobSchema.validate(job, joiOptions);
     expect(value).toMatchObject(job);
     expect(error).toBeFalsy();
+  });
+
+  test('returns a valid Gradle job unchanged', () => {
+    const job = createGradleJob({
+      projectDirectory: 'android',
+      gradleCommand: ':app:assembleRelease',
+      autoIncrement: true,
+      hooks: { after_checkout: [{ run: 'echo Hello, world!' }] },
+    });
+
+    const { value, error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error).toBeFalsy();
+    expect(value).toEqual(job);
+  });
+
+  test.each([undefined, 'release'])(
+    'returns a valid Gradle job with appIdentifier unchanged (keystoreName: %s)',
+    keystoreName => {
+      const job = createGradleJob({ appIdentifier: 'com.example.testapp', keystoreName });
+
+      const { value, error } = Android.JobSchema.validate(job, joiOptions);
+      expect(error).toBeFalsy();
+      expect(value).toEqual(job);
+    }
+  );
+
+  test('returns a valid Gradle job with an empty env value unchanged', () => {
+    const job = createGradleJob({
+      builderEnvironment: { env: { OPTIONAL_FLAG: '', NAME: 'value' } },
+    });
+
+    const { value, error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error).toBeFalsy();
+    expect(value).toEqual(job);
+  });
+
+  test('Gradle job rejects keystoreName without appIdentifier', () => {
+    const job = createGradleJob({ keystoreName: 'release' });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"keystoreName" missing required peer "appIdentifier"');
+  });
+
+  test('Gradle job rejects secrets.buildCredentials', () => {
+    const job = createGradleJob({ secrets });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"secrets.buildCredentials" is not allowed');
+  });
+
+  test('Gradle job requires buildType', () => {
+    const job = createGradleJob({ buildType: undefined });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"buildType" is required');
+  });
+
+  test('Gradle job defaults mode to build', () => {
+    const job = createGradleJob({ mode: undefined });
+
+    const { value, error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error).toBeFalsy();
+    expect(value.mode).toBe(BuildMode.BUILD);
+  });
+
+  test.each([BuildMode.RESIGN, BuildMode.CUSTOM, BuildMode.REPACK])(
+    'Gradle job rejects mode %s',
+    mode => {
+      const job = createGradleJob({ mode });
+
+      const { error } = Android.JobSchema.validate(job, joiOptions);
+      expect(error?.message).toBe('"mode" must be [build]');
+    }
+  );
+
+  test('accepts buildProfile and drops the Gradle job fields when builder is omitted', () => {
+    const job = createGradleJob({
+      builder: undefined,
+      buildProfile: 'production',
+      projectDirectory: 'android',
+      appIdentifier: 'com.example.testapp',
+    });
+
+    const { value, error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error).toBeFalsy();
+    expect(value.buildProfile).toBe('production');
+    expect(value).not.toHaveProperty('projectDirectory');
+    expect(value).not.toHaveProperty('appIdentifier');
+  });
+
+  test('Gradle job requires type', () => {
+    const job = createGradleJob({ type: undefined });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"type" is required');
+  });
+
+  test('Gradle job rejects a type other than generic', () => {
+    const job = createGradleJob({ type: Workflow.MANAGED });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"type" must be [generic]');
+  });
+
+  test.each([Builder.XCODE, 'unknown'])('Gradle job rejects builder %s', builder => {
+    const job = createGradleJob({ builder });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"builder" must be [gradle]');
+  });
+
+  test.each([
+    ['buildProfile', 'production'],
+    ['updates', { channel: 'main' }],
+    ['cache', { disabled: false }],
+    ['developmentClient', true],
+    ['version', { versionCode: '1' }],
+    ['buildArtifactPaths', ['android/app/build/outputs/logs/*.txt']],
+    ['applicationArchivePath', 'android/app/build/outputs/**/*.apk'],
+    ['username', 'testuser'],
+    ['customBuildConfig', { path: 'production.yml' }],
+    ['steps', [{ id: 'step1', run: 'echo Hello, world!', shell: 'sh' }]],
+    ['outputs', { version_code: '1' }],
+    ['experimental', { prebuildCommand: 'echo Hello, world!' }],
+    ['githubTriggerOptions', { autoSubmit: true }],
+  ])('Gradle job rejects %s', (field, fieldValue) => {
+    const job = createGradleJob({ [field]: fieldValue });
+
+    const { error } = Android.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe(`"${field}" is not allowed`);
+  });
+
+  test('Gradle job accepts only the job fields listed here', () => {
+    const { keys } = Android.JobSchema.describe().whens[0].then;
+    const acceptedFields = Object.keys(keys).filter(
+      field => keys[field].flags?.presence !== 'forbidden'
+    );
+
+    expect(new Set(acceptedFields)).toEqual(
+      new Set([
+        'mode',
+        'type',
+        'triggeredBy',
+        'projectArchive',
+        'platform',
+        'projectRootDirectory',
+        'secrets',
+        'builderEnvironment',
+        'gradleCommand',
+        'hooks',
+        'ssh',
+        'expoBuildUrl',
+        'loggerLevel',
+        'initiatingUserId',
+        'appId',
+        'environment',
+        'workflowInterpolationContext',
+        'builder',
+        'buildType',
+        'projectDirectory',
+        'appIdentifier',
+        'keystoreName',
+        'autoIncrement',
+      ])
+    );
   });
 });

@@ -12,6 +12,11 @@ export enum BuildMode {
   REPACK = 'repack',
 }
 
+export enum Builder {
+  XCODE = 'xcode',
+  GRADLE = 'gradle',
+}
+
 export enum Workflow {
   GENERIC = 'generic',
   MANAGED = 'managed',
@@ -111,6 +116,10 @@ export const ArchiveSourceSchemaZ = z.discriminatedUnion('type', [
 
 export type Env = Record<string, string | undefined>;
 export const EnvSchema = Joi.object().pattern(Joi.string(), Joi.string().optional());
+export const EnvWithEmptyValuesSchema = Joi.object().pattern(
+  Joi.string(),
+  Joi.string().allow('').optional()
+);
 
 export type EnvironmentSecret = {
   name: string;
@@ -194,7 +203,7 @@ export const CacheSchema = Joi.object({
 
 const GitHubContextZ = z.object({
   triggering_actor: z.string().optional(),
-  event_name: z.enum(['push', 'pull_request', 'workflow_dispatch', 'schedule']),
+  event_name: z.enum(['push', 'pull_request', 'workflow_dispatch', 'schedule', 'issue_comment']),
   sha: z.string(),
   ref: z.string(),
   ref_name: z.string(),
@@ -344,6 +353,24 @@ const SentryContextZ = z.looseObject({
   resolution_type: z.string().optional(),
 });
 
+const ObserveContextZ = z.looseObject({
+  event: z.looseObject({
+    id: z.uuid(),
+    type: z.enum(['new_error', 'error_occurrence']),
+    occurredAt: z.iso.datetime(),
+    appId: z.uuid(),
+    fingerprint: z.looseObject({
+      value: z.string().min(1),
+      version: z.string().min(1).nullable(),
+    }),
+    severity: z.enum(['fatal', 'error']),
+    environment: z.string().nullable(),
+    platform: z.enum(['ios', 'android']).nullable(),
+    deviceOs: z.string().optional(),
+    exception: z.looseObject({ type: z.string().nullable(), message: z.string().nullable() }),
+  }),
+});
+
 export const StaticWorkflowInterpolationContextZ = z.object({
   after: z.record(
     z.string(),
@@ -381,6 +408,7 @@ export const StaticWorkflowInterpolationContextZ = z.object({
   app_store_connect: AppStoreConnectContextZ.optional(),
   // We need to .optional() to support jobs that are not triggered by a Sentry event.
   sentry: SentryContextZ.optional(),
+  observe: ObserveContextZ.optional(),
 });
 
 export type StaticWorkflowInterpolationContext = z.infer<
@@ -433,6 +461,22 @@ export const CustomBuildConfigSchema = Joi.object().when('.mode', {
     steps: Joi.any().strip(),
   }),
 });
+
+export const BuilderJobForbiddenKeys = {
+  buildProfile: Joi.forbidden(),
+  updates: Joi.forbidden(),
+  cache: Joi.forbidden(),
+  developmentClient: Joi.forbidden(),
+  version: Joi.forbidden(),
+  buildArtifactPaths: Joi.forbidden(),
+  applicationArchivePath: Joi.forbidden(),
+  username: Joi.forbidden(),
+  customBuildConfig: Joi.forbidden(),
+  steps: Joi.forbidden(),
+  outputs: Joi.forbidden(),
+  experimental: Joi.forbidden(),
+  githubTriggerOptions: Joi.forbidden(),
+};
 
 export enum EasCliNpmTags {
   STAGING = 'latest-eas-build-staging',

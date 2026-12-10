@@ -1,4 +1,10 @@
-import { BuildContext, BuildContextOptions, LogBuffer, RuntimeSettings } from '@expo/build-tools';
+import {
+  BuildContext,
+  BuildContextOptions,
+  LogBuffer,
+  RuntimeSettings,
+  getDeviceRunSessionTokenFromEnvironmentSecrets,
+} from '@expo/build-tools';
 import { Job, ManagedArtifactType, Metadata, Platform } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import assert from 'assert';
@@ -8,11 +14,13 @@ import config from './config';
 import { getBuildEnv } from './env';
 import { Analytics } from './external/analytics';
 import { uploadXcodeBuildLogs } from './ios/xcodeLogs';
+import { maybeStopWarmSimulatorAsync } from './warmSimulator';
 import { prepareRuntimeEnvironmentConfigFiles } from './runtimeEnvironment';
 import sentry from './sentry';
 import {
   uploadApplicationArchiveAsync,
   uploadBuildArtifactsAsync,
+  uploadDebugSymbolsAsync,
   uploadSourceMapAsync,
   uploadWithAnalyticsAsync,
   uploadWorkflowArtifactAsync,
@@ -41,6 +49,10 @@ export async function createBuildContext<TJob extends Job>({
   await RuntimeSettings.loadAsync({
     environment: config.env,
     env: job.builderEnvironment?.env,
+  });
+  // Build-tools waits for the launcher's own cleanup record before it changes a Simulator.
+  void maybeStopWarmSimulatorAsync(job).catch(err => {
+    childLogger.warn({ err }, 'Could not stop warm Simulator services.');
   });
   await prepareRuntimeEnvironmentConfigFiles();
   const env = getBuildEnv({ job, projectId, metadata, buildId });
@@ -77,6 +89,13 @@ export async function createBuildContext<TJob extends Job>({
           analytics
         );
       }
+      case ManagedArtifactType.DEBUG_SYMBOLS: {
+        assert(job.platform, 'Uploading debug symbols outside of builds is not supported.');
+        return await uploadWithAnalyticsAsync(
+          () => uploadDebugSymbolsAsync(ctx, { debugSymbolsPath: paths[0], logger }),
+          analytics
+        );
+      }
       default: {
         return await uploadWithAnalyticsAsync(
           () =>
@@ -108,5 +127,22 @@ export async function createBuildContext<TJob extends Job>({
     mcpServerUrl: config.mcpServerUrl,
     addBuildLogMask,
   });
+  setDeviceRunSessionSentryTags(ctx, buildId);
   return ctx;
+}
+
+/**
+ * Tags every later Sentry event from this worker with the device run session and its job run, so
+ * an error in Sentry can be traced to one session. A worker runs one job, so the tags stay correct.
+ */
+function setDeviceRunSessionSentryTags(ctx: BuildContext<Job>, jobRunId: string): void {
+  const deviceRunSessionId = ctx.env.DEVICE_RUN_SESSION_ID;
+  // Same check as the Datadog setup in service.ts: only the job of a device run session has a
+  // session token, and only a job run (no platform) has a job run ID.
+  const isDeviceRunSessionJob =
+    !ctx.job.platform &&
+    Boolean(getDeviceRunSessionTokenFromEnvironmentSecrets(ctx.job.secrets?.environmentSecrets));
+  if (isDeviceRunSessionJob && deviceRunSessionId) {
+    sentry.setTags({ deviceRunSessionId, jobRunId });
+  }
 }
