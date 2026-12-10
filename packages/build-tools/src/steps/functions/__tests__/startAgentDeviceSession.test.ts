@@ -13,10 +13,7 @@ import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
 } from '../../utils/localEgressGuard';
-import {
-  selectXcodeDeveloperDirectoryAsync,
-  waitForDeviceRunSessionStoppedAsync,
-} from '../../utils/remoteDeviceRunSession';
+import { waitForDeviceRunSessionStoppedAsync } from '../../utils/remoteDeviceRunSession';
 import { downloadBuildAsync } from '../downloadBuild';
 import { installBuildAsync } from '../installBuild';
 import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
@@ -43,7 +40,6 @@ jest.mock('../../utils/androidEmulatorLogs');
 jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   waitForDeviceRunSessionStoppedAsync: jest.fn(),
 }));
 jest.mock('../startIosSimulator', () => ({
@@ -257,11 +253,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       launch_args: ['-flag'],
       open_url: 'exp://example.test',
     });
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(
-      jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mock.invocationCallOrder[0]
-    );
     expect(startLocalEgressGuardRelayAsync).toHaveBeenCalledTimes(1);
     expect(jest.mocked(startLocalEgressGuardRelayAsync).mock.invocationCallOrder[0]).toBeLessThan(
       jest.mocked(runAgentDeviceRemoteSessionAsync).mock.invocationCallOrder[0]
@@ -527,7 +518,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       install_app_path: '/tmp/App.app',
     });
 
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
     expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         deviceIdentifier: 'pixel_7',
@@ -570,7 +560,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     await expect(
       runStep(BuildRuntimePlatform.DARWIN, { install_app_path: '/tmp/App.app' }, controller.signal)
     ).rejects.toThrow('cancelled');
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
 
     expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
@@ -682,21 +671,16 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(installBuildAsync).not.toHaveBeenCalled();
   });
 
-  it('does not start device or app work after cancellation during Xcode selection', async () => {
+  it('does not start device or app work after cancellation before startup', async () => {
     const controller = new AbortController();
-    const selected = deferred();
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockReturnValue(selected.promise);
+    controller.abort(new Error('cancelled'));
     const step = runStep(
       BuildRuntimePlatform.DARWIN,
       { install_app_path: '/tmp/App.app' },
       controller.signal
     );
-    const failure = expect(step).rejects.toThrow('cancelled');
-    await flushAsync();
-    controller.abort(new Error('cancelled'));
-    selected.resolve();
 
-    await failure;
+    await expect(step).rejects.toThrow('cancelled');
     expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
     expect(bootIosSimulatorAsync).not.toHaveBeenCalled();
 
@@ -784,7 +768,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       ...inputs,
     });
     await expect(step).rejects.toBeInstanceOf(UserError);
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
     expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
     expect(bootIosSimulatorAsync).not.toHaveBeenCalled();
 
@@ -873,7 +856,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     await expect(
       runStep(BuildRuntimePlatform.DARWIN, { open_url: 'fixture://route' })
     ).rejects.toThrow('pass install_app_path or launch_app_identifier');
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
     expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
 

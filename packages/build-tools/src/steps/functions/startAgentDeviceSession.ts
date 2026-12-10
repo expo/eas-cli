@@ -38,7 +38,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   validateServeSimLaunchOptions,
 } from '../utils/remoteDeviceRunSession';
 import {
@@ -236,10 +235,6 @@ export function createStartAgentDeviceSessionBuildFunction(
         let installedAndroidApplication: Promise<string> | undefined;
 
         try {
-          if (isIos) {
-            // Select Xcode before serve-sim boots the device or any Simulator tools run.
-            await selectXcodeDeveloperDirectoryAsync({ env, logger });
-          }
           tasks.signal.throwIfAborted();
           const { launch, iosStartup } = isIos
             ? await resolveIosSessionStartupAsync({

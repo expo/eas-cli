@@ -91,6 +91,11 @@ import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 // Allow the cold-cache client download (up to 60s) and a further minute to connect.
 const EGRESS_SETUP_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 5_000; // 5 seconds
+const STARTUP_POLL_INTERVAL_MS = 1_000; // 1 second
+const QUEUED_FAST_POLL_DURATION_MS = 15_000; // 15 seconds
+const QUEUED_BACKOFF_DURATION_MS = 45_000; // smoothly reach POLL_INTERVAL_MS at 60s queued
+const STARTING_FAST_POLL_DURATION_MS = 60_000; // 1 minute
+const STARTING_BACKOFF_DURATION_MS = 60_000; // smoothly reach POLL_INTERVAL_MS at 2m starting
 const STARTUP_TIMEOUT_MS = 15 * 60 * 1_000; // 15 minutes, excluding time in the queue
 const OUT_CONFIG_TYPE_VALUES = {
   Env: 'env',
@@ -546,7 +551,10 @@ With local egress, actions wait for the connection and require interactive mode.
     }
 
     const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
-    let startupDeadline: number | undefined = Date.now() + STARTUP_TIMEOUT_MS;
+    const initialNow = Date.now();
+    let startingSince: number | undefined = initialNow;
+    let startupDeadline: number | undefined = initialNow + STARTUP_TIMEOUT_MS;
+    let queuedSince: number | undefined;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
     let jobRunEnded = false;
 
@@ -588,18 +596,32 @@ With local egress, actions wait for the connection and require interactive mode.
           break;
         }
 
+        const now = Date.now();
+        let pollIntervalMs: number;
         if (jobRunStatus === JobRunStatus.New || jobRunStatus === JobRunStatus.InQueue) {
+          startingSince = undefined;
           startupDeadline = undefined;
+          queuedSince ??= now;
           pollSpinner.text = '⏳ Simulator session queued or waiting for available concurrency';
+          pollIntervalMs = getStartupPollIntervalMs({
+            isQueued: true,
+            elapsedMs: Math.max(0, now - queuedSince),
+          });
         } else {
-          startupDeadline ??= Date.now() + STARTUP_TIMEOUT_MS;
+          queuedSince = undefined;
+          startingSince ??= now;
+          startupDeadline ??= now + STARTUP_TIMEOUT_MS;
           pollSpinner.text = `⏳ Waiting for ${flags.type} session to start`;
-          if (Date.now() >= startupDeadline) {
+          if (now >= startupDeadline) {
             break;
           }
+          pollIntervalMs = getStartupPollIntervalMs({
+            isQueued: false,
+            elapsedMs: Math.max(0, now - startingSince),
+          });
         }
 
-        await sleepAsync(POLL_INTERVAL_MS, sessionInterrupt.signal);
+        await sleepAsync(pollIntervalMs, sessionInterrupt.signal);
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
@@ -955,6 +977,24 @@ With local egress, actions wait for the connection and require interactive mode.
       await egressPromise;
     }
   }
+}
+
+function getStartupPollIntervalMs({
+  isQueued,
+  elapsedMs,
+}: {
+  isQueued: boolean;
+  elapsedMs: number;
+}): number {
+  const fastDurationMs = isQueued ? QUEUED_FAST_POLL_DURATION_MS : STARTING_FAST_POLL_DURATION_MS;
+  const backoffDurationMs = isQueued ? QUEUED_BACKOFF_DURATION_MS : STARTING_BACKOFF_DURATION_MS;
+  if (elapsedMs <= fastDurationMs) {
+    return STARTUP_POLL_INTERVAL_MS;
+  }
+  const progress = Math.min(1, (elapsedMs - fastDurationMs) / backoffDurationMs);
+  return Math.round(
+    STARTUP_POLL_INTERVAL_MS + (POLL_INTERVAL_MS - STARTUP_POLL_INTERVAL_MS) * progress
+  );
 }
 
 // Returns the reasons the session's job run failed, one per line, or an empty string when none are available.
