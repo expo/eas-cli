@@ -2,18 +2,36 @@ import crypto from 'node:crypto';
 
 import FormData from 'form-data';
 import fs from 'fs-extra';
-import { Response } from 'node-fetch';
 import promiseRetry from 'promise-retry';
 
 import { ExpoGraphqlClient } from './commandUtils/context/contextUtils/createGraphqlClient';
-import fetch from './fetch';
+import fetch, { RequestError, Response } from './fetch';
 import {
   AccountUploadSessionType,
   AppUploadSessionType,
   UploadSessionType,
 } from './graphql/generated';
 import { SignedUrl, UploadSessionMutation } from './graphql/mutations/UploadSessionMutation';
+import Log from './log';
 import { ProgressHandler } from './utils/progress';
+
+const MAX_RESPONSE_BODY_CHARS = 16_384;
+const RESPONSE_BODY_READ_TIMEOUT_MS = 5000;
+const SAFE_RESPONSE_HEADERS = [
+  'content-type',
+  'server',
+  'x-guploader-uploadid',
+  'x-request-id',
+  'cf-ray',
+  'via',
+  'date',
+] as const;
+
+export interface GcsErrorDetails {
+  code?: string;
+  message?: string;
+  details?: string;
+}
 
 export interface PresignedPost {
   url: string;
@@ -98,6 +116,14 @@ export async function uploadWithPresignedPostWithRetryAsync(
         onAssetUploadBegin();
         response = await uploadWithPresignedPostAsync(file, presignedPost);
       } catch (e: any) {
+        if (e instanceof RequestError) {
+          const { status } = e.response;
+          const isRetryableStatus =
+            status === 408 || status === 429 || (status >= 500 && status <= 599);
+          if (!isRetryableStatus) {
+            throw e;
+          }
+        }
         return retry(e);
       }
 
@@ -137,13 +163,21 @@ async function uploadWithPresignedPostAsync(
   }
   form.append('file', fs.createReadStream(file), { knownLength: fileSize });
   const formHeaders = form.getHeaders();
-  return await fetch(presignedPost.url, {
-    method: 'POST',
-    body: form,
-    headers: {
-      ...formHeaders,
-    },
-  });
+  try {
+    return await fetch(presignedPost.url, {
+      method: 'POST',
+      body: form,
+      headers: {
+        ...formHeaders,
+      },
+    });
+  } catch (error: any) {
+    throw await enrichGcsUploadErrorAsync(error, {
+      url: presignedPost.url,
+      method: 'POST',
+      fileSize,
+    });
+  }
 }
 
 async function uploadWithSignedUrlWithProgressAsync(
@@ -193,9 +227,285 @@ async function uploadWithSignedUrlWithProgressAsync(
     handleProgressEvent({ isComplete: true });
     return response;
   } catch (error: any) {
-    handleProgressEvent({ isComplete: true, error });
-    throw error;
+    const enrichedError = await enrichGcsUploadErrorAsync(error, {
+      url: signedUrl.url,
+      method: 'PUT',
+      fileSize,
+      bytesSent: currentSize,
+    });
+    handleProgressEvent({ isComplete: true, error: enrichedError as Error });
+    throw enrichedError;
   }
+}
+
+function decodeXmlEntities(value: string): string {
+  return (
+    value
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (match, dec) => {
+        const codePoint = Number.parseInt(dec, 10);
+        return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, (match, hex) => {
+        const codePoint = Number.parseInt(hex, 16);
+        return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+      })
+      // Decode &amp; last so double-encoded entities such as &amp;lt; become &lt; instead of <.
+      .replace(/&amp;/g, '&')
+  );
+}
+
+function sanitizeDiagnosticField(value: string, maxLength: number): string {
+  const cleaned = value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(https?:\/\/[^\s'"]+?)\?[^\s'"]+/g, '$1?<redacted>');
+  if (cleaned.length <= maxLength) {
+    return cleaned;
+  }
+  return maxLength >= 3 ? `${cleaned.slice(0, maxLength - 3)}...` : cleaned.slice(0, maxLength);
+}
+
+function extractXmlTagValue(xmlBlock: string, tagName: string): string {
+  const match = xmlBlock.match(new RegExp(`<${tagName}>([\\s\\S]*?)<\\/${tagName}>`));
+  if (!match) {
+    return '';
+  }
+  return decodeXmlEntities(match[1]);
+}
+
+/**
+ * Extracts safe summary fields (`Code`, `Message`, `Details`) from a Google Cloud Storage
+ * XML `<Error>` response body, excluding signature-calculation blobs.
+ */
+export function parseGcsXmlError(body: string): GcsErrorDetails | null {
+  const errorBlockMatch = body.match(/<Error(?:\s[^>]*)?>([\s\S]*?)<\/Error>/);
+  if (!errorBlockMatch) {
+    return null;
+  }
+
+  const errorBlock = errorBlockMatch[1];
+  const code = sanitizeDiagnosticField(extractXmlTagValue(errorBlock, 'Code'), 100);
+  const message = sanitizeDiagnosticField(extractXmlTagValue(errorBlock, 'Message'), 300);
+  const details = sanitizeDiagnosticField(extractXmlTagValue(errorBlock, 'Details'), 500);
+
+  if (!code && !message && !details) {
+    return null;
+  }
+
+  return {
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+    ...(details ? { details } : {}),
+  };
+}
+
+/**
+ * Extracts safe summary fields from a Google Cloud Storage JSON error response body.
+ */
+export function parseGcsJsonError(body: string): GcsErrorDetails | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return null;
+  }
+
+  const errorObj = (parsed as { error?: unknown }).error;
+  if (!errorObj || typeof errorObj !== 'object' || Array.isArray(errorObj)) {
+    return null;
+  }
+
+  const typedError = errorObj as {
+    message?: unknown;
+    errors?: { reason?: unknown; message?: unknown }[];
+  };
+  const firstEntry = Array.isArray(typedError.errors) ? typedError.errors[0] : undefined;
+
+  const code =
+    typeof firstEntry?.reason === 'string' ? sanitizeDiagnosticField(firstEntry.reason, 100) : '';
+  const message =
+    typeof typedError.message === 'string' ? sanitizeDiagnosticField(typedError.message, 300) : '';
+  const rawDetails =
+    typeof firstEntry?.message === 'string' ? sanitizeDiagnosticField(firstEntry.message, 500) : '';
+  const details = rawDetails && rawDetails !== message ? rawDetails : '';
+
+  if (!code && !message && !details) {
+    return null;
+  }
+
+  return {
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+    ...(details ? { details } : {}),
+  };
+}
+
+/**
+ * Formats parsed GCS error details into a concise single-line summary.
+ */
+export function formatGcsErrorSummary(gcsError: GcsErrorDetails): string {
+  const base =
+    gcsError.code && gcsError.message
+      ? `${gcsError.code}: ${gcsError.message}`
+      : (gcsError.code ?? gcsError.message ?? '');
+
+  if (
+    gcsError.details &&
+    gcsError.details.replace(/\.$/, '').toLowerCase() !==
+      (gcsError.message ?? '').replace(/\.$/, '').toLowerCase()
+  ) {
+    return base ? `${base} (${gcsError.details})` : gcsError.details;
+  }
+
+  return base;
+}
+
+function sanitizeUrlForDebug(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split('?')[0];
+  }
+}
+
+function collectSafeResponseHeaders(response: Response): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const headerName of SAFE_RESPONSE_HEADERS) {
+    const value = response.headers?.get?.(headerName);
+    if (value) {
+      headers[headerName] = value;
+    }
+  }
+  return headers;
+}
+
+function getProxyDebugInfo(): { httpsProxyConfigured: boolean; uppercaseHttpsProxySet: boolean } {
+  return {
+    httpsProxyConfigured: Boolean(process.env.https_proxy),
+    uppercaseHttpsProxySet: Boolean(process.env.HTTPS_PROXY),
+  };
+}
+
+async function readResponseTextSafelyAsync(
+  response: Response,
+  timeoutMs = RESPONSE_BODY_READ_TIMEOUT_MS,
+  maxChars = MAX_RESPONSE_BODY_CHARS
+): Promise<{ text: string | null; readError?: string }> {
+  if (typeof response?.text !== 'function') {
+    return { text: null, readError: 'Response body reader unavailable' };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('Timed out reading response body'));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const textPromise = response.text();
+    // Prevent unhandled rejection if the underlying stream errors after the timeout wins the race.
+    textPromise.catch(() => {});
+    const text = await Promise.race([textPromise, timeoutPromise]);
+    return { text: text.slice(0, maxChars) };
+  } catch (err: any) {
+    return { text: null, readError: err?.message ?? String(err) };
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function enrichGcsUploadErrorAsync(
+  error: unknown,
+  context: {
+    url: string;
+    method: 'PUT' | 'POST';
+    fileSize?: number;
+    bytesSent?: number;
+  }
+): Promise<unknown> {
+  if (error instanceof RequestError) {
+    const { text, readError } = await readResponseTextSafelyAsync(error.response);
+    const headers = collectSafeResponseHeaders(error.response);
+    const contentType = headers['content-type']?.toLowerCase();
+
+    let gcsError = text ? parseGcsXmlError(text) : null;
+    if (!gcsError && text && contentType?.includes('application/json')) {
+      gcsError = parseGcsJsonError(text);
+    }
+
+    let enrichedMessage = error.message;
+    if (gcsError) {
+      enrichedMessage = `${error.message} - ${formatGcsErrorSummary(gcsError)}`;
+    } else if (contentType?.includes('text/html')) {
+      enrichedMessage = `${error.message} - Received an HTML response${
+        headers.server ? ` (server: ${headers.server})` : ''
+      } instead of a Google Cloud Storage response, which may indicate a proxy or firewall intercepted the upload.`;
+    }
+
+    Log.debug(
+      `GCS upload failed:\n${JSON.stringify(
+        {
+          method: context.method,
+          url: sanitizeUrlForDebug(context.url),
+          ...(context.fileSize !== undefined ? { fileSize: context.fileSize } : {}),
+          ...(context.bytesSent !== undefined ? { bytesSent: context.bytesSent } : {}),
+          proxy: getProxyDebugInfo(),
+          status: error.response.status,
+          statusText: error.response.statusText,
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
+          ...(gcsError ? { gcsError } : {}),
+          ...(readError ? { bodyReadError: readError } : {}),
+        },
+        null,
+        2
+      )}`
+    );
+
+    return new RequestError(enrichedMessage, error.response);
+  }
+
+  const errorObj =
+    error && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const safeError: Record<string, unknown> = {};
+  for (const field of ['name', 'code', 'type', 'errno', 'syscall']) {
+    if (errorObj?.[field] !== undefined) {
+      safeError[field] = errorObj[field];
+    }
+  }
+  if (typeof errorObj?.message === 'string') {
+    safeError.message = sanitizeDiagnosticField(errorObj.message, 500);
+  } else if (typeof error === 'string') {
+    safeError.message = sanitizeDiagnosticField(error, 500);
+  }
+
+  Log.debug(
+    `GCS upload failed:\n${JSON.stringify(
+      {
+        method: context.method,
+        url: sanitizeUrlForDebug(context.url),
+        ...(context.fileSize !== undefined ? { fileSize: context.fileSize } : {}),
+        ...(context.bytesSent !== undefined ? { bytesSent: context.bytesSent } : {}),
+        proxy: getProxyDebugInfo(),
+        error: safeError,
+      },
+      null,
+      2
+    )}`
+  );
+
+  return error;
 }
 
 /**
