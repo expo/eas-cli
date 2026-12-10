@@ -16,7 +16,8 @@ import {
 export default class SimulatorEgress extends EasCommand {
   static override aliases = getSimulatorCommandAliases('egress');
   static override hiddenAliases = getSimulatorCommandHiddenAliases('egress');
-  static override description = 'run the local egress client for a simulator session';
+  static override description =
+    'run the local egress client for a simulator session on macOS or Linux (arm64 or x64)';
 
   static override flags = {
     'config-type': Flags.option({

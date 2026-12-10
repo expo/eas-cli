@@ -3057,7 +3057,7 @@ ALIASES
 
 ## `eas sim:egress`
 
-run the local egress client for a simulator session
+run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
 
 ```
 USAGE
@@ -3069,7 +3069,7 @@ FLAGS
                           <options: dotenv|env>
 
 DESCRIPTION
-  run the local egress client for a simulator session
+  run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
 
 ALIASES
   $ eas sim:egress
@@ -3276,9 +3276,10 @@ FLAGS
       devices Expo suggests.
 
   --egress=<option>
-      With "local", route device traffic through this machine. On iOS, this covers HTTP(S) and WebSocket traffic that uses
-      the system proxy or proxy environment variables. On Android, this covers TCP traffic from the emulator. Keep the
-      egress client running for the session. Proxied requests fail while the client is disconnected.
+      With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the
+      emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment
+      variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is
+      disconnected.
       <options: local>
 
   --egress-allow=<value>...
@@ -3463,9 +3464,10 @@ FLAGS
       devices Expo suggests.
 
   --egress=<option>
-      With "local", route device traffic through this machine. On iOS, this covers HTTP(S) and WebSocket traffic that uses
-      the system proxy or proxy environment variables. On Android, this covers TCP traffic from the emulator. Keep the
-      egress client running for the session. Proxied requests fail while the client is disconnected.
+      With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the
+      emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment
+      variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is
+      disconnected.
       <options: local>
 
   --egress-allow=<value>...
@@ -3778,7 +3780,7 @@ _See code: [packages/eas-cli/src/commands/simulator/devices.ts](https://github.c
 
 ## `eas simulator:egress`
 
-run the local egress client for a simulator session
+run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
 
 ```
 USAGE
@@ -3790,7 +3792,7 @@ FLAGS
                           <options: dotenv|env>
 
 DESCRIPTION
-  run the local egress client for a simulator session
+  run the local egress client for a simulator session on macOS or Linux (arm64 or x64)
 
 ALIASES
   $ eas sim:egress
@@ -4011,9 +4013,10 @@ FLAGS
       devices Expo suggests.
 
   --egress=<option>
-      With "local", route device traffic through this machine. On iOS, this covers HTTP(S) and WebSocket traffic that uses
-      the system proxy or proxy environment variables. On Android, this covers TCP traffic from the emulator. Keep the
-      egress client running for the session. Proxied requests fail while the client is disconnected.
+      With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the
+      emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment
+      variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is
+      disconnected.
       <options: local>
 
   --egress-allow=<value>...
