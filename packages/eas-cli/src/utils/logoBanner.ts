@@ -242,10 +242,11 @@ export function renderLogoBannerFrame({
   const maxDist = Math.max(1, (maxDotX - cxDot) / radiusDotX);
   const intro = settled ? 1 : clamp(reveal, 0, 1);
   // The mark and the orbit lines share one timeline, so they are drawn together.
-  const logoDraw = easeOutCubic(clamp(intro / 0.48, 0, 1));
+  const logoDraw = easeOutCubic(clamp(intro / 0.92, 0, 1));
   const markReveal = logoDraw;
   const orbitFront = logoDraw * 1.12;
-  const backdropFade = smoothstep(0.25, 0.9, intro);
+  // The backdrop starts while the logo is drawn and is ready when the spin starts.
+  const backdropFade = smoothstep(0.23, 0.92, intro);
 
   const isDitherOnly = shading.kind === 'dither_only';
   const isNativeDim = shading.kind === 'native_dim';
