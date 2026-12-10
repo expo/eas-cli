@@ -150,9 +150,10 @@ const SPIN_PROGRESS: readonly number[] = (() => {
 // In the rest pose, the Expo mark is inside this radius and the orbit lines are outside it.
 const MARK_RADIUS = 0.5;
 
-function easeOutCubic(t: number): number {
+// Fast at the start, then a long soft finish.
+function easeOutQuart(t: number): number {
   const k = 1 - clamp(t, 0, 1);
-  return 1 - k * k * k;
+  return 1 - k * k * k * k;
 }
 
 /**
@@ -241,10 +242,10 @@ export function renderLogoBannerFrame({
   const maxDist = Math.max(1, (maxDotX - cxDot) / radiusDotX);
   const intro = settled ? 1 : clamp(reveal, 0, 1);
   // The mark and the orbit lines share one timeline, so they are drawn together.
-  const logoDraw = easeOutCubic(clamp(intro / 0.55, 0, 1));
+  const logoDraw = easeOutQuart(clamp(intro / 0.45, 0, 1));
   const markReveal = logoDraw;
   const orbitFront = logoDraw * 1.12;
-  const backdropFade = smoothstep(0.25, 1, intro);
+  const backdropFade = smoothstep(0.2, 0.85, intro);
 
   const isDitherOnly = shading.kind === 'dither_only';
   const isNativeDim = shading.kind === 'native_dim';

@@ -190,10 +190,10 @@ describe('renderLogoBannerFrame', () => {
     expect(hasDots(logoDone[BANNER_ROWS - 1])).toBe(true);
 
     // The backdrop fades in step by step instead of appearing at once.
-    expect(backdropDots(0.3)).toBe(0);
-    expect(backdropDots(0.5)).toBeGreaterThan(0);
-    expect(backdropDots(0.5)).toBeLessThan(backdropDots(0.75));
-    expect(backdropDots(0.75)).toBeLessThan(backdropDots(1));
+    expect(backdropDots(0.2)).toBe(0);
+    expect(backdropDots(0.35)).toBeGreaterThan(0);
+    expect(backdropDots(0.35)).toBeLessThan(backdropDots(0.5));
+    expect(backdropDots(0.5)).toBeLessThan(backdropDots(0.65));
   });
 
   it('moves the backdrop with the logo spin, in the same frame', () => {
