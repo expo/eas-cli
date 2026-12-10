@@ -2931,6 +2931,11 @@ export type AppObserveError = AppObserveLog & {
   type?: Maybe<Scalars['String']['output']>;
 };
 
+export type AppObserveErrorAttributeFilter = {
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
 export type AppObserveErrorBreakdownBucket = {
   __typename?: 'AppObserveErrorBreakdownBucket';
   count: Scalars['Int']['output'];
@@ -3072,6 +3077,8 @@ export type AppObserveErrorOccurrencesFilter = {
   appEasBuildId?: InputMaybe<Scalars['String']['input']>;
   appUpdateId?: InputMaybe<Scalars['String']['input']>;
   appVersion?: InputMaybe<Scalars['String']['input']>;
+  /** At most 5, combined with AND. Matches errors whose stored attribute has exactly this value; numbers and booleans match their string form, e.g. 500 or true. These reserved keys are stored in their own fields and never match: session.id, event.name, log.record.uid, exception.type, exception.message, exception.stacktrace, expo.error.source, expo.error.is_fatal, expo.error.code, expo.in_sample_rate. */
+  attributeFilters?: InputMaybe<Array<AppObserveErrorAttributeFilter>>;
   countryCode?: InputMaybe<Scalars['String']['input']>;
   deviceModel?: InputMaybe<Scalars['String']['input']>;
   easClientId?: InputMaybe<Scalars['String']['input']>;

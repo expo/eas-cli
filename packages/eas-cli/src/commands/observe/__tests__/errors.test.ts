@@ -119,7 +119,7 @@ describe(ObserveErrors, () => {
 
   it('rejects --limit without --fingerprint', async () => {
     await expect(createCommand(['--limit', '20']).runAsync()).rejects.toThrow(
-      /--after or --limit can only be used in combination with the --fingerprint flag/
+      /--after or --limit can only be used with --fingerprint or --attribute/
     );
     expect(mockFetchErrorGroupsAsync).not.toHaveBeenCalled();
     expect(mockFetchErrorOccurrencesAsync).not.toHaveBeenCalled();
@@ -127,21 +127,27 @@ describe(ObserveErrors, () => {
 
   it('rejects --after without --fingerprint', async () => {
     await expect(createCommand(['--after', 'cursor-1']).runAsync()).rejects.toThrow(
-      /--after or --limit can only be used in combination with the --fingerprint flag/
+      /--after or --limit can only be used with --fingerprint or --attribute/
     );
     expect(mockFetchErrorGroupsAsync).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    'preserves the billing link for an expired range (occurrences: %s)',
-    async occurrences => {
+  it.each([
+    ['groups', []],
+    ['occurrences by fingerprint', ['--fingerprint', 'fp-1']],
+    ['occurrences by attribute', ['--attribute', 'a=1']],
+  ])(
+    'preserves the billing link for an expired range when listing %s',
+    async (_mode, filterFlags) => {
       jest.mocked(ObserveQuery.errorQueryAccessAsync).mockResolvedValue({
         maxLookbackDays: 3,
         earliestAccessibleTime: '2026-11-22T12:00:00.000Z',
       });
       const message =
         'Upgrade to access older retained errors: https://expo.dev/accounts/test/settings/billing?cart';
-      const fetchErrors = occurrences ? mockFetchErrorOccurrencesAsync : mockFetchErrorGroupsAsync;
+      const fetchErrors = filterFlags.length
+        ? mockFetchErrorOccurrencesAsync
+        : mockFetchErrorGroupsAsync;
       fetchErrors.mockRejectedValueOnce(
         new CombinedError({
           graphQLErrors: [
@@ -152,13 +158,7 @@ describe(ObserveErrors, () => {
         })
       );
       await expect(
-        createCommand([
-          '--start',
-          '2026-11-01',
-          '--end',
-          '2026-11-02',
-          ...(occurrences ? ['--fingerprint', 'fp-1'] : []),
-        ]).runAsync()
+        createCommand(['--start', '2026-11-01', '--end', '2026-11-02', ...filterFlags]).runAsync()
       ).rejects.toThrow(message);
       expect(fetchErrors).toHaveBeenCalledWith(
         graphqlClient,
@@ -170,6 +170,93 @@ describe(ObserveErrors, () => {
       );
     }
   );
+
+  it('adds --attribute filters to the occurrences of a --fingerprint group', async () => {
+    await createCommand([
+      '--fingerprint',
+      'fp-1',
+      '--attribute',
+      'analytics.session_id=abc',
+      '--attribute',
+      'token=a=b',
+    ]).runAsync();
+
+    expect(mockFetchErrorGroupsAsync).not.toHaveBeenCalled();
+    expect(mockFetchErrorOccurrencesAsync.mock.calls[0][2]).toMatchObject({
+      fingerprint: 'fp-1',
+      attributeFilters: [
+        { key: 'analytics.session_id', value: 'abc' },
+        { key: 'token', value: 'a=b' },
+      ],
+    });
+  });
+
+  it('lists occurrences across all groups when --attribute is set without --fingerprint', async () => {
+    await createCommand(['--attribute', 'analytics.session_id=abc']).runAsync();
+
+    expect(mockFetchErrorGroupsAsync).not.toHaveBeenCalled();
+    expect(mockFetchErrorOccurrencesAsync).toHaveBeenCalledTimes(1);
+    const options = mockFetchErrorOccurrencesAsync.mock.calls[0][2];
+    expect(options.fingerprint).toBeUndefined();
+    expect(options.attributeFilters).toEqual([{ key: 'analytics.session_id', value: 'abc' }]);
+    expect(options.limit).toBe(10);
+    expect(mockBuildOccurrencesTable).toHaveBeenCalledTimes(1);
+    expect(mockBuildOccurrencesTable.mock.calls[0][2].fingerprint).toBeUndefined();
+  });
+
+  it('allows --after and --limit with --attribute', async () => {
+    await createCommand(['--attribute', 'a=1', '--after', 'cursor-1', '--limit', '20']).runAsync();
+
+    expect(mockFetchErrorOccurrencesAsync.mock.calls[0][2]).toMatchObject({
+      after: 'cursor-1',
+      limit: 20,
+    });
+  });
+
+  it('rejects --severity with --attribute', async () => {
+    await expect(
+      createCommand(['--attribute', 'a=1', '--severity', 'fatal']).runAsync()
+    ).rejects.toThrow(/--severity cannot be used with --attribute/);
+    expect(mockFetchErrorOccurrencesAsync).not.toHaveBeenCalled();
+  });
+
+  it('rejects --severity with --attribute even when --fingerprint is set', async () => {
+    await expect(
+      createCommand([
+        '--fingerprint',
+        'fp-1',
+        '--attribute',
+        'a=1',
+        '--severity',
+        'fatal',
+      ]).runAsync()
+    ).rejects.toThrow(/--severity cannot be used with --attribute/);
+    expect(mockFetchErrorOccurrencesAsync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [['--attribute', 'novalue'], /Expected key=value/],
+    [['--attribute', '=value'], /Expected key=value/],
+    [['--attribute', 'key='], /value cannot be empty/],
+    [['--attribute', 'a=1', '--attribute', 'a=2'], /--attribute key "a" is used more than once/],
+    [
+      ['a', 'b', 'c', 'd', 'e', 'f'].flatMap(key => ['--attribute', `${key}=1`]),
+      /--attribute can be used up to 5 times, but got 6/,
+    ],
+  ])('rejects invalid --attribute input %j before any request', async (argv, message) => {
+    const command = createCommand(argv);
+    const getContextSpy = jest.spyOn(command as any, 'getContextAsync');
+    await expect(command.runAsync()).rejects.toThrow(message);
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(ObserveQuery.errorQueryAccessAsync).not.toHaveBeenCalled();
+    expect(mockFetchErrorOccurrencesAsync).not.toHaveBeenCalled();
+    expect(mockFetchErrorGroupsAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not send attribute filters without --attribute', async () => {
+    await createCommand(['--fingerprint', 'fp-1']).runAsync();
+    expect(mockFetchErrorOccurrencesAsync.mock.calls[0][2].attributeFilters).toBeUndefined();
+  });
 
   it('surfaces the plan-gate message when errors are not available on the plan', async () => {
     mockFetchErrorGroupsAsync.mockRejectedValueOnce(
