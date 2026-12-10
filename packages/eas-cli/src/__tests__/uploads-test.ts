@@ -321,6 +321,10 @@ describe(uploadFileAtPathToGCSAsync, () => {
       "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)\n" +
         'Details for support: upload ID upload-id-123, time 2026-12-10T21:04:05Z, bucket example-bucket'
     );
+    // Analytics groups failures by reason, so the reason leaves out the per-request support details.
+    expect((reqErr as RequestError & { analyticsReason?: string }).analyticsReason).toBe(
+      "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)"
+    );
 
     expect(debugSpy).toHaveBeenCalledTimes(1);
     const debugOutput = String(debugSpy.mock.calls[0][0]);
@@ -392,55 +396,59 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(String(debugSpy.mock.calls[0][0])).not.toContain('Corporate Proxy Blocked Upload');
   });
 
-  it('uses the local clock for an invalid Date header and reads the bucket from a virtual-hosted URL', async () => {
-    jest.spyOn(Log, 'debug').mockImplementation(() => {});
-    mockCreateUploadSessionAsync.mockResolvedValue({
-      url: 'https://example-bucket.storage.googleapis.com/prod/actor/key?X-Goog-Signature=signed-secret',
-      headers: {},
-      bucketKey: 'prod/actor/key',
-    });
-    const response = new Response(
-      '<Error><Code>AccessDenied</Code><Message>Access denied.</Message></Error>',
-      {
-        status: 403,
-        statusText: 'Forbidden',
-        headers: new Headers({
-          'content-type': 'application/xml',
-          date: 'not-a-date',
-          'x-guploader-uploadid': 'upload-id-456',
-        }),
-      }
-    );
-    mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
-
-    const before = Date.now();
-    let caughtError: unknown;
-    try {
-      await uploadFileAtPathToGCSAsync(
-        {} as ExpoGraphqlClient,
-        UploadSessionType.EasBuildGcsProjectSources,
-        testFile
+  // Date.parse reads the asctime format as local time, so only IMF-fixdate headers are used.
+  it.each(['not-a-date', 'Thu Dec 10 21:04:05 2020', '0'])(
+    'uses the local clock for Date header %p and reads the bucket from a virtual-hosted URL',
+    async dateHeader => {
+      jest.spyOn(Log, 'debug').mockImplementation(() => {});
+      mockCreateUploadSessionAsync.mockResolvedValue({
+        url: 'https://example-bucket.storage.googleapis.com/prod/actor/key?X-Goog-Signature=signed-secret',
+        headers: {},
+        bucketKey: 'prod/actor/key',
+      });
+      const response = new Response(
+        '<Error><Code>AccessDenied</Code><Message>Access denied.</Message></Error>',
+        {
+          status: 403,
+          statusText: 'Forbidden',
+          headers: new Headers({
+            'content-type': 'application/xml',
+            date: dateHeader,
+            'x-guploader-uploadid': 'upload-id-456',
+          }),
+        }
       );
-    } catch (err) {
-      caughtError = err;
-    }
-    const after = Date.now();
+      mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
 
-    expect(caughtError).toBeInstanceOf(RequestError);
-    const [firstLine, supportLine, ...otherLines] = (caughtError as RequestError).message.split(
-      '\n'
-    );
-    expect(firstLine).toBe('Request failed: 403 (Forbidden) - AccessDenied: Access denied.');
-    expect(otherLines).toEqual([]);
-    const match = supportLine.match(
-      /^Details for support: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), bucket example-bucket$/
-    );
-    expect(match).not.toBeNull();
-    const reportedTimeMs = Date.parse(match![1]);
-    expect(reportedTimeMs).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000);
-    expect(reportedTimeMs).toBeLessThanOrEqual(after);
-    expect(supportLine).not.toContain('signed-secret');
-  });
+      const before = Date.now();
+      let caughtError: unknown;
+      try {
+        await uploadFileAtPathToGCSAsync(
+          {} as ExpoGraphqlClient,
+          UploadSessionType.EasBuildGcsProjectSources,
+          testFile
+        );
+      } catch (err) {
+        caughtError = err;
+      }
+      const after = Date.now();
+
+      expect(caughtError).toBeInstanceOf(RequestError);
+      const [firstLine, supportLine, ...otherLines] = (caughtError as RequestError).message.split(
+        '\n'
+      );
+      expect(firstLine).toBe('Request failed: 403 (Forbidden) - AccessDenied: Access denied.');
+      expect(otherLines).toEqual([]);
+      const match = supportLine.match(
+        /^Details for support: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), bucket example-bucket$/
+      );
+      expect(match).not.toBeNull();
+      const reportedTimeMs = Date.parse(match![1]);
+      expect(reportedTimeMs).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000);
+      expect(reportedTimeMs).toBeLessThanOrEqual(after);
+      expect(supportLine).not.toContain('signed-secret');
+    }
+  );
 
   it('redacts signed URL query strings from bodyReadError and network errors', async () => {
     const debugSpy = jest.spyOn(Log, 'debug').mockImplementation(() => {});
@@ -786,6 +794,10 @@ describe('loopback HTTP upload error handling', () => {
     expect(reqErr.message).not.toContain('leak-status');
     expect(reqErr.message).toContain('?<redacted>');
     expect(reqErr.message).toContain('AccessDenied: Access denied.');
+    // The loopback host is not Cloud Storage and sends no upload ID, so the line has only the time.
+    const [, supportLine, ...otherLines] = reqErr.message.split('\n');
+    expect(supportLine).toMatch(/^Details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(otherLines).toEqual([]);
     expect(util.inspect(reqErr, { depth: 5 })).not.toContain('leak-url');
     expect(util.inspect(reqErr, { depth: 5 })).not.toContain('leak-status');
     expect(await reqErr.response.text()).toBe('');
@@ -933,7 +945,7 @@ describe(uploadWithPresignedPostWithRetryAsync, () => {
         onBegin
       )
     ).rejects.toThrow(
-      "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)"
+      /^Request failed: 403 \(Forbidden\) - AccessDenied: Access denied\. \(We're sorry, but this service is not available in your location\)\nDetails for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, bucket example-bucket$/
     );
     expect(onBegin).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);

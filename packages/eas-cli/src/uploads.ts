@@ -27,6 +27,9 @@ const SAFE_RESPONSE_HEADERS = [
   'date',
 ] as const;
 const GCS_HOSTNAME = 'storage.googleapis.com';
+// The HTTP date format that Cloud Storage sends (RFC 9110 IMF-fixdate), for example "Thu, 10 Dec 2026 21:04:05 GMT".
+const IMF_FIXDATE_REGEX =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 const TRAILING_TOKEN_DELIMITERS = new Set(["'", '"', '>', ')', ',', ';', '.']);
 const SENSITIVE_QUERY_PARAM_REGEX =
   /\b(X-Goog-(?:Signature|Credential|Security-Token)|GoogleAccessId|Signature|AWSAccessKeyId)=([^\s&'"<>(),;]+)/gi;
@@ -74,7 +77,9 @@ class GcsUploadRequestError extends RequestError {
   constructor(
     message: string,
     response: Response,
-    public readonly gcsErrorCode?: string
+    public readonly gcsErrorCode?: string,
+    // The message without the per-request support details, so analytics can group the same failure.
+    public readonly analyticsReason?: string
   ) {
     super(message, response);
   }
@@ -488,11 +493,13 @@ function getGcsBucketNameFromUrl(rawUrl: string): string | undefined {
 }
 
 /**
- * Formats when a request failed as an ISO 8601 UTC timestamp. Prefers the response `Date`
- * header (the server clock, which Google Cloud support uses) over the local clock.
+ * Formats when a request failed as an ISO 8601 UTC timestamp. Uses the response `Date` header
+ * (the server clock, which Google Cloud support uses) when it has the IMF-fixdate format, and
+ * the local clock otherwise. `Date.parse` reads other formats, such as asctime, as local time.
  */
 function formatFailureTimestamp(dateHeader: string | undefined): string {
-  const serverTimeMs = dateHeader ? Date.parse(dateHeader) : NaN;
+  const serverTimeMs =
+    dateHeader && IMF_FIXDATE_REGEX.test(dateHeader) ? Date.parse(dateHeader) : NaN;
   const date = Number.isFinite(serverTimeMs) ? new Date(serverTimeMs) : new Date();
   return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
@@ -735,11 +742,11 @@ async function enrichGcsUploadErrorAsync(
         headers.server ? ` (server: ${headers.server})` : ''
       } instead of a Google Cloud Storage response, which may indicate a proxy or firewall intercepted the upload.`;
     }
-    enrichedMessage += `\n${formatSupportDetails({
+    const supportDetails = formatSupportDetails({
       uploadId: headers['x-guploader-uploadid'],
       time: formatFailureTimestamp(headers.date),
       bucket: getGcsBucketNameFromUrl(context.url),
-    })}`;
+    });
 
     Log.debug(
       `GCS upload failed:\n${JSON.stringify(
@@ -763,9 +770,10 @@ async function enrichGcsUploadErrorAsync(
     );
 
     return new GcsUploadRequestError(
-      enrichedMessage,
+      `${enrichedMessage}\n${supportDetails}`,
       createSanitizedErrorResponse(error.response, context.url, sanitizedStatusText, headers),
-      gcsError?.code
+      gcsError?.code,
+      enrichedMessage
     );
   }
 
