@@ -384,7 +384,7 @@ export async function downloadBuildAsync(
             response.status
           );
         }
-        const archiveFilename = resolveArchiveFilename({ response, extensions });
+        const archiveFilename = resolveArchiveFilename({ response, downloadUrl, extensions });
         const attemptArchivePath = path.join(downloadDestinationDirectory, archiveFilename);
         // On abort, node-fetch emits an error on the body stream, which fails the pipeline.
         await streamPipeline(response.body, fs.createWriteStream(attemptArchivePath));
@@ -553,32 +553,168 @@ function parseHttpApplicationArchiveUrl(value: unknown): string {
   }
 }
 
+const MAX_ARCHIVE_FILENAME_BYTES = 255;
+
+const EXPLICIT_ARTIFACT_EXTENSIONS = new Set(['apk', 'aab', 'ipa', 'app', 'xapk', 'apks']);
+const KNOWN_ARCHIVE_EXTENSIONS = new Set([
+  ...EXPLICIT_ARTIFACT_EXTENSIONS,
+  'tar',
+  'gz',
+  'tgz',
+  'zip',
+]);
+
+function sanitizeArchiveFilenameComponent(value: string): string {
+  return value.replace(/([^a-z0-9.-]+)/gi, '_');
+}
+
+function limitArchiveFilenameLength(filename: string): string {
+  const sanitized = sanitizeArchiveFilenameComponent(filename);
+  if (sanitized.length <= MAX_ARCHIVE_FILENAME_BYTES) {
+    return sanitized;
+  }
+  const ext = hasFileExtension(sanitized) ? path.extname(sanitized) : '';
+  if (ext && ext.length < MAX_ARCHIVE_FILENAME_BYTES) {
+    const stem = sanitized.slice(0, -ext.length);
+    const maxStemLength = Math.max(1, MAX_ARCHIVE_FILENAME_BYTES - ext.length);
+    return `${stem.slice(0, maxStemLength)}${ext}`;
+  }
+  return sanitized.slice(0, MAX_ARCHIVE_FILENAME_BYTES);
+}
+
+function getSanitizedFilename(filename: string | undefined): string | undefined {
+  if (!filename) {
+    return undefined;
+  }
+  const basename = path.basename(filename.trim());
+  if (!basename || basename === '.' || basename === '..') {
+    return undefined;
+  }
+  return basename;
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function hasFileExtension(filename: string): boolean {
+  return path.extname(filename).length > 1;
+}
+
+function matchesExtensionSet(
+  filename: string,
+  knownExtensions: ReadonlySet<string>,
+  requestedExtensions: string[]
+): boolean {
+  const ext = path.extname(filename).slice(1).toLowerCase();
+  if (!ext) {
+    return false;
+  }
+  if (knownExtensions.has(ext)) {
+    return true;
+  }
+  return requestedExtensions.some(expected => expected.replace(/^\./, '').toLowerCase() === ext);
+}
+
+function getUrlFilename(url: string | undefined, extensions: string[]): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+  try {
+    const rawSegment = path.basename(new URL(url).pathname);
+    if (!rawSegment) {
+      return undefined;
+    }
+    const rawFilename = getSanitizedFilename(rawSegment);
+    const decodedFilename = getSanitizedFilename(safeDecodeURIComponent(rawSegment));
+    if (!decodedFilename) {
+      return undefined;
+    }
+    // Only treat a suffix revealed by percent-decoding (e.g. %2Eaab vs %2E2 in v1%2E2) as a file
+    // extension when it matches a known or requested artifact/archive type.
+    if (
+      rawFilename &&
+      !hasFileExtension(rawFilename) &&
+      hasFileExtension(decodedFilename) &&
+      !matchesExtensionSet(decodedFilename, KNOWN_ARCHIVE_EXTENSIONS, extensions)
+    ) {
+      return rawFilename;
+    }
+    return decodedFilename;
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveArchiveFilename({
   response,
+  downloadUrl,
   extensions,
 }: {
   response: Awaited<ReturnType<typeof fetch>>;
+  downloadUrl: string;
   extensions: string[];
 }): string {
   const contentDispositionHeader = response.headers.get('content-disposition');
   let headerFilename: string | undefined;
   if (contentDispositionHeader) {
     try {
-      headerFilename = contentDisposition.parse(contentDispositionHeader).parameters.filename;
+      headerFilename = getSanitizedFilename(
+        contentDisposition.parse(contentDispositionHeader).parameters.filename
+      );
     } catch {
-      // Ignore malformed Content-Disposition headers and fall back to the response URL.
+      // Ignore malformed Content-Disposition headers and fall back to the URLs.
     }
   }
 
-  const urlFilename = path.basename(new URL(response.url).pathname);
-  let archiveFilename = path.basename(headerFilename ?? urlFilename ?? '');
-  if (!archiveFilename || archiveFilename === '.' || archiveFilename === '..') {
-    archiveFilename = 'application';
-  }
-  if (!path.extname(archiveFilename) && extensions.length === 1) {
-    archiveFilename = `${archiveFilename}.${extensions[0]}`;
+  const responseUrlFilename = getUrlFilename(response.url, extensions);
+  const downloadUrlFilename = getUrlFilename(downloadUrl, extensions);
+
+  let archiveFilename: string;
+  if (headerFilename) {
+    if (hasFileExtension(headerFilename)) {
+      archiveFilename = headerFilename;
+    } else {
+      const explicitUrlFilename =
+        (responseUrlFilename &&
+        matchesExtensionSet(responseUrlFilename, EXPLICIT_ARTIFACT_EXTENSIONS, extensions)
+          ? responseUrlFilename
+          : undefined) ??
+        (downloadUrlFilename &&
+        matchesExtensionSet(downloadUrlFilename, EXPLICIT_ARTIFACT_EXTENSIONS, extensions)
+          ? downloadUrlFilename
+          : undefined);
+      if (explicitUrlFilename) {
+        const baseName = headerFilename.replace(/\.+$/, '') || 'application';
+        archiveFilename = `${baseName}${path.extname(explicitUrlFilename)}`;
+      } else {
+        archiveFilename = headerFilename;
+      }
+    }
+  } else if (responseUrlFilename && hasFileExtension(responseUrlFilename)) {
+    archiveFilename = responseUrlFilename;
+  } else if (
+    downloadUrlFilename &&
+    matchesExtensionSet(downloadUrlFilename, KNOWN_ARCHIVE_EXTENSIONS, extensions)
+  ) {
+    archiveFilename = downloadUrlFilename;
+  } else {
+    const fallbackDownloadFilename =
+      downloadUrlFilename && !hasFileExtension(downloadUrlFilename)
+        ? downloadUrlFilename
+        : undefined;
+    archiveFilename = responseUrlFilename ?? fallbackDownloadFilename ?? 'application';
   }
 
-  // URL and header filenames may contain percent-encoded or unsafe filesystem characters.
-  return archiveFilename.replace(/([^a-z0-9.-]+)/gi, '_');
+  if (!hasFileExtension(archiveFilename) && extensions.length === 1) {
+    const baseName = archiveFilename.replace(/\.+$/, '') || 'application';
+    archiveFilename = `${baseName}.${extensions[0]}`;
+  }
+
+  // URL and header filenames may contain percent-encoded, unsafe, or overlong filesystem characters.
+  return limitArchiveFilenameLength(archiveFilename);
 }
