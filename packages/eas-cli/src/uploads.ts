@@ -69,6 +69,16 @@ export interface PresignedPost {
   fields: Record<string, string>;
 }
 
+class GcsUploadRequestError extends RequestError {
+  constructor(
+    message: string,
+    response: Response,
+    public readonly gcsErrorCode?: string
+  ) {
+    super(message, response);
+  }
+}
+
 export async function uploadFileAtPathToGCSAsync(
   graphqlClient: ExpoGraphqlClient,
   type: UploadSessionType,
@@ -149,8 +159,12 @@ export async function uploadWithPresignedPostWithRetryAsync(
       } catch (e: any) {
         if (e instanceof RequestError) {
           const { status } = e.response;
+          const gcsErrorCode = e instanceof GcsUploadRequestError ? e.gcsErrorCode : undefined;
           const isRetryableStatus =
-            status === 408 || status === 429 || (status >= 500 && status <= 599);
+            status === 408 ||
+            status === 429 ||
+            (status === 400 && gcsErrorCode === 'RequestTimeout') ||
+            (status >= 500 && status <= 599);
           if (!isRetryableStatus) {
             throw e;
           }
@@ -681,9 +695,10 @@ async function enrichGcsUploadErrorAsync(
       )}`
     );
 
-    return new RequestError(
+    return new GcsUploadRequestError(
       enrichedMessage,
-      createSanitizedErrorResponse(error.response, context.url, sanitizedStatusText, headers)
+      createSanitizedErrorResponse(error.response, context.url, sanitizedStatusText, headers),
+      gcsError?.code
     );
   }
 

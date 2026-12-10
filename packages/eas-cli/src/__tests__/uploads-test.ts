@@ -981,4 +981,30 @@ describe(uploadWithPresignedPostWithRetryAsync, () => {
     expect(createdStreams).toHaveLength(1);
     expect(createdStreams[0].destroyed).toBe(true);
   });
+
+  it('retries 400 RequestTimeout and succeeds on the next attempt', async () => {
+    const timeoutResponse = new Response(
+      '<Error><Code>RequestTimeout</Code><Message>Your socket connection to the server was not read from or written to within the timeout period.</Message></Error>',
+      {
+        status: 400,
+        statusText: 'Bad Request',
+        headers: new Headers({ 'content-type': 'application/xml' }),
+      }
+    );
+    const okResponse = new Response('', { status: 204, statusText: 'No Content' });
+    mockFetch
+      .mockRejectedValueOnce(new RequestError('Request failed: 400 (Bad Request)', timeoutResponse))
+      .mockResolvedValueOnce(okResponse);
+
+    const onBegin = jest.fn();
+    const result = await uploadWithPresignedPostWithRetryAsync(
+      testFile,
+      { url: 'https://example-bucket.storage.googleapis.com/', fields: { key: 'asset' } },
+      onBegin
+    );
+
+    expect(result).toBe(okResponse);
+    expect(onBegin).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
 });
