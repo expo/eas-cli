@@ -239,7 +239,7 @@ With local egress, actions wait for the connection and require interactive mode.
     })(),
     egress: Flags.option({
       description:
-        'With "local", route device traffic through this machine. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment variables. On Android, this covers TCP traffic from the emulator. Keep the egress client running for the session. Proxied requests fail while the client is disconnected.',
+        'With "local", route device traffic through this machine. On Android, this covers outbound TCP traffic from the emulator. On iOS, this covers HTTP(S) and WebSocket traffic that uses the system proxy or proxy environment variables. Run the egress client on macOS or Linux (arm64 or x64). Proxied requests fail while the client is disconnected.',
       options: EGRESS_FLAG_VALUES,
     })(),
     'egress-allow': Flags.string({
