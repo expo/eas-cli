@@ -1,3 +1,4 @@
+import { ConfigError } from '@expo/config';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -41,6 +42,22 @@ it('evaluates dynamic config outside the CLI process when saving a project ID', 
       { skipSDKVersionRequirement: true }
     );
     expect(result.type).toBe('warn');
+  } finally {
+    await fs.rm(projectDir, { recursive: true, force: true });
+  }
+});
+
+it('preserves the missing Expo SDK error when modifying config in JSON mode', async () => {
+  const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-config-'));
+  try {
+    await fs.writeFile(path.join(projectDir, 'package.json'), '{}');
+    await fs.writeFile(
+      path.join(projectDir, 'app.json'),
+      '{"expo":{"name":"Example","slug":"example"}}'
+    );
+    const modification = createOrModifyExpoConfigAsync(projectDir, { owner: 'example' });
+    await expect(modification).rejects.toBeInstanceOf(ConfigError);
+    await expect(modification).rejects.toMatchObject({ code: 'MODULE_NOT_FOUND' });
   } finally {
     await fs.rm(projectDir, { recursive: true, force: true });
   }

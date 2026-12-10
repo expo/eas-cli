@@ -1,4 +1,10 @@
-import { ExpoConfig, getConfig, getConfigFilePaths, modifyConfigAsync } from '@expo/config';
+import {
+  ConfigError,
+  ExpoConfig,
+  getConfig,
+  getConfigFilePaths,
+  modifyConfigAsync,
+} from '@expo/config';
 import { Env } from '@expo/eas-build-job';
 import { JSONObject } from '@expo/json-file';
 import { fork } from 'child_process';
@@ -125,7 +131,10 @@ export async function runConfigWorkerAsync(
     serialization: 'advanced',
   });
   return await new Promise((resolve, reject) => {
-    let result: { result: ConfigWorkerResult } | { error: string } | undefined;
+    let result:
+      | { result: ConfigWorkerResult }
+      | { error: string; configErrorCode?: ConfigError['code'] }
+      | undefined;
     child.on('message', message => {
       result = message as typeof result;
     });
@@ -134,7 +143,11 @@ export async function runConfigWorkerAsync(
       if (code !== 0 || !result) {
         reject(new Error(`Reading the Expo app config exited with ${signal ?? code}.`));
       } else if ('error' in result) {
-        reject(new Error(result.error));
+        reject(
+          result.configErrorCode
+            ? new ConfigError(result.error, result.configErrorCode)
+            : new Error(result.error)
+        );
       } else {
         resolve(result.result);
       }

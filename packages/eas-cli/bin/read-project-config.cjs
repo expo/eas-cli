@@ -1,5 +1,5 @@
 // App config and its subprocesses use the diagnostic stream. Only the result goes over IPC.
-const { getConfig, modifyConfigAsync } = require('@expo/config');
+const { ConfigError, getConfig, modifyConfigAsync } = require('@expo/config');
 
 process.once('message', async request => {
   try {
@@ -19,7 +19,9 @@ process.once('message', async request => {
       process.send({ result: JSON.parse(JSON.stringify(result)) }, finish);
     }
   } catch (error) {
-    process.send({ error: error instanceof Error ? error.message : String(error) }, finish);
+    const message = error instanceof Error ? error.message : String(error);
+    const configErrorCode = error instanceof ConfigError ? error.code : undefined;
+    process.send({ error: message, configErrorCode }, finish);
   }
 });
 
