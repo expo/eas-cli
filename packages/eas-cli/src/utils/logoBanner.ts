@@ -133,38 +133,61 @@ function shadeStyle(shading: ShadingMode, luminance: number, isCore: boolean): s
   }
 }
 
+// Spin progress through one loop, from 0 to 1. It follows the logo's own spin speed, so anything
+// timed by it speeds up and slows down with the logo.
+const SPIN_PROGRESS: readonly number[] = (() => {
+  const total = ORBIT_ATLAS_VELOCITIES.reduce((sum, v) => sum + v, 0) || 1;
+  let sum = 0;
+  return ORBIT_ATLAS_VELOCITIES.map(v => (sum += v) / total);
+})();
+
+// In the rest pose, the Expo mark is inside this radius and the orbit lines are outside it.
+const MARK_RADIUS = 0.5;
+
 /**
- * Ordered-Bayer dot field behind the logo. It fills every row from the left edge, keeps a clear
- * ring around the logo, and fades to the background toward the right edge so the logo stays the
- * focus. It is brighter near the logo. While the logo moves, a soft swell and a faint shimmer
- * travel left to right with the orbit loop.
+ * The backdrop is a dim dot field with a signal wave. Each time the logo spins, a ring leaves the
+ * logo and travels out, timed by the spin speed, and fades out when the logo comes to rest. A
+ * clear ring keeps the logo apart from the field, and the field fades to the background toward
+ * the right edge so the logo stays the focus.
  */
-function sampleBayerSilkBackdrop({
+function sampleSignalBackdrop({
   xFrac,
   yFrac,
   dist,
-  u,
-  speed,
+  maxDist,
+  spin,
   settled,
 }: {
   xFrac: number;
   yFrac: number;
   dist: number;
-  u: number;
-  speed: number;
+  maxDist: number;
+  spin: number;
   settled: boolean;
 }): number {
   const clearance = smoothstep(1.18, 1.36, dist);
   const vertical = smoothstep(0, 0.1, yFrac) * smoothstep(0, 0.1, 1 - yFrac);
   const rightFade = 1 - smoothstep(0.5, 0.98, xFrac);
-  // Brighter and denser near the logo, dimmer farther away.
-  const proximity = Math.exp(-Math.max(0, dist - 1.3) / 2.2);
-  const base = 0.17 + 0.13 * proximity;
-  const shimmer = settled ? 0 : 0.05 * Math.sin(xFrac * 18 + yFrac * 4 - u * Math.PI * 4);
-  const swell = settled
-    ? 0
-    : Math.exp(-Math.pow((xFrac - (u * 1.3 - 0.15)) / 0.14, 2)) * (0.12 + speed * 0.08);
-  return clamp((base + shimmer + swell) * vertical * rightFade * clearance, 0, 0.62);
+  const field = 0.15;
+  let wave = 0;
+  if (!settled) {
+    // A main ring and a fainter ring that trails it.
+    for (const [lag, strength] of [
+      [0, 0.34],
+      [0.14, 0.16],
+    ] as const) {
+      const progress = spin - lag;
+      if (progress > 0 && progress < 1) {
+        const radius = 1.3 + progress * maxDist;
+        const bandWidth = 0.35 + progress * 0.6;
+        wave +=
+          Math.exp(-Math.pow((dist - radius) / bandWidth, 2)) *
+          strength *
+          Math.pow(1 - progress, 0.7);
+      }
+    }
+  }
+  return clamp((field + wave) * vertical * rightFade * clearance, 0, 0.62);
 }
 
 export function resolveBackdropStyle(env: NodeJS.ProcessEnv = process.env): BannerBackdropStyle {
@@ -183,8 +206,9 @@ export interface BannerRenderOptions {
   readonly shading?: ShadingMode;
   readonly backdrop?: BannerBackdropStyle;
   /**
-   * Intro progress from 0 to 1. The logo fills from the bottom up, then the backdrop fills from
-   * left to right, each with a dithered edge. 1 draws the full frame.
+   * Intro progress from 0 to 1, drawn in the rest pose. First the Expo mark appears, then the
+   * orbit lines are drawn clockwise from the top, then the backdrop spreads out from the logo.
+   * 1 draws the full frame.
    */
   readonly reveal?: number;
 }
@@ -203,8 +227,7 @@ export function renderLogoBannerFrame({
   const f = settled
     ? 0
     : ((frameIndex % ORBIT_ATLAS_FRAMES) + ORBIT_ATLAS_FRAMES) % ORBIT_ATLAS_FRAMES;
-  const u = settled ? 0 : f / ORBIT_ATLAS_FRAMES;
-  const speed = settled ? 0 : (ORBIT_ATLAS_VELOCITIES[f] ?? 0);
+  const spin = settled ? 1 : (SPIN_PROGRESS[f] ?? 1);
 
   // Terminal cells are ~1:2 (width:height), so 2x4 Braille dots are ~1:1 square
   const sizeRows = rows * 0.96;
@@ -219,8 +242,11 @@ export function renderLogoBannerFrame({
   const cyDot = rows * 2;
   const maxDotX = Math.max(1, width * 2 - 1);
   const maxDotY = Math.max(1, rows * 4 - 1);
-  const logoReveal = settled ? 1 : smoothstep(0, 0.55, reveal);
-  const backdropReveal = settled ? 1 : smoothstep(0.3, 1, reveal);
+  const maxDist = Math.max(1, (maxDotX - cxDot) / radiusDotX);
+  const intro = settled ? 1 : clamp(reveal, 0, 1);
+  const markReveal = smoothstep(0, 0.25, intro);
+  const orbitDraw = smoothstep(0.2, 0.75, intro);
+  const backdropReveal = smoothstep(0.65, 1, intro);
 
   const isDitherOnly = shading.kind === 'dither_only';
   const isNativeDim = shading.kind === 'native_dim';
@@ -260,28 +286,40 @@ export function renderLogoBannerFrame({
           const su = (gx + 0.5 - cxDot) / sizeDotX + 0.5;
           const sv = (gy + 0.5 - cyDot) / sizeDotY + 0.5;
           const val = sampleAtlasBilinear(atlas, f, su, sv);
-          // Intro: fill from the bottom of the logo up, with a dithered edge.
-          const heightFromBottom = 1 - sv;
-          const logoVisible = heightFromBottom < logoReveal * 1.25 - 0.25 * bayer;
+          let logoVisible = true;
+          let orbitTip = false;
+          if (intro < 1) {
+            const dx = su - 0.5;
+            const dy = sv - 0.5;
+            if (Math.hypot(dx, dy) / 0.5 < MARK_RADIUS) {
+              // The Expo mark dissolves in first.
+              logoVisible = markReveal > bayer;
+            } else {
+              // The orbit lines are drawn clockwise from the top point, with a bright tip.
+              const angle = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;
+              const drawn = orbitDraw * 1.04;
+              logoVisible = angle < drawn - 0.04 * bayer;
+              orbitTip = orbitDraw < 1 && angle > drawn - 0.06;
+            }
+          }
           dotOn =
             logoVisible &&
             (isDitherOnly
               ? val > 0.34 || (val > 0.12 && val > bayer * 0.46)
               : val > 0.28 || (val > 0.08 && val > bayer * 0.36));
           if (dotOn) {
-            lum = Math.pow(clamp(val, 0, 1), 0.92);
+            lum = orbitTip ? 1 : Math.pow(clamp(val, 0, 1), 0.92);
             hasHeroDot = true;
             if (val > maxHero) {
               maxHero = val;
             }
           }
         } else if (backdrop === 'bayer-silk') {
-          // Cohesive zero-noise ordered Bayer silk sweep (D6)
           const xFrac = gx / maxDotX;
-          // Intro: fill from left to right, with a dithered edge.
-          const backdropVisible = xFrac < backdropReveal * 1.3 - 0.3 * bayer;
+          // Intro: the field spreads out from the logo, with a dithered edge.
+          const backdropVisible = dist < 1.2 + backdropReveal * maxDist * 1.1 - bayer * 0.6;
           const bgVal = backdropVisible
-            ? sampleBayerSilkBackdrop({ xFrac, yFrac: gy / maxDotY, dist, u, speed, settled })
+            ? sampleSignalBackdrop({ xFrac, yFrac: gy / maxDotY, dist, maxDist, spin, settled })
             : 0;
           const threshold = isDitherOnly
             ? 0.14 + bayer * 0.62

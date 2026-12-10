@@ -40,8 +40,8 @@ export interface WaitScreen {
 const FRAME_INTERVAL_MS = Math.round(ORBIT_ATLAS_PERIOD_MS / ORBIT_ATLAS_FRAMES);
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SPINNER_INTERVAL_MS = 80;
-// The logo fills in over this time when the wait screen opens, instead of appearing at once.
-const INTRO_MS = 1100;
+// When the wait screen opens, the logo is drawn in over this time, and then it starts to spin.
+const INTRO_MS = 1300;
 // Rows must not wrap by surprise, or the cursor-up count no longer matches the drawn rows.
 // Emoji widths differ between terminals, so keep a margin.
 const ROW_MARGIN = 2;
@@ -248,8 +248,10 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
 
   private renderBanner({ settled }: { settled: boolean }): string[] {
     const elapsedMs = Date.now() - this.startedAtMs;
+    // The intro is drawn in the rest pose (frame 0). The spin loop starts after it.
+    const spinMs = Math.max(0, elapsedMs - INTRO_MS);
     const frameIndex =
-      Math.floor((elapsedMs / ORBIT_ATLAS_PERIOD_MS) * ORBIT_ATLAS_FRAMES) % ORBIT_ATLAS_FRAMES;
+      Math.floor((spinMs / ORBIT_ATLAS_PERIOD_MS) * ORBIT_ATLAS_FRAMES) % ORBIT_ATLAS_FRAMES;
     return renderLogoBannerFrame({
       frameIndex,
       cols: this.columns - 2,

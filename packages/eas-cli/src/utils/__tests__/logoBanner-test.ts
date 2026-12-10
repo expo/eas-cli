@@ -165,22 +165,39 @@ describe('renderLogoBannerFrame', () => {
     expect(text).not.toMatch(/[01]{4,}/);
   });
 
-  it('fills in the logo from the bottom up, then the backdrop from left to right', () => {
+  it('draws the Expo mark first, then the orbit lines from the top, then the backdrop', () => {
     const render = (reveal: number): string[] =>
       renderLogoBannerFrame({ frameIndex: 0, cols: 120, reveal }).map(stripAnsi);
     const hasDots = (line: string): boolean => /[\u2801-\u28ff]/.test(line);
+    const middleRow = Math.floor(BANNER_ROWS / 2);
 
     expect(render(0).some(hasDots)).toBe(false);
 
-    const early = render(0.2);
-    expect(hasDots(early[BANNER_ROWS - 1].slice(0, 40))).toBe(true);
-    expect(hasDots(early[0])).toBe(false);
-    // The backdrop on the right has not started yet.
-    expect(early.some(line => hasDots(line.slice(60)))).toBe(false);
+    // Only the Expo mark: the middle rows have dots, the top and bottom rows (orbit lines) do not.
+    const markOnly = render(0.15);
+    expect(hasDots(markOnly[middleRow])).toBe(true);
+    expect(hasDots(markOnly[0])).toBe(false);
+    expect(hasDots(markOnly[BANNER_ROWS - 1])).toBe(false);
+
+    // Halfway through the orbit lines: drawn clockwise from the top, so the top row has dots and
+    // the left side of the bottom row does not yet.
+    const halfDrawn = render(0.42);
+    expect(hasDots(halfDrawn[0])).toBe(true);
+    expect(halfDrawn.some(line => hasDots(line.slice(40)))).toBe(false);
 
     const done = render(1);
-    expect(hasDots(done[0].slice(0, 40))).toBe(true);
+    expect(hasDots(done[BANNER_ROWS - 1].slice(0, 40))).toBe(true);
     expect(done.some(line => hasDots(line.slice(60)))).toBe(true);
+  });
+
+  it('sends a signal wave out from the logo while it spins', () => {
+    const rightSide = (frameIndex: number): number =>
+      renderLogoBannerFrame({ frameIndex, cols: 120 })
+        .map(stripAnsi)
+        .join('')
+        .replace(/[^\u2801-\u28ff]/g, '').length;
+    // At rest (end of the loop), only the dim field is drawn. While spinning, the wave adds dots.
+    expect(rightSide(20)).toBeGreaterThan(rightSide(59));
   });
 
   it('fills the backdrop from the left edge and fades it out before the right edge', () => {
