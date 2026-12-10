@@ -5,6 +5,7 @@ import spawn from '@expo/turtle-spawn';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
+import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { stopLocalEgressResourcesAsync } from '../../utils/localEgress';
@@ -484,6 +485,28 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
       expect.objectContaining({ logCapture: capture })
     );
+  });
+
+  it('ends the session when the Android Emulator that it booted exits unexpectedly', async () => {
+    // A new job, so the recorded exit does not reach other tests.
+    const jobCtx = { graphqlClient } as unknown as CustomBuildContext;
+    const sessionErrors: Error[] = [];
+    watchUnexpectedAndroidEmulatorExit(jobCtx, error => sessionErrors.push(error));
+    await runStep(BuildRuntimePlatform.LINUX, {}, undefined, jobCtx, false, {
+      DEVICE_RUN_SESSION_ID: 'session',
+    });
+    const [{ onUnexpectedExit }] = jest.mocked(startAndroidEmulatorAsync).mock.calls[0];
+
+    onUnexpectedExit!({
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGKILL',
+      exitedAt: new Date(),
+    });
+
+    expect(sessionErrors).toEqual([
+      expect.objectContaining({ trackingCode: 'EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY' }),
+    ]);
   });
 
   it('rejects invalid Android log sources before boot or downloading', async () => {

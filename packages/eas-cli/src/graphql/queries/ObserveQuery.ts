@@ -338,7 +338,44 @@ type AppObserveByIdQueryVariables = {
   id: string;
 };
 
+export type ObserveQueryAccess = {
+  maxLookbackDays: number | null;
+  earliestAccessibleTime: string | null;
+};
+
 export const ObserveQuery = {
+  async errorQueryAccessAsync(
+    graphqlClient: ExpoGraphqlClient,
+    appId: string
+  ): Promise<ObserveQueryAccess> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<
+          { app: { byId: { observe: { errorQueryAccess: ObserveQueryAccess } } } },
+          { appId: string }
+        >(
+          gql`
+            query ObserveErrorQueryAccess($appId: String!) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    errorQueryAccess {
+                      maxLookbackDays
+                      earliestAccessibleTime
+                    }
+                  }
+                }
+              }
+            }
+          `,
+          { appId },
+          { requestPolicy: 'network-only' }
+        )
+        .toPromise()
+    );
+    return data.app.byId.observe.errorQueryAccess;
+  },
   async appVersionsAsync(
     graphqlClient: ExpoGraphqlClient,
     {

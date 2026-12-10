@@ -2486,6 +2486,8 @@ export type AppObserve = {
    * @deprecated Use errors.groups instead.
    */
   errorGroups: AppObserveErrorGroups;
+  /** Query window for errors and crashes. Other Observe data retains its existing access rules. */
+  errorQueryAccess: AppObserveQueryAccess;
   /**
    * Headline error stats for the overview: crash-free rates and error/affected counts.
    * @deprecated Use errors.stats instead.
@@ -3937,6 +3939,12 @@ export enum AppObservePropertyType {
   Number = 'NUMBER',
   String = 'STRING'
 }
+
+export type AppObserveQueryAccess = {
+  __typename?: 'AppObserveQueryAccess';
+  earliestAccessibleTime?: Maybe<Scalars['DateTime']['output']>;
+  maxLookbackDays?: Maybe<Scalars['Int']['output']>;
+};
 
 export type AppObserveReleasesInput = {
   endTime: Scalars['DateTime']['input'];
@@ -7523,6 +7531,19 @@ export type DeviceRunSessionArtifactQuery_ByIdArgs = {
 };
 
 /**
+ * Why a client stopped a session, as reported by that client. Recorded for analytics only
+ * and never used for authorization.
+ */
+export enum DeviceRunSessionClientStopReason {
+  /** The client stopped the session after a local failure. */
+  ClientError = 'CLIENT_ERROR',
+  /** The client gave up waiting for the session to be ready. */
+  ClientStartupTimeout = 'CLIENT_STARTUP_TIMEOUT',
+  /** A person or an agent asked for the stop. */
+  UserStopped = 'USER_STOPPED'
+}
+
+/**
  * Where the virtual device's proxied network traffic exits to the internet. When
  * unset, all traffic exits from EAS infrastructure.
  */
@@ -7583,6 +7604,7 @@ export type DeviceRunSessionMutation_DeleteDeviceRunSessionArgs = {
 
 export type DeviceRunSessionMutation_EnsureDeviceRunSessionStoppedArgs = {
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 };
 
 
@@ -15678,6 +15700,7 @@ export type CreateDeviceRunSessionMutation = { __typename?: 'RootMutation', devi
 
 export type EnsureDeviceRunSessionStoppedMutationVariables = Exact<{
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 }>;
 
 
@@ -16624,6 +16647,13 @@ export type GoogleServiceAccountKeyByIdQueryVariables = Exact<{
 
 
 export type GoogleServiceAccountKeyByIdQuery = { __typename?: 'RootQuery', googleServiceAccountKey: { __typename?: 'GoogleServiceAccountKeyQuery', byId: { __typename?: 'GoogleServiceAccountKey', id: string, keyJson: string } } };
+
+export type ObserveErrorQueryAccessQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+}>;
+
+
+export type ObserveErrorQueryAccessQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, observe: { __typename?: 'AppObserve', errorQueryAccess: { __typename?: 'AppObserveQueryAccess', maxLookbackDays?: number | null, earliestAccessibleTime?: any | null } } } } };
 
 export type AppObserveAppVersionsQueryVariables = Exact<{
   appId: Scalars['String']['input'];

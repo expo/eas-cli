@@ -18,6 +18,7 @@ import {
 } from '../../commandUtils/flags';
 import {
   AppPlatform,
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionEgress,
   DeviceRunSessionRequestOrigin,
   DeviceRunSessionStatus,
@@ -547,6 +548,7 @@ With local egress, actions wait for the connection and require interactive mode.
     const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
     let startupDeadline: number | undefined = Date.now() + STARTUP_TIMEOUT_MS;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
+    let jobRunEnded = false;
 
     try {
       while (!sessionInterrupt.signal.aborted) {
@@ -574,6 +576,7 @@ With local egress, actions wait for the connection and require interactive mode.
           jobRunStatus === JobRunStatus.Canceled ||
           jobRunStatus === JobRunStatus.Finished
         ) {
+          jobRunEnded = true;
           throw new Error(
             `Turtle job run for simulator session ${deviceRunSessionId} ${jobRunStatus.toLowerCase()} before the ${flags.type} session was ready. ${link(deviceRunSessionUrl)}${await formatJobRunErrorsAsync(graphqlClient, deviceRunSessionId, sessionInterrupt.signal)}`
           );
@@ -600,7 +603,14 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
-      if (await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId)) {
+      if (
+        await ensureDeviceRunSessionStoppedSafelyAsync(
+          graphqlClient,
+          deviceRunSessionId,
+          // When the job run already ended, send no reason, so the server keeps its own reason.
+          jobRunEnded ? undefined : DeviceRunSessionClientStopReason.ClientError
+        )
+      ) {
         await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
       }
       sessionInterrupt.dispose();
@@ -620,7 +630,13 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (!remoteConfig) {
       pollSpinner.fail(`Timed out waiting for ${flags.type} session to start`);
-      if (await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId)) {
+      if (
+        await ensureDeviceRunSessionStoppedSafelyAsync(
+          graphqlClient,
+          deviceRunSessionId,
+          DeviceRunSessionClientStopReason.ClientStartupTimeout
+        )
+      ) {
         await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
       }
       sessionInterrupt.dispose();
@@ -826,7 +842,8 @@ With local egress, actions wait for the connection and require interactive mode.
           }
           const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
             graphqlClient,
-            deviceRunSessionId
+            deviceRunSessionId,
+            DeviceRunSessionClientStopReason.ClientError
           );
           if (stopped) {
             if (!jsonFlag) {
@@ -873,7 +890,7 @@ With local egress, actions wait for the connection and require interactive mode.
       if (jsonFlag || imported.config?.actions?.length) {
         // Keep the previous session's saved credentials until setup succeeds.
         simulatorEnvWritten = await writeReadySimulatorEnvAsync();
-        if (sessionInterrupt.signal.aborted) {
+        if (sessionInterrupt.signal.aborted && !egressError) {
           await stopDeviceRunSessionAfterInterruptAsync({
             graphqlClient,
             deviceRunSessionId,
@@ -923,6 +940,11 @@ With local egress, actions wait for the connection and require interactive mode.
         deviceRunSessionUrl,
         projectDir,
         sessionInterrupt,
+        // A local egress failure stops the session through the same interrupt as Ctrl+C.
+        getStopReason: () =>
+          egressError
+            ? DeviceRunSessionClientStopReason.ClientError
+            : DeviceRunSessionClientStopReason.UserStopped,
       });
       if (egressError) {
         throw egressError;
@@ -994,12 +1016,14 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl,
   projectDir,
   sessionInterrupt,
+  getStopReason,
 }: {
   graphqlClient: ExpoGraphqlClient;
   deviceRunSessionId: string;
   deviceRunSessionUrl: string;
   projectDir: string;
   sessionInterrupt: SessionInterrupt;
+  getStopReason: () => DeviceRunSessionClientStopReason;
 }): Promise<void> {
   Log.log(
     `To stop the session from another shell, run: eas simulator:stop --id ${deviceRunSessionId}`
@@ -1048,7 +1072,8 @@ async function waitForSessionEndOrInterruptAsync({
     spinner.text = 'Stopping simulator session...';
     const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      getStopReason()
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
@@ -1123,7 +1148,8 @@ async function stopDeviceRunSessionAfterInterruptAsync({
     spinner.text = 'Stopping simulator session...';
     const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      DeviceRunSessionClientStopReason.UserStopped
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
@@ -1146,7 +1172,11 @@ async function stopDeviceRunSessionCreatedAfterCancelAsync(
   const spinner = ora(
     `Stopping simulator session ${deviceRunSessionId}, which the request created after Ctrl+C`
   ).start();
-  const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+  const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
+    graphqlClient,
+    deviceRunSessionId,
+    DeviceRunSessionClientStopReason.UserStopped
+  );
   if (stopped) {
     spinner.succeed(`Simulator session ${deviceRunSessionId} stopped`);
   } else {
@@ -1190,12 +1220,14 @@ async function resetSimulatorEnvVerboseAsync(
 
 async function ensureDeviceRunSessionStoppedSafelyAsync(
   graphqlClient: ExpoGraphqlClient,
-  deviceRunSessionId: string
+  deviceRunSessionId: string,
+  reason: DeviceRunSessionClientStopReason | undefined
 ): Promise<boolean> {
   try {
     await DeviceRunSessionMutation.ensureDeviceRunSessionStoppedAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      reason
     );
     return true;
   } catch (err) {

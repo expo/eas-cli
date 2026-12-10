@@ -15,6 +15,7 @@ import {
   getDeviceSessionPlatform,
 } from '../../utils/deviceSessionPlatform';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
+import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
@@ -279,6 +280,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                     logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
                     env,
                     logger: taskLogger,
+                    onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
                   });
                 });
 

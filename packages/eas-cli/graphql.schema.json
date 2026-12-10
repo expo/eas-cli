@@ -16312,6 +16312,22 @@
             "deprecationReason": "Use errors.groups instead."
           },
           {
+            "name": "errorQueryAccess",
+            "description": "Query window for errors and crashes. Other Observe data retains its existing access rules.",
+            "args": [],
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "OBJECT",
+                "name": "AppObserveQueryAccess",
+                "ofType": null
+              }
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "errorStats",
             "description": "Headline error stats for the overview: crash-free rates and error/affected counts.",
             "args": [
@@ -27579,6 +27595,41 @@
             "deprecationReason": null
           }
         ],
+        "possibleTypes": null
+      },
+      {
+        "kind": "OBJECT",
+        "name": "AppObserveQueryAccess",
+        "description": null,
+        "fields": [
+          {
+            "name": "earliestAccessibleTime",
+            "description": null,
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "DateTime",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "maxLookbackDays",
+            "description": null,
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          }
+        ],
+        "inputFields": null,
+        "interfaces": [],
+        "enumValues": null,
         "possibleTypes": null
       },
       {
@@ -53103,6 +53154,35 @@
       },
       {
         "kind": "ENUM",
+        "name": "DeviceRunSessionClientStopReason",
+        "description": "Why a client stopped a session, as reported by that client. Recorded for analytics only\nand never used for authorization.",
+        "fields": null,
+        "inputFields": null,
+        "interfaces": null,
+        "enumValues": [
+          {
+            "name": "CLIENT_ERROR",
+            "description": "The client stopped the session after a local failure.",
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "CLIENT_STARTUP_TIMEOUT",
+            "description": "The client gave up waiting for the session to be ready.",
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "USER_STOPPED",
+            "description": "A person or an agent asked for the stop.",
+            "isDeprecated": false,
+            "deprecationReason": null
+          }
+        ],
+        "possibleTypes": null
+      },
+      {
+        "kind": "ENUM",
         "name": "DeviceRunSessionEgress",
         "description": "Where the virtual device's proxied network traffic exits to the internet. When\nunset, all traffic exits from EAS infrastructure.",
         "fields": null,
@@ -53307,6 +53387,18 @@
                     "name": "ID",
                     "ofType": null
                   }
+                },
+                "defaultValue": null,
+                "isDeprecated": false,
+                "deprecationReason": null
+              },
+              {
+                "name": "reason",
+                "description": "Why the client is stopping the session, recorded for analytics only. Ignored when\nthe session has already finished. If omitted, the end reason is reported as unknown.",
+                "type": {
+                  "kind": "ENUM",
+                  "name": "DeviceRunSessionClientStopReason",
+                  "ofType": null
                 },
                 "defaultValue": null,
                 "isDeprecated": false,

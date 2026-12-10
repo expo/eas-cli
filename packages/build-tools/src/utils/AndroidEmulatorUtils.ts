@@ -34,6 +34,15 @@ export type AndroidEmulatorLaunchGate = {
   admitAsync: (pid: number) => Promise<void>;
 };
 
+/** How an emulator exited when the worker did not stop it. */
+export type AndroidEmulatorUnexpectedExit = {
+  /** The serial, or the device name when the emulator exited before it had a serial. */
+  emulator: string;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  exitedAt: Date;
+};
+
 const EMULATOR_STDIO_CLOSE_WAIT_MS = 100;
 const MAX_STARTUP_OUTPUT_BUFFER_CHARS = 16_384;
 const MAX_EMULATOR_OUTPUT_TAIL_LINES = 30;
@@ -666,6 +675,7 @@ export namespace AndroidEmulatorUtils {
     consolePort,
     extraEnv = {},
     logger,
+    onUnexpectedExit,
   }: {
     deviceName: AndroidVirtualDeviceName;
     env: NodeJS.ProcessEnv;
@@ -681,6 +691,8 @@ export namespace AndroidEmulatorUtils {
     extraEnv?: Record<string, string>;
     /** Gets a warning when the emulator exits and the worker did not stop it. */
     logger?: bunyan;
+    /** Called after that warning, with the same exit. */
+    onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
   }): Promise<{
     emulatorPromise: SpawnPromise<SpawnResult>;
     serialId: AndroidDeviceSerialId;
@@ -761,11 +773,13 @@ export namespace AndroidEmulatorUtils {
       if (launch.exitExpected) {
         return;
       }
-      const line = `Android Emulator ${launchSerialId ?? deviceName} exited unexpectedly at ${new Date().toISOString()} (exit code: ${code ?? 'none'}, signal: ${signal ?? 'none'}).`;
+      const exit = { emulator: launchSerialId ?? deviceName, code, signal, exitedAt: new Date() };
+      const line = `Android Emulator ${exit.emulator} exited unexpectedly at ${exit.exitedAt.toISOString()} (exit code: ${code ?? 'none'}, signal: ${signal ?? 'none'}).`;
       logger?.warn(line);
       if (emulatorOutputPath) {
         logCapture.appendLine(emulatorOutputPath, line);
       }
+      onUnexpectedExit?.(exit);
     });
     if (logcatOutput) {
       emulatorPromise.child.once('close', logcatOutput.close);
