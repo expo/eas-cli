@@ -73,6 +73,7 @@ export async function resolveIosSessionStartupAsync({
   signal,
   resolveBootLibrariesAsync,
   serveSimPackageVersion,
+  adoptWarmSimulator = false,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -93,6 +94,7 @@ export async function resolveIosSessionStartupAsync({
    */
   resolveBootLibrariesAsync?: () => Promise<string[]>;
   serveSimPackageVersion?: string;
+  adoptWarmSimulator?: boolean;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if (
@@ -138,6 +140,9 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
+  if (adoptWarmSimulator) {
+    return { launch, iosStartup: { iosSimulatorUdid, installAppPath } };
+  }
   const handoff = await readLocalEgressHandoffAsync();
   signal?.throwIfAborted();
   const localEgress = handoff?.platform !== 'android' ? handoff : null;
