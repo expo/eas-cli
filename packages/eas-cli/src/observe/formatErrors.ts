@@ -241,12 +241,13 @@ export function buildObserveErrorOccurrencesJson(
 
 /**
  * Render a single error occurrence as a Field/Value detail table followed by
- * its stack trace (and body, if present), for `eas observe:errors --fingerprint`.
+ * its stack trace (and body, if present), for `eas observe:errors --fingerprint` and `--attribute`.
  */
 function buildObserveErrorOccurrenceDetail(occurrence: AppObserveError): string {
   const severity = occurrence.isFatal ? 'fatal' : (occurrence.severityText ?? '-');
   const rows: string[][] = [
     ['ID', occurrence.id],
+    ['Fingerprint', occurrence.fingerprint ?? '-'],
     ['Exception', occurrence.type ?? '-'],
     ['Message', occurrence.message ?? '-'],
     ['Source', occurrence.source ?? '-'],
@@ -280,7 +281,8 @@ function buildObserveErrorOccurrenceDetail(occurrence: AppObserveError): string 
 }
 
 export interface BuildErrorOccurrencesOptions {
-  fingerprint: string;
+  // Unset when listing occurrences across all groups.
+  fingerprint?: string;
   daysBack?: number;
   startTime?: string;
   endTime?: string;
@@ -292,11 +294,16 @@ export function buildObserveErrorOccurrencesTable(
   options: BuildErrorOccurrencesOptions
 ): string {
   if (occurrences.length === 0) {
-    return chalk.yellow(`No occurrences found for fingerprint "${options.fingerprint}".`);
+    return chalk.yellow(
+      options.fingerprint
+        ? `No occurrences found for fingerprint "${options.fingerprint}".`
+        : 'No error occurrences found matching the filters.'
+    );
   }
 
   const timeDesc = buildTimeRangeDescription(options);
-  const lines: string[] = [chalk.bold(`Occurrences of ${options.fingerprint} ${timeDesc}`.trim())];
+  const title = options.fingerprint ? `Occurrences of ${options.fingerprint}` : 'Error occurrences';
+  const lines: string[] = [chalk.bold(`${title} ${timeDesc}`.trim())];
   occurrences.forEach((occurrence, index) => {
     lines.push(
       '',

@@ -92,6 +92,25 @@ describe(buildObserveErrorOccurrencesTable, () => {
     expect(output).toContain('at foo (app.js:1:1)');
     expect(output).toContain('TypeError');
   });
+
+  it('shows the fingerprint of each occurrence', () => {
+    const output = buildObserveErrorOccurrencesTable(
+      [makeErrorOccurrence({ fingerprint: 'fp-1' }), makeErrorOccurrence({ fingerprint: 'fp-2' })],
+      noNextPage,
+      {}
+    );
+    expect(output).toMatch(/Fingerprint.*fp-1/);
+    expect(output).toMatch(/Fingerprint.*fp-2/);
+  });
+
+  it('uses a generic heading and placeholder without a fingerprint', () => {
+    const output = buildObserveErrorOccurrencesTable([makeErrorOccurrence()], noNextPage, {});
+    expect(output).toContain('Error occurrences');
+    expect(output).not.toContain('Occurrences of');
+
+    const empty = buildObserveErrorOccurrencesTable([], noNextPage, {});
+    expect(empty).toContain('No error occurrences found matching the filters.');
+  });
 });
 
 describe(buildObserveErrorOccurrencesJson, () => {
