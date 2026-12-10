@@ -111,6 +111,29 @@ describe(fetchObserveSpansAsync, () => {
     expect(filter).not.toHaveProperty('names');
   });
 
+  it('sends attributeFilters only when some are given', async () => {
+    const timeRange = {
+      startTime: '2025-01-01T00:00:00.000Z',
+      endTime: '2025-03-01T00:00:00.000Z',
+    };
+    await fetchObserveSpansAsync(mockGraphqlClient, 'project-123', {
+      limit: 10,
+      ...timeRange,
+      attributeFilters: [{ key: 'http.route', value: '/a=b' }],
+    });
+    await fetchObserveSpansAsync(mockGraphqlClient, 'project-123', {
+      limit: 10,
+      ...timeRange,
+      attributeFilters: [],
+    });
+
+    expect(mockSpanListAsync.mock.calls[0][1].filter).toEqual({
+      ...timeRange,
+      attributeFilters: [{ key: 'http.route', value: '/a=b' }],
+    });
+    expect(mockSpanListAsync.mock.calls[1][1].filter).toEqual(timeRange);
+  });
+
   it('returns the spans and pageInfo from the query', async () => {
     const span = { id: 'span-1' } as any;
     mockSpanListAsync.mockResolvedValue({
