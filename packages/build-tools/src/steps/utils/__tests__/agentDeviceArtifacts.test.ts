@@ -418,6 +418,7 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
 
   it('finishes an active cloud upload and collects final artifacts after normal stop', async () => {
     jest.useRealTimers();
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
     const stopPolling = new AbortController();
     const cancellation = new AbortController();
     let releaseUpload!: () => void;
@@ -456,6 +457,7 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
       logger: createLoggerMock(),
       signal: cancellation.signal,
       stopPollingSignal: stopPolling.signal,
+      thumbnails,
     });
     let finished = false;
     void polling.then(() => {
@@ -475,6 +477,9 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
           .mocked(uploadDeviceRunSessionArtifactAsync)
           .mock.calls.map(([, options]) => options.artifactId)
       ).toEqual(['first', 'last']);
+      // After a complete drain, the session owner closes the shared copy queue with its wait.
+      expect(thumbnails.skipCloseWait).not.toHaveBeenCalled();
+      expect(thumbnails.closeAsync).not.toHaveBeenCalled();
     } finally {
       releaseUpload();
       cancellation.abort();
@@ -541,6 +546,7 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
 
   it('cancels a graceful collector immediately when the job is cancelled', async () => {
     jest.useRealTimers();
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
     const stopPolling = new AbortController();
     const cancellation = new AbortController();
     let entered!: () => void;
@@ -561,16 +567,21 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
       logger: createLoggerMock(),
       signal: cancellation.signal,
       stopPollingSignal: stopPolling.signal,
+      thumbnails,
     });
     await started;
     cancellation.abort();
     await polling;
     expect(stopPolling.signal.aborted).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(1);
+    // The other screenshot drain still uses the shared queue, so only its owner closes it.
+    expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).not.toHaveBeenCalled();
   });
 
   it('cancels a stuck transfer after the normal-stop drain budget expires', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
     const stopPolling = new AbortController();
     const logger = createLoggerMock();
     let entered!: () => void;
@@ -598,11 +609,14 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
       daemonToken: 'token',
       logger,
       stopPollingSignal: stopPolling.signal,
+      thumbnails,
     });
     await started;
     stopPolling.abort();
     await jest.advanceTimersByTimeAsync(30_000);
     await polling;
+    expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(logger.warn).toHaveBeenCalledWith(
       'Timed out draining agent-device artifacts; some session artifacts may not have been uploaded.'
@@ -778,6 +792,63 @@ describe(pollAgentDeviceArtifactsForUploadAsync, () => {
         .mocked(uploadDeviceRunSessionArtifactAsync)
         .mock.calls.map(([, { metadata }]) => metadata)
     ).toEqual([{ source: 'agent-device' }, { source: 'agent-device' }]);
+  });
+
+  it('queues one small copy with the key that every attempt of a wide screenshot sends', async () => {
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12, 'latin1');
+    png.writeUInt32BE(1179, 16);
+    png.writeUInt32BE(2556, 20);
+    const ctx = {} as unknown as CustomBuildContext;
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
+    const listResponse = () =>
+      new Response(
+        JSON.stringify({
+          artifacts: [{ id: 'artifact-id', artifactType: 'screenshot', filename: 'shot.png' }],
+        })
+      );
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(listResponse())
+      .mockResolvedValueOnce(new Response(Readable.from([png])))
+      .mockResolvedValueOnce(listResponse())
+      .mockResolvedValueOnce(new Response(Readable.from([png])));
+    jest
+      .mocked(uploadDeviceRunSessionArtifactAsync)
+      .mockRejectedValueOnce(new Error('upload failed'))
+      .mockImplementation(async (_ctx, { openStream }) => {
+        await readStreamAsync(openStream());
+      });
+
+    void pollAgentDeviceArtifactsForUploadAsync(ctx, {
+      deviceRunSessionId: 'drs-id',
+      daemonUrl: 'http://127.0.0.1:1234',
+      daemonToken: 'daemon-token',
+      logger: createLoggerMock(),
+      thumbnails,
+    });
+
+    await waitForUploadCallsAsync(1);
+    await jest.advanceTimersByTimeAsync(5_000);
+    await waitForUploadCallsAsync(2);
+    await flushPromisesAsync();
+
+    const [failed, retried] = jest
+      .mocked(uploadDeviceRunSessionArtifactAsync)
+      .mock.calls.map(([, options]) => options);
+    expect(failed.metadata?.thumbnailKey).toEqual(expect.any(String));
+    expect(retried.metadata).toEqual(failed.metadata);
+    expect(retried.idempotencyKey).toBe(failed.idempotencyKey);
+    expect(thumbnails.addAsync).toHaveBeenCalledTimes(1);
+    expect(thumbnails.addAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        thumbnailKey: failed.metadata?.thumbnailKey,
+        artifact: expect.objectContaining({ artifactId: 'artifact-id', kind: 'screenshot' }),
+        metadata: { source: 'agent-device', width: 1179, height: 2556 },
+      })
+    );
   });
 
   it('stops polling when the daemon does not expose artifact inventory', async () => {

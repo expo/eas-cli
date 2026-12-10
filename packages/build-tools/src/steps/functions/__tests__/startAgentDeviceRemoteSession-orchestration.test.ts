@@ -10,6 +10,7 @@ import { type CustomBuildContext } from '../../../customBuildContext';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../../utils/agentDeviceArtifacts';
 import { startAgentDeviceEventCollectionAsync } from '../../utils/agentDeviceEvents';
 import { uploadDeviceRunSessionArtifactAsync } from '../../utils/deviceRunSessionArtifacts';
+import * as screenshotThumbnails from '../../utils/deviceRunSessionScreenshotThumbnails';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
 import {
   DeviceRunSessionStoppedError,
@@ -172,6 +173,55 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
 
   afterEach(async () => {
     await fs.promises.rm(TEST_HOME, { recursive: true, force: true });
+  });
+
+  it('shares one screenshot copy queue and closes it after both screenshot drains', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const events: string[] = [];
+    const thumbnails = {
+      addAsync: jest.fn(),
+      skipCloseWait: jest.fn(),
+      closeAsync: jest.fn(async () => {
+        events.push('close copies');
+      }),
+    };
+    const createThumbnails = jest
+      .spyOn(screenshotThumbnails, 'createScreenshotThumbnails')
+      .mockReturnValue(thumbnails);
+    // The agent-device drain times out first. It must not close the queue that the manual drain uses.
+    jest
+      .mocked(pollAgentDeviceArtifactsForUploadAsync)
+      .mockImplementation(async (_ctx, options) => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        options.thumbnails?.skipCloseWait();
+        events.push('agent-device drain timed out');
+      });
+    mockPreviewStopAsync.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      events.push('manual drain');
+    });
+    const job = new AbortController();
+
+    await runAsync(logger, BuildRuntimePlatform.LINUX, { signal: job.signal });
+
+    expect(createThumbnails).toHaveBeenCalledTimes(1);
+    expect(createThumbnails).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ runtimePlatform: BuildRuntimePlatform.LINUX, signal: job.signal })
+    );
+    expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ thumbnails })
+    );
+    expect(pollAgentDeviceArtifactsForUploadAsync).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ thumbnails })
+    );
+    expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).toHaveBeenCalledWith();
+    expect(events).toEqual(['agent-device drain timed out', 'manual drain', 'close copies']);
+    createThumbnails.mockRestore();
   });
 
   it('reports the preview URL and tears every resource down', async () => {

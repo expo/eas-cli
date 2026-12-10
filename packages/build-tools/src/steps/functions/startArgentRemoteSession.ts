@@ -45,6 +45,7 @@ import {
 import { isProcessDescendantOfAsync, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
 import { pollArgentArtifactsForUploadAsync } from '../utils/argentArtifacts';
+import { createScreenshotThumbnails } from '../utils/deviceRunSessionScreenshotThumbnails';
 import { ARGENT_EVENT_LOG_FILENAME, startArgentEventCollectionAsync } from '../utils/argentEvents';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
@@ -238,6 +239,14 @@ export function createStartArgentRemoteSessionBuildFunction(
         let hostStartup: Promise<Result<DeviceSessionHost>> | undefined;
         let sessionHost: DeviceSessionHost | undefined;
         let sessionFailed = false;
+        // One copy queue for the manual and Argent screenshots. It is closed after both drains.
+        // The job cancellation cancels the copies at once; a normal stop gives them a short wait.
+        const thumbnails = createScreenshotThumbnails(ctx, {
+          runtimePlatform,
+          env,
+          logger,
+          ...(signal ? { signal } : {}),
+        });
         const startHost = () =>
           startDeviceSessionHostAsync(
             ctx,
@@ -258,6 +267,7 @@ export function createStartArgentRemoteSessionBuildFunction(
               ...launch,
               networkCapture,
               networkCaptureFields,
+              thumbnails,
             },
             ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
           ).catch(error => {
@@ -388,6 +398,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             toolsAuthToken: toolServerToken,
             logger,
             signal: artifactPollSignal,
+            thumbnails,
           });
 
           eventCollection = await startArgentEventCollectionAsync({
@@ -498,6 +509,16 @@ export function createStartArgentRemoteSessionBuildFunction(
               await argentServer?.stopAsync();
             }
           })();
+          const hostTeardown = hostStartup?.then(async result => {
+            if (warmSession) {
+              // The warm host owns Argent too; leave it alive until the final downloads finish.
+              await Promise.allSettled([toolTeardown]);
+            }
+            if (result.reason instanceof AggregateError) {
+              throw result.reason;
+            }
+            await result.value?.finishAsync();
+          });
           await finishRemoteSessionAsync({
             logger,
             device: { runtimePlatform, env },
@@ -505,18 +526,13 @@ export function createStartArgentRemoteSessionBuildFunction(
             teardown: [
               ['Argent tunnel', toolsTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
               ['Argent tool-server', toolTeardown],
+              ['session host', hostTeardown],
               [
-                'session host',
-                hostStartup?.then(async result => {
-                  if (warmSession) {
-                    // The warm host owns Argent too; leave it alive until the final downloads finish.
-                    await Promise.allSettled([toolTeardown]);
-                  }
-                  if (result.reason instanceof AggregateError) {
-                    throw result.reason;
-                  }
-                  await result.value?.finishAsync();
-                }),
+                'screenshot copies',
+                // Both screenshot drains add copies, so the queue closes after both. Never rejects.
+                Promise.allSettled([toolTeardown, hostTeardown]).then(() =>
+                  thumbnails.closeAsync()
+                ),
               ],
             ],
           });

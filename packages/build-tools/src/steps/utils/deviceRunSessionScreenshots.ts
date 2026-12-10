@@ -1,7 +1,7 @@
 import { formatBytes } from '@expo/eas-build-job';
 import type { bunyan } from '@expo/logger';
 import { randomUUID } from 'node:crypto';
-import { type FSWatcher, createReadStream, watch } from 'node:fs';
+import { type FSWatcher, watch } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,6 @@ import { Sentry } from '../../sentry';
 import {
   type ArtifactUploadRequest,
   DeviceRunSessionArtifactRejectedError,
-  uploadDeviceRunSessionArtifactAsync,
 } from './deviceRunSessionArtifacts';
 import { createScreenshotMetadataAsync } from './deviceRunSessionScreenshotMetadata';
 import {
@@ -20,6 +19,12 @@ import {
   loadScreenshotSessionAsync,
   screenshotArtifactDetails,
 } from './deviceRunSessionScreenshotNames';
+import {
+  type ScreenshotThumbnailEncoder,
+  type ScreenshotThumbnails,
+  createScreenshotThumbnails,
+  uploadDeviceRunSessionScreenshotAsync,
+} from './deviceRunSessionScreenshotThumbnails';
 
 // The device-hub repository writes these files from
 // packages/serve-sim/packages/serve-sim/src/screenshot-artifacts.ts and
@@ -82,6 +87,7 @@ async function uploadScreenshotAsync(
     session,
     signal,
     failedUploads,
+    thumbnails,
     request,
     logger,
   }: {
@@ -93,28 +99,29 @@ async function uploadScreenshotAsync(
     session: Promise<ScreenshotSession | null>;
     signal: AbortSignal;
     failedUploads: FailedUploads;
+    thumbnails?: ScreenshotThumbnails;
     request: ArtifactUploadRequest;
     logger: bunyan;
   }
 ): Promise<void> {
   const artifactDetails = screenshotArtifactDetails(timestamp, await session);
   const startedAt = Date.now();
-  request.metadata ??= {
-    ...artifactDetails.metadata,
-    ...(await createScreenshotMetadataAsync(file, { source: 'manual', logger })),
-  };
-  await uploadDeviceRunSessionArtifactAsync(ctx, {
+  await uploadDeviceRunSessionScreenshotAsync(ctx, {
+    file,
     deviceRunSessionId,
     artifactId: name.slice(0, -4),
     name: artifactDetails.name,
     filename: artifactDetails.filename,
-    metadata: request.metadata,
+    createMetadataAsync: async () => ({
+      ...artifactDetails.metadata,
+      ...(await createScreenshotMetadataAsync(file, { source: 'manual', logger })),
+    }),
     kind: 'screenshot',
     size,
-    openStream: () => createReadStream(file),
     attempts: 3,
     signal,
-    idempotencyKey: request.idempotencyKey,
+    request,
+    ...(thumbnails ? { thumbnails } : {}),
   });
   await rm(file);
   const previousFailures = failedUploads.get(name)?.attempts ?? 0;
@@ -191,6 +198,7 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
     signal,
     failedUploads,
     session = Promise.resolve(null),
+    thumbnails,
   }: {
     directory: string;
     deviceRunSessionId: string;
@@ -198,6 +206,8 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
     signal: AbortSignal;
     failedUploads: FailedUploads;
     session?: Promise<ScreenshotSession | null>;
+    /** Makes small copies of the uploaded screenshots, separately from these uploads. */
+    thumbnails?: ScreenshotThumbnails;
   }
 ): Promise<{ uploaded: number; saveFailures: number }> {
   let uploadedCount = 0;
@@ -241,6 +251,7 @@ export async function uploadDeviceRunSessionScreenshotsAsync(
         signal,
         failedUploads,
         request,
+        ...(thumbnails ? { thumbnails } : {}),
         logger,
       });
       uploadedCount++;
@@ -388,10 +399,29 @@ async function finishCollectionAsync({
 
 export async function startDeviceRunSessionScreenshotsAsync(
   ctx: CustomBuildContext,
-  options: { deviceRunSessionId: string; logger: bunyan }
+  options: {
+    deviceRunSessionId: string;
+    logger: bunyan;
+    /** The session owner's copy queue. The owner closes it. */
+    thumbnails?: ScreenshotThumbnails;
+    /** Without a shared queue, this function makes and closes its own queue with this encoder. */
+    thumbnailEncoder?: ScreenshotThumbnailEncoder;
+    /** The job cancellation. It cancels the copies of this function's own queue at once. */
+    jobSignal?: AbortSignal;
+  }
 ): Promise<{ directory: string; finishAsync: (hostStopped: boolean) => Promise<void> }> {
+  const { thumbnailEncoder, thumbnails: sharedThumbnails, jobSignal, ...uploadOptions } = options;
   const session = loadScreenshotSessionAsync(ctx, options.deviceRunSessionId, options.logger);
   const directory = await mkdtemp(path.join(os.tmpdir(), 'device-session-screenshots-'));
+  const ownThumbnails =
+    !sharedThumbnails && thumbnailEncoder
+      ? createScreenshotThumbnails(ctx, {
+          ...thumbnailEncoder,
+          logger: options.logger,
+          ...(jobSignal ? { signal: jobSignal } : {}),
+        })
+      : undefined;
+  const thumbnails = sharedThumbnails ?? ownThumbnails;
   const failedUploads: FailedUploads = new Map();
   const totals = { uploaded: 0, saveFailures: 0 };
   const controller = new AbortController();
@@ -403,7 +433,8 @@ export async function startDeviceRunSessionScreenshotsAsync(
       scanRequested = false;
       try {
         const { uploaded, saveFailures } = await uploadDeviceRunSessionScreenshotsAsync(ctx, {
-          ...options,
+          ...uploadOptions,
+          ...(thumbnails ? { thumbnails } : {}),
           session,
           directory,
           failedUploads,
@@ -438,6 +469,8 @@ export async function startDeviceRunSessionScreenshotsAsync(
   return {
     directory,
     finishAsync(hostStopped) {
+      // The copies run while the screenshots drain. The copies that remain then get a short wait,
+      // but no time after a timed-out drain. Only the owner of a shared queue closes it.
       finishTask ??= finishCollectionAsync({
         directory,
         hostStopped,
@@ -451,6 +484,11 @@ export async function startDeviceRunSessionScreenshotsAsync(
         },
         totals,
         failedUploads,
+      }).finally(() => {
+        if (controller.signal.aborted) {
+          thumbnails?.skipCloseWait();
+        }
+        return ownThumbnails?.closeAsync();
       });
       return finishTask;
     },
