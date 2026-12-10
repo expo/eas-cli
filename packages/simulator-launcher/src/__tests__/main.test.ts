@@ -105,6 +105,9 @@ beforeEach(async () => {
       claimAsync: jest.fn(async () => undefined),
       stopAsync: jest.fn(async () => {}),
     });
+  jest
+    .spyOn(commands, 'runOwnedAsync')
+    .mockImplementation(async (_file, args) => (args.includes('--version') ? '0.14.7' : ''));
   jest.spyOn(commands, 'runAsync').mockImplementation(async (file, args) => {
     if (file === '/usr/sbin/sysctl') {
       return boot;
@@ -686,7 +689,12 @@ test('start uses supplied runtime versions, ignores legacy pins and claims one b
     agentDeviceVersion: '0.21.36',
     argentVersion: '0.32.0',
   });
-  expect(queries).not.toHaveBeenCalled();
+  expect(queries).toHaveBeenCalledTimes(1);
+  expect(queries).toHaveBeenCalledWith(
+    'bunx',
+    ['@expo/serve-sim@0.13.3', '--egress-guard-support'],
+    expect.any(AbortSignal)
+  );
   await stopAsync(boot);
   await starting;
 });
@@ -765,4 +773,36 @@ test('warmup refreshes archive metadata while runtime overrides ignore legacy CL
     true
   );
   expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
+});
+
+test('interrupted resident startup preserves enrolled version and device on disabled state', async () => {
+  process.env.SERVE_SIM_VERSION = '0.20.0';
+  jest.mocked(commands.runOwnedAsync).mockResolvedValue('resident-egress-v1');
+  jest.spyOn(serveSim, 'waitForServeSimReadyAsync').mockImplementation(
+    (_udid, _server, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })
+  );
+  const starting = startAsync(boot);
+  active.push(starting);
+  await until(() =>
+    jest
+      .mocked(commands.start)
+      .mock.calls.some(([, args]) => args.includes('--disable') && args.includes('egressGuard'))
+  );
+  await expect(readLauncherStateAsync(boot)).resolves.toMatchObject({
+    status: 'starting',
+    residentEgress: true,
+    serveSimVersion: '0.20.0',
+    device: { udid: 'PHONE', name: 'iPhone 17' },
+  });
+  await stopAsync(boot);
+  await starting;
+  expect(await readLauncherStateAsync(boot)).toMatchObject({
+    status: 'disabled',
+    residentEgress: true,
+    serveSimVersion: '0.20.0',
+    device: { udid: 'PHONE', name: 'iPhone 17' },
+  });
 });

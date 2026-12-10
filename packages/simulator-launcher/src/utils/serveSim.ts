@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { serveSimPackageSpec } from './packageSpecs';
 import { type ChildProcessHandle, commands, isProcessOwnedByServiceAsync } from './processes';
-import { type WarmServer } from './state';
+import { PackageVersionSchema, type WarmServer } from './state';
 
 const SERVE_SIM_READY_TIMEOUT_MS = 120_000;
 export const getServeSimLogPath = (): string =>
@@ -20,16 +20,50 @@ const ServeSimStateSchema = z.object({
   token: z.string().min(1),
 });
 
+// Probe the exact package we will boot. Resident egress enrolls only a single warm device.
+export async function prepareResidentEgressVersionAsync(
+  deviceCount: number,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  signal.throwIfAborted();
+  if (deviceCount !== 1) {
+    return undefined;
+  }
+  const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  try {
+    const configured = PackageVersionSchema.safeParse(process.env.SERVE_SIM_VERSION);
+    const version = configured.success
+      ? configured.data
+      : PackageVersionSchema.parse(
+          (
+            await commands.runOwnedAsync('bunx', [serveSimPackageSpec(), '--version'], probeSignal)
+          ).trim()
+        );
+    const support = await commands.runOwnedAsync(
+      'bunx',
+      [`@expo/serve-sim@${version}`, '--egress-guard-support'],
+      probeSignal
+    );
+    probeSignal.throwIfAborted();
+    return support.trim() === 'resident-egress-v1' ? version : undefined;
+  } catch {
+    signal.throwIfAborted();
+    commands.throwIfCommandCloseTimedOut();
+    return undefined;
+  }
+}
+
 export function startServeSim(
   devices: string[],
   signal: AbortSignal,
-  port = 3200
+  options: { port?: number; residentEgressVersion?: string } = {}
 ): ChildProcessHandle {
+  const { port = 3200, residentEgressVersion } = options;
   signal.throwIfAborted();
   return commands.start(
     'bunx',
     [
-      serveSimPackageSpec(),
+      residentEgressVersion ? `@expo/serve-sim@${residentEgressVersion}` : serveSimPackageSpec(),
       ...devices,
       '--host',
       '127.0.0.1',
@@ -37,6 +71,7 @@ export function startServeSim(
       String(port),
       '--require-token',
       '--orphan',
+      ...(residentEgressVersion ? ['--disable', 'egressGuard'] : []),
       '--transport',
       'webrtc',
       '--webrtc-codec',

@@ -10,7 +10,11 @@ import {
   commands,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
-import { startServeSim, waitForServeSimReadyAsync } from '../utils/serveSim';
+import {
+  prepareResidentEgressVersionAsync,
+  startServeSim,
+  waitForServeSimReadyAsync,
+} from '../utils/serveSim';
 import {
   disableApsdAsync,
   shutdownSimulatorAsync,
@@ -686,4 +690,75 @@ it('stop joins a pending manifest read and never starts a late native process', 
   await expect(preparing).rejects.toThrow();
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(startServeSim).not.toHaveBeenCalled();
+});
+
+it('records single-device resident enrollment before booting and keeps ordinary argent on it', async () => {
+  process.env.EXPO_SIMULATOR_DEVICE = defaultDevice.name;
+  jest.mocked(prepareResidentEgressVersionAsync).mockResolvedValueOnce('0.20.0');
+  const events: string[] = [];
+  const onResidentEgressStartingAsync = jest.fn(async (device, version) => {
+    events.push(`enrolled:${device.udid}:${version}`);
+  });
+  jest.mocked(startServeSim).mockImplementation((..._args) => {
+    events.push('startServeSim');
+    return server;
+  });
+  const session = createWarmSimulatorSession({
+    signal: controller.signal,
+    throwIfStoppingAsync: async () => controller.signal.throwIfAborted(),
+    onResidentEgressStartingAsync,
+    onPreparationFailure,
+  });
+  try {
+    await expect(session.prepareAsync()).resolves.toMatchObject({
+      residentEgress: true,
+      serveSimVersion: '0.20.0',
+      device: defaultDevice,
+    });
+    expect(onResidentEgressStartingAsync).toHaveBeenCalledWith(defaultDevice, '0.20.0');
+    expect(events).toEqual(['enrolled:DUO:0.20.0', 'startServeSim']);
+    expect(startServeSim).toHaveBeenCalledWith(['DUO'], expect.any(AbortSignal), {
+      residentEgressVersion: '0.20.0',
+    });
+    await expect(session.claimAsync({ engine: 'argent' })).resolves.toMatchObject({
+      device: defaultDevice,
+    });
+  } finally {
+    await session.stopAsync();
+  }
+});
+
+it('refuses a different device claim on an enrolled boot and skips warmup enrollment', async () => {
+  process.env.EXPO_SIMULATOR_DEVICE = defaultDevice.name;
+  jest.mocked(prepareResidentEgressVersionAsync).mockResolvedValueOnce('0.20.0');
+  const session = createSession();
+  try {
+    await expect(session.prepareAsync()).resolves.toMatchObject({
+      residentEgress: true,
+      serveSimVersion: '0.20.0',
+    });
+    await expect(
+      session.claimAsync({ engine: 'serve-sim', requestedDevice: otherDevice.name })
+    ).rejects.toThrow('The requested Simulator needs a cold start.');
+  } finally {
+    await session.stopAsync();
+  }
+  expect(shutdownSimulatorAsync).not.toHaveBeenCalledWith('OTHER');
+
+  jest.mocked(prepareResidentEgressVersionAsync).mockClear();
+  jest.mocked(startServeSim).mockClear();
+  const warmupSession = createWarmSimulatorSession({
+    signal: controller.signal,
+    warmup: true,
+    throwIfStoppingAsync: async () => controller.signal.throwIfAborted(),
+    onPreparationFailure,
+  });
+  try {
+    const info = await warmupSession.prepareAsync();
+    expect(prepareResidentEgressVersionAsync).not.toHaveBeenCalled();
+    expect(info.residentEgress).toBeUndefined();
+    expect(startServeSim).toHaveBeenCalledWith(['DUO'], expect.any(AbortSignal));
+  } finally {
+    await warmupSession.stopAsync();
+  }
 });

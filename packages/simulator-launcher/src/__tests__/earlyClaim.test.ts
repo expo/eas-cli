@@ -47,6 +47,7 @@ it('an early claim survives unused-tool wrapper exit while the selected server a
       claimAsync: async () => undefined,
       stopAsync: async () => {},
     });
+    jest.spyOn(serveSim, 'prepareResidentEgressVersionAsync').mockResolvedValue(undefined);
     jest.spyOn(serveSim, 'startServeSim').mockReturnValue({
       child: { pid: 90001 } as import('node:child_process').ChildProcess,
       resultPromise: new Promise(() => {}),

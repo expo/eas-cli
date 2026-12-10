@@ -6,7 +6,12 @@ import {
   commands,
   isProcessOwnedByServiceAsync,
 } from '../utils/processes';
-import { getServeSimLogPath, waitForServeSimReadyAsync } from '../utils/serveSim';
+import {
+  getServeSimLogPath,
+  prepareResidentEgressVersionAsync,
+  startServeSim,
+  waitForServeSimReadyAsync,
+} from '../utils/serveSim';
 import { deferred, until } from './helpers';
 
 jest.mock('node:fs/promises');
@@ -114,4 +119,81 @@ it('retries HTTP errors, a refused connection and readiness for another device',
     );
   await waitForServeSimReadyAsync('PHONE', server, controller.signal, 3202);
   expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it('prepareResidentEgressVersionAsync probes single-device compatible serve-sim versions', async () => {
+  const original = process.env.SERVE_SIM_VERSION;
+  try {
+    delete process.env.SERVE_SIM_VERSION;
+    await expect(prepareResidentEgressVersionAsync(2, controller.signal)).resolves.toBeUndefined();
+    expect(commands.runOwnedAsync).not.toHaveBeenCalled();
+
+    jest
+      .mocked(commands.runOwnedAsync)
+      .mockResolvedValueOnce('0.20.0\n')
+      .mockResolvedValueOnce('resident-egress-v1\n');
+    await expect(prepareResidentEgressVersionAsync(1, controller.signal)).resolves.toBe('0.20.0');
+    expect(commands.runOwnedAsync).toHaveBeenNthCalledWith(
+      1,
+      'bunx',
+      ['@expo/serve-sim@latest', '--version'],
+      expect.any(AbortSignal)
+    );
+    expect(commands.runOwnedAsync).toHaveBeenNthCalledWith(
+      2,
+      'bunx',
+      ['@expo/serve-sim@0.20.0', '--egress-guard-support'],
+      expect.any(AbortSignal)
+    );
+
+    jest.mocked(commands.runOwnedAsync).mockReset();
+    process.env.SERVE_SIM_VERSION = '0.21.0';
+    jest.mocked(commands.runOwnedAsync).mockResolvedValueOnce('unsupported');
+    await expect(prepareResidentEgressVersionAsync(1, controller.signal)).resolves.toBeUndefined();
+    expect(commands.runOwnedAsync).toHaveBeenCalledTimes(1);
+    expect(commands.runOwnedAsync).toHaveBeenCalledWith(
+      'bunx',
+      ['@expo/serve-sim@0.21.0', '--egress-guard-support'],
+      expect.any(AbortSignal)
+    );
+
+    jest
+      .mocked(commands.runOwnedAsync)
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockImplementationOnce(async () => {
+        controller.abort(new Error('caller cancelled'));
+        throw new Error('aborted');
+      });
+    await expect(prepareResidentEgressVersionAsync(1, controller.signal)).resolves.toBeUndefined();
+    await expect(prepareResidentEgressVersionAsync(1, controller.signal)).rejects.toThrow(
+      'caller cancelled'
+    );
+  } finally {
+    if (original === undefined) {
+      delete process.env.SERVE_SIM_VERSION;
+    } else {
+      process.env.SERVE_SIM_VERSION = original;
+    }
+  }
+});
+
+it('startServeSim passes exact resident egress flags only when enrolled', () => {
+  startServeSim(['PHONE'], controller.signal, { residentEgressVersion: '0.20.0' });
+  expect(commands.start).toHaveBeenNthCalledWith(
+    1,
+    'bunx',
+    expect.arrayContaining([
+      '@expo/serve-sim@0.20.0',
+      'PHONE',
+      '--orphan',
+      '--disable',
+      'egressGuard',
+    ]),
+    expect.anything()
+  );
+
+  startServeSim(['PHONE'], controller.signal);
+  const defaultArgs = jest.mocked(commands.start).mock.calls[1][1];
+  expect(defaultArgs).not.toContain('egressGuard');
+  expect(defaultArgs).not.toContain('--disable');
 });
