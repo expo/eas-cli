@@ -48,7 +48,6 @@ import * as path from 'node:path';
 import slash from 'slash';
 
 import { getWorkflowRunUrl } from '../../build/utils/url';
-import { isPermissionDenied } from '../../commandUtils/commandError';
 import EasCommand from '../../commandUtils/EasCommand';
 import { EASNonInteractiveFlag, EasJsonOnlyFlag } from '../../commandUtils/flags';
 import {
@@ -242,14 +241,9 @@ export default class WorkflowRun extends EasCommand {
           }
         );
       } catch (err) {
-        if (
-          err instanceof CombinedError &&
-          isPermissionDenied(err.graphQLErrors, err.networkError)
-        ) {
-          throw err;
-        }
         throw new Error(
-          `Failed to find or create workflow revision for ${fileName} at ${flags.ref}: ${err}`
+          `Failed to find or create workflow revision for ${fileName} at ${flags.ref}: ${err}`,
+          { cause: err }
         );
       }
       Log.debug(`Workflow revision: ${JSON.stringify(revisionResult, null, 2)}`);

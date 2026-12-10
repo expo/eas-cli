@@ -595,6 +595,23 @@ describe(Build.name, () => {
       });
 
       describe.each(['UNAUTHORIZED', 'UNAUTHORIZED_ERROR'])('for %s', code => {
+        it('keeps the permission hint and both diagnostics for a mixed response', async () => {
+          const second = getGraphQLError('Other failure', 'INTERNAL_ERROR');
+          second.extensions.requestId = 'second-request';
+          const error = new CombinedError({
+            graphQLErrors: [getGraphQLError('First denial', code), second],
+          });
+          const handled = await getErrorAsync<Error>(() =>
+            handleBuildRequestErrorAsync(error, Platform.IOS)
+          );
+          const result = describeCommandError(handled, 'build').error;
+          expect(result.message).toContain(
+            `First denial\nRequest ID: ${mockRequestId}\nOther failure\nRequest ID: second-request`
+          );
+          expect(result.message).toContain('eas whoami');
+          expect(result.errorCode).toBeUndefined();
+        });
+
         it('includes every denial and its request ID', async () => {
           const second = getGraphQLError('Second denial', code);
           second.extensions.requestId = 'second-request';

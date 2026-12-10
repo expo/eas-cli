@@ -1,7 +1,8 @@
 import { CombinedError } from '@urql/core';
 
+import { describeCommandError } from '../../../commandUtils/commandError';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
-import { getMockOclifConfig } from '../../../__tests__/commands/utils';
+import { getErrorAsync, getMockOclifConfig } from '../../../__tests__/commands/utils';
 import { AppPlatform, BuildFragment } from '../../../graphql/generated';
 import { BuildQuery } from '../../../graphql/queries/BuildQuery';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../../utils/json';
@@ -92,7 +93,15 @@ describe(Download, () => {
       ],
     });
     mockByIdAsync.mockRejectedValueOnce(denial);
-    await expect(createCommand(['--id', 'build-123', '--json']).runAsync()).rejects.toBe(denial);
+    const handled = await getErrorAsync<Error>(() =>
+      createCommand(['--id', 'build-123', '--json']).runAsync()
+    );
+    expect(handled.cause).toBe(denial);
+    expect(describeCommandError(handled, 'build:download').error).toMatchObject({
+      message: expect.stringContaining('Could not find build with ID build-123'),
+      errorCode: 'EAS_PERMISSION_DENIED',
+      requestId: 'example-request',
+    });
   });
 
   it('fetches builds by fingerprint when --fingerprint is provided', async () => {
