@@ -120,6 +120,27 @@ describe(startBannerWaitScreenAsync, () => {
     expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
   });
 
+  it('rewrites only the logo and the spinner row between frames', async () => {
+    jest.useFakeTimers();
+    try {
+      const stream = createFakeTty();
+      const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
+      screen.start('Creating session').succeed('Session created');
+      screen.start('Simulator session active');
+      const before = stream.output().length;
+      jest.advanceTimersByTime(200);
+      const frames = stream.output().slice(before);
+      expect(frames).not.toBe('');
+      expect(frames).not.toContain('Session created');
+      expect(frames).toContain('Simulator session active');
+      // From the last logo row down past the blank row and the finished step to the spinner.
+      expect(frames).toContain('\x1b[3B');
+      screen.end({ keepLogo: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('erases the banner and keeps the step rows when the wait fails', async () => {
     const stream = createFakeTty();
     const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });

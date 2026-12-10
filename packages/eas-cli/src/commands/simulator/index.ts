@@ -85,7 +85,11 @@ import {
   sanitizeRemoteConfigForJson,
 } from '../../simulator/utils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
-import { type WaitIndicator, startBannerWaitScreenAsync } from '../../utils/logoBannerLoader';
+import {
+  type WaitIndicator,
+  type WaitScreen,
+  startBannerWaitScreenAsync,
+} from '../../utils/logoBannerLoader';
 import { sleepAsync } from '../../utils/promise';
 import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 
@@ -440,7 +444,8 @@ With local egress, actions wait for the connection and require interactive mode.
       StatuspageServiceName.EasWorkflows,
     ]);
 
-    // One wait screen covers the create request and the wait until the session is ready.
+    // One wait screen covers the create request, the wait until the session is ready, and the
+    // active session, so the logo keeps moving while the session is connected.
     const waitScreen = await startBannerWaitScreenAsync({ enabled: !nonInteractive && !jsonFlag });
     const createSpinner = waitScreen.start('🚀 Creating simulator session');
     let deviceRunSessionId: string;
@@ -589,7 +594,6 @@ With local egress, actions wait for the connection and require interactive mode.
         if (session.remoteConfig) {
           remoteConfig = session.remoteConfig;
           pollSpinner.succeed(`🎉 ${flags.type} session is ready`);
-          waitScreen.end({ keepLogo: true });
           break;
         }
 
@@ -762,6 +766,8 @@ With local egress, actions wait for the connection and require interactive mode.
           );
         }
         startLocalEgress();
+        // The import uses its own spinners, so settle the logo first.
+        waitScreen.end({ keepLogo: true });
         const setupSpinner = ora('Importing simulator configuration').start();
         try {
           if (egress && !localEgress) {
@@ -947,6 +953,7 @@ With local egress, actions wait for the connection and require interactive mode.
         deviceRunSessionUrl,
         projectDir,
         sessionInterrupt,
+        waitScreen,
         // A local egress failure stops the session through the same interrupt as Ctrl+C.
         getStopReason: () =>
           egressError
@@ -957,6 +964,8 @@ With local egress, actions wait for the connection and require interactive mode.
         throw egressError;
       }
     } finally {
+      // Does nothing when a step above already ended the wait screen.
+      waitScreen.end({ keepLogo: false });
       sessionInterrupt.signal.removeEventListener('abort', onSessionAbort);
       egressAbortController.abort();
       await egressPromise;
@@ -1023,6 +1032,7 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl,
   projectDir,
   sessionInterrupt,
+  waitScreen,
   getStopReason,
 }: {
   graphqlClient: ExpoGraphqlClient;
@@ -1030,6 +1040,7 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl: string;
   projectDir: string;
   sessionInterrupt: SessionInterrupt;
+  waitScreen: WaitScreen;
   getStopReason: () => DeviceRunSessionClientStopReason;
 }): Promise<void> {
   Log.log(
@@ -1037,7 +1048,7 @@ async function waitForSessionEndOrInterruptAsync({
   );
   // Keep the spinner text short so it fits on one line. When the text wraps, resizing the
   // terminal can leave copies of the spinner line behind.
-  const spinner = ora('Simulator session active — press Ctrl+C to stop').start();
+  const spinner = waitScreen.start('Simulator session active — press Ctrl+C to stop');
 
   const { signal } = sessionInterrupt;
   try {
@@ -1059,6 +1070,7 @@ async function waitForSessionEndOrInterruptAsync({
         jobRunStatus === JobRunStatus.Errored
       ) {
         spinner.fail(`Simulator session errored. ${link(deviceRunSessionUrl)}`);
+        waitScreen.end({ keepLogo: false });
         throw new Error(
           `Simulator session ${deviceRunSessionId} errored.${await formatJobRunErrorsAsync(graphqlClient, deviceRunSessionId, signal)}`
         );
@@ -1069,6 +1081,7 @@ async function waitForSessionEndOrInterruptAsync({
         jobRunStatus === JobRunStatus.Finished
       ) {
         spinner.succeed(`Simulator session ended. ${link(deviceRunSessionUrl)}`);
+        waitScreen.end({ keepLogo: true });
         await resetSimulatorEnvVerboseAsync(projectDir, deviceRunSessionId);
         return;
       }
@@ -1084,11 +1097,13 @@ async function waitForSessionEndOrInterruptAsync({
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
+      waitScreen.end({ keepLogo: true });
       await resetSimulatorEnvVerboseAsync(projectDir, deviceRunSessionId);
     } else {
       spinner.fail(
         `Could not confirm the simulator session was stopped. Run \`eas simulator:stop --id ${deviceRunSessionId}\` to terminate it and avoid unexpected charges.`
       );
+      waitScreen.end({ keepLogo: false });
     }
   } finally {
     sessionInterrupt.dispose();

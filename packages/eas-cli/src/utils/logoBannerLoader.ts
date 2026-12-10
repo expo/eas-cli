@@ -104,6 +104,8 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
   private readonly startedAtMs = Date.now();
   private timer: ReturnType<typeof setInterval> | null = null;
   private drawnRows = 0;
+  /** True when rows were added or removed since the last full draw. */
+  private layoutChanged = true;
   /** After `end`, a new step runs as a plain ora spinner. */
   private fallback: WaitIndicator | null = null;
   private readonly originalConsole = new Map<ConsoleMethod, (...args: unknown[]) => void>();
@@ -132,6 +134,7 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     this.fallback = null;
     this.currentText = text;
     this.spinning = true;
+    this.layoutChanged = true;
     this.draw();
     return this;
   }
@@ -182,6 +185,7 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
       return;
     }
     this.spinning = false;
+    this.layoutChanged = true;
     if (resultRow !== null) {
       this.pushHistory(resultRow);
     }
@@ -237,6 +241,7 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     for (const row of text.split('\n')) {
       this.historyRows.push(...wrapAnsi(row, width, { hard: true, trim: false }).split('\n'));
     }
+    this.layoutChanged = true;
   }
 
   private renderBanner({ settled }: { settled: boolean }): string[] {
@@ -277,27 +282,44 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     if (this.mode !== 'banner') {
       return;
     }
+    const banner = this.renderBanner({ settled: false });
     // One blank row above and below the logo keeps it apart from the command line and the rows.
-    const rows = [
-      '',
-      ...this.renderBanner({ settled: false }),
-      '',
-      ...this.historyRows,
-      ...(this.spinning ? [this.renderStatusRow()] : []),
-    ];
+    const below = ['', ...this.historyRows, ...(this.spinning ? [this.renderStatusRow()] : [])];
+    const totalRows = 1 + banner.length + below.length;
     // Cursor-up cannot reach rows that scrolled off the top. Before that happens, leave the
     // settled logo in the scrollback and continue without the banner.
-    if (rows.length >= (this.stream.rows ?? 24)) {
+    if (totalRows >= (this.stream.rows ?? 24)) {
       this.close({ keepLogo: true, continueSpinner: true });
+      return;
+    }
+    if (!this.layoutChanged && this.drawnRows === totalRows) {
+      this.writeRaw(this.renderAnimatedRows(banner, totalRows));
       return;
     }
     const moveToTop =
       this.drawnRows > 0 ? `\r${this.drawnRows > 1 ? `\x1b[${this.drawnRows - 1}A` : ''}` : '';
-    const body = rows.map(row => `\x1b[2K${row}`).join('\n');
+    const body = ['', ...banner, ...below].map(row => `\x1b[2K${row}`).join('\n');
     // When the region gets shorter, clear the rows that are left below it.
-    const clearBelow = rows.length < this.drawnRows ? '\x1b[0J' : '';
-    this.drawnRows = rows.length;
+    const clearBelow = totalRows < this.drawnRows ? '\x1b[0J' : '';
+    this.drawnRows = totalRows;
+    this.layoutChanged = false;
     this.writeRaw(moveToTop + body + clearBelow);
+  }
+
+  /**
+   * Between frames only the logo and the spinner change. Rewrite those rows and skip the rest,
+   * because a session can stay active for a long time.
+   */
+  private renderAnimatedRows(banner: string[], totalRows: number): string {
+    // The cursor is on the last row. The logo starts on the second row.
+    let output = `\r\x1b[${totalRows - 2}A`;
+    output += banner.map(row => `\x1b[2K${row}`).join('\n');
+    const rowsBelowLogo = totalRows - 1 - banner.length;
+    output += `\x1b[${rowsBelowLogo}B`;
+    if (this.spinning) {
+      output += `\r\x1b[2K${this.renderStatusRow()}`;
+    }
+    return output;
   }
 
   private writeRaw(data: string): void {
