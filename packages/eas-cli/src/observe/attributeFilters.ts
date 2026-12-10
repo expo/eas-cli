@@ -9,16 +9,17 @@ export interface ObserveAttributeFilter {
 
 // Split on the first "=" so values may contain "=".
 export async function parseObserveAttributeFilterAsync(
-  input: string
+  input: string,
+  flagName: string
 ): Promise<ObserveAttributeFilter> {
   const separatorIndex = input.indexOf('=');
   if (separatorIndex <= 0) {
-    throw new Error(`Invalid filter "${input}". Expected key=value format.`);
+    throw new Error(`Invalid ${flagName} filter "${input}". Expected key=value format.`);
   }
   const value = input.slice(separatorIndex + 1);
   // The span API matches an empty value against spans without the key, so empty values are rejected everywhere.
   if (!value) {
-    throw new Error(`Invalid filter "${input}". The value cannot be empty.`);
+    throw new Error(`Invalid ${flagName} filter "${input}". The value cannot be empty.`);
   }
   return { key: input.slice(0, separatorIndex), value };
 }
