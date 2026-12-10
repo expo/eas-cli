@@ -36,7 +36,6 @@ const inputs = {
   prompt: { value: 'Fix the failing test.' },
   model: { value: undefined as string | undefined },
   effort: { value: undefined as string | undefined },
-  mcp_servers: { value: undefined },
 };
 const env = {
   PATH: '/usr/local/bin:/usr/bin',
@@ -149,17 +148,15 @@ describe(createRunAgentBuildFunction, () => {
     const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
     try {
       await runAsync({
-        inputs: {
-          ...inputs,
-          mcp_servers: {
-            value: {
-              linear: {
-                url: 'https://mcp.linear.test/mcp',
-                headers: { Authorization: 'Bearer linear-token' },
-              },
-              'my-docs': { url: 'https://docs.example.test/mcp' },
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
+            linear: {
+              url: 'https://mcp.linear.test/mcp',
+              headers: { Authorization: 'Bearer linear-token' },
             },
-          },
+            'my-docs': { url: 'https://docs.example.test/mcp' },
+          }),
         },
       });
 
@@ -256,14 +253,23 @@ describe(createRunAgentBuildFunction, () => {
     ['an empty effort level', { inputs: { ...inputs, effort: { value: '' } } }],
     [
       'an MCP server named like the Expo one',
-      { inputs: { ...inputs, mcp_servers: { value: { expo: { url: 'https://a.test/mcp' } } } } },
+      {
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({ expo: { url: 'https://a.test/mcp' } }),
+        },
+      },
     ],
     [
       'an MCP server name with a dot',
       {
-        inputs: { ...inputs, mcp_servers: { value: { 'my.docs': { url: 'https://a.test/mcp' } } } },
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({ 'my.docs': { url: 'https://a.test/mcp' } }),
+        },
       },
     ],
+    ['MCP servers that are not JSON', { env: { ...env, EAS_AGENT_RUN_MCP_SERVERS: '{linear' } }],
     ['no EXPO_TOKEN', { env: { ...env, EXPO_TOKEN: '' } }],
     ['no PATH', { env: { ...env, PATH: '' } }],
     ['no Expo API URL', { ctx: { ...ctx, expoApiV2BaseUrl: undefined } }],
@@ -295,20 +301,18 @@ describe(createRunAgentBuildFunction, () => {
   it('reports several invalid MCP servers with one message', async () => {
     await expect(
       runAsync({
-        inputs: {
-          ...inputs,
-          mcp_servers: {
-            value: {
-              expo: { url: 'https://a.test/mcp' },
-              linear: { url: 'not a url' },
-              jira: { url: 'https://a.test/mcp', headers: { 'X-N': 1, 'X-M': 2 } },
-            },
-          },
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
+            expo: { url: 'https://a.test/mcp' },
+            linear: { url: 'not a url' },
+            jira: { url: 'https://a.test/mcp', headers: { 'X-N': 1, 'X-M': 2 } },
+          }),
         },
       })
     ).rejects.toMatchObject({
       message:
-        'The "mcp_servers" input must map server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url" and optional string "headers".',
+        'The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url" and optional string "headers".',
     });
   });
 });
