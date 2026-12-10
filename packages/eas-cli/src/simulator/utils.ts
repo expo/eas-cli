@@ -513,7 +513,8 @@ export function formatRemoteSessionInstructions(
   const guardNotice = isAndroid
     ? 'Traffic that cannot use the tunnel, such as UDP, is refused on the device host. See the Logs ' +
       `section of the session page for refusal details${sessionUrl ? ` at ${link(sessionUrl)}` : '.'}`
-    : 'Apps that bypass the proxy may fail to connect. Existing connections can continue.';
+    : 'Apps that bypass the proxy may fail to connect. Existing connections can continue.' +
+      (sessionUrl ? `\nView the session at ${link(sessionUrl)}` : '');
   return [
     instructions,
     '',
