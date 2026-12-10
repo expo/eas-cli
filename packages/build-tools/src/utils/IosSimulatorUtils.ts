@@ -423,10 +423,12 @@ export namespace IosSimulatorUtils {
     udid,
     env,
     variables,
+    signal,
   }: {
     udid: IosSimulatorUuid;
     env: NodeJS.ProcessEnv;
     variables: Record<string, string>;
+    signal?: AbortSignal;
   }): Promise<void> {
     // One invocation for every variable: each `simctl spawn` costs a few
     // hundred milliseconds on a device host, and this runs in the window
@@ -436,7 +438,10 @@ export namespace IosSimulatorUtils {
     if (pairs.length === 0) {
       return;
     }
-    await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'setenv', ...pairs], { env });
+    await spawn('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'setenv', ...pairs], {
+      env,
+      signal,
+    });
   }
 
   export async function collectLogsAsync({

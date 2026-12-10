@@ -431,6 +431,48 @@ export async function configureSimulatorProxyEnvironmentAsync({
   return true;
 }
 
+export function buildLocalEgressSimulatorBootEnvironment(port: number): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(buildLocalEgressSimulatorEnvironment(port)).map(([name, value]) => [
+      `SIMCTL_CHILD_${name}`,
+      value,
+    ])
+  );
+}
+
+export async function configureRequiredSimulatorProxyEnvironmentAsync({
+  udid,
+  env,
+  handoff,
+  signal,
+}: {
+  udid: IosSimulatorUuid;
+  env: BuildStepEnv;
+  handoff: LocalEgressHandoff;
+  signal?: AbortSignal;
+}): Promise<void> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(15_000);
+  const commandSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    await IosSimulatorUtils.setLaunchdEnvironmentAsync({
+      udid,
+      env,
+      variables: buildLocalEgressSimulatorEnvironment(handoff.port),
+      signal: commandSignal,
+    });
+    commandSignal.throwIfAborted();
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error(
+      deadline.aborted
+        ? 'Setting the local egress proxy on the iOS Simulator timed out. Retry the job.'
+        : 'Could not set the local egress proxy on the iOS Simulator. Retry the job.',
+      { cause: deadline.aborted ? deadline.reason : cause }
+    );
+  }
+}
+
 export async function writeLocalEgressHandoffAsync(
   handoff: LocalEgressHandoff,
   handoffPath: string = LOCAL_EGRESS_HANDOFF_PATH

@@ -150,7 +150,7 @@ it.each([
   ],
   ['a job Simulator setting', { env: { ...env, SIMCTL_CHILD_FOO: '1' } }, () => {}],
   [
-    'a local egress session',
+    'a local egress session on an unenrolled device',
     {},
     () => jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({ port: 1 } as never),
   ],
@@ -159,6 +159,43 @@ it.each([
   await expect(
     tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger, ...options })
   ).resolves.toBeUndefined();
+  expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+});
+
+it('claims an enrolled Simulator for local egress with the launcher version floor', async () => {
+  const localEgress = {
+    port: 8899,
+    url: 'https://tunnel.example',
+    token: 'test',
+    fingerprint: 'test',
+  };
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
+  jest
+    .mocked(runSimulatorLauncherAsync)
+    .mockResolvedValueOnce(
+      JSON.stringify({ ...claim, serveSimVersion: '0.20.0', residentEgress: true })
+    );
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger })
+  ).resolves.toMatchObject({ residentEgress: true, localEgress, serveSimVersion: '0.20.0' });
+  expect(runSimulatorLauncherAsync).toHaveBeenCalledWith(
+    ['claim', 'serve-sim'],
+    expect.objectContaining({ minimumLauncherVersion: '28.2.1' })
+  );
+  expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+});
+
+it('starts Argent cold when local egress needs its native bootstrap', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({
+    port: 8899,
+    url: 'https://tunnel.example',
+    token: 'test',
+    fingerprint: 'test',
+  });
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'argent', env, logger })
+  ).resolves.toBeUndefined();
+  expect(runSimulatorLauncherAsync).not.toHaveBeenCalled();
   expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
 });
 

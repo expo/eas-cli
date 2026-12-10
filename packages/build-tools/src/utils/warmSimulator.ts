@@ -3,6 +3,7 @@ import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import semver from 'semver';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { type ZodType, z } from 'zod';
 
@@ -40,7 +41,11 @@ export async function readPreparedSimulatorToolAsync<T>(
  */
 export async function runSimulatorLauncherAsync(
   launcherArgs: string[],
-  { env, signal }: { env: BuildStepEnv; signal?: AbortSignal }
+  {
+    env,
+    signal,
+    minimumLauncherVersion,
+  }: { env: BuildStepEnv; signal?: AbortSignal; minimumLauncherVersion?: string }
 ): Promise<string> {
   signal?.throwIfAborted();
   const contents = await fs
@@ -65,6 +70,16 @@ export async function runSimulatorLauncherAsync(
   try {
     version = JSON.parse(contents ?? '{}').launcherVersion;
   } catch {}
+  if (
+    minimumLauncherVersion &&
+    (typeof version !== 'string' ||
+      !semver.valid(version) ||
+      semver.lt(version, minimumLauncherVersion))
+  ) {
+    throw new Error(
+      `Warm iOS local egress requires Simulator launcher ${minimumLauncherVersion} or newer.`
+    );
+  }
   const { command, args } = resolvePackageExec(
     resolveConfiguredPackageManager(env, PackageManager.BUN),
     [

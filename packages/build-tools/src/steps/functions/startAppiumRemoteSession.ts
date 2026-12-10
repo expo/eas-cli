@@ -150,6 +150,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
+          adoptWarmSimulator: warmSession !== undefined,
           deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,

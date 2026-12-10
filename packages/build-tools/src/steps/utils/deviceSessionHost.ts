@@ -66,6 +66,14 @@ import { type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import { createColdIosSessionAsync } from './coldIosSession';
 import { createStartupTasks } from './startupTasks';
+import {
+  EXIT_OUTPUT_DRAIN_TIMEOUT_MS,
+  PreviewServerPortInUseError,
+  WEB_PREVIEW_READY_POLL_INTERVAL_MS,
+  isPortInUseOutput,
+  redactPreviewTokens,
+  waitForServeSimControlAsync,
+} from './serveSimControl';
 
 const WEB_PREVIEW_HOST = '127.0.0.1';
 const ANDROID_DEVICE_SERIAL = /^(?!all$|booted$)[A-Za-z0-9][A-Za-z0-9._:-]*$/;
@@ -91,37 +99,7 @@ const EXPO_DEVICE_HUB_EXIT_LEEWAY_MS = 10_000;
 const RECORDING_STOP_GRACE_PERIOD_MS =
   EXPO_DEVICE_HUB_SIGTERM_FINALIZE_DEADLINE_MS + EXPO_DEVICE_HUB_EXIT_LEEWAY_MS;
 const HOST_OUTPUT_TAIL_CHARS = 8_000;
-const WEB_PREVIEW_READY_POLL_INTERVAL_MS = 250;
 const COLD_PORT_COLLISION_MAX_ATTEMPTS = 3;
-const EXIT_OUTPUT_DRAIN_TIMEOUT_MS = 1_000;
-
-class PreviewServerPortInUseError extends SystemError {
-  retryable = true;
-
-  constructor(
-    message: string,
-    readonly port: number
-  ) {
-    super(message);
-    this.name = 'PreviewServerPortInUseError';
-  }
-}
-
-function isPortInUseOutput(output: string, port: number): boolean {
-  const portMessagePattern = new RegExp(
-    `\\bport\\s+${port}\\s+(?:is\\s+)?(?:already\\s+)?in\\s+use\\b`,
-    'i'
-  );
-  const bindErrorPortPattern = new RegExp(`(?::|\\bport\\s+)${port}\\b`, 'i');
-  return output.split(/\r?\n/).some(line => {
-    if (portMessagePattern.test(line)) {
-      return true;
-    }
-    return (
-      /\b(?:EADDRINUSE|address already in use)\b/i.test(line) && bindErrorPortPattern.test(line)
-    );
-  });
-}
 
 export function websiteOrigin(env: BuildStepEnv): string {
   return env.EXPO_LOCAL
@@ -302,13 +280,6 @@ const WebPreviewReadyResponseSchema = z.object({
   status: z.literal('ready'),
   device: z.string(),
 });
-
-// Startup output includes bearer URLs (or a token field with --quiet).
-function redactPreviewTokens(output: string): string {
-  return output
-    .replace(/([?&#]token=)[^\s&"'<>]+/g, '$1[redacted]')
-    .replace(/("token"\s*:\s*")[^"]*/g, '$1[redacted]');
-}
 
 export async function waitForWebPreviewReadyAsync({
   previewServer,
@@ -696,11 +667,29 @@ async function startDeviceSessionHostInternalAsync(
   const subdomainId = randomBytes(16).toString('hex');
   const previewPageUrl = simulatorPreviewPageUrl(env, subdomainId);
   const sharePageUrl = disableShare ? privatePreviewUrl : previewPageUrl;
+  const handoff = !isAndroid ? await readLocalEgressHandoffAsync() : null;
+  const localEgress = handoff?.platform === 'android' ? null : handoff;
+  if (residentEgressVersion && !localEgress) {
+    throw new Error(
+      'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.'
+    );
+  }
   const server =
     providedServer ??
     (isAndroid
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
-      : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
+      : await createColdIosSessionAsync(ctx, {
+          env,
+          logger,
+          iosSimulatorUdid,
+          attachedUdid: iosSimulatorUdid ? undefined : previewDevice,
+          packageVersion: residentEgressVersion ?? packageVersion,
+          residentEgressVersion,
+          localEgress: Boolean(localEgress),
+          signal: startup.signal,
+        }));
+  const residentEgress =
+    residentEgressVersion || (!providedServer && localEgress && server.serveSimVersion);
   const port = server.port;
   packageVersion = server.serveSimVersion ?? residentEgressVersion ?? packageVersion;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
@@ -846,12 +835,6 @@ async function startDeviceSessionHostInternalAsync(
   let previewServer: DetachedProcessHandle;
   try {
     const turnArgs = (await turnArgsResult).enforceValue();
-    const localEgress = !isAndroid ? await readLocalEgressHandoffAsync() : null;
-    if (residentEgressVersion && (!localEgress || localEgress.platform === 'android')) {
-      throw new Error(
-        'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.'
-      );
-    }
     const previewExec = resolvePackageExec(
       resolveConfiguredPackageManager(env, PackageManager.NPM),
       isAndroid
@@ -898,9 +881,7 @@ async function startDeviceSessionHostInternalAsync(
     startup.signal.throwIfAborted();
     const launchOptions = {
       command: previewExec.command,
-      args: residentEgressVersion
-        ? [...previewExec.args, '--enable', 'egressGuard']
-        : previewExec.args,
+      args: residentEgress ? [...previewExec.args, '--enable', 'egressGuard'] : previewExec.args,
       env: {
         ...env,
         ...bootEnv,
@@ -1254,55 +1235,6 @@ async function startDeviceSessionHostInternalAsync(
     }
     throw error;
   }
-}
-
-async function waitForServeSimControlAsync({
-  device,
-  port,
-  stateDir,
-  previewServer,
-  timeoutMs,
-  signal,
-}: {
-  device: string;
-  port: number;
-  stateDir: string;
-  previewServer: DetachedProcessHandle;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    signal?.throwIfAborted();
-    if (
-      previewServer.getExitError() !== undefined ||
-      (previewServer.pid !== undefined && !isProcessRunning(previewServer.pid))
-    ) {
-      await previewServer.waitForOutputDrainAsync?.({
-        timeoutMs: Math.min(EXIT_OUTPUT_DRAIN_TIMEOUT_MS, Math.max(0, deadline - Date.now())),
-        signal,
-      });
-      signal?.throwIfAborted();
-      const output = redactPreviewTokens(previewServer.getOutput());
-      const message = `serve-sim exited before its control API became ready. ${output}`;
-      if (isPortInUseOutput(output, port)) {
-        throw new PreviewServerPortInUseError(message, port);
-      }
-      throw new SystemError(message);
-    }
-    const servers = await readServeSimServersAsync(stateDir);
-    const server = servers.find(
-      server =>
-        server.udid.toLowerCase() === device.toLowerCase() &&
-        server.url === `http://${WEB_PREVIEW_HOST}:${port}`
-    );
-    if (server?.token) {
-      return server.token;
-    }
-    await sleepAsync(WEB_PREVIEW_READY_POLL_INTERVAL_MS);
-  }
-  signal?.throwIfAborted();
-  throw new SystemError('Timed out waiting for serve-sim control readiness.');
 }
 
 async function finishDeviceSessionHostAsync(

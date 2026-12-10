@@ -1,10 +1,14 @@
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 
+import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { createColdIosSessionAsync } from '../coldIosSession';
 import { spawnDetached } from '../remoteDeviceRunSession';
+import { assertServeSimSupportsLocalEgressAsync } from '../residentEgressSupport';
 
 jest.mock('@expo/turtle-spawn');
+jest.mock('../../../utils/IosSimulatorUtils');
+jest.mock('../residentEgressSupport');
 jest.mock('../remoteDeviceRunSession', () => ({
   fetchWebPreviewTurnArgsAsync: jest.fn(async () => []),
   findAvailablePortAsync: jest.fn(async () => 3200),
@@ -55,3 +59,87 @@ it('does not start serve-sim when the job is cancelled while cleanup runs', asyn
   await expect(starting).rejects.toThrow('cancelled');
   expect(spawnDetached).not.toHaveBeenCalled();
 });
+
+it.each(['iosSimulatorUdid', 'attachedUdid'] as const)(
+  'starts the known resident device in pass-through after warm cleanup (%s)',
+  async target => {
+    const udid = '01010101-0202-0303-0404-050505050505';
+    await fs.writeFile(
+      STATE_FILE,
+      JSON.stringify({
+        status: 'disabled',
+        bootUuid: 'current-boot',
+        residentEgress: true,
+        server: { startupDevice: udid },
+        serveSimVersion: '0.20.0',
+      })
+    );
+    const env = { EAS_USE_WARM_SIMULATOR: '1' };
+    const server = await createColdIosSessionAsync({} as any, {
+      env,
+      logger,
+      [target]: udid,
+    });
+    expect(server.serveSimVersion).toBe('0.20.0');
+    await server.startAsync({
+      command: 'serve-sim',
+      args: ['--single-device', udid],
+      env,
+      logger,
+      secrets: [],
+      stopGracePeriodMs: 1000,
+    });
+    expect(spawnDetached).toHaveBeenCalledWith(
+      expect.objectContaining({ args: ['--single-device', udid, '--disable', 'egressGuard'] })
+    );
+  }
+);
+
+it.each(['Booted', 'Shutdown'] as const)(
+  'checks the recorded release before attaching local egress to a %s device',
+  async state => {
+    const udid = '01010101-0202-0303-0404-050505050505';
+    await fs.writeFile(
+      STATE_FILE,
+      JSON.stringify({
+        status: 'disabled',
+        bootUuid: 'current-boot',
+        residentEgress: true,
+        server: { startupDevice: udid },
+        serveSimVersion: '0.15.0',
+      })
+    );
+    const env = { EAS_USE_WARM_SIMULATOR: '1' };
+    jest.mocked(assertServeSimSupportsLocalEgressAsync).mockResolvedValueOnce(undefined);
+    jest.mocked(IosSimulatorUtils.getDeviceAsync).mockResolvedValueOnce({ state } as never);
+    const server = await createColdIosSessionAsync({} as any, {
+      env,
+      logger,
+      attachedUdid: udid,
+      localEgress: true,
+    });
+    expect(server.serveSimVersion).toBe('0.15.0');
+    expect(assertServeSimSupportsLocalEgressAsync).toHaveBeenCalledWith('0.15.0', {
+      env,
+      signal: undefined,
+    });
+    const args = ['--single-device', udid, '--enable', 'egressGuard'];
+    const started = server.startAsync({
+      command: 'serve-sim',
+      args,
+      env,
+      logger,
+      secrets: [],
+      stopGracePeriodMs: 1000,
+    });
+    if (state === 'Booted') {
+      await started;
+      expect(spawnDetached).toHaveBeenCalledWith(expect.objectContaining({ args }));
+    } else {
+      await expect(started).rejects.toThrow(
+        'Rerun the Simulator startup step, then retry the preview.'
+      );
+      expect(spawnDetached).not.toHaveBeenCalled();
+    }
+  }
+);

@@ -16,6 +16,7 @@ import {
   resolvePackageExec,
 } from '../../utils/packageManager';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import { buildLocalEgressSimulatorEnvironment, readLocalEgressHandoffAsync } from './localEgress';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
@@ -71,6 +72,7 @@ export async function resolveIosSessionStartupAsync({
   signal,
   resolveBootLibrariesAsync,
   serveSimPackageVersion,
+  adoptWarmSimulator = false,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -91,6 +93,7 @@ export async function resolveIosSessionStartupAsync({
    */
   resolveBootLibrariesAsync?: () => Promise<string[]>;
   serveSimPackageVersion?: string;
+  adoptWarmSimulator?: boolean;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if ((bootSimulator || installAppPath) && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
@@ -133,15 +136,38 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
+  if (adoptWarmSimulator) {
+    return { launch, iosStartup: { iosSimulatorUdid, installAppPath } };
+  }
   const handoff = await readLocalEgressHandoffAsync();
   signal?.throwIfAborted();
   const localEgress = handoff?.platform !== 'android' ? handoff : null;
-  const residentEgressVersion = localEgress
-    ? await tryResolveServeSimVersionForLocalEgressAsync(serveSimPackageVersion ?? 'latest', {
-        env,
-        signal,
-      })
+  const retired = localEgress
+    ? await waitForWarmSimulatorCleanupAsync(env, { signal, inspectRetiredWarmup: true })
     : undefined;
+  const retiredVersion =
+    retired && retired.udid.toUpperCase() === iosSimulatorUdid
+      ? retired.serveSimVersion
+      : undefined;
+  if (retiredVersion && serveSimPackageVersion && retiredVersion !== serveSimPackageVersion) {
+    throw new Error(
+      `The iOS Simulator was prepared with serve-sim ${retiredVersion}. Set package_version to ${retiredVersion} to reuse it, or start a new Simulator with the requested version.`
+    );
+  }
+  const residentEgressVersion = localEgress
+    ? await tryResolveServeSimVersionForLocalEgressAsync(
+        retiredVersion ?? serveSimPackageVersion ?? 'latest',
+        {
+          env,
+          signal,
+        }
+      )
+    : undefined;
+  if (retiredVersion && !residentEgressVersion) {
+    throw new Error(
+      `Could not check iOS local egress support in serve-sim ${retiredVersion}, the version used to prepare this Simulator. Start a new Simulator and try again.`
+    );
+  }
   const bootEnv =
     residentEgressVersion && localEgress
       ? Object.fromEntries(

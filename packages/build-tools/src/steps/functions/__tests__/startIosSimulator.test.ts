@@ -3,7 +3,12 @@ import spawn from '@expo/turtle-spawn';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
-import { configureSimulatorProxyEnvironmentAsync } from '../../utils/localEgress';
+import {
+  configureSimulatorProxyEnvironmentAsync,
+  readLocalEgressHandoffAsync,
+} from '../../utils/localEgress';
+import { bootResidentIosSimulatorAsync } from '../../utils/residentIosSimulator';
+import { waitForWarmSimulatorCleanupAsync } from '../../../utils/warmSimulatorCleanup';
 import {
   installLocalEgressGuardAsync,
   resolveLocalEgressBootEnvironmentAsync,
@@ -30,7 +35,10 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
   },
 }));
 
+jest.mock('../../../utils/warmSimulatorCleanup');
+jest.mock('../../utils/residentIosSimulator');
 jest.mock('../../utils/localEgress', () => ({
+  readLocalEgressHandoffAsync: jest.fn(),
   configureSimulatorProxyEnvironmentAsync: jest.fn(),
 }));
 jest.mock('../../utils/localEgressGuard', () => ({
@@ -82,6 +90,28 @@ describe(createStartIosSimulatorBuildFunction, () => {
     mockedInstallGuard.mockResolvedValue(false);
     mockedVerifyGuard.mockResolvedValue(undefined);
     mockedResolveBootEnvironment.mockResolvedValue(null);
+    jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValue(undefined);
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(null);
+  });
+
+  it('boots a retired resident device through the recorded serve-sim version', async () => {
+    const handoff = {
+      port: 8899,
+      url: 'https://proxy.example',
+      token: 'test',
+      fingerprint: 'test',
+    };
+    jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValue({
+      udid: 'BASE',
+      serveSimVersion: '0.15.0',
+    });
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
+    await createStep({ device_identifier: 'iPhone 15' }).executeAsync();
+    expect(bootResidentIosSimulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ udid: 'base', version: '0.15.0', handoff })
+    );
+    expect(mockedUtils.bootAsync).not.toHaveBeenCalled();
+    expect(mockedInstallGuard).not.toHaveBeenCalled();
   });
 
   it('does not enable accessibility settings by default', async () => {

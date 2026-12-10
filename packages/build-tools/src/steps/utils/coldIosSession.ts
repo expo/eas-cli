@@ -5,6 +5,7 @@ import type { CustomBuildContext } from '../../customBuildContext';
 import { IosSimulatorUtils, type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
 import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import type { DeviceSessionServer } from './deviceSessionHost';
+import { assertServeSimSupportsLocalEgressAsync } from './residentEgressSupport';
 import {
   fetchWebPreviewTurnArgsAsync,
   findAvailablePortAsync,
@@ -18,19 +19,71 @@ export async function createColdIosSessionAsync(
     env,
     logger,
     iosSimulatorUdid,
-  }: { env: BuildStepEnv; logger: bunyan; iosSimulatorUdid?: string }
+    attachedUdid,
+    packageVersion,
+    residentEgressVersion,
+    localEgress = false,
+    signal,
+  }: {
+    env: BuildStepEnv;
+    logger: bunyan;
+    iosSimulatorUdid?: string;
+    attachedUdid?: string;
+    packageVersion?: string;
+    residentEgressVersion?: string;
+    localEgress?: boolean;
+    signal?: AbortSignal;
+  }
 ): Promise<DeviceSessionServer> {
+  const target = iosSimulatorUdid ?? attachedUdid;
+  const retired = target
+    ? await waitForWarmSimulatorCleanupAsync(env, { signal, inspectRetiredWarmup: true })
+    : undefined;
+  const retiredVersion =
+    retired && retired.udid.toUpperCase() === target?.toUpperCase()
+      ? retired.serveSimVersion
+      : undefined;
+  if (retiredVersion && packageVersion && packageVersion !== retiredVersion) {
+    throw new Error(
+      `The iOS Simulator was prepared with serve-sim ${retiredVersion}. Set package_version to ${retiredVersion} to reuse it, or start a new Simulator with the requested version.`
+    );
+  }
+  if (retiredVersion && localEgress && !residentEgressVersion) {
+    await assertServeSimSupportsLocalEgressAsync(retiredVersion, { env, signal });
+  }
   const turnArgs = await fetchWebPreviewTurnArgsAsync(ctx, { logger });
   const port = await findAvailablePortAsync();
   return {
     port,
+    serveSimVersion: retiredVersion,
     turnArgs: Promise.resolve(turnArgs),
     requiresPreviewRetirement: false,
     async startAsync({ command, args, env, logger, signal, secrets, stopGracePeriodMs }) {
       // serve-sim boots the device, so warm Simulator cleanup must finish first.
-      await waitForWarmSimulatorCleanupAsync(env, { signal });
+      if (!target) {
+        await waitForWarmSimulatorCleanupAsync(env, { signal });
+      }
       signal?.throwIfAborted();
-      return spawnDetached({ command, args, env, logger, secrets, stopGracePeriodMs });
+      if (retiredVersion && localEgress && attachedUdid) {
+        const device = await IosSimulatorUtils.getDeviceAsync({
+          udid: attachedUdid as IosSimulatorUuid,
+          env,
+        });
+        signal?.throwIfAborted();
+        if (device?.state !== 'Booted') {
+          throw new Error(
+            'The iOS Simulator stopped before the local-egress preview could connect. Rerun the Simulator startup step, then retry the preview.'
+          );
+        }
+      }
+      return spawnDetached({
+        command,
+        args: retiredVersion && !localEgress ? [...args, '--disable', 'egressGuard'] : args,
+        env,
+        logger,
+        secrets,
+        stopGracePeriodMs,
+      });
     },
     async setupSimulatorAsync({ signal, logger }) {
       try {

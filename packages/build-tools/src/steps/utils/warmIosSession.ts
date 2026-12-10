@@ -7,14 +7,18 @@ import semver from 'semver';
 import { z } from 'zod';
 
 import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../utils/warmSimulator';
-import { readLocalEgressHandoffAsync } from './localEgress';
+import { type LocalEgressHandoff, readLocalEgressHandoffAsync } from './localEgress';
 import { type DetachedProcessHandle, isProcessRunning } from './remoteDeviceRunSession';
 import { followWarmLog } from './warmLogReader';
+
+// 28.2.0 and earlier cannot enroll a warm boot. The claim must still confirm enrollment.
+const MIN_RESIDENT_EGRESS_LAUNCHER_VERSION = '28.2.1';
 
 const ServiceSchema = z.object({ pid: z.number(), port: z.number(), token: z.string() });
 const PackageVersionSchema = z.string().refine(version => semver.valid(version) !== null);
 const ClaimSchema = z.object({
   serveSimVersion: PackageVersionSchema.optional(),
+  residentEgress: z.literal(true).optional(),
   agentDeviceVersion: PackageVersionSchema.optional(),
   argentVersion: PackageVersionSchema.optional(),
   device: z.object({ udid: z.string(), name: z.string() }),
@@ -32,6 +36,7 @@ type Service = z.infer<typeof ServiceSchema>;
 /** The warm Simulator that the launcher handed to this job. */
 export type WarmIosSession = z.infer<typeof ClaimSchema> & {
   claimedAtMs: number;
+  localEgress?: LocalEgressHandoff;
   /** The selected tool's server; set by prepareToolsAsync. */
   tools?: Service;
   /** Runs after adoption: the launcher prepares the selected tool for the adopted device. */
@@ -70,14 +75,32 @@ export async function tryClaimWarmIosSessionAsync({
     if (setting) {
       throw new Error(`${setting} needs a cold start.`);
     }
-    if (await readLocalEgressHandoffAsync()) {
-      throw new Error('A local egress session needs a cold start.');
+    const handoff = await readLocalEgressHandoffAsync();
+    const localEgress = handoff?.platform === 'android' ? undefined : (handoff ?? undefined);
+    if (localEgress && engine === 'argent') {
+      throw new Error(
+        'Argent needs a fresh Simulator boot to load its native tools with local egress.'
+      );
     }
     logger.info('Waiting for the warm Simulator launcher.');
     const claimArgs = ['claim', engine, ...(requestedDevice ? [requestedDevice] : [])];
     const claim = ClaimSchema.parse(
-      JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
+      JSON.parse(
+        await runSimulatorLauncherAsync(claimArgs, {
+          env,
+          signal,
+          ...(localEgress ? { minimumLauncherVersion: MIN_RESIDENT_EGRESS_LAUNCHER_VERSION } : {}),
+        })
+      )
     );
+    if (localEgress && !claim.residentEgress) {
+      throw new Error('The warm iOS Simulator was started without local egress support.');
+    }
+    if (claim.residentEgress && !claim.serveSimVersion) {
+      throw new Error(
+        'The Simulator launcher did not report the serve-sim version used for the warm boot.'
+      );
+    }
     const claimedAtMs = Date.now();
     const selectedVersion = {
       'serve-sim': claim.serveSimVersion,
@@ -96,6 +119,7 @@ export async function tryClaimWarmIosSessionAsync({
     const session: WarmIosSession = {
       ...claim,
       claimedAtMs,
+      localEgress,
       redactLogs: secrets => logSecrets.push(...secrets),
       forwardServerLogs(previewLogger) {
         if (logReader || stopping) {
@@ -179,7 +203,7 @@ export async function tryClaimWarmIosSessionAsync({
     };
     return session;
   } catch (error) {
-    logger.warn({ err: error }, 'Could not use the warm Simulator; stopping it for a cold start.');
+    logger.warn({ err: error }, 'The job will start a fresh iOS Simulator after stopping warmup.');
     await stopWarmSimulatorAsync(env);
     signal?.throwIfAborted();
     return undefined;

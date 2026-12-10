@@ -158,8 +158,8 @@ describe('IosSimulatorUtils', () => {
       let finishCleanup: (() => void) | undefined;
       jest.mocked(waitForWarmSimulatorCleanupAsync).mockImplementationOnce(
         async () =>
-          await new Promise<void>(resolve => {
-            finishCleanup = resolve;
+          await new Promise<undefined>(resolve => {
+            finishCleanup = () => resolve(undefined);
           })
       );
       mockAvailableDevices([device()]);

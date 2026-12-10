@@ -8,7 +8,12 @@ import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
 
-import { configureSimulatorProxyEnvironmentAsync } from '../utils/localEgress';
+import {
+  configureSimulatorProxyEnvironmentAsync,
+  readLocalEgressHandoffAsync,
+} from '../utils/localEgress';
+import { bootResidentIosSimulatorAsync } from '../utils/residentIosSimulator';
+import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
 import {
   installLocalEgressGuardAsync,
   resolveLocalEgressBootEnvironmentAsync,
@@ -46,7 +51,7 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
         allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
       }),
     ],
-    fn: async ({ logger }, { inputs, env }) => {
+    fn: async ({ logger }, { inputs, env, signal }) => {
       const deviceIdentifierInput = inputs.device_identifier.value?.toString() as
         | IosSimulatorUuid
         | IosSimulatorName
@@ -56,19 +61,23 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
         await bootIosSimulatorAsync({
           deviceIdentifier: deviceIdentifierInput,
           enableAccessibilitySettings,
+          signal,
           env,
           logger,
         });
 
       const count = Number(inputs.count.value ?? 1);
       if (count > 1) {
+        signal?.throwIfAborted();
         logger.info(`Requested ${count} Simulators, shutting down ${formattedDevice} for cloning.`);
         await spawn('xcrun', ['simctl', 'shutdown', originalDeviceIdentifier], {
           logger,
           env,
+          signal,
         });
 
         for (let i = 0; i < count; i++) {
+          signal?.throwIfAborted();
           const cloneDeviceName = `eas-simulator-${i + 1}` as IosSimulatorName;
           logger.info(`Cloning ${formattedDevice} to ${cloneDeviceName}...`);
 
@@ -88,6 +97,7 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
             deviceIdentifier: cloneDeviceName,
             env,
             logger,
+            signal,
           });
 
           try {
@@ -116,11 +126,13 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
 export async function bootIosSimulatorAsync({
   deviceIdentifier: deviceIdentifierInput,
   enableAccessibilitySettings = false,
+  signal,
   env,
   logger,
 }: {
   deviceIdentifier?: IosSimulatorUuid | IosSimulatorName;
   enableAccessibilitySettings?: boolean;
+  signal?: AbortSignal;
   env: BuildStepEnv;
   logger: bunyan;
 }): Promise<{
@@ -149,10 +161,11 @@ export async function bootIosSimulatorAsync({
     throw new Error('Could not find an iPhone among available simulator devices.');
   }
 
+  signal?.throwIfAborted();
   if (enableAccessibilitySettings) {
     await IosSimulatorUtils.enableAccessibilitySettingsAsync({ deviceIdentifier, env });
   }
-  const udid = await bootWithLocalEgressAsync({ deviceIdentifier, env, logger });
+  const udid = await bootWithLocalEgressAsync({ deviceIdentifier, env, logger, signal });
 
   try {
     await IosSimulatorUtils.disableApsdAsync({ udid, env });
@@ -183,12 +196,34 @@ async function bootWithLocalEgressAsync({
   deviceIdentifier,
   env,
   logger,
+  signal,
 }: {
   deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
   env: BuildStepEnv;
   logger: bunyan;
+  signal?: AbortSignal;
 }): Promise<IosSimulatorUuid> {
   const udid = await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier, env });
+  signal?.throwIfAborted();
+  const retired = await waitForWarmSimulatorCleanupAsync(env, {
+    signal,
+    inspectRetiredWarmup: true,
+  });
+  signal?.throwIfAborted();
+  if (retired?.udid.toUpperCase() === udid.toUpperCase()) {
+    const handoff = await readLocalEgressHandoffAsync();
+    await bootResidentIosSimulatorAsync({
+      udid,
+      env,
+      logger,
+      version: retired.serveSimVersion,
+      handoff: handoff?.platform === 'android' ? null : handoff,
+      signal,
+    });
+    signal?.throwIfAborted();
+    return udid;
+  }
+
   // The guard and proxy variables ride the boot itself, so launchd has them
   // before it spawns its first process.
   const launchdEnvironment = await resolveLocalEgressBootEnvironmentAsync();

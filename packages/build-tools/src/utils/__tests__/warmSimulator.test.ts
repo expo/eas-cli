@@ -100,6 +100,40 @@ it.each(['missing', 'invalid JSON', 'invalid fields', 'missing tool', 'older for
   }
 );
 
+it.each(['27.6.0', undefined])(
+  'rejects an unsupported launcher before spawning the claim (%s)',
+  async launcherVersion => {
+    jest.spyOn(fs, 'readFile').mockResolvedValue(JSON.stringify({ launcherVersion }));
+    await expect(
+      runSimulatorLauncherAsync(['claim', 'serve-sim'], {
+        env: { EAS_USE_WARM_SIMULATOR: '1' },
+        minimumLauncherVersion: '28.2.1',
+      })
+    ).rejects.toThrow('Warm iOS local egress requires Simulator launcher 28.2.1 or newer.');
+    expect(spawn).not.toHaveBeenCalled();
+  }
+);
+
+it('waits for the version record on a fresh worker before checking the claim version', async () => {
+  jest.spyOn(os, 'uptime').mockReturnValue(90);
+  jest.spyOn(fs, 'access').mockResolvedValue(undefined);
+  jest
+    .spyOn(fs, 'readFile')
+    .mockRejectedValueOnce(Object.assign(new Error('missing state'), { code: 'ENOENT' }))
+    .mockResolvedValueOnce('{"launcherVersion":"28.2.1"}');
+  await expect(
+    runSimulatorLauncherAsync(['claim', 'serve-sim'], {
+      env: { EAS_USE_WARM_SIMULATOR: '1' },
+      minimumLauncherVersion: '28.2.1',
+    })
+  ).resolves.toBe('{"ok":true}');
+  expect(spawn).toHaveBeenCalledWith(
+    'bun',
+    ['x', '@expo/simulator-launcher@28.2.1', 'claim', 'serve-sim'],
+    expect.anything()
+  );
+});
+
 it('runs the launcher version that start recorded and returns its output', async () => {
   jest.spyOn(fs, 'readFile').mockResolvedValue('{"launcherVersion":"27.1.0"}');
   await expect(runSimulatorLauncherAsync(['claim', 'serve-sim'], { env: {} })).resolves.toBe(

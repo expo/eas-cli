@@ -2,6 +2,7 @@ import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
 
 import { type CustomBuildContext } from '../../../customBuildContext';
+import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { resolveSimulatorPackageVersionAsync } from '../../../utils/simulatorPackageVersion';
 import { stopWarmSimulatorAsync } from '../../../utils/warmSimulator';
 import { IosSimulatorRecordingUtils } from '../IosSimulatorRecordingUtils';
@@ -15,6 +16,7 @@ import { type WarmIosSession, tryClaimWarmIosSessionAsync } from '../warmIosSess
 
 jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/simulatorPackageVersion');
+jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../IosSimulatorRecordingUtils');
 jest.mock('../warmIosSession');
@@ -99,19 +101,78 @@ it('adopts the warm device on the warm port with its recording, then prepares to
   expect(warm.process.stopAsync).toHaveBeenCalledTimes(1);
 });
 
+it.each([true, false])(
+  'passes the policy for a resident warm boot (local egress: %s)',
+  async localEgress => {
+    warm.residentEgress = true;
+    warm.serveSimVersion = '0.20.0';
+    if (localEgress) {
+      warm.localEgress = {
+        port: 8899,
+        url: 'https://tunnel.example',
+        token: 'test',
+        fingerprint: 'test',
+      };
+    }
+    await createWarmDeviceSessionServer(ctx, logger, warm).startAsync(launch());
+    expect(jest.mocked(spawn).mock.calls[0][1].slice(-2)).toEqual([
+      localEgress ? '--enable' : '--disable',
+      'egressGuard',
+    ]);
+    if (localEgress) {
+      const setup = jest.mocked(IosSimulatorUtils.setLaunchdEnvironmentAsync);
+      expect(setup).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: expect.objectContaining({ HTTP_PROXY: 'http://127.0.0.1:8899' }),
+        })
+      );
+      expect(setup.mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(warm.prepareToolsAsync).mock.invocationCallOrder[0]!
+      );
+    } else {
+      expect(IosSimulatorUtils.setLaunchdEnvironmentAsync).not.toHaveBeenCalled();
+    }
+  }
+);
+
 it.each([
-  ['adoption', () => jest.mocked(spawn).mockRejectedValue(new Error('adopt --turn creds failed'))],
+  [
+    'adoption',
+    () => jest.mocked(spawn).mockRejectedValue(new Error('adopt --turn creds failed')),
+    'Could not connect to the warm iOS Simulator. Retry the job.',
+  ],
   [
     'tool preparation',
     () => jest.mocked(warm.prepareToolsAsync).mockRejectedValue(new Error('no tool')),
+    'Could not start the controller for the warm iOS Simulator. Retry the job.',
   ],
-])('reports a %s failure as an adoption error without its details', async (_name, setup) => {
-  setup();
-  const error = await createWarmDeviceSessionServer(ctx, logger, warm)
-    .startAsync(launch())
-    .catch(error => error);
-  expect(error).toBeInstanceOf(WarmSessionAdoptionError);
-  expect(String(error)).not.toContain('creds');
+] as const)(
+  'describes a %s failure without exposing command details',
+  async (_name, setup, message) => {
+    setup();
+    const error = await createWarmDeviceSessionServer(ctx, logger, warm)
+      .startAsync(launch())
+      .catch(error => error);
+    expect(error).toBeInstanceOf(WarmSessionAdoptionError);
+    expect(error.message).toBe(message);
+    expect(error.cause).toBeUndefined();
+  }
+);
+
+it('reports a local proxy failure before starting the controller', async () => {
+  warm.localEgress = {
+    port: 8899,
+    url: 'https://tunnel.example',
+    token: 'test',
+    fingerprint: 'test',
+  };
+  jest
+    .mocked(IosSimulatorUtils.setLaunchdEnvironmentAsync)
+    .mockRejectedValue(new Error('launchctl failed'));
+  await expect(
+    createWarmDeviceSessionServer(ctx, logger, warm).startAsync(launch())
+  ).rejects.toThrow('Could not set the local egress proxy on the iOS Simulator. Retry the job.');
+  expect(warm.prepareToolsAsync).not.toHaveBeenCalled();
 });
 
 it('reports a cancellation as a cancellation', async () => {
@@ -143,15 +204,36 @@ describe(runOnWarmIosSimulatorAsync, () => {
     expect(run).toHaveBeenCalledWith(warm, undefined);
   });
 
-  it('stops warmup and runs cold after an adoption failure', async () => {
+  it.each([undefined, true] as const)(
+    'stops warmup and runs cold after an ordinary adoption failure (resident: %s)',
+    async residentEgress => {
+      warm.residentEgress = residentEgress;
+      jest.mocked(tryClaimWarmIosSessionAsync).mockResolvedValue(warm);
+      const run = jest
+        .fn()
+        .mockRejectedValueOnce(new WarmSessionAdoptionError())
+        .mockResolvedValueOnce('cold');
+      await expect(runOnWarmIosSimulatorAsync(claim, run)).resolves.toBe('cold');
+      expect(warm.process.stopAsync).toHaveBeenCalledTimes(1);
+      expect(run).toHaveBeenLastCalledWith(undefined, undefined);
+    }
+  );
+
+  it('stops an enrolled local-egress session after adoption fails', async () => {
+    warm.residentEgress = true;
+    warm.localEgress = {
+      port: 8899,
+      url: 'https://egress.example',
+      token: 'test',
+      fingerprint: 'test',
+    };
     jest.mocked(tryClaimWarmIosSessionAsync).mockResolvedValue(warm);
-    const run = jest
-      .fn()
-      .mockRejectedValueOnce(new WarmSessionAdoptionError())
-      .mockResolvedValueOnce('cold');
-    await expect(runOnWarmIosSimulatorAsync(claim, run)).resolves.toBe('cold');
+    const run = jest.fn().mockRejectedValue(new WarmSessionAdoptionError());
+    await expect(runOnWarmIosSimulatorAsync(claim, run)).rejects.toBeInstanceOf(
+      WarmSessionAdoptionError
+    );
     expect(warm.process.stopAsync).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenLastCalledWith(undefined, undefined);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it.each([true, false])(
