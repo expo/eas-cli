@@ -49,7 +49,7 @@ function getCommonParentDir(path1: string, path2: string): string {
   const normalizedPath2 = path.normalize(path2);
   let current = path.dirname(normalizedPath1);
   while (current !== '/') {
-    if (normalizedPath2.startsWith(current)) {
+    if (normalizedPath2 === current || normalizedPath2.startsWith(`${current}${path.sep}`)) {
       return current;
     }
     current = path.dirname(current);
