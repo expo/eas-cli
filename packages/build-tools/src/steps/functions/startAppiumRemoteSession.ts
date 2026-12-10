@@ -61,6 +61,7 @@ import {
   createIosSessionStartupInputProviders,
   createPrivatePreviewUrlInputProvider,
   createPublicPreviewInputProvider,
+  createScreenRecordingInputProvider,
   createServeSimLaunchInputProviders,
   describeServeSimLaunch,
   ensureFfmpegInstalledOnceAsync,
@@ -107,6 +108,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
       ...createIosSessionStartupInputProviders(),
       ...createNetworkCaptureInputProviders(),
       createPublicPreviewInputProvider(),
+      createScreenRecordingInputProvider(),
       createPrivatePreviewUrlInputProvider(),
       createFrameAncestorsInputProvider(),
       createCorsOriginsInputProvider(),
@@ -225,6 +227,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
               ...launch,
               networkCapture,
               networkCaptureFields,
+              screenRecording: inputs.screen_recording?.value !== false,
             },
             ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
           ).catch(error => {

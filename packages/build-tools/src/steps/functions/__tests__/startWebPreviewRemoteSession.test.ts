@@ -534,6 +534,7 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       openUrl: undefined,
       networkCapture: false,
       networkCaptureFields: [],
+      screenRecording: true,
     });
     const host = await jest.mocked(startDeviceSessionHostAsync).mock.results[0].value;
     expect(host.openPreviewAsync).toHaveBeenCalledWith();
@@ -574,6 +575,7 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       'network_capture',
       'network_capture_fields',
       'public_preview',
+      'screen_recording',
       'private_preview_url',
       'frame_ancestors',
       'cors_origins',
@@ -582,6 +584,21 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
       'max_duration_seconds',
     ]);
   });
+
+  it.each([undefined, true, false])(
+    'passes screen_recording=%s to the session host',
+    async screenRecording => {
+      await runAsync(BuildRuntimePlatform.DARWIN, {
+        ...(screenRecording !== undefined ? { screen_recording: { value: screenRecording } } : {}),
+      });
+      expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
+        ctx,
+        expect.objectContaining({
+          screenRecording: screenRecording !== false,
+        })
+      );
+    }
+  );
 
   it('hands the launch inputs to the session host and announces them', async () => {
     await runAsync(BuildRuntimePlatform.DARWIN, {
