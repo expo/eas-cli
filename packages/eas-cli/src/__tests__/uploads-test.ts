@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
 
 import fs from 'fs-extra';
 
@@ -14,6 +15,7 @@ import {
   formatGcsErrorSummary,
   parseGcsJsonError,
   parseGcsXmlError,
+  readResponseTextSafelyAsync,
   uploadFileAtPathToGCSAsync,
   uploadWithPresignedPostWithRetryAsync,
 } from '../uploads';
@@ -144,6 +146,33 @@ describe(parseGcsXmlError, () => {
       'Blocked request to https://storage.googleapis.com/example-bucket/obj?<redacted>'
     );
   });
+
+  it('extracts fields from a truncated Error block missing closing Error tag', () => {
+    const truncatedXml = `<?xml version='1.0' encoding='UTF-8'?>
+<Error>
+  <Code>SignatureDoesNotMatch</Code>
+  <Message>The request signature we calculated does not match the signature you provided.</Message>
+  <StringToSign>${'A'.repeat(20_000)}`;
+
+    expect(parseGcsXmlError(truncatedXml)).toEqual({
+      code: 'SignatureDoesNotMatch',
+      message: 'The request signature we calculated does not match the signature you provided.',
+    });
+  });
+
+  it('strips C0 and C1 control characters decoded from XML or raw input', () => {
+    const xml = `<Error>
+  <Code>AccessDenied</Code>
+  <Message>x&#27;[2Jy&#0;z</Message>
+  <Details>bad\u001b[31mtext\u009b</Details>
+</Error>`;
+
+    expect(parseGcsXmlError(xml)).toEqual({
+      code: 'AccessDenied',
+      message: 'x[2Jyz',
+      details: 'bad[31mtext',
+    });
+  });
 });
 
 describe(parseGcsJsonError, () => {
@@ -256,6 +285,8 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(debugSpy).toHaveBeenCalledTimes(1);
     const debugOutput = String(debugSpy.mock.calls[0][0]);
     expect(debugOutput).toContain('https://storage.googleapis.com/example-bucket/prod/actor/key');
+    expect(debugOutput).toContain('"bytesReadFromFile":');
+    expect(debugOutput).not.toContain('"bytesSent":');
     expect(debugOutput).not.toContain('signed-secret');
     expect(debugOutput).not.toContain('proxy-secret');
     expect(debugOutput).not.toContain('upper-secret');
@@ -267,7 +298,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(debugOutput).toContain('"code": "AccessDenied"');
   });
 
-  it('adds proxy/firewall hint for HTML 403 responses without echoing raw HTML', async () => {
+  it('adds proxy/firewall hint for HTML 403 responses without echoing raw HTML and sanitizes server header', async () => {
     const debugSpy = jest.spyOn(Log, 'debug').mockImplementation(() => {});
     mockCreateUploadSessionAsync.mockResolvedValue({
       url: 'https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=secret',
@@ -276,14 +307,24 @@ describe(uploadFileAtPathToGCSAsync, () => {
     });
 
     const htmlBody = '<html><body>Corporate Proxy Blocked Upload Token=abc</body></html>';
-    const response = new Response(htmlBody, {
+    const longServerHeader = `example-\u001b[2Jproxy-${'x'.repeat(250)}`;
+    const response = {
       status: 403,
       statusText: 'Forbidden',
-      headers: new Headers({
-        'content-type': 'text/html; charset=utf-8',
-        server: 'example-proxy',
-      }),
-    });
+      headers: {
+        get: (name: string) => {
+          const lower = name.toLowerCase();
+          if (lower === 'content-type') {
+            return 'text/html; charset=utf-8';
+          }
+          if (lower === 'server') {
+            return longServerHeader;
+          }
+          return null;
+        },
+      },
+      text: jest.fn().mockResolvedValue(htmlBody),
+    } as unknown as Response;
     mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
 
     let caughtError: unknown;
@@ -299,17 +340,19 @@ describe(uploadFileAtPathToGCSAsync, () => {
 
     expect(caughtError).toBeInstanceOf(RequestError);
     const reqErr = caughtError as RequestError;
-    expect(reqErr.message).toBe(
-      'Request failed: 403 (Forbidden) - Received an HTML response (server: example-proxy) instead of a Google Cloud Storage response, which may indicate a proxy or firewall intercepted the upload.'
+    expect(reqErr.message).toContain(
+      'Request failed: 403 (Forbidden) - Received an HTML response (server: example-[2Jproxy-'
     );
+    expect(reqErr.message).toContain('...) instead of a Google Cloud Storage response');
+    expect(reqErr.message).not.toContain('\u001b');
     expect(reqErr.message).not.toContain('Corporate Proxy Blocked Upload');
     expect(String(debugSpy.mock.calls[0][0])).not.toContain('Corporate Proxy Blocked Upload');
   });
 
-  it('preserves base RequestError message and logs bodyReadError when reading body fails', async () => {
+  it('redacts signed URL query strings from bodyReadError and network errors', async () => {
     const debugSpy = jest.spyOn(Log, 'debug').mockImplementation(() => {});
     mockCreateUploadSessionAsync.mockResolvedValue({
-      url: 'https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=secret',
+      url: 'https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=secret-sig',
       headers: {},
       bucketKey: 'prod/actor/key',
     });
@@ -318,7 +361,13 @@ describe(uploadFileAtPathToGCSAsync, () => {
       status: 403,
       statusText: 'Forbidden',
       headers: new Headers({ 'content-type': 'application/xml' }),
-      text: jest.fn().mockRejectedValue(new Error('stream aborted')),
+      text: jest
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            'stream failed for https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=secret-sig'
+          )
+        ),
     } as unknown as Response;
     mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
 
@@ -336,7 +385,96 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(caughtError).toBeInstanceOf(RequestError);
     expect((caughtError as RequestError).message).toBe('Request failed: 403 (Forbidden)');
     expect(debugSpy).toHaveBeenCalledTimes(1);
-    expect(String(debugSpy.mock.calls[0][0])).toContain('"bodyReadError": "stream aborted"');
+    const debugText = String(debugSpy.mock.calls[0][0]);
+    expect(debugText).toContain(
+      '"bodyReadError": "stream failed for https://storage.googleapis.com/example-bucket/prod/actor/key?<redacted>"'
+    );
+    expect(debugText).not.toContain('secret-sig');
+
+    debugSpy.mockClear();
+    const fetchErr = Object.assign(
+      new Error(
+        'request to https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=secret-sig failed, reason: connect ECONNREFUSED 127.0.0.1:443'
+      ),
+      { name: 'FetchError', code: 'ECONNREFUSED', type: 'system' }
+    );
+    mockFetch.mockRejectedValue(fetchErr);
+
+    let caughtNetworkErr: unknown;
+    try {
+      await uploadFileAtPathToGCSAsync(
+        {} as ExpoGraphqlClient,
+        UploadSessionType.EasBuildGcsProjectSources,
+        testFile
+      );
+    } catch (err) {
+      caughtNetworkErr = err;
+    }
+
+    expect(caughtNetworkErr).toBeInstanceOf(Error);
+    expect((caughtNetworkErr as Error).name).toBe('FetchError');
+    expect((caughtNetworkErr as Error & { code?: string }).code).toBe('ECONNREFUSED');
+    expect((caughtNetworkErr as Error).message).toBe(
+      'request to https://storage.googleapis.com/example-bucket/prod/actor/key?<redacted> failed, reason: connect ECONNREFUSED 127.0.0.1:443'
+    );
+    expect((caughtNetworkErr as Error).message).not.toContain('secret-sig');
+    expect(String(debugSpy.mock.calls[0][0])).not.toContain('secret-sig');
+  });
+});
+
+describe(readResponseTextSafelyAsync, () => {
+  it('stops reading and destroys stream when response body exceeds maxBytes', async () => {
+    const prefix = '<Error><Code>AccessDenied</Code><Message>Access denied.</Message>';
+    const stream = new Readable({
+      read() {
+        this.push(Buffer.from(prefix + 'Z'.repeat(32_768), 'utf8'));
+        this.push(null);
+      },
+    });
+    const response = { body: stream } as unknown as Response;
+
+    const result = await readResponseTextSafelyAsync(response, 1000, 1024);
+
+    expect(result.readError).toBeUndefined();
+    expect(result.text).not.toBeNull();
+    expect(Buffer.byteLength(result.text!, 'utf8')).toBeLessThanOrEqual(1024);
+    expect(parseGcsXmlError(result.text!)).toEqual({
+      code: 'AccessDenied',
+      message: 'Access denied.',
+    });
+    expect(stream.destroyed).toBe(true);
+  });
+
+  it('destroys a hanging stream on timeout and returns Timed out reading response body', async () => {
+    const stream = new PassThrough();
+    const response = { body: stream } as unknown as Response;
+
+    const result = await readResponseTextSafelyAsync(response, 30, 1024);
+
+    expect(result).toEqual({
+      text: null,
+      readError: 'Timed out reading response body',
+    });
+    expect(stream.destroyed).toBe(true);
+  });
+
+  it('redacts signed URL query parameters from stream errors', async () => {
+    const stream = new PassThrough();
+    const response = { body: stream } as unknown as Response;
+
+    const readPromise = readResponseTextSafelyAsync(response, 1000, 1024);
+    stream.emit(
+      'error',
+      new Error(
+        'read failed at https://storage.googleapis.com/bucket/key?X-Goog-Signature=secret999'
+      )
+    );
+
+    const result = await readPromise;
+    expect(result).toEqual({
+      text: null,
+      readError: 'read failed at https://storage.googleapis.com/bucket/key?<redacted>',
+    });
   });
 });
 
@@ -396,6 +534,51 @@ describe(uploadWithPresignedPostWithRetryAsync, () => {
     mockFetch
       .mockRejectedValueOnce(
         new RequestError('Request failed: 503 (Service Unavailable)', errorResponse)
+      )
+      .mockResolvedValueOnce(okResponse);
+
+    const onBegin = jest.fn();
+    const result = await uploadWithPresignedPostWithRetryAsync(
+      testFile,
+      { url: 'https://example-bucket.storage.googleapis.com/', fields: { key: 'asset' } },
+      onBegin
+    );
+
+    expect(result).toBe(okResponse);
+    expect(onBegin).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops immediately on 400 Bad Request without retrying', async () => {
+    const response = new Response('<Error><Code>InvalidArgument</Code></Error>', {
+      status: 400,
+      statusText: 'Bad Request',
+      headers: new Headers({ 'content-type': 'application/xml' }),
+    });
+    mockFetch.mockRejectedValue(new RequestError('Request failed: 400 (Bad Request)', response));
+
+    const onBegin = jest.fn();
+    await expect(
+      uploadWithPresignedPostWithRetryAsync(
+        testFile,
+        { url: 'https://example-bucket.storage.googleapis.com/', fields: { key: 'asset' } },
+        onBegin
+      )
+    ).rejects.toThrow('Request failed: 400 (Bad Request) - InvalidArgument');
+    expect(onBegin).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries 429 Too Many Requests and succeeds on the next attempt', async () => {
+    const errorResponse = new Response('<Error><Code>RateLimitExceeded</Code></Error>', {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: new Headers({ 'content-type': 'application/xml' }),
+    });
+    const okResponse = new Response('', { status: 204, statusText: 'No Content' });
+    mockFetch
+      .mockRejectedValueOnce(
+        new RequestError('Request failed: 429 (Too Many Requests)', errorResponse)
       )
       .mockResolvedValueOnce(okResponse);
 
