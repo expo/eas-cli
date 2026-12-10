@@ -1,5 +1,6 @@
 import { SystemError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
@@ -10,6 +11,13 @@ import HttpLogStream from '../../logging/HttpLogStream';
 import RemoteLoggerStream from '../../logging/RemoteLoggerStream';
 import { Sentry } from '../../sentry';
 import { type SignedUrl } from '../../storage/uploadWithSignedUrl';
+import {
+  type DeviceRunSessionHealthEventType,
+  getDeviceRunSessionMetricPlatform,
+  reportCommandMetrics,
+  reportEventCollectionAvailability,
+  reportHealthEventMetric,
+} from './commandMetrics';
 import { requireDeviceRunSessionWorkerApi } from './deviceRunSessionWorkerApi';
 
 const POLL_INTERVAL_MS = 1_000;
@@ -17,6 +25,10 @@ const UPLOAD_INTERVAL_MS = 5_000;
 const EAS_LOGS_THREAD = 'session-events';
 const EAS_LOGS_BUFFER_RETENTION_MS = 30_000;
 const EventTimestampSchema = z.iso.datetime({ offset: true });
+/** Producer of the session's own health events (tool exits, tunnel health, connection errors). */
+export const HEALTH_EVENT_PRODUCER = 'eas';
+/** Records the health event channel keeps until a collection attaches. */
+const DEFERRED_HEALTH_EVENT_LIMIT = 100;
 
 /**
  * The normalized, producer-agnostic event shape uploaded to the API server.
@@ -86,11 +98,50 @@ type EventFileState = {
   decoder: StringDecoder;
 };
 
-export type DeviceRunSessionEventCollection = {
+/**
+ * A health event of the session itself (`producer: 'eas'`), such as a tool exit or a tunnel
+ * health change.
+ *
+ * Privacy: the session activity artifact is readable by account members with VIEW permission and
+ * by staff, and `type` goes to Datadog as a tag. So `type` is one of the registered health event
+ * types, `summary` is a fixed string chosen in code, and `data` holds only structured fields
+ * (enums, numbers, booleans). Never put process output, arguments, URLs, paths or PIDs in a health
+ * event.
+ */
+export type DeviceRunSessionHealthEventInput = {
+  /** A type from `DEVICE_RUN_SESSION_HEALTH_EVENT_TYPES` in `commandMetrics.ts`. */
+  type: DeviceRunSessionHealthEventType;
+  /** Fixed, human-readable description. */
+  summary: string;
+  outcome?: 'success' | 'failure';
+  /**
+   * The number of occurrences this event stands for, for an aggregate such as connection errors.
+   * Defaults to 1. It is the value of the health event metric.
+   */
+  count?: number;
+  data?: Record<string, string | number | boolean | null>;
+  /** When the event happened. Defaults to the time of the write. */
+  observedAt?: Date;
+};
+
+/**
+ * Accepts health events into the session activity writer. `writeHealthEvent` is synchronous and
+ * never throws, so callers can use it from any handler.
+ */
+export type DeviceRunSessionHealthEventSink = {
+  writeHealthEvent: (event: DeviceRunSessionHealthEventInput) => void;
+};
+
+export type DeviceRunSessionEventCollection = DeviceRunSessionHealthEventSink & {
+  /**
+   * Runs a final collection and closes the writer. Health events written before the final upload
+   * starts are kept; later ones are dropped.
+   */
   stopAsync: () => Promise<void>;
   /**
-   * Local arrival time of the most recently accepted event, or `undefined`
+   * Local arrival time of the most recently accepted tool event, or `undefined`
    * when no event has been accepted yet. Idle duration uses the collector's clock.
+   * Health events never change it.
    */
   getLastEventObservedAt: () => Date | undefined;
 };
@@ -111,6 +162,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
   pollIntervalMs?: number;
 }): Promise<DeviceRunSessionEventCollection> {
   const { producer } = source;
+  const platform = getDeviceRunSessionMetricPlatform(ctx);
   let didReportEventLogFailure = false;
   const reportEventLogFailure = (error: Error, operation: 'setup' | 'cleanup'): void => {
     if (didReportEventLogFailure) {
@@ -139,14 +191,17 @@ export async function startDeviceRunSessionEventCollectionAsync({
     const error = err instanceof Error ? err : new Error(String(err));
     logger.warn({ err: error }, 'Could not persist device run session events to the artifact.');
     reportEventLogFailure(error, 'setup');
+    reportEventCollectionAvailability({ producer, platform, available: false, logger });
     return {
       stopAsync: async () => {},
       // Collection is disabled, so session activity is invisible here. Report
       // fresh activity so an enabled idle timeout never stops a session it
       // cannot observe.
       getLastEventObservedAt: () => new Date(),
+      writeHealthEvent: () => {},
     };
   }
+  reportEventCollectionAvailability({ producer, platform, available: true, logger });
 
   let didReportRealtimeLogFailure = false;
   const reportRealtimeLogFailure = (error: Error, operation: 'setup' | 'cleanup'): void => {
@@ -176,6 +231,45 @@ export async function startDeviceRunSessionEventCollectionAsync({
   const states = new Map<string, EventFileState>();
   const controller = new AbortController();
   let lastEventObservedAt: Date | undefined;
+  // Every accepted event, tool or health, goes through this one fan-out point.
+  let isWriterClosed = false;
+  const fanOutEvent = (event: DeviceRunSessionEvent): void => {
+    eventLogStream.write(event);
+    realtimeLogStream?.write({ ...event, logId: event.eventId });
+  };
+  const healthEventIdPrefix = `${HEALTH_EVENT_PRODUCER}:${deviceRunSessionId}:${randomBytes(6).toString('hex')}`;
+  let nextHealthEventSequenceNumber = 1;
+  let didReportHealthEventFailure = false;
+  const writeHealthEvent = (input: DeviceRunSessionHealthEventInput): void => {
+    if (isWriterClosed) {
+      return;
+    }
+    try {
+      const count =
+        input.count !== undefined && Number.isFinite(input.count) && input.count >= 0
+          ? input.count
+          : 1;
+      fanOutEvent({
+        v: 1,
+        eventId: `${healthEventIdPrefix}:${nextHealthEventSequenceNumber++}`,
+        ts: (input.observedAt ?? new Date()).toISOString(),
+        producer: HEALTH_EVENT_PRODUCER,
+        type: input.type,
+        ...(input.outcome ? { outcome: input.outcome } : {}),
+        summary: input.summary,
+        ...(input.data || input.count !== undefined
+          ? { data: { ...input.data, ...(input.count !== undefined ? { count } : {}) } }
+          : {}),
+      });
+      reportHealthEventMetric({ type: input.type, count, platform, logger });
+    } catch (err) {
+      // The health input must never throw into a tool or tunnel handler.
+      if (!didReportHealthEventFailure) {
+        didReportHealthEventFailure = true;
+        logger.warn({ err }, 'Could not write a device run session health event.');
+      }
+    }
+  };
   let parseFailureCount = 0;
   const parseFailureCounts: Record<DeviceRunSessionEventParseFailure, number> = {
     'invalid-json': 0,
@@ -203,8 +297,8 @@ export async function startDeviceRunSessionEventCollectionAsync({
           sessionStartedAtMs,
           writeEvent: event => {
             lastEventObservedAt = new Date();
-            eventLogStream.write(event);
-            realtimeLogStream?.write({ ...event, logId: event.eventId });
+            fanOutEvent(event);
+            reportCommandMetrics({ event, platform, logger });
           },
           onParseFailure: ({ failure, lineNumber }) => {
             parseFailureCount += 1;
@@ -273,6 +367,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
 
   return {
     getLastEventObservedAt: () => lastEventObservedAt,
+    writeHealthEvent,
     stopAsync: async () => {
       controller.abort();
       await pollingPromise;
@@ -288,6 +383,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
           extras: { deviceRunSessionId, parseFailureCount, parseFailureCounts },
         });
       }
+      isWriterClosed = true;
       await Promise.all([cleanUpEventLogStreamAsync(), cleanUpRealtimeLogStreamAsync()]);
     },
   };
@@ -314,6 +410,95 @@ export async function startDeviceRunSessionEventCollectionAsync({
       reportRealtimeLogFailure(error, 'cleanup');
     }
   }
+}
+
+/**
+ * The health event channel of a tool session. Producers that can start before the session's
+ * collection, such as the tool tunnel, write to it; the session attaches the collection when it
+ * starts and stops observing before the collection closes.
+ */
+export type DeviceRunSessionHealthEventChannel = DeviceRunSessionHealthEventSink & {
+  /**
+   * Starts forwarding to `sink`: first the kept records in order, then every new one. Only the
+   * first call has an effect.
+   */
+  attach: (sink: DeviceRunSessionHealthEventSink) => void;
+  /** Registers a synchronous final flush that `stopObserving` runs. */
+  onStopObserving: (finalFlush: () => void) => void;
+  /**
+   * Runs every final flush (so final aggregates reach the attached collection), then detaches:
+   * later records are dropped. Synchronous and idempotent. Call it before the collection stops.
+   */
+  stopObserving: () => void;
+};
+
+/**
+ * Creates the health event channel of a tool session. Observation starts when a producer starts
+ * writing. Records written before `attach` are kept with their original time (at most
+ * {@link DEFERRED_HEALTH_EVENT_LIMIT}); overflow is counted and reported as one
+ * `health_events.dropped` event at attach. Kept records are lost when no collection attaches.
+ * The agent-device tunnel opens before its collector, so its early records wait here.
+ */
+export function createDeviceRunSessionHealthEventChannel(): DeviceRunSessionHealthEventChannel {
+  let target: DeviceRunSessionHealthEventSink | undefined;
+  let pending: DeviceRunSessionHealthEventInput[] = [];
+  let droppedCount = 0;
+  let isObserving = true;
+  const finalFlushes: (() => void)[] = [];
+  return {
+    writeHealthEvent: input => {
+      if (!isObserving) {
+        return;
+      }
+      if (target) {
+        target.writeHealthEvent(input);
+        return;
+      }
+      if (pending.length >= DEFERRED_HEALTH_EVENT_LIMIT) {
+        droppedCount += 1;
+        return;
+      }
+      pending.push({ ...input, observedAt: input.observedAt ?? new Date() });
+    },
+    attach: sink => {
+      if (target || !isObserving) {
+        return;
+      }
+      target = sink;
+      const kept = pending;
+      pending = [];
+      for (const input of kept) {
+        sink.writeHealthEvent(input);
+      }
+      if (droppedCount > 0) {
+        sink.writeHealthEvent({
+          type: 'health_events.dropped',
+          summary: 'Some session health events were dropped before event collection started.',
+          count: droppedCount,
+        });
+      }
+    },
+    onStopObserving: finalFlush => {
+      if (isObserving) {
+        finalFlushes.push(finalFlush);
+      }
+    },
+    stopObserving: () => {
+      if (!isObserving) {
+        return;
+      }
+      for (const finalFlush of finalFlushes.splice(0)) {
+        try {
+          finalFlush();
+        } catch {
+          // A producer's final flush must not stop the others or the session teardown.
+        }
+      }
+      isObserving = false;
+      target = undefined;
+      pending = [];
+    },
+  };
 }
 
 function createRealtimeLogStream(

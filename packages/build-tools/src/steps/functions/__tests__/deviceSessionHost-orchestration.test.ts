@@ -119,7 +119,11 @@ beforeEach(() => {
     subdomainId: 'tool-id',
     stopAsync: stopTunnel,
   });
-  const events = { stopAsync: stopEvents, getLastEventObservedAt: () => undefined };
+  const events = {
+    stopAsync: stopEvents,
+    getLastEventObservedAt: () => undefined,
+    writeHealthEvent: jest.fn(),
+  };
   jest.mocked(startAgentDeviceEventCollectionAsync).mockResolvedValue(events);
   jest.mocked(startAppiumEventCollectionAsync).mockResolvedValue(events);
   jest.mocked(uploadRemoteSessionConfigAsync).mockResolvedValue('started');

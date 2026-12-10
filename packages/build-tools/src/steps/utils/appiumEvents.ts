@@ -104,9 +104,12 @@ export async function startAppiumEventCollectionAsync({
 
   return {
     getLastEventObservedAt: eventCollection.getLastEventObservedAt,
+    // Health events go to the same writer as Appium commands.
+    writeHealthEvent: eventCollection.writeHealthEvent,
     stopAsync: async () => {
       controller.abort();
       await pollingPromise;
+      // The final poll records commands that finished since the last poll.
       await collectSafelyAsync();
       try {
         await eventCollection.stopAsync();
