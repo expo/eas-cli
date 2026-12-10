@@ -19,7 +19,7 @@ const serial = '127.0.0.1:5641';
 const digest = 'a'.repeat(64);
 const logger = createMockLogger();
 const options = {
-  runtimeSha256: digest,
+  release: { runtimeSha256: digest },
   deviceIdentifier: 'medium_phone',
   display: { width: 720, height: 1600, density: 300 },
   env: { ANDROID_HOME: '/sdk', PATH: '/usr/bin:/bin' },
@@ -45,17 +45,26 @@ beforeEach(() => {
   });
   jest
     .mocked(readAimDisplayProfileAsync)
-    .mockResolvedValue('width=720\nheight=1600\ndensity=300\nxdpi=420\nydpi=420\n');
-  jest.mocked(spawn).mockImplementation(
-    (command, args) =>
-      Promise.resolve({
-        stdout: args.includes('start')
-          ? JSON.stringify({ serial })
-          : command === '/sdk/platform-tools/adb'
-            ? 'RUNNING_UNLOCKED\n'
-            : '',
-      }) as ReturnType<typeof spawn>
-  );
+    .mockResolvedValue({ width: 720, height: 1600, density: 300, xdpi: 420, ydpi: 420 });
+  jest.mocked(spawn).mockImplementation((_command, args) => {
+    let stdout = '';
+    if (args.includes('start')) {
+      stdout = JSON.stringify(
+        args.includes('--runtime')
+          ? {
+              serial,
+              boot_completed: true,
+              user_state: 'RUNNING_UNLOCKED',
+              display: ['Physical size: 720x1600', 'Physical density: 300'],
+            }
+          : { serial }
+      );
+    }
+    if (args.includes('get-started-user-state')) {
+      stdout = 'RUNNING_UNLOCKED\n';
+    }
+    return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
+  });
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -139,5 +148,89 @@ it('retains the owned mount for cleanup after a partial boot or a failed stop', 
   await expect(stopAimAndroidAsync(global)).rejects.toThrow('still running');
   expect(native.mock.calls.some(([, args]) => args.includes('detach'))).toBe(false);
   await stopAimAndroidAsync(global);
+  expect(native.mock.calls.at(-1)?.[1][0]).toBe('detach');
+});
+
+it('boots the sealed AOSP image with its own launcher and stops it before detach', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  const release = { runtimeArchive: '/cache/host-runtime', image: '/cache/sealed-image' };
+  await startAimAndroidAsync(global, { ...options, release });
+  const [unpack, attach, start] = jest.mocked(spawn).mock.calls;
+  const mount = attach[1][attach[1].indexOf('-mountpoint') + 1];
+  const kit = path.join(path.dirname(mount), 'kit');
+  const launcher = path.join(mount, 'session/launch-aosp.py');
+  expect(unpack.slice(0, 2)).toEqual(['/usr/bin/tar', ['-xzf', release.runtimeArchive, '-C', kit]]);
+  expect(attach[1]).toEqual([
+    'attach',
+    '-readonly',
+    '-nobrowse',
+    '-owners',
+    'off',
+    '-mountpoint',
+    mount,
+    release.image,
+  ]);
+  expect(start[1]).toEqual([
+    '-c',
+    'umask 022 && exec "$@"',
+    'aim-launch',
+    'python3',
+    launcher,
+    'start',
+    '--runtime',
+    kit,
+    '--data',
+    path.join(path.dirname(mount), 'data'),
+    '--port',
+    '5641',
+    '--adb',
+    '/sdk/platform-tools/adb',
+    '--headless',
+    '--refresh-rate',
+    '120',
+    '--timeout',
+    '480',
+  ]);
+  await stopAimAndroidAsync(global);
+  expect(jest.mocked(spawn).mock.calls.at(-2)?.[1]).toEqual([
+    launcher,
+    'stop',
+    '--runtime',
+    kit,
+    '--data',
+    path.join(path.dirname(mount), 'data'),
+    '--port',
+    '5641',
+    '--adb',
+    '/sdk/platform-tools/adb',
+  ]);
+  expect(jest.mocked(spawn).mock.calls.at(-1)?.[1]).toEqual(['detach', mount]);
+  expect(jest.mocked(spawn).mock.calls.at(-2)?.[2]?.timeout).toBe(210_000);
+  expect(jest.mocked(spawn).mock.calls.at(-1)?.[2]?.timeout).toBe(80_000);
+});
+
+it('withholds the serial and cleans up if the AOSP guest reports a bucketed DPI', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  const release = { runtimeArchive: '/cache/host-runtime', image: '/cache/sealed-image' };
+  const native = jest.mocked(spawn);
+  native
+    .mockResolvedValueOnce({ stdout: '' } as never)
+    .mockResolvedValueOnce({ stdout: '' } as never)
+    .mockResolvedValueOnce({
+      stdout: JSON.stringify({
+        serial,
+        boot_completed: true,
+        user_state: 'RUNNING_UNLOCKED',
+        display: ['Physical size: 720x1600', 'Physical density: 320'],
+      }),
+    } as never);
+  try {
+    await expect(startAimAndroidAsync(global, { ...options, release })).rejects.toThrow(
+      'Physical density: 300'
+    );
+    expect(global.env.ANDROID_SERIAL).toBeUndefined();
+  } finally {
+    await stopAimAndroidAsync(global);
+  }
   expect(native.mock.calls.at(-1)?.[1][0]).toBe('detach');
 });

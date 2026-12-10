@@ -8,12 +8,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 
 import type { AndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogCapture';
-import { AIM_ANDROID_SERIAL_ENV } from '../../utils/deviceSessionPlatform';
+import {
+  AIM_ANDROID_SERIAL_ENV,
+  AIM_ANDROID_VIDEO_SOCKET_ENV,
+} from '../../utils/deviceSessionPlatform';
 import { type AimDisplayOverride, readAimDisplayProfileAsync } from './aimAndroidProfile';
+import { prepareAimAndroidSdkAsync } from './aimAndroidSdk';
 import { findAvailablePortAsync } from './remoteDeviceRunSession';
 
 type BootOptions = {
-  runtimeSha256: string;
+  release: { runtimeArchive: string; image: string } | { runtimeSha256: string };
   deviceIdentifier: string;
   display?: AimDisplayOverride;
   env: BuildStepEnv;
@@ -38,31 +42,31 @@ export async function stopAimAndroidAsync(global: BuildStepGlobalContext): Promi
 
 export async function startAimAndroidAsync(
   global: BuildStepGlobalContext,
-  { runtimeSha256, deviceIdentifier, display, env, signal, logger, logCapture }: BootOptions
+  { release, deviceIdentifier, display, env, signal, logger, logCapture }: BootOptions
 ): Promise<void> {
   if (sessions.has(global)) {
     throw new Error('This job already owns an AIM Android session.');
   }
-  const root = path.join(
-    '/opt/expo/aim',
-    z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .parse(runtimeSha256)
-  );
-  const launcher = path.join(root, 'kit/launch-google.py');
-  const dmg = path.join(root, 'google-apis36.dmg');
-  await Promise.all([fs.access(launcher), fs.access(dmg)]).catch(error => {
-    throw new Error(`The worker image is missing the provisioned AIM release at ${root}.`, {
-      cause: error,
+  const legacyRoot =
+    'runtimeSha256' in release
+      ? path.join(
+          '/opt/expo/aim',
+          z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .parse(release.runtimeSha256)
+        )
+      : undefined;
+  if (legacyRoot) {
+    await Promise.all([
+      fs.access(path.join(legacyRoot, 'kit/launch-google.py')),
+      fs.access(path.join(legacyRoot, 'google-apis36.dmg')),
+    ]).catch(error => {
+      throw new Error(`The worker image is missing the provisioned AIM release at ${legacyRoot}.`, {
+        cause: error,
+      });
     });
-  });
-  const profile = await readAimDisplayProfileAsync(deviceIdentifier, env, display);
-  const sdk = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
-  if (!sdk) {
-    throw new Error('The AIM worker image is missing ANDROID_HOME.');
   }
-  const adb = path.join(sdk, 'platform-tools/adb');
   const port = await findAvailablePortAsync();
   const serial = `127.0.0.1:${port}`;
   signal.throwIfAborted();
@@ -77,18 +81,22 @@ export async function startAimAndroidAsync(
   }
   const data = path.join(work, 'data');
   const mount = path.join(work, 'image');
+  const kit = path.join(legacyRoot ?? work, 'kit');
+  const launcher = legacyRoot
+    ? path.join(kit, 'launch-google.py')
+    : path.join(mount, 'session/launch-aosp.py');
+  const dmg = 'image' in release ? release.image : path.join(legacyRoot!, 'google-apis36.dmg');
   const profilePath = path.join(work, 'display.properties');
-  const launchEnv = {
+  const launchEnv: NodeJS.ProcessEnv = {
     PATH: env.PATH,
     HOME: env.HOME,
     TMPDIR: env.TMPDIR,
     ANDROID_USER_HOME: env.ANDROID_USER_HOME,
-    ANDROID_HOME: sdk,
-    ANDROID_SDK_ROOT: sdk,
     AIM_PHONE_DISPLAY_PROFILE: profilePath,
     AIM_VIDEO_STREAM: '1',
   };
-  const args = ['--data', data, '--port', String(port), '--adb', adb];
+  const args = [...(legacyRoot ? [] : ['--runtime', kit]), '--data', data, '--port', String(port)];
+  let sdkEnv: BuildStepEnv = {};
   const readers: { kill(): boolean }[] = [];
   let mountCreated = false;
   let startAttempted = false;
@@ -114,7 +122,41 @@ export async function startAimAndroidAsync(
   }
 
   async function bootAsync(): Promise<void> {
-    await fs.writeFile(profilePath, profile, { mode: 0o600 });
+    const bootStarted = Date.now();
+    const sdk =
+      'runtimeArchive' in release
+        ? await prepareAimAndroidSdkAsync(work, env, logger, bootSignal)
+        : (env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT);
+    if (!sdk) {
+      throw new Error('The AIM worker image is missing ANDROID_HOME.');
+    }
+    sdkEnv = {
+      ANDROID_HOME: sdk,
+      ANDROID_SDK_ROOT: sdk,
+      PATH: [path.join(sdk, 'platform-tools'), path.join(sdk, 'cmdline-tools/latest/bin'), env.PATH]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
+    Object.assign(launchEnv, sdkEnv);
+    const adb = path.join(sdk, 'platform-tools/adb');
+    args.push('--adb', adb);
+    const profile = await readAimDisplayProfileAsync(
+      deviceIdentifier,
+      legacyRoot ? env : { ...env, ...sdkEnv },
+      display
+    );
+    if ('runtimeArchive' in release) {
+      await fs.mkdir(kit);
+      await spawn('/usr/bin/tar', ['-xzf', release.runtimeArchive, '-C', kit], {
+        env: launchEnv,
+        signal: bootSignal,
+        timeout: 60_000,
+      });
+    }
+    const properties = Object.entries(profile)
+      .map(([key, value]) => `${key}=${value}\n`)
+      .join('');
+    await fs.writeFile(profilePath, properties, { mode: 0o600 });
     await fs.mkdir(mount);
     mountCreated = true;
     bootSignal.throwIfAborted();
@@ -140,8 +182,7 @@ export async function startAimAndroidAsync(
         launcher,
         'start',
         ...args,
-        '--image-volume',
-        mount,
+        ...(legacyRoot ? ['--image-volume', mount] : []),
         '--headless',
         '--refresh-rate',
         '120',
@@ -150,9 +191,23 @@ export async function startAimAndroidAsync(
       ],
       { env: launchEnv, timeout: LAUNCHER_TIMEOUT_MS }
     );
-    z.object({ serial: z.literal(serial) }).parse(JSON.parse(started.stdout));
-    // The pinned launcher authenticates ADB and checks boot_completed, the AIM hardware
-    // and port properties, and Android package/activity services. Wait for APK installs too.
+    const receipt = z.object({ serial: z.literal(serial) });
+    if ('runtimeArchive' in release) {
+      // The image launcher reads the framework's physical geometry over this authenticated ADB serial.
+      receipt
+        .extend({
+          boot_completed: z.literal(true),
+          user_state: z.literal('RUNNING_UNLOCKED'),
+          display: z.tuple([
+            z.literal(`Physical size: ${profile.width}x${profile.height}`),
+            z.literal(`Physical density: ${profile.density}`),
+          ]),
+        })
+        .parse(JSON.parse(started.stdout));
+    } else {
+      receipt.parse(JSON.parse(started.stdout));
+    }
+    // Older launchers can return before user 0 is unlocked for installs.
     const ready = AbortSignal.any([bootSignal, AbortSignal.timeout(60_000)]);
     for (;;) {
       ready.throwIfAborted();
@@ -167,7 +222,9 @@ export async function startAimAndroidAsync(
       await delay(500, undefined, { signal: ready });
     }
     capture(adb, ['-s', serial, 'logcat', '-v', 'threadtime'], 'device-logcat');
-    logger.info(`AIM Android is ready on ${serial} (${deviceIdentifier}).`);
+    logger.info(
+      `AIM Android is ready on ${serial} (${deviceIdentifier}) after ${Date.now() - bootStarted} ms.`
+    );
   }
 
   async function cleanupAsync(): Promise<void> {
@@ -178,11 +235,18 @@ export async function startAimAndroidAsync(
     }
     if (startAttempted) {
       // The launcher verifies stopped status and disconnects only this serial.
-      await spawn('python3', [launcher, 'stop', ...args], { env: launchEnv, timeout: 120_000 });
+      await spawn('python3', [launcher, 'stop', ...args], {
+        env: launchEnv,
+        // The AOSP launcher gives its controller up to 200 seconds for orderly shutdown.
+        timeout: legacyRoot ? 120_000 : 210_000,
+      });
       startAttempted = false;
     }
     if (mountCreated && (await fs.stat(mount)).dev !== (await fs.stat(work)).dev) {
-      await spawn('/usr/bin/hdiutil', ['detach', mount], { env: launchEnv, timeout: 120_000 });
+      await spawn('/usr/bin/hdiutil', ['detach', mount], {
+        env: launchEnv,
+        timeout: legacyRoot ? 120_000 : 80_000,
+      });
     }
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -198,5 +262,13 @@ export async function startAimAndroidAsync(
   );
   await boot;
   bootSignal.throwIfAborted();
-  global.updateEnv({ ...global.env, ANDROID_SERIAL: serial, [AIM_ANDROID_SERIAL_ENV]: serial });
+  global.updateEnv({
+    ...global.env,
+    ...(!legacyRoot && {
+      ...sdkEnv,
+      [AIM_ANDROID_VIDEO_SOCKET_ENV]: `${data}.aimctl/display.h264`,
+    }),
+    ANDROID_SERIAL: serial,
+    [AIM_ANDROID_SERIAL_ENV]: serial,
+  });
 }

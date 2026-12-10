@@ -9,6 +9,10 @@ import { z } from 'zod';
 import type { CustomBuildContext } from '../../customBuildContext';
 import { AndroidEmulatorLogSourcesSchema } from '../../utils/androidEmulatorLogSources';
 import { startAimAndroidAsync } from '../utils/aimAndroid';
+import {
+  AimAndroidArtifactsSchema,
+  prepareAimAndroidReleaseAsync,
+} from '../utils/aimAndroidArtifacts';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { withDeviceRunSessionTimeoutAsync } from '../utils/deviceRunSessionTimeout';
@@ -16,6 +20,7 @@ import { getDeviceRunSessionIdOrThrow } from '../utils/remoteDeviceRunSession';
 
 // Covers the mount (2 min), launcher (10 min), user unlock (1 min) and worker preflight.
 const AIM_ANDROID_BOOT_STEP_TIMEOUT_MS = 14 * 60_000;
+const AIM_ANDROID_ARTIFACT_TIMEOUT_MS = 5 * 60_000;
 
 const pixels = z.number().int().positive();
 const display = z.object({
@@ -24,20 +29,28 @@ const display = z.object({
   density: pixels.max(65535),
 });
 
-export function createStartAimAndroidBuildFunction(ctx: CustomBuildContext): BuildFunction {
+export function createStartAimAndroidBuildFunction(
+  ctx: CustomBuildContext,
+  version: 1 | 2 = 1
+): BuildFunction {
+  const id = `start_aim_android_v${version}`;
   return new BuildFunction({
     namespace: 'eas',
-    id: 'start_aim_android_v1',
+    id,
     name: 'Start native Android',
-    __metricsId: 'eas/start_aim_android_v1',
+    __metricsId: `eas/${id}`,
     inputProviders: [
-      ...['device_identifier', 'runtime_sha256'].map(id =>
-        BuildStepInput.createProvider({
-          id,
-          required: true,
-          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
-        })
-      ),
+      BuildStepInput.createProvider({
+        id: 'device_identifier',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: version === 1 ? 'runtime_sha256' : 'artifacts',
+        required: true,
+        allowedValueTypeName:
+          version === 1 ? BuildStepInputValueTypeName.STRING : BuildStepInputValueTypeName.JSON,
+      }),
       ...['lcd_width', 'lcd_height', 'lcd_density'].map(id =>
         BuildStepInput.createProvider({
           id,
@@ -55,7 +68,9 @@ export function createStartAimAndroidBuildFunction(ctx: CustomBuildContext): Bui
       withDeviceRunSessionTimeoutAsync(
         {
           name: 'Native AIM Android startup',
-          timeoutMs: AIM_ANDROID_BOOT_STEP_TIMEOUT_MS,
+          timeoutMs:
+            AIM_ANDROID_BOOT_STEP_TIMEOUT_MS +
+            (version === 2 ? AIM_ANDROID_ARTIFACT_TIMEOUT_MS : 0),
           signal: signal ?? undefined,
         },
         async stepSignal => {
@@ -81,11 +96,30 @@ export function createStartAimAndroidBuildFunction(ctx: CustomBuildContext): Bui
           try {
             const { lcd_width: width, lcd_height: height, lcd_density: density } = inputs;
             const sources = AndroidEmulatorLogSourcesSchema.parse(inputs.log_sources.value);
+            const release =
+              version === 1
+                ? {
+                    runtimeSha256: z
+                      .string()
+                      .regex(/^[a-f0-9]{64}$/)
+                      .parse(inputs.runtime_sha256.value),
+                  }
+                : await withDeviceRunSessionTimeoutAsync(
+                    {
+                      name: 'AIM workflow artifacts',
+                      timeoutMs: AIM_ANDROID_ARTIFACT_TIMEOUT_MS,
+                      signal: startup.signal,
+                    },
+                    artifactSignal =>
+                      prepareAimAndroidReleaseAsync(
+                        ctx,
+                        AimAndroidArtifactsSchema.parse(inputs.artifacts.value),
+                        logger,
+                        artifactSignal
+                      )
+                  );
             await startAimAndroidAsync(global, {
-              runtimeSha256: z
-                .string()
-                .regex(/^[a-f0-9]{64}$/)
-                .parse(inputs.runtime_sha256.value),
+              release,
               deviceIdentifier: z.string().min(1).parse(inputs.device_identifier.value),
               display: [width, height, density].some(input => input.value !== undefined)
                 ? display.parse({

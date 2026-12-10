@@ -1,7 +1,7 @@
 import { BuildPhaseResult, SystemError, UserError } from '@expo/eas-build-job';
 import type { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
-import { type BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
+import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
@@ -12,7 +12,9 @@ import { z } from 'zod';
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import {
+  AIM_ANDROID_HUB_VERSION_ENV,
   AIM_ANDROID_SERIAL_ENV,
+  AIM_ANDROID_VIDEO_SOCKET_ENV,
   getDeviceSessionPlatform,
 } from '../../utils/deviceSessionPlatform';
 import {
@@ -262,6 +264,7 @@ export function createExpoDeviceHubArgs({
   packageVersion,
   recordingDirectory,
   aimAndroid = false,
+  aimVideoSocket,
 }: {
   port: number;
   device?: string;
@@ -272,6 +275,7 @@ export function createExpoDeviceHubArgs({
   packageVersion?: string;
   recordingDirectory?: string;
   aimAndroid?: boolean;
+  aimVideoSocket?: string;
 }): string[] {
   return [
     createExpoDeviceHubPackageSpec(packageVersion),
@@ -287,7 +291,11 @@ export function createExpoDeviceHubArgs({
     'webrtc',
     '--webrtc-codec',
     'h264',
-    ...(aimAndroid ? ['--stream-source', 'scrcpy'] : []),
+    ...(aimVideoSocket
+      ? ['--aim-video-socket', aimVideoSocket]
+      : aimAndroid
+        ? ['--stream-source', 'scrcpy']
+        : []),
     '--webrtc-ice-policy',
     'all',
     '--max-dimension',
@@ -758,7 +766,18 @@ async function startDeviceSessionHostInternalAsync(
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
-  packageVersion = server.serveSimVersion ?? packageVersion ?? (aimSerial ? '0.26.2' : undefined);
+  const aimHubVersion =
+    aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN
+      ? env[AIM_ANDROID_HUB_VERSION_ENV]
+      : undefined;
+  packageVersion = aimSerial
+    ? (packageVersion ?? aimHubVersion ?? '0.26.2')
+    : (server.serveSimVersion ?? packageVersion);
+  // Only the pinned Hub is known to accept the native socket. Explicit older versions use scrcpy.
+  const aimVideoSocket =
+    aimHubVersion && aimHubVersion === packageVersion
+      ? env[AIM_ANDROID_VIDEO_SOCKET_ENV]
+      : undefined;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid
     ? createExpoDeviceHubPackageSpec(packageVersion)
@@ -910,6 +929,7 @@ async function startDeviceSessionHostInternalAsync(
             port,
             device: previewDevice,
             aimAndroid: Boolean(aimSerial),
+            aimVideoSocket,
             turnArgs,
             packageVersion,
             recordingDirectory: recording?.directory,

@@ -27,12 +27,13 @@ const screenSchema = z.object({
 });
 
 export type AimDisplayOverride = { width: number; height: number; density: number };
+type AimDisplayProfile = AimDisplayOverride & { xdpi: number; ydpi: number };
 
 export function findAimDisplayProfile(
   xml: string,
   identifier: string,
   override?: AimDisplayOverride
-): string | undefined {
+): AimDisplayProfile | undefined {
   const parser = new XMLParser({
     removeNSPrefix: true,
     parseTagValue: false,
@@ -69,14 +70,14 @@ export function findAimDisplayProfile(
     height: screen.dimensions['y-dimension'],
     density,
   };
-  return `width=${width}\nheight=${height}\ndensity=${logicalDpi}\nxdpi=${screen.xdpi}\nydpi=${screen.ydpi}\n`;
+  return { width, height, density: logicalDpi, xdpi: screen.xdpi, ydpi: screen.ydpi };
 }
 
 export async function readAimDisplayProfileAsync(
   identifier: string,
   env: BuildStepEnv,
   override?: AimDisplayOverride
-): Promise<string> {
+): Promise<AimDisplayProfile> {
   const userCatalog = path.join(
     env.ANDROID_USER_HOME ?? path.join(os.homedir(), '.android'),
     'devices.xml'
