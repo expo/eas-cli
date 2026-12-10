@@ -289,6 +289,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
       statusText: 'Forbidden',
       headers: new Headers({
         'content-type': 'application/xml; charset=UTF-8',
+        date: 'Thu, 10 Dec 2026 21:04:05 GMT',
         server: 'UploadServer',
         'x-guploader-uploadid': 'upload-id-123',
         'x-secret-header': 'should-not-appear',
@@ -317,7 +318,8 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(util.inspect(reqErr, { depth: 5 })).not.toContain('signed-secret');
     expect(await reqErr.response.text()).toBe('');
     expect(reqErr.message).toBe(
-      "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)"
+      "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)\n" +
+        'Details for support: upload ID upload-id-123, time 2026-12-10T21:04:05Z, bucket example-bucket'
     );
 
     expect(debugSpy).toHaveBeenCalledTimes(1);
@@ -384,7 +386,60 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(reqErr.message).toContain('...) instead of a Google Cloud Storage response');
     expect(reqErr.message).not.toContain('\u001b');
     expect(reqErr.message).not.toContain('Corporate Proxy Blocked Upload');
+    expect(reqErr.message).toMatch(
+      /\nDetails for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, bucket example-bucket$/
+    );
     expect(String(debugSpy.mock.calls[0][0])).not.toContain('Corporate Proxy Blocked Upload');
+  });
+
+  it('uses the local clock for an invalid Date header and reads the bucket from a virtual-hosted URL', async () => {
+    jest.spyOn(Log, 'debug').mockImplementation(() => {});
+    mockCreateUploadSessionAsync.mockResolvedValue({
+      url: 'https://example-bucket.storage.googleapis.com/prod/actor/key?X-Goog-Signature=signed-secret',
+      headers: {},
+      bucketKey: 'prod/actor/key',
+    });
+    const response = new Response(
+      '<Error><Code>AccessDenied</Code><Message>Access denied.</Message></Error>',
+      {
+        status: 403,
+        statusText: 'Forbidden',
+        headers: new Headers({
+          'content-type': 'application/xml',
+          date: 'not-a-date',
+          'x-guploader-uploadid': 'upload-id-456',
+        }),
+      }
+    );
+    mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
+
+    const before = Date.now();
+    let caughtError: unknown;
+    try {
+      await uploadFileAtPathToGCSAsync(
+        {} as ExpoGraphqlClient,
+        UploadSessionType.EasBuildGcsProjectSources,
+        testFile
+      );
+    } catch (err) {
+      caughtError = err;
+    }
+    const after = Date.now();
+
+    expect(caughtError).toBeInstanceOf(RequestError);
+    const [firstLine, supportLine, ...otherLines] = (caughtError as RequestError).message.split(
+      '\n'
+    );
+    expect(firstLine).toBe('Request failed: 403 (Forbidden) - AccessDenied: Access denied.');
+    expect(otherLines).toEqual([]);
+    const match = supportLine.match(
+      /^Details for support: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), bucket example-bucket$/
+    );
+    expect(match).not.toBeNull();
+    const reportedTimeMs = Date.parse(match![1]);
+    expect(reportedTimeMs).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000);
+    expect(reportedTimeMs).toBeLessThanOrEqual(after);
+    expect(supportLine).not.toContain('signed-secret');
   });
 
   it('redacts signed URL query strings from bodyReadError and network errors', async () => {
@@ -424,7 +479,9 @@ describe(uploadFileAtPathToGCSAsync, () => {
     }
 
     expect(caughtError).toBeInstanceOf(RequestError);
-    expect((caughtError as RequestError).message).toBe('Request failed: 403 (Forbidden)');
+    expect((caughtError as RequestError).message).toMatch(
+      /^Request failed: 403 \(Forbidden\)\nDetails for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, bucket example-bucket$/
+    );
     expect(debugSpy).toHaveBeenCalledTimes(1);
     const debugText = String(debugSpy.mock.calls[0][0]);
     expect(debugText).toContain(

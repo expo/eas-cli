@@ -26,6 +26,7 @@ const SAFE_RESPONSE_HEADERS = [
   'via',
   'date',
 ] as const;
+const GCS_HOSTNAME = 'storage.googleapis.com';
 const TRAILING_TOKEN_DELIMITERS = new Set(["'", '"', '>', ')', ',', ';', '.']);
 const SENSITIVE_QUERY_PARAM_REGEX =
   /\b(X-Goog-(?:Signature|Credential|Security-Token)|GoogleAccessId|Signature|AWSAccessKeyId)=([^\s&'"<>(),;]+)/gi;
@@ -456,6 +457,67 @@ function sanitizeUrlForDebug(rawUrl: string): string {
   }
 }
 
+/**
+ * Returns the bucket name from a path-style (`storage.googleapis.com/<bucket>/...`) or
+ * virtual-hosted-style (`<bucket>.storage.googleapis.com`) Cloud Storage URL.
+ */
+function getGcsBucketNameFromUrl(rawUrl: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  let bucket: string | undefined;
+  if (hostname === GCS_HOSTNAME) {
+    bucket = parsed.pathname.split('/').find(segment => segment.length > 0);
+    if (bucket) {
+      try {
+        bucket = decodeURIComponent(bucket);
+      } catch {
+        // Keep the raw path segment if it is not valid percent-encoding.
+      }
+    }
+  } else if (hostname.endsWith(`.${GCS_HOSTNAME}`)) {
+    bucket = hostname.slice(0, -(GCS_HOSTNAME.length + 1));
+  }
+
+  return bucket ? sanitizeDiagnosticField(bucket, 222) || undefined : undefined;
+}
+
+/**
+ * Formats when a request failed as an ISO 8601 UTC timestamp. Prefers the response `Date`
+ * header (the server clock, which Google Cloud support uses) over the local clock.
+ */
+function formatFailureTimestamp(dateHeader: string | undefined): string {
+  const serverTimeMs = dateHeader ? Date.parse(dateHeader) : NaN;
+  const date = Number.isFinite(serverTimeMs) ? new Date(serverTimeMs) : new Date();
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Formats the identifiers that Google Cloud support needs to trace a failed upload request:
+ * the `x-guploader-uploadid` response header, the time, and the bucket.
+ */
+function formatSupportDetails({
+  uploadId,
+  time,
+  bucket,
+}: {
+  uploadId?: string;
+  time: string;
+  bucket?: string;
+}): string {
+  const parts = [
+    ...(uploadId ? [`upload ID ${uploadId}`] : []),
+    `time ${time}`,
+    ...(bucket ? [`bucket ${bucket}`] : []),
+  ];
+  return `Details for support: ${parts.join(', ')}`;
+}
+
 function collectSafeResponseHeaders(response: Response): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const headerName of SAFE_RESPONSE_HEADERS) {
@@ -673,6 +735,11 @@ async function enrichGcsUploadErrorAsync(
         headers.server ? ` (server: ${headers.server})` : ''
       } instead of a Google Cloud Storage response, which may indicate a proxy or firewall intercepted the upload.`;
     }
+    enrichedMessage += `\n${formatSupportDetails({
+      uploadId: headers['x-guploader-uploadid'],
+      time: formatFailureTimestamp(headers.date),
+      bucket: getGcsBucketNameFromUrl(context.url),
+    })}`;
 
     Log.debug(
       `GCS upload failed:\n${JSON.stringify(
