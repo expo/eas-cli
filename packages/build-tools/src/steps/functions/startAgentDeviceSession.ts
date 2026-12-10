@@ -377,6 +377,7 @@ export function createStartAgentDeviceSessionBuildFunction(
               ? {
                   iosSimulatorUdid,
                   bootEnv: iosStartup?.bootEnv,
+                  residentEgressVersion: iosStartup?.residentEgressVersion,
                   application: applicationReady,
                 }
               : {

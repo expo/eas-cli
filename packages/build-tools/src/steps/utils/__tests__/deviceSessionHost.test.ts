@@ -216,7 +216,8 @@ beforeEach(() => {
   jest.mocked(findUnlistedDeviceScreenRecordingsAsync).mockReset().mockResolvedValue([]);
   jest.mocked(spawnDetached).mockImplementation(options => {
     const port = options.args[options.args.indexOf('--port') + 1];
-    const device = options.args[options.args.indexOf('@expo/serve-sim@latest') + 1];
+    const device =
+      options.args[options.args.findIndex(arg => arg.startsWith('@expo/serve-sim@')) + 1];
     jest.mocked(readServeSimServersAsync).mockResolvedValue([
       {
         udid: device?.startsWith('--') ? 'emulator-5554' : (device ?? 'emulator-5554'),
@@ -1945,6 +1946,34 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
   expect(spawned.args).toContain('--network-capture');
   expect(JSON.stringify(spawned)).not.toContain('tunnel-secret');
   await host.finishAsync();
+});
+
+it('starts the exact resident egress release and skips the legacy verifier', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({
+    port: 8899,
+    url: 'https://tunnel.example',
+    token: 'test',
+    fingerprint: 'test',
+  });
+  const host = await startDeviceSessionHostAsync(ctx, {
+    preview: { baseDomain, authtoken },
+    runtimePlatform: BuildRuntimePlatform.DARWIN,
+    env,
+    logger,
+    timeoutMs: 10_000,
+    iosSimulatorUdid: 'emulator-5554',
+    bootEnv: { SIMCTL_CHILD_HTTP_PROXY: 'http://127.0.0.1:8899' },
+    residentEgressVersion: '0.20.0',
+  });
+  try {
+    const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
+    expect(spawned.args).toContain('@expo/serve-sim@0.20.0');
+    expect(spawned.args.slice(-2)).toEqual(['--enable', 'egressGuard']);
+    expect(spawned.env.SIMCTL_CHILD_HTTP_PROXY).toBe('http://127.0.0.1:8899');
+    expect(verifyLocalEgressGuardAsync).not.toHaveBeenCalled();
+  } finally {
+    await host.finishAsync();
+  }
 });
 
 it('does not read the iOS egress handoff for an Android host', async () => {
