@@ -327,9 +327,9 @@ export function buildNetworksetupProxyArgs({
 
 /**
  * Point the macOS system HTTP and HTTPS proxy at the loopback egress port. The
- * simulator reads these settings when it boots, so this must run before
- * `start_ios_simulator`. Existing bypass and automatic proxy settings are left
- * unchanged. Requests that bypass this proxy can leave from this host's address.
+ * proxy is configured before job app actions. Existing clients may retain their
+ * previous proxy settings; this does not reconfigure every live session.
+ * Existing bypass and automatic proxy settings are left unchanged.
  */
 export async function configureSystemProxyAsync({
   env,
@@ -376,59 +376,6 @@ export function buildLocalEgressSimulatorEnvironment(port: number): Record<strin
     no_proxy: LOCAL_EGRESS_NO_PROXY,
     NO_PROXY: LOCAL_EGRESS_NO_PROXY,
   };
-}
-
-/**
- * Set the local egress proxy environment in a booted simulator when a local
- * egress session is active. Returns false when local egress is not configured
- * or the environment could not be set. Failure is a warning, not an error: the
- * session still works, but clients that read these variables then exit from
- * this worker instead of the egress client, which the warning spells out.
- */
-export async function configureSimulatorProxyEnvironmentAsync({
-  udid,
-  env,
-  logger,
-  handoffPath = LOCAL_EGRESS_HANDOFF_PATH,
-}: {
-  udid: IosSimulatorUuid;
-  env: NodeJS.ProcessEnv;
-  logger: bunyan;
-  handoffPath?: string;
-}): Promise<boolean> {
-  let handoff: LocalEgressHandoff | null;
-  try {
-    handoff = await readLocalEgressHandoffAsync(handoffPath);
-  } catch (err) {
-    logger.warn(
-      { err },
-      'Local egress: could not read the local egress handoff, so proxy environment variables were ' +
-        'not set in the Simulator. Clients that read http_proxy/https_proxy (for example gRPC and ' +
-        'libcurl) will bypass local egress and exit from this worker.'
-    );
-    return false;
-  }
-  if (!handoff) {
-    return false;
-  }
-  const variables = buildLocalEgressSimulatorEnvironment(handoff.port);
-  try {
-    await IosSimulatorUtils.setLaunchdEnvironmentAsync({ udid, env, variables });
-  } catch (err) {
-    logger.warn(
-      { err },
-      'Local egress: could not set proxy environment variables in the Simulator. Clients that read ' +
-        'http_proxy/https_proxy (for example gRPC and libcurl) will bypass local egress and exit from ' +
-        'this worker. CFNetwork clients (WebKit, URLSession) still follow the system proxy.'
-    );
-    return false;
-  }
-  logger.info(
-    `Local egress: proxy environment variables set in the Simulator (${Object.keys(variables).join(
-      ', '
-    )}), so clients that read them, such as gRPC and libcurl, also exit from the egress client.`
-  );
-  return true;
 }
 
 export function buildLocalEgressSimulatorBootEnvironment(port: number): Record<string, string> {

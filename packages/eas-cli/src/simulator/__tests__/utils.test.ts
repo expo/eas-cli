@@ -79,7 +79,7 @@ describe('local egress configuration', () => {
     expect(instructions).toContain('Keep it running for the life of the session.');
     expect(instructions).not.toContain('It can also reach');
     expect(instructions).toContain(
-      'Connections that bypass the proxy are refused inside the simulator. The Logs section of the session page lists what was refused and which library tried.'
+      'The iOS guard refuses new external connection attempts that bypass the proxy. Existing connections stay open. Per-destination refusal logs are unavailable.'
     );
     expect(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env')).toContain(
       "export EAS_SIMULATOR_EGRESS_ALLOW=''"
@@ -113,12 +113,23 @@ describe('local egress configuration', () => {
     ).toBe(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env'));
   });
 
-  it('links the session page when it is known, so refusals can be found', () => {
+  it('links the iOS session page without promising per-destination logs', () => {
+    const sessionUrl = 'https://expo.dev/accounts/a/projects/p/simulator-sessions/s';
     const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
+      sessionUrl,
+    });
+    expect(instructions).toContain('View the session at ');
+    expect(instructions).toContain(sessionUrl);
+    expect(instructions).toContain('Per-destination refusal logs are unavailable.');
+  });
+
+  it('links the Android session page when it is known, so refusals can be found', () => {
+    const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
+      platform: AppPlatform.Android,
       sessionUrl: 'https://expo.dev/accounts/a/projects/p/simulator-sessions/s',
     });
     // The link is rendered with terminal styling, so check the phrase and the URL apart.
-    expect(instructions).toContain('lists what was refused and which library tried: ');
+    expect(instructions).toContain('lists what was refused: ');
     expect(instructions).toContain('https://expo.dev/accounts/a/projects/p/simulator-sessions/s');
     expect(
       formatRemoteSessionInstructions(agentDeviceConfig, 'dotenv', {

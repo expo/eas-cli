@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { createColdIosSessionAsync } from '../coldIosSession';
 import { spawnDetached } from '../remoteDeviceRunSession';
-import { assertServeSimSupportsLocalEgressAsync } from '../residentEgressSupport';
+import { resolveServeSimVersionForLocalEgressAsync } from '../residentEgressSupport';
 
 jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/IosSimulatorUtils');
@@ -110,7 +110,7 @@ it.each(['Booted', 'Shutdown'] as const)(
       })
     );
     const env = { EAS_USE_WARM_SIMULATOR: '1' };
-    jest.mocked(assertServeSimSupportsLocalEgressAsync).mockResolvedValueOnce(undefined);
+    jest.mocked(resolveServeSimVersionForLocalEgressAsync).mockResolvedValueOnce('0.15.0');
     jest.mocked(IosSimulatorUtils.getDeviceAsync).mockResolvedValueOnce({ state } as never);
     const server = await createColdIosSessionAsync({} as any, {
       env,
@@ -119,7 +119,7 @@ it.each(['Booted', 'Shutdown'] as const)(
       localEgress: true,
     });
     expect(server.serveSimVersion).toBe('0.15.0');
-    expect(assertServeSimSupportsLocalEgressAsync).toHaveBeenCalledWith('0.15.0', {
+    expect(resolveServeSimVersionForLocalEgressAsync).toHaveBeenCalledWith('0.15.0', {
       env,
       signal: undefined,
     });

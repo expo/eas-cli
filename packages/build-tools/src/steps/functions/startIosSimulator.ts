@@ -8,17 +8,7 @@ import { type bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
 
-import {
-  configureSimulatorProxyEnvironmentAsync,
-  readLocalEgressHandoffAsync,
-} from '../utils/localEgress';
-import { bootResidentIosSimulatorAsync } from '../utils/residentIosSimulator';
-import { waitForWarmSimulatorCleanupAsync } from '../../utils/warmSimulatorCleanup';
-import {
-  installLocalEgressGuardAsync,
-  resolveLocalEgressBootEnvironmentAsync,
-  verifyLocalEgressGuardAsync,
-} from '../utils/localEgressGuard';
+import { bootIosSimulatorForJobAsync } from '../utils/residentIosSimulator';
 
 import {
   IosSimulatorName,
@@ -85,30 +75,21 @@ export function createStartIosSimulatorBuildFunction(): BuildFunction {
             sourceDeviceIdentifier: originalDeviceIdentifier,
             destinationDeviceName: cloneDeviceName,
             env,
+            signal,
           });
 
+          signal?.throwIfAborted();
           if (enableAccessibilitySettings) {
             await IosSimulatorUtils.enableAccessibilitySettingsAsync({
               deviceIdentifier: cloneDeviceName,
               env,
             });
           }
-          const cloneUdid = await bootWithLocalEgressAsync({
+          await bootSelectedIosSimulatorAsync({
             deviceIdentifier: cloneDeviceName,
             env,
             logger,
             signal,
-          });
-
-          try {
-            await IosSimulatorUtils.disableApsdAsync({ udid: cloneUdid, env });
-          } catch (err) {
-            logger.warn({ err }, 'Failed to disable apsd in the Simulator.');
-          }
-
-          await IosSimulatorUtils.waitForReadyAsync({
-            udid: cloneUdid,
-            env,
           });
 
           logger.info(`${cloneDeviceName} is ready.`);
@@ -165,15 +146,7 @@ export async function bootIosSimulatorAsync({
   if (enableAccessibilitySettings) {
     await IosSimulatorUtils.enableAccessibilitySettingsAsync({ deviceIdentifier, env });
   }
-  const udid = await bootWithLocalEgressAsync({ deviceIdentifier, env, logger, signal });
-
-  try {
-    await IosSimulatorUtils.disableApsdAsync({ udid, env });
-  } catch (err) {
-    logger.warn({ err }, 'Failed to disable apsd in the Simulator.');
-  }
-
-  await IosSimulatorUtils.waitForReadyAsync({ udid, env });
+  const udid = await bootSelectedIosSimulatorAsync({ deviceIdentifier, env, logger, signal });
 
   logger.info('');
 
@@ -183,16 +156,7 @@ export async function bootIosSimulatorAsync({
   return { deviceIdentifier, udid, displayName };
 }
 
-/**
- * Boot a device with the local egress environment in place before anything
- * inside it starts. `simctl boot` returns once the simulator's launchd is up
- * and before it has spawned anything else, which is the only moment at which
- * launchd environment reaches every process of the boot. The proxy variables
- * and the guard are set in that gap; then the boot is waited for and the
- * guard is verified in a fresh process. Nothing here applies when no local
- * egress session is active.
- */
-async function bootWithLocalEgressAsync({
+async function bootSelectedIosSimulatorAsync({
   deviceIdentifier,
   env,
   logger,
@@ -205,40 +169,8 @@ async function bootWithLocalEgressAsync({
 }): Promise<IosSimulatorUuid> {
   const udid = await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier, env });
   signal?.throwIfAborted();
-  const retired = await waitForWarmSimulatorCleanupAsync(env, {
-    signal,
-    inspectRetiredWarmup: true,
-  });
+  await bootIosSimulatorForJobAsync({ udid, env, logger, signal });
   signal?.throwIfAborted();
-  if (retired?.udid.toUpperCase() === udid.toUpperCase()) {
-    const handoff = await readLocalEgressHandoffAsync();
-    await bootResidentIosSimulatorAsync({
-      udid,
-      env,
-      logger,
-      version: retired.serveSimVersion,
-      handoff: handoff?.platform === 'android' ? null : handoff,
-      signal,
-    });
-    signal?.throwIfAborted();
-    return udid;
-  }
-
-  // The guard and proxy variables ride the boot itself, so launchd has them
-  // before it spawns its first process.
-  const launchdEnvironment = await resolveLocalEgressBootEnvironmentAsync();
-  await IosSimulatorUtils.bootAsync({
-    deviceIdentifier: udid,
-    env,
-    launchdEnvironment: launchdEnvironment ?? {},
-  });
-  // Also set them through launchctl, for a device that was already booted.
-  const guardInstalled = await installLocalEgressGuardAsync({ udid, env, logger });
-  await configureSimulatorProxyEnvironmentAsync({ udid, env, logger });
-  await IosSimulatorUtils.startAsync({ deviceIdentifier: udid, env });
-  if (guardInstalled) {
-    await verifyLocalEgressGuardAsync({ udid, env, logger });
-  }
   return udid;
 }
 

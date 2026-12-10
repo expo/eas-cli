@@ -118,9 +118,7 @@ export type LocalEgressOptions = {
   egressAllow?: readonly string[];
   platform?: AppPlatform;
   /**
-   * Link to the session on expo.dev. Its Logs section lists every connection
-   * the local egress guard refused inside the simulator, with the process and
-   * the calling frameworks, so the banner points readers there.
+   * Link to the session on expo.dev.
    */
   sessionUrl?: string;
   /**
@@ -514,13 +512,16 @@ export function formatRemoteSessionInstructions(
     egress.platform === AppPlatform.Android
       ? 'Traffic that cannot use the tunnel, such as UDP, is refused on the device host. The Logs ' +
         `section of the session page lists what was refused${sessionUrl ? `: ${link(sessionUrl)}` : '.'}`
-      : 'Connections that bypass the proxy are refused inside the simulator. The Logs section of the ' +
-        `session page lists what was refused and which library tried${sessionUrl ? `: ${link(sessionUrl)}` : '.'}`;
+      : 'The iOS guard refuses new external connection attempts that bypass the proxy. ' +
+        'Existing connections stay open. Per-destination refusal logs are unavailable.';
   return [
     instructions,
     '',
     summary,
     guardNotice,
+    ...(egress.platform === AppPlatform.Ios && sessionUrl
+      ? [`View the session at ${link(sessionUrl)}`]
+      : []),
     ...formatLoopbackForwardNotice(
       getLoopbackForwardPlan(egress.allow, egress.port, egress.platform)
     ),

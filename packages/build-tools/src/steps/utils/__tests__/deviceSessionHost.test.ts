@@ -10,7 +10,6 @@ import path from 'node:path';
 import type { CustomBuildContext } from '../../../customBuildContext';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { IosSimulatorRecordingUtils } from '../IosSimulatorRecordingUtils';
-import { verifyLocalEgressGuardAsync } from '../localEgressGuard';
 import { type ServeSimApplicationOptions } from '../remoteDeviceRunSession';
 
 import { Sentry } from '../../../sentry';
@@ -33,7 +32,11 @@ import {
   waitForWebPreviewReadyAsync,
 } from '../deviceSessionHost';
 import { readIosApplicationIdentifierAsync } from '../iosAppArtifact';
-import { readLocalEgressHandoffAsync } from '../localEgress';
+import {
+  configureRequiredSimulatorProxyEnvironmentAsync,
+  readLocalEgressHandoffAsync,
+} from '../localEgress';
+import { resolveServeSimVersionForLocalEgressAsync } from '../residentEgressSupport';
 import {
   ensureFfmpegInstalledOnceAsync,
   fetchWebPreviewTurnArgsAsync,
@@ -58,7 +61,7 @@ jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/IosSimulatorUtils', () => ({
   IosSimulatorUtils: { disableApsdAsync: jest.fn(), waitForReadyAsync: jest.fn() },
 }));
-jest.mock('../localEgressGuard', () => ({ verifyLocalEgressGuardAsync: jest.fn() }));
+jest.mock('../residentEgressSupport');
 jest.mock('../serveSimActions');
 jest.mock('../iosAppArtifact', () => ({
   readIosApplicationIdentifierAsync: jest.fn(),
@@ -67,6 +70,7 @@ jest.mock('../previewActivity');
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
+  configureRequiredSimulatorProxyEnvironmentAsync: jest.fn(),
 }));
 jest.mock('../deviceRunSessionArtifacts');
 jest.mock('../../../sentry');
@@ -156,6 +160,8 @@ async function startHostAsync(separateLogPhase = true) {
   });
 }
 
+const localEgress = { url: 'https://tunnel.example', port: 8899, token: 'test', fingerprint: 'fp' };
+
 const stopSessionPreview = jest.fn();
 
 beforeEach(() => {
@@ -185,8 +191,12 @@ beforeEach(() => {
     .mocked(readIosApplicationIdentifierAsync)
     .mockReset()
     .mockImplementation(async ({ artifactPath }) => installedBundleIds[artifactPath]);
-  jest.mocked(verifyLocalEgressGuardAsync).mockReset().mockResolvedValue(undefined);
+  jest
+    .mocked(configureRequiredSimulatorProxyEnvironmentAsync)
+    .mockReset()
+    .mockResolvedValue(undefined);
   jest.mocked(readLocalEgressHandoffAsync).mockReset().mockResolvedValue(null);
+  jest.mocked(resolveServeSimVersionForLocalEgressAsync).mockResolvedValue('0.20.0');
   jest
     .mocked(runServeSimActionWithResultAsync)
     .mockReset()
@@ -433,7 +443,7 @@ it('installs and launches through the API for the selected Simulator', async () 
     launchArgs: ['--flag'],
     openUrl: 'example://screen',
   });
-  expect(verifyLocalEgressGuardAsync).not.toHaveBeenCalled();
+  expect(configureRequiredSimulatorProxyEnvironmentAsync).not.toHaveBeenCalled();
   const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
   expect(args).not.toContain('--install-app-path');
   expect(args).not.toContain('--launch-app-identifier');
@@ -539,7 +549,7 @@ it('preserves startup CLI flags for already-prepared workflows', async () => {
   ]);
   expect(runServeSimActionAsync).not.toHaveBeenCalled();
   expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
-  expect(verifyLocalEgressGuardAsync).not.toHaveBeenCalled();
+  expect(configureRequiredSimulatorProxyEnvironmentAsync).not.toHaveBeenCalled();
   await host.finishAsync();
 });
 
@@ -1875,6 +1885,7 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
     env,
     logger,
     timeoutMs: 10_000,
+    iosSimulatorUdid: 'emulator-5554',
     networkCapture: true,
   });
   const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
@@ -1886,7 +1897,7 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
   await host.finishAsync();
 });
 
-it('starts the exact resident egress release and skips the legacy verifier', async () => {
+it('starts the exact resident egress release and configures the proxy', async () => {
   jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({
     port: 8899,
     url: 'https://tunnel.example',
@@ -1900,15 +1911,13 @@ it('starts the exact resident egress release and skips the legacy verifier', asy
     logger,
     timeoutMs: 10_000,
     iosSimulatorUdid: 'emulator-5554',
-    bootEnv: { SIMCTL_CHILD_HTTP_PROXY: 'http://127.0.0.1:8899' },
-    residentEgressVersion: '0.20.0',
   });
   try {
     const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
     expect(spawned.args).toContain('@expo/serve-sim@0.20.0');
     expect(spawned.args.slice(-2)).toEqual(['--enable', 'egressGuard']);
     expect(spawned.env.SIMCTL_CHILD_HTTP_PROXY).toBe('http://127.0.0.1:8899');
-    expect(verifyLocalEgressGuardAsync).not.toHaveBeenCalled();
+    expect(configureRequiredSimulatorProxyEnvironmentAsync).toHaveBeenCalledTimes(1);
   } finally {
     await host.finishAsync();
   }
@@ -2053,10 +2062,11 @@ it.each([true, false])(
   }
 );
 
-it('stops the host without installing or launching when guard verification fails', async () => {
+it('stops the host without installing or launching when egress proxy setup fails', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
   jest
-    .mocked(verifyLocalEgressGuardAsync)
-    .mockRejectedValueOnce(new Error('guard refused startup'));
+    .mocked(configureRequiredSimulatorProxyEnvironmentAsync)
+    .mockRejectedValueOnce(new Error('proxy setup failed'));
   jest.mocked(spawnDetached).mockImplementation(options => {
     const port = options.args[options.args.indexOf('--port') + 1];
     jest
@@ -2079,9 +2089,8 @@ it('stops the host without installing or launching when guard verification fails
       logger,
       timeoutMs: 2_000,
       iosSimulatorUdid: 'emulator-5554',
-      bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' },
     })
-  ).rejects.toThrow('guard refused startup');
+  ).rejects.toThrow('proxy setup failed');
   expect(runServeSimActionAsync).not.toHaveBeenCalled();
   expect(stopServer).toHaveBeenCalledTimes(1);
 });
@@ -2138,9 +2147,10 @@ it('does not launch after installation fails', async () => {
   await expect(access(directory)).rejects.toThrow();
 });
 
-it('verifies the guard before starting setup or installing the app', async () => {
+it('configures the egress proxy before starting setup or installing the app', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
   const guard = deferred<void>();
-  jest.mocked(verifyLocalEgressGuardAsync).mockReturnValue(guard.promise);
+  jest.mocked(configureRequiredSimulatorProxyEnvironmentAsync).mockReturnValue(guard.promise);
   jest
     .mocked(stageServeSimAppAsync)
     .mockResolvedValue({ directory: '/staged', path: '/staged/App.app' });
@@ -2151,17 +2161,17 @@ it('verifies the guard before starting setup or installing the app', async () =>
     logger,
     timeoutMs: 2_000,
     iosSimulatorUdid: 'emulator-5554',
-    bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' },
     installAppPath: '/tmp/App.app',
     launchAppIdentifier: 'dev.example.app',
   });
-  while (!jest.mocked(verifyLocalEgressGuardAsync).mock.calls.length) {
+  while (!jest.mocked(configureRequiredSimulatorProxyEnvironmentAsync).mock.calls.length) {
     await new Promise(resolve => setImmediate(resolve));
   }
-  expect(verifyLocalEgressGuardAsync).toHaveBeenCalledWith({
+  expect(configureRequiredSimulatorProxyEnvironmentAsync).toHaveBeenCalledWith({
     udid: 'emulator-5554',
     env,
-    logger,
+    handoff: localEgress,
+    signal: expect.any(AbortSignal),
   });
   expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
   expect(runServeSimActionAsync).not.toHaveBeenCalled();
@@ -2229,14 +2239,17 @@ it('cancels pending app preparation and observes late setup failure', async () =
   await new Promise(resolve => setImmediate(resolve));
 });
 
-it('cancels a pending guard check before setup or app startup', async () => {
+it('cancels pending egress proxy setup before setup or app startup', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
   const controller = new AbortController();
-  let rejectGuard!: (error: Error) => void;
-  jest.mocked(verifyLocalEgressGuardAsync).mockReturnValue(
-    new Promise((_resolve, reject) => {
-      rejectGuard = reject;
-    })
-  );
+  jest
+    .mocked(configureRequiredSimulatorProxyEnvironmentAsync)
+    .mockImplementation(
+      ({ signal }) =>
+        new Promise((_resolve, reject) =>
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+        )
+    );
   const starting = startDeviceSessionHostAsync(ctx, {
     preview: { baseDomain, authtoken },
     runtimePlatform: BuildRuntimePlatform.DARWIN,
@@ -2244,13 +2257,12 @@ it('cancels a pending guard check before setup or app startup', async () => {
     logger,
     timeoutMs: 2_000,
     iosSimulatorUdid: 'emulator-5554',
-    bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' },
     installAppPath: '/tmp/App.app',
     launchAppIdentifier: 'dev.example.app',
     signal: controller.signal,
   });
   const rejected = expect(starting).rejects.toThrow('session canceled');
-  while (!jest.mocked(verifyLocalEgressGuardAsync).mock.calls.length) {
+  while (!jest.mocked(configureRequiredSimulatorProxyEnvironmentAsync).mock.calls.length) {
     await new Promise(resolve => setImmediate(resolve));
   }
   controller.abort(new Error('session canceled'));
@@ -2258,7 +2270,6 @@ it('cancels a pending guard check before setup or app startup', async () => {
   expect(IosSimulatorUtils.disableApsdAsync).not.toHaveBeenCalled();
   expect(runServeSimActionAsync).not.toHaveBeenCalled();
   expect(stopServer).toHaveBeenCalledTimes(1);
-  rejectGuard(new Error('late guard failure'));
   await new Promise(resolve => setImmediate(resolve));
 });
 
@@ -2285,10 +2296,11 @@ it('cancels setup while the app download is still pending', async () => {
 });
 
 it('reports startup failure before waiting for host cleanup', async () => {
-  const failure = new Error('guard refused startup');
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
+  const failure = new Error('proxy setup failed');
   const stopping = deferred<void>();
   const onStartupError = jest.fn();
-  jest.mocked(verifyLocalEgressGuardAsync).mockRejectedValueOnce(failure);
+  jest.mocked(configureRequiredSimulatorProxyEnvironmentAsync).mockRejectedValueOnce(failure);
   stopServer.mockImplementationOnce(() => stopping.promise);
   const starting = startDeviceSessionHostAsync(ctx, {
     preview: { baseDomain, authtoken },
@@ -2297,7 +2309,6 @@ it('reports startup failure before waiting for host cleanup', async () => {
     logger,
     timeoutMs: 2_000,
     iosSimulatorUdid: 'emulator-5554',
-    bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib' },
     onStartupError,
   });
   const rejected = expect(starting).rejects.toBe(failure);

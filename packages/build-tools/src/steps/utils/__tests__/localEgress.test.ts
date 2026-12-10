@@ -14,7 +14,7 @@ import {
   buildLocalEgressSimulatorEnvironment,
   buildNetworksetupProxyArgs,
   collectSimulatorProcessIds,
-  configureSimulatorProxyEnvironmentAsync,
+  configureRequiredSimulatorProxyEnvironmentAsync,
   createChiselAuthfileContents,
   getChiselAssetName,
   getChiselDownloadUrl,
@@ -331,108 +331,85 @@ describe(buildLocalEgressSimulatorEnvironment, () => {
   });
 });
 
-describe(configureSimulatorProxyEnvironmentAsync, () => {
+describe(configureRequiredSimulatorProxyEnvironmentAsync, () => {
   const mockedSpawn = jest.mocked(spawn);
-  let tempDir: string;
-  let logger: bunyan;
+  const udid = 'test-udid' as Parameters<
+    typeof configureRequiredSimulatorProxyEnvironmentAsync
+  >[0]['udid'];
+  const handoff = { url: 'https://egress.example', token: 'pw', fingerprint: 'fp=', port: 8123 };
+  const env = { PATH: '/test/bin' };
 
-  beforeEach(async () => {
+  beforeEach(() => {
     mockedSpawn.mockReset();
-    mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as any);
-    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'local-egress-env-test-'));
-    logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
+    mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as never);
   });
 
-  afterEach(async () => {
-    await fs.promises.rm(tempDir, { recursive: true, force: true });
-  });
-
-  it('does nothing when no local egress session is active', async () => {
-    await expect(
-      configureSimulatorProxyEnvironmentAsync({
-        udid: 'test-udid' as any,
-        env: process.env,
-        logger,
-        handoffPath: path.join(tempDir, 'missing.json'),
-      })
-    ).resolves.toBe(false);
-
-    expect(mockedSpawn).not.toHaveBeenCalled();
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('sets the proxy environment in the simulator when a handoff exists', async () => {
-    const handoffPath = path.join(tempDir, 'handoff.json');
-    await writeLocalEgressHandoffAsync(
-      { url: 'https://egress.example', token: 'pw', fingerprint: 'fp=', port: 8899 },
-      handoffPath
-    );
-
-    await expect(
-      configureSimulatorProxyEnvironmentAsync({
-        udid: 'test-udid' as any,
-        env: process.env,
-        logger,
-        handoffPath,
-      })
-    ).resolves.toBe(true);
-
-    expect(mockedSpawn.mock.calls.map(([, args]) => args)).toEqual([
+  it('uses the handoff snapshot to set the launchd proxy environment in one command', async () => {
+    await configureRequiredSimulatorProxyEnvironmentAsync({ udid, env, handoff });
+    expect(mockedSpawn).toHaveBeenCalledWith(
+      'xcrun',
       [
         'simctl',
         'spawn',
-        'test-udid',
+        udid,
         'launchctl',
         'setenv',
-        ...Object.entries(buildLocalEgressSimulatorEnvironment(8899)).flat(),
+        ...Object.entries(buildLocalEgressSimulatorEnvironment(handoff.port)).flat(),
       ],
-    ]);
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('proxy environment variables set')
+      { env, signal: expect.any(AbortSignal) }
     );
   });
 
-  it('warns and continues when launchctl fails', async () => {
-    const handoffPath = path.join(tempDir, 'handoff.json');
-    await writeLocalEgressHandoffAsync(
-      { url: 'https://egress.example', token: 'pw', fingerprint: 'fp=', port: 8899 },
-      handoffPath
-    );
-    mockedSpawn.mockRejectedValue(new Error('launchctl failed'));
-
+  it('fails setup when launchctl fails', async () => {
+    const cause = new Error('launchctl failed');
+    mockedSpawn.mockRejectedValue(cause);
     await expect(
-      configureSimulatorProxyEnvironmentAsync({
-        udid: 'test-udid' as any,
-        env: process.env,
-        logger,
-        handoffPath,
-      })
-    ).resolves.toBe(false);
-
-    expect(logger.warn).toHaveBeenCalledWith(
-      { err: expect.any(Error) },
-      expect.stringContaining('will bypass local egress and exit from this worker')
-    );
+      configureRequiredSimulatorProxyEnvironmentAsync({ udid, env, handoff })
+    ).rejects.toMatchObject({
+      message: 'Could not set the local egress proxy on the iOS Simulator. Retry the job.',
+      cause,
+    });
   });
 
-  it('warns and continues when the handoff is malformed', async () => {
-    const handoffPath = path.join(tempDir, 'handoff.json');
-    await fs.promises.writeFile(handoffPath, JSON.stringify({ url: 'x' }), 'utf8');
+  it('cancels the launchctl command when its deadline expires', async () => {
+    const controller = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    try {
+      mockedSpawn.mockImplementation((_command, _args, options) => {
+        const signal = options!.signal!;
+        const result = new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+        return result as ReturnType<typeof spawn>;
+      });
+      const cause = new Error('launchctl deadline expired');
+      const result = expect(
+        configureRequiredSimulatorProxyEnvironmentAsync({ udid, env, handoff })
+      ).rejects.toMatchObject({
+        message: 'Setting the local egress proxy on the iOS Simulator timed out. Retry the job.',
+        cause,
+      });
+      expect(timeout).toHaveBeenCalledWith(15_000);
+      controller.abort(cause);
+      await result;
+    } finally {
+      timeout.mockRestore();
+    }
+  });
 
+  it('does not start launchctl when the job already stopped', async () => {
+    const controller = new AbortController();
+    const reason = new Error('job stopped');
+    controller.abort(reason);
     await expect(
-      configureSimulatorProxyEnvironmentAsync({
-        udid: 'test-udid' as any,
-        env: process.env,
-        logger,
-        handoffPath,
+      configureRequiredSimulatorProxyEnvironmentAsync({
+        udid,
+        env,
+        handoff,
+        signal: controller.signal,
       })
-    ).resolves.toBe(false);
-
+    ).rejects.toBe(reason);
     expect(mockedSpawn).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith(
-      { err: expect.any(Error) },
-      expect.stringContaining('could not read the local egress handoff')
-    );
   });
 });
 
