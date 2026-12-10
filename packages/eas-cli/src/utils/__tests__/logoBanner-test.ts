@@ -165,7 +165,7 @@ describe('renderLogoBannerFrame', () => {
     expect(text).not.toMatch(/[01]{4,}/);
   });
 
-  it('draws the Expo mark first, then the orbit lines from the top, then the backdrop', () => {
+  it('draws the Expo mark first, then the orbit lines from the top vertex, then the backdrop', () => {
     const render = (reveal: number): string[] =>
       renderLogoBannerFrame({ frameIndex: 0, cols: 120, reveal }).map(stripAnsi);
     const hasDots = (line: string): boolean => /[\u2801-\u28ff]/.test(line);
@@ -179,25 +179,40 @@ describe('renderLogoBannerFrame', () => {
     expect(hasDots(markOnly[0])).toBe(false);
     expect(hasDots(markOnly[BANNER_ROWS - 1])).toBe(false);
 
-    // Halfway through the orbit lines: drawn clockwise from the top, so the top row has dots and
-    // the left side of the bottom row does not yet.
-    const halfDrawn = render(0.42);
-    expect(hasDots(halfDrawn[0])).toBe(true);
-    expect(halfDrawn.some(line => hasDots(line.slice(40)))).toBe(false);
+    // The orbit lines start at the top vertex: the top row is drawn before the bottom row.
+    const linesStarted = render(0.26);
+    expect(hasDots(linesStarted[0])).toBe(true);
+    expect(hasDots(linesStarted[BANNER_ROWS - 1])).toBe(false);
+
+    // The lines are complete before the backdrop starts.
+    const linesDone = render(0.6);
+    expect(hasDots(linesDone[BANNER_ROWS - 1])).toBe(true);
+    expect(linesDone.some(line => hasDots(line.slice(40)))).toBe(false);
 
     const done = render(1);
-    expect(hasDots(done[BANNER_ROWS - 1].slice(0, 40))).toBe(true);
     expect(done.some(line => hasDots(line.slice(60)))).toBe(true);
   });
 
-  it('sends a signal wave out from the logo while it spins', () => {
-    const rightSide = (frameIndex: number): number =>
+  it('moves the backdrop with the logo spin, in the same frame', () => {
+    const dots = (frameIndex: number): number =>
       renderLogoBannerFrame({ frameIndex, cols: 120 })
         .map(stripAnsi)
         .join('')
         .replace(/[^\u2801-\u28ff]/g, '').length;
-    // At rest (end of the loop), only the dim field is drawn. While spinning, the wave adds dots.
-    expect(rightSide(20)).toBeGreaterThan(rightSide(59));
+    // The backdrop on the right of the logo.
+    const backdrop = (frameIndex: number): string =>
+      renderLogoBannerFrame({ frameIndex, cols: 120 })
+        .map(line => stripAnsi(line).slice(40))
+        .join('\n');
+    // The field is brighter while the logo spins fast than when it is at rest.
+    expect(dots(19)).toBeGreaterThan(dots(57));
+    // The bands move while the logo spins, and almost stop while it is at rest.
+    const changedCells = (a: string, b: string): number =>
+      Array.from(a).filter((char, i) => char !== Array.from(b)[i]).length;
+    const whileSpinning = changedCells(backdrop(18), backdrop(19));
+    const atRest = changedCells(backdrop(57), backdrop(58));
+    expect(whileSpinning).toBeGreaterThan(20);
+    expect(atRest).toBeLessThan(whileSpinning / 10);
   });
 
   it('fills the backdrop from the left edge and fades it out before the right edge', () => {
