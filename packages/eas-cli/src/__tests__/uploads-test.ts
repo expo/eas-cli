@@ -189,6 +189,21 @@ describe(parseGcsXmlError, () => {
       details: 'Blocked HTTPS://STORAGE.EXAMPLE.INVALID/bucket/obj?<redacted>',
     });
   });
+
+  it('redacts scheme-less paths, quoted URL queries, and standalone X-Goog-Signature params while preserving questions', () => {
+    const xml = `<Error>
+  <Code>AccessDenied</Code>
+  <Message>Why did it fail?</Message>
+  <Details>storage.googleapis.com/b/o?X-Goog-Signature=s1 /b/o?X-Goog-Signature=s2 https://h/p?a="b"&amp;X-Goog-Signature=s3 X-Goog-Signature=s4</Details>
+</Error>`;
+
+    expect(parseGcsXmlError(xml)).toEqual({
+      code: 'AccessDenied',
+      message: 'Why did it fail?',
+      details:
+        'storage.googleapis.com/b/o?<redacted> /b/o?<redacted> https://h/p?<redacted> X-Goog-Signature=<redacted>',
+    });
+  });
 });
 
 describe(parseGcsJsonError, () => {
@@ -489,6 +504,45 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(debugOutput).not.toContain('status-secret');
     expect(debugOutput).toContain('?<redacted>');
   });
+
+  it('sanitizes scheme-less path and query in proxy statusText', async () => {
+    const debugSpy = jest.spyOn(Log, 'debug').mockImplementation(() => {});
+    mockCreateUploadSessionAsync.mockResolvedValue({
+      url: 'https://storage.googleapis.com/example-bucket/prod/actor/key?X-Goog-Signature=signed-secret',
+      headers: {},
+      bucketKey: 'prod/actor/key',
+    });
+
+    const dirtyStatusText = 'Blocked /example-bucket/prod/key?X-Goog-Signature=path-secret';
+    const response = {
+      status: 403,
+      statusText: dirtyStatusText,
+      body: Buffer.from('', 'utf8'),
+      headers: new Headers(),
+    } as unknown as Response;
+    mockFetch.mockRejectedValue(
+      new RequestError(`Request failed: 403 (${dirtyStatusText})`, response)
+    );
+
+    let caughtError: unknown;
+    try {
+      await uploadFileAtPathToGCSAsync(
+        {} as ExpoGraphqlClient,
+        UploadSessionType.EasBuildGcsProjectSources,
+        testFile
+      );
+    } catch (err) {
+      caughtError = err;
+    }
+
+    expect(caughtError).toBeInstanceOf(RequestError);
+    const reqErr = caughtError as RequestError;
+    expect(reqErr.message).not.toContain('path-secret');
+    expect(reqErr.message).toContain('/example-bucket/prod/key?<redacted>');
+    expect(reqErr.response.statusText).not.toContain('path-secret');
+    expect(util.inspect(reqErr, { depth: 5 })).not.toContain('path-secret');
+    expect(String(debugSpy.mock.calls[0][0])).not.toContain('path-secret');
+  });
 });
 
 describe(readResponseTextSafelyAsync, () => {
@@ -591,6 +645,17 @@ describe('loopback HTTP upload error handling', () => {
   let tmpDir: string;
   let testFile: string;
   let server: http.Server | undefined;
+  const nodeFetch = jest.requireActual<typeof import('node-fetch')>('node-fetch').default;
+  const directFetch: typeof fetch = async (url, init) => {
+    const response = await nodeFetch(url, init);
+    if (response.status >= 400) {
+      throw new RequestError(
+        `Request failed: ${response.status} (${response.statusText})`,
+        response
+      );
+    }
+    return response;
+  };
 
   beforeAll(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-cli-loopback-upload-test-'));
@@ -604,8 +669,7 @@ describe('loopback HTTP upload error handling', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    const actualFetch = jest.requireActual<typeof import('../fetch')>('../fetch').default;
-    mockFetch.mockImplementation(actualFetch);
+    mockFetch.mockImplementation(directFetch);
   });
 
   afterEach(async () => {
@@ -739,11 +803,10 @@ describe('loopback HTTP upload error handling', () => {
       throw new Error('Unexpected server address');
     }
 
-    const actualFetch = jest.requireActual<typeof import('../fetch')>('../fetch').default;
     const abortController = new AbortController();
     let caughtError: unknown;
     try {
-      await actualFetch(
+      await directFetch(
         `http://127.0.0.1:${address.port}/prod/actor/key?X-Goog-Signature=stall-secret`,
         {
           method: 'GET',
@@ -887,5 +950,35 @@ describe(uploadWithPresignedPostWithRetryAsync, () => {
     expect(result).toBe(okResponse);
     expect(onBegin).toHaveBeenCalledTimes(2);
     expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('destroys the source file stream when presigned POST fails with 403', async () => {
+    const originalCreateReadStream = fs.createReadStream.bind(fs);
+    const createdStreams: fs.ReadStream[] = [];
+    jest.spyOn(fs, 'createReadStream').mockImplementation(((
+      ...args: Parameters<typeof fs.createReadStream>
+    ) => {
+      const stream = originalCreateReadStream(...args);
+      createdStreams.push(stream);
+      return stream;
+    }) as typeof fs.createReadStream);
+
+    const response = new Response('<Error><Code>AccessDenied</Code></Error>', {
+      status: 403,
+      statusText: 'Forbidden',
+      headers: new Headers({ 'content-type': 'application/xml' }),
+    });
+    mockFetch.mockRejectedValue(new RequestError('Request failed: 403 (Forbidden)', response));
+
+    await expect(
+      uploadWithPresignedPostWithRetryAsync(
+        testFile,
+        { url: 'https://example-bucket.storage.googleapis.com/', fields: { key: 'asset' } },
+        jest.fn()
+      )
+    ).rejects.toThrow('Request failed: 403 (Forbidden) - AccessDenied');
+
+    expect(createdStreams).toHaveLength(1);
+    expect(createdStreams[0].destroyed).toBe(true);
   });
 });

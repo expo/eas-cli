@@ -26,8 +26,37 @@ const SAFE_RESPONSE_HEADERS = [
   'via',
   'date',
 ] as const;
-const URL_WITH_QUERY_REGEX = /(https?:\/\/[^\s'"<>?]+)\?[^\s'"<>]+/i;
-const URL_WITH_QUERY_GLOBAL_REGEX = /(https?:\/\/[^\s'"<>?]+)\?[^\s'"<>]+/gi;
+const TRAILING_TOKEN_DELIMITERS = new Set(["'", '"', '>', ')', ',', ';', '.']);
+const SENSITIVE_QUERY_PARAM_REGEX =
+  /\b(X-Goog-(?:Signature|Credential|Security-Token)|GoogleAccessId|Signature|AWSAccessKeyId)=([^\s&'"<>(),;]+)/gi;
+
+function redactSensitiveUrlsAndParams(value: string): string {
+  return value.replace(/\S+/g, token => {
+    let end = token.length;
+    while (end > 0 && TRAILING_TOKEN_DELIMITERS.has(token[end - 1])) {
+      end--;
+    }
+    const core = token.slice(0, end);
+    const trailing = token.slice(end);
+    const queryIndex = core.indexOf('?');
+
+    let redacted = core;
+    if (queryIndex > 0 && queryIndex < core.length - 1) {
+      const beforeQuery = core.slice(0, queryIndex);
+      const afterQuery = core.slice(queryIndex + 1);
+      const looksLikeUrlOrPath =
+        /^['"<(]*https?:\/\//i.test(beforeQuery) ||
+        beforeQuery.includes('/') ||
+        afterQuery.includes('=');
+      if (looksLikeUrlOrPath) {
+        redacted = `${beforeQuery}?<redacted>`;
+      }
+    }
+
+    redacted = redacted.replace(SENSITIVE_QUERY_PARAM_REGEX, '$1=<redacted>');
+    return `${redacted}${trailing}`;
+  });
+}
 
 export interface GcsErrorDetails {
   code?: string;
@@ -163,11 +192,19 @@ async function uploadWithPresignedPostAsync(
   for (const [fieldKey, fieldValue] of Object.entries(presignedPost.fields)) {
     form.append(fieldKey, fieldValue);
   }
-  form.append('file', fs.createReadStream(file), { knownLength: fileSize });
+  const fileStream = fs.createReadStream(file);
+  const destroyFileStream = (): void => {
+    if (!fileStream.destroyed) {
+      fileStream.on('error', () => {});
+      fileStream.destroy();
+    }
+  };
+  form.append('file', fileStream, { knownLength: fileSize });
   const formHeaders = form.getHeaders();
   const abortController = new AbortController();
   const abortRequest = (): void => {
     form.on('error', () => {});
+    destroyFileStream();
     abortController.abort();
   };
   try {
@@ -180,12 +217,16 @@ async function uploadWithPresignedPostAsync(
       signal: abortController.signal as RequestInit['signal'],
     });
   } catch (error: any) {
-    throw await enrichGcsUploadErrorAsync(error, {
-      url: presignedPost.url,
-      method: 'POST',
-      fileSize,
-      onAbort: abortRequest,
-    });
+    try {
+      throw await enrichGcsUploadErrorAsync(error, {
+        url: presignedPost.url,
+        method: 'POST',
+        fileSize,
+        onAbort: abortRequest,
+      });
+    } finally {
+      destroyFileStream();
+    }
   }
 }
 
@@ -280,12 +321,13 @@ function decodeXmlEntities(value: string): string {
 }
 
 function sanitizeDiagnosticField(value: string, maxLength: number): string {
-  const cleaned = value
-    // Strip C0/C1 control characters (except tab/newline/CR) and Unicode format characters before collapsing whitespace.
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(URL_WITH_QUERY_GLOBAL_REGEX, '$1?<redacted>');
+  const cleaned = redactSensitiveUrlsAndParams(
+    value
+      // Strip C0/C1 control characters (except tab/newline/CR) and Unicode format characters before collapsing whitespace.
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}]/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
   if (cleaned.length <= maxLength) {
     return cleaned;
   }
@@ -499,7 +541,8 @@ async function readStreamBoundedAsync(
       settled = true;
       destroyStream();
       const message = err instanceof Error ? err.message : String(err);
-      resolve({ text: null, readError: sanitizeDiagnosticField(message, 300) });
+      const partialText = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : null;
+      resolve({ text: partialText, readError: sanitizeDiagnosticField(message, 300) });
     };
 
     // Keep the timer referenced so Node does not exit early if node-fetch leaves the body stream open on socket drop.
@@ -675,7 +718,7 @@ async function enrichGcsUploadErrorAsync(
     )}`
   );
 
-  if (error instanceof Error && URL_WITH_QUERY_REGEX.test(error.message)) {
+  if (error instanceof Error && redactSensitiveUrlsAndParams(error.message) !== error.message) {
     const sanitizedError = new Error(sanitizeDiagnosticField(error.message, 500));
     sanitizedError.name = error.name;
     for (const field of ['code', 'type', 'errno', 'syscall'] as const) {
