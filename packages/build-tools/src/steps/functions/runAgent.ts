@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
 import { AGENT_KINDS, runAgentAsync } from '../utils/agentRun';
+import { MCP_SERVER_NAME, parseJsonLine } from '../utils/agents/agent';
 
 export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
@@ -95,6 +96,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         model,
         effort,
       } = parsedInputs.data;
+      const mcpServersError = `The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url" and optional string "headers".`;
       const parsedEnv = z
         .object({
           EXPO_TOKEN: z
@@ -104,6 +106,30 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
             .string({ error: 'PATH is required to run an agent.' })
             .min(1, { error: 'PATH is required to run an agent.' }),
           EAS_BUILD_NPM_CACHE_URL: z.string().optional(),
+          EAS_AGENT_RUN_MCP_SERVERS: z
+            .string()
+            .optional()
+            .transform(value => (value === undefined ? {} : parseJsonLine(value)))
+            .pipe(
+              z.record(
+                z
+                  .string()
+                  .regex(/^[a-zA-Z0-9_-]+$/)
+                  .refine(name => name !== MCP_SERVER_NAME),
+                z.object(
+                  {
+                    url: z.url({ error: mcpServersError }),
+                    headers: z
+                      .record(z.string(), z.string({ error: mcpServersError }), {
+                        error: mcpServersError,
+                      })
+                      .default({}),
+                  },
+                  { error: mcpServersError }
+                ),
+                { error: mcpServersError }
+              )
+            ),
         })
         .safeParse(env);
       if (!parsedEnv.success) {
@@ -113,6 +139,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         EXPO_TOKEN: expoToken,
         PATH: pathEnv,
         EAS_BUILD_NPM_CACHE_URL: npmCacheUrl,
+        EAS_AGENT_RUN_MCP_SERVERS: userMcpServers,
       } = parsedEnv.data;
       if (!ctx.expoApiV2BaseUrl) {
         throw new SystemError('Expo API URL is required to run an agent.');
@@ -147,6 +174,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
           expoToken,
           expoApiV2BaseUrl: ctx.expoApiV2BaseUrl,
           mcpUrl: mcpUrl.toString(),
+          userMcpServers,
           pathEnv,
           npmCacheUrl,
           logger: stepCtx.logger,
@@ -163,5 +191,5 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
 }
 
 function createValidationError(error: z.ZodError): SystemError {
-  return new SystemError(error.issues.map(issue => issue.message).join(' '));
+  return new SystemError(Array.from(new Set(error.issues.map(issue => issue.message))).join(' '));
 }
