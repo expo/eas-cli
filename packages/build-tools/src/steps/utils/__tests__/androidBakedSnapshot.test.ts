@@ -1,5 +1,6 @@
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
+import { SystemError } from '@expo/eas-build-job';
 import { createHash } from 'node:crypto';
 
 import { createMockLogger } from '../../../__tests__/utils/logger';
@@ -36,6 +37,46 @@ const SYSTEM_IMAGE = 'system-images;android-35;google_apis;x86_64';
 const CPU_VENDOR = 'GenuineIntel';
 const CPU_MODEL = 'Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz';
 const SESSION_ENV = { HOME, ANDROID_HOME: SDK, DEVICE_RUN_SESSION_ID: 'session' };
+const EMULATOR_BANNER = 'Android emulator version 37.2.13.0 (build_id 16740729) (CL:N/A)\n';
+/** The hardware-qemu.ini values that the bake records, from its emulator on its host. */
+const EFFECTIVE_HARDWARE = {
+  'hw.cpu.ncore': '4',
+  'hw.ramSize': '4096',
+  'vm.heapSize': '576',
+  'hw.lcd.width': '720',
+  'hw.lcd.height': '1600',
+  'hw.lcd.density': '300',
+  'hw.gpu.mode': 'lavapipe',
+};
+
+function createHardwareQemuIni(hardware: Record<string, string> = EFFECTIVE_HARDWARE): string {
+  return `hw.cpu.arch = x86_64\n${Object.entries(hardware)
+    .map(([key, value]) => `${key} = ${value}`)
+    .join('\n')}\n`;
+}
+
+/** The worker's commands: `emulator -version` and the guest clock (`adb shell date`). */
+function mockCommands({
+  banner = EMULATOR_BANNER,
+  clockOffsetSeconds = 0,
+  onClock,
+}: { banner?: string | null; clockOffsetSeconds?: number; onClock?: () => void } = {}): void {
+  mockedSpawn.mockImplementation(((command: string, args: string[]) => {
+    if (command === `${SDK}/emulator/emulator` && args[0] === '-version') {
+      return banner === null
+        ? Promise.reject(new Error('emulator: not found'))
+        : Promise.resolve({ stdout: banner, stderr: '' });
+    }
+    if (command === 'adb' && args.includes('date')) {
+      onClock?.();
+      return Promise.resolve({
+        stdout: `${Math.floor(Date.now() / 1000 + clockOffsetSeconds)}\n`,
+        stderr: '',
+      });
+    }
+    throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+  }) as any);
+}
 
 /** The request of a default Medium Phone device session, as the worker gets it from www. */
 function createRequest(overrides: Partial<BakedSnapshotRequest> = {}): BakedSnapshotRequest {
@@ -47,7 +88,7 @@ function createRequest(overrides: Partial<BakedSnapshotRequest> = {}): BakedSnap
     lcdHeight: 1600,
     lcdDensity: 300,
     logSources: ['emulator-output'],
-    emulatorCaptureLibrary: undefined,
+    emulatorCaptureRequested: false,
     hasLocalEgress: false,
     env: { ...SESSION_ENV },
     ...overrides,
@@ -97,7 +138,7 @@ function createManifest(configIni: string): Record<string, any> {
       lcd: { width: '720', height: '1600', density: '300' },
       ramSize: '4096',
       configIniSha256: sha256(configIni),
-      effectiveHardware: { 'hw.ramSize': '4096' },
+      effectiveHardware: EFFECTIVE_HARDWARE,
     },
     snapshot: { name: 'default_boot', bytes: 3_986_296_069 },
     launch: {
@@ -131,8 +172,9 @@ function createBakedVm({
     [`${AVD_DIRECTORY}/config.ini`]: configIni,
     [`${AVD_DIRECTORY}/snapshots/default_boot/snapshot.pb`]: 'snapshot',
     [`${AVD_DIRECTORY}/snapshots/default_boot/ram.bin`]: 'ram',
-    [`${HOME}/.android/avd/${DEVICE_NAME}.ini`]: `path=${AVD_DIRECTORY}\n`,
-    [`${SDK}/emulator/source.properties`]: 'Pkg.Desc=Android Emulator\nPkg.Revision=37.2.13\n',
+    // The bake's copy. The emulator writes it again at each start.
+    [`${AVD_DIRECTORY}/hardware-qemu.ini`]: createHardwareQemuIni(),
+    [`${HOME}/.android/avd/${DEVICE_NAME}.ini`]: `avd.ini.encoding=UTF-8\npath=${AVD_DIRECTORY}\npath.rel=avd/${DEVICE_NAME}.avd\n`,
     [`${SDK}/system-images/android-35/google_apis/x86_64/source.properties`]:
       'Pkg.Desc=Google APIs Intel x86_64 Atom System Image\nPkg.Revision=9\n',
     '/proc/cpuinfo': `processor\t: 0\nvendor_id\t: ${CPU_VENDOR}\nmodel name\t: ${CPU_MODEL}\n`,
@@ -147,6 +189,7 @@ describe('baked Quick Boot snapshot', () => {
     // startAsync starts the emulator of the worker's own SDK.
     process.env.ANDROID_HOME = SDK;
     delete process.env[FORCE_COLD_BOOT_ENV];
+    mockCommands();
   });
 
   afterEach(() => {
@@ -170,11 +213,12 @@ describe('baked Quick Boot snapshot', () => {
       ramSize: '4096',
       home: HOME,
       avdDirectory: AVD_DIRECTORY,
+      avdIniPath: AVD_DIRECTORY,
       androidSdkRoots: [SDK],
-      envVarsThatChangeTheAvd: [],
+      unsupportedEnvVars: [],
       emulatorArgs: manifest.launch.restoreArgs,
       emulatorEnv: { ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
-      emulatorRevision: '37.2.13',
+      emulatorBuild: '37.2.13.0 (build_id 16740729)',
       systemImageRevision: '9',
       cpu: `${CPU_VENDOR} ${CPU_MODEL}`,
       configIniSha256: sha256(configIni),
@@ -198,11 +242,10 @@ describe('baked Quick Boot snapshot', () => {
       ['hw.ramSize', { ramSize: '2048' }],
       ['HOME', { home: '/root' }],
       ['AVD directory', { avdDirectory: '/root/.android/avd/EasAndroidDevice01.avd' }],
+      [`AVD path in ${DEVICE_NAME}.ini`, { avdIniPath: `${HOME}/.android/avd/Other.avd` }],
+      [`AVD path in ${DEVICE_NAME}.ini`, { avdIniPath: null }],
       ['Android SDK', { androidSdkRoots: [SDK, '/opt/android-sdk'] }],
-      [
-        'environment variables that change the AVD',
-        { envVarsThatChangeTheAvd: ['ANDROID_EMULATOR_EXTRA_ARGS'] },
-      ],
+      ['environment variables of the launch', { unsupportedEnvVars: ['ADB_SERVER_SOCKET'] }],
       ['config.ini keys that the worker would change', { configIniChanges: ['vm.heapSize'] }],
       ['config.ini sha256', { configIniSha256: sha256('edited') }],
       ['config.ini sha256', { configIniSha256: null }],
@@ -222,7 +265,8 @@ describe('baked Quick Boot snapshot', () => {
       ],
       ['emulator arguments', { emulatorArgs: [...manifest.launch.restoreArgs, '-gpu', 'host'] }],
       ['emulator environment', { emulatorEnv: {} }],
-      ['emulator package revision', { emulatorRevision: '37.3.1' }],
+      ['emulator build', { emulatorBuild: '37.2.13.0 (build_id 16999999)' }],
+      ['emulator build', { emulatorBuild: null }],
       ['system image revision', { systemImageRevision: '10' }],
       ['host CPU', { cpu: 'AuthenticAMD AMD EPYC 9B14' }],
     ])('cold boots on a mismatch in %s', (what, change) => {
@@ -256,7 +300,7 @@ describe('baked Quick Boot snapshot', () => {
         'the device-logcat log source (-logcat)',
         { logSources: ['emulator-output', 'device-logcat'] as const },
       ],
-      ['the experimental emulator capture', { emulatorCaptureLibrary: '/tmp/libcapture.so' }],
+      ['a requested emulator capture', { emulatorCaptureRequested: true }],
       ['local egress', { hasLocalEgress: true }],
     ])('cold boots without reading the manifest for %s', async (_, change) => {
       const readFile = jest.spyOn(jest.requireMock('node:fs').promises, 'readFile');
@@ -305,6 +349,17 @@ describe('baked Quick Boot snapshot', () => {
         'another snapshot name',
         (manifest: any) => ({ ...manifest, snapshot: { name: 'other_snapshot' } }),
       ],
+      [
+        'no emulator build ID',
+        (manifest: any) => ({
+          ...manifest,
+          emulator: { version: '37.2.13.0', revision: '37.2.13' },
+        }),
+      ],
+      [
+        'no effective hardware',
+        ({ avd: { effectiveHardware: _, ...avd }, ...manifest }: any) => ({ ...manifest, avd }),
+      ],
     ])('cold boots for a manifest with %s', async (_, change) => {
       const configIni = createBakedConfigIni();
       createBakedVm({ configIni, manifest: change(createManifest(configIni)) });
@@ -347,27 +402,126 @@ describe('baked Quick Boot snapshot', () => {
       });
     });
 
-    it('cold boots when an environment variable adds emulator arguments', async () => {
+    it('matches with the env of a session job on EAS', async () => {
       createBakedVm();
 
       const found = await findBakedSnapshotAsync(
-        createRequest({ env: { ...SESSION_ENV, ANDROID_EMULATOR_EXTRA_ARGS: '-gpu host' } })
+        createRequest({
+          env: {
+            ...SESSION_ENV,
+            ANDROID_SDK_ROOT: SDK,
+            ANDROID_NDK_HOME: `${SDK}/ndk/27.1.12297006`,
+            ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE: 'false',
+            PATH: '/usr/local/bin:/usr/bin',
+            EAS_BUILD_PLATFORM: 'android',
+          },
+        })
+      );
+
+      expect(found).toEqual({ manifest: expect.objectContaining({ schemaVersion: 1 }) });
+    });
+
+    it.each([
+      // Move the AVD.
+      'ANDROID_AVD_HOME',
+      'ANDROID_EMULATOR_HOME',
+      // Change config.ini or the emulator arguments.
+      'ANDROID_EMULATOR_EXTRA_CONFIG',
+      'ANDROID_EMULATOR_EXTRA_ARGS',
+      // Select another adb server.
+      'ANDROID_ADB_SERVER_PORT',
+      'ADB_SERVER_SOCKET',
+      // Replace the guest network check.
+      'ANDROID_EMULATOR_NETWORK_READY_COMMAND',
+      // Load other libraries.
+      'LD_PRELOAD',
+      'LD_LIBRARY_PATH',
+      'QEMU_AUDIO_DRV',
+    ])('cold boots when the job env sets %s', async name => {
+      createBakedVm();
+
+      const found = await findBakedSnapshotAsync(
+        createRequest({ env: { ...SESSION_ENV, [name]: 'value' } })
       );
 
       expect(found).toEqual({
-        reason: expect.stringMatching(/^mismatch in environment variables that change the AVD \(/),
+        reason: `mismatch in environment variables of the launch (the session needs ["${name}"], the snapshot has [])`,
       });
     });
 
-    it('cold boots when the installed emulator is not the baked one', async () => {
+    it('cold boots when the AVD .ini points the emulator at another AVD', async () => {
       createBakedVm();
-      vol.writeFileSync(`${SDK}/emulator/source.properties`, 'Pkg.Revision=37.3.1\n');
+      vol.writeFileSync(
+        `${HOME}/.android/avd/${DEVICE_NAME}.ini`,
+        `path=${HOME}/.android/avd/Other.avd\npath.rel=avd/Other.avd\n`
+      );
+
+      const found = await findBakedSnapshotAsync(createRequest());
+
+      expect(found).toEqual({
+        reason: `mismatch in AVD path in ${DEVICE_NAME}.ini (the session needs "${HOME}/.android/avd/Other.avd", the snapshot has "${AVD_DIRECTORY}")`,
+      });
+    });
+
+    it('cold boots without the AVD .ini', async () => {
+      createBakedVm();
+      vol.rmSync(`${HOME}/.android/avd/${DEVICE_NAME}.ini`);
+
+      const found = await findBakedSnapshotAsync(createRequest());
+
+      expect(found).toEqual({
+        reason: expect.stringMatching(
+          /^mismatch in AVD path in EasAndroidDevice01\.ini \(the session needs null,/
+        ),
+      });
+    });
+
+    it('matches an AVD .ini path that resolves to the baked AVD', async () => {
+      createBakedVm();
+      vol.writeFileSync(
+        `${HOME}/.android/avd/${DEVICE_NAME}.ini`,
+        `path=${HOME}/.android/avd/../avd/${DEVICE_NAME}.avd\n`
+      );
+
+      await expect(findBakedSnapshotAsync(createRequest())).resolves.toEqual({
+        manifest: expect.anything(),
+      });
+    });
+
+    it('asks the emulator binary of the worker for its build', async () => {
+      createBakedVm();
+
+      await findBakedSnapshotAsync(createRequest());
+
+      expect(mockedSpawn).toHaveBeenCalledWith(
+        `${SDK}/emulator/emulator`,
+        ['-version'],
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+    });
+
+    it('cold boots when the emulator binary is another build of the same version', async () => {
+      createBakedVm();
+      mockCommands({
+        banner: 'Android emulator version 37.2.13.0 (build_id 16999999) (CL:N/A)\n',
+      });
 
       const found = await findBakedSnapshotAsync(createRequest());
 
       expect(found).toEqual({
         reason:
-          'mismatch in emulator package revision (the session needs "37.3.1", the snapshot has "37.2.13")',
+          'mismatch in emulator build (the session needs "37.2.13.0 (build_id 16999999)", the snapshot has "37.2.13.0 (build_id 16740729)")',
+      });
+    });
+
+    it('cold boots when emulator -version fails', async () => {
+      createBakedVm();
+      mockCommands({ banner: null });
+
+      const found = await findBakedSnapshotAsync(createRequest());
+
+      expect(found).toEqual({
+        reason: expect.stringMatching(/^mismatch in emulator build \(the session needs null,/),
       });
     });
 
@@ -423,35 +577,49 @@ describe('baked Quick Boot snapshot', () => {
   describe(bootFromBakedSnapshotAsync, () => {
     const SERIAL_ID = 'emulator-5554';
 
-    function createEmulator() {
+    /** A fake emulator process. A kill ends it on the next tick, unless `exitsOnKill` is false. */
+    function createEmulator({ exitsOnKill = true }: { exitsOnKill?: boolean } = {}) {
       let resolveExit!: () => void;
+      const onExit = jest.fn();
       const emulatorPromise = new Promise(resolve => {
-        resolveExit = () => resolve({ stdout: '', stderr: '' });
+        resolveExit = () => {
+          onExit();
+          resolve({ stdout: '', stderr: '' });
+        };
       }) as any;
-      const kill = jest.fn(() => {
-        resolveExit();
-        return true;
-      });
-      emulatorPromise.child = { kill };
-      return { serialId: SERIAL_ID as any, emulatorPromise, kill };
+      const child = {
+        exitCode: null as number | null,
+        signalCode: null as string | null,
+        kill: jest.fn((signal: string) => {
+          if (exitsOnKill) {
+            setTimeout(() => {
+              child.signalCode = signal;
+              resolveExit();
+            }, 0);
+          }
+          return true;
+        }),
+      };
+      emulatorPromise.child = child;
+      return { serialId: SERIAL_ID as any, emulatorPromise, child, kill: child.kill, onExit };
     }
 
-    function mockGuestClock(offsetSeconds = 0): void {
-      mockedSpawn.mockImplementation(((command: string, args: string[]) => {
-        if (command === 'adb' && args.includes('date')) {
-          return Promise.resolve({
-            stdout: `${Math.floor(Date.now() / 1000 + offsetSeconds)}\n`,
-            stderr: '',
-          });
-        }
-        throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
-      }) as any);
+    /** startAsync spawns the emulator, which prints this output, and returns it. */
+    function mockStart(emulator: ReturnType<typeof createEmulator>, output = LOADED_OUTPUT) {
+      return jest
+        .spyOn(AndroidEmulatorUtils, 'startAsync')
+        .mockImplementation(async ({ onOutput, onSpawn }) => {
+          onSpawn?.(emulator.emulatorPromise);
+          onOutput?.(output);
+          return emulator;
+        });
     }
 
     function bootAsync(overrides: Partial<Parameters<typeof bootFromBakedSnapshotAsync>[0]> = {}) {
       return bootFromBakedSnapshotAsync({
         deviceName: DEVICE_NAME,
         env: { ...SESSION_ENV },
+        effectiveHardware: EFFECTIVE_HARDWARE,
         logcatDirectory: '/tmp/logcat',
         logCapture: new AndroidEmulatorLogRing({ sources: ['emulator-output'] }),
         logger: createMockLogger(),
@@ -475,7 +643,6 @@ describe('baked Quick Boot snapshot', () => {
 
     beforeEach(() => {
       createBakedVm();
-      mockGuestClock();
       jest.spyOn(AndroidEmulatorUtils, 'expectExit').mockImplementation(() => {});
     });
 
@@ -633,7 +800,7 @@ describe('baked Quick Boot snapshot', () => {
     });
 
     it('falls back when the guest clock stays wrong until the deadline', async () => {
-      mockGuestClock(-3_600);
+      mockCommands({ clockOffsetSeconds: -3_600 });
       const emulator = createEmulator();
       jest.spyOn(AndroidEmulatorUtils, 'startAsync').mockImplementation(async ({ onOutput }) => {
         onOutput?.(LOADED_OUTPUT);
@@ -671,26 +838,185 @@ describe('baked Quick Boot snapshot', () => {
       expect(emulator.kill).toHaveBeenCalledWith('SIGKILL');
     });
 
-    it('reports an unexpected exit only for the emulator that it returns', async () => {
+    it('falls back when the emulator exits during the guest clock check', async () => {
       const emulator = createEmulator();
       let reportExit!: (exit: any) => void;
       jest
         .spyOn(AndroidEmulatorUtils, 'startAsync')
-        .mockImplementation(async ({ onOutput, onUnexpectedExit }) => {
+        .mockImplementation(async ({ onOutput, onSpawn, onUnexpectedExit }) => {
           reportExit = onUnexpectedExit!;
+          onSpawn?.(emulator.emulatorPromise);
           onOutput?.(LOADED_OUTPUT);
-          // An exit during the attempt fails the attempt, not the session.
-          reportExit({ emulator: SERIAL_ID });
+          return emulator;
+        });
+      jest.spyOn(AndroidEmulatorUtils, 'waitForReadyAsync').mockResolvedValue(undefined);
+      // The clock command still gets a good answer while the emulator exits.
+      mockCommands({
+        onClock: () => {
+          emulator.child.signalCode = 'SIGSEGV';
+          reportExit({ emulator: SERIAL_ID, code: null, signal: 'SIGSEGV', exitedAt: new Date() });
+        },
+      });
+      const onUnexpectedExit = jest.fn();
+
+      const result = await bootAsync({ onUnexpectedExit });
+
+      expect(result).toEqual({
+        started: false,
+        outcome: expect.objectContaining({
+          loaded: true,
+          fellBack: true,
+          reason: 'the emulator exited (exit code: none, signal: SIGSEGV)',
+        }),
+      });
+      // The session does not end: it cold boots.
+      expect(onUnexpectedExit).not.toHaveBeenCalled();
+      expect(vol.existsSync(AVD_DIRECTORY)).toBe(false);
+    });
+
+    it('does not hand off an emulator that exited after the last check', async () => {
+      const emulator = createEmulator();
+      mockStart(emulator);
+      jest.spyOn(AndroidEmulatorUtils, 'waitForReadyAsync').mockResolvedValue(undefined);
+
+      const result = await bootAsync({
+        // The process is gone, and its exit event has not come yet.
+        prepareAsync: async () => {
+          emulator.child.exitCode = 1;
+        },
+      });
+
+      expect(result.outcome).toEqual(
+        expect.objectContaining({
+          fellBack: true,
+          reason: 'the emulator exited after the last check',
+        })
+      );
+    });
+
+    it('reports an exit after the handoff to the caller', async () => {
+      const emulator = createEmulator();
+      let reportExit!: (exit: any) => void;
+      jest
+        .spyOn(AndroidEmulatorUtils, 'startAsync')
+        .mockImplementation(async ({ onOutput, onSpawn, onUnexpectedExit }) => {
+          reportExit = onUnexpectedExit!;
+          onSpawn?.(emulator.emulatorPromise);
+          onOutput?.(LOADED_OUTPUT);
           return emulator;
         });
       jest.spyOn(AndroidEmulatorUtils, 'waitForReadyAsync').mockResolvedValue(undefined);
       const onUnexpectedExit = jest.fn();
 
-      await bootAsync({ onUnexpectedExit });
-      expect(onUnexpectedExit).not.toHaveBeenCalled();
+      const result = await bootAsync({ onUnexpectedExit });
       reportExit({ emulator: SERIAL_ID });
 
+      expect(result.started).toBe(true);
       expect(onUnexpectedExit).toHaveBeenCalledWith({ emulator: SERIAL_ID });
+    });
+
+    it('stops waiting for the load line at the deadline', async () => {
+      const emulator = createEmulator();
+      mockStart(emulator, "INFO         | Loading snapshot 'default_boot'...\n");
+      jest.spyOn(AndroidEmulatorUtils, 'waitForReadyAsync').mockResolvedValue(undefined);
+      const startedAt = Date.now();
+
+      const result = await bootAsync({ timeoutMs: 100 });
+
+      expect(result.outcome).toEqual(
+        expect.objectContaining({ fellBack: true, reason: 'it did not finish in 0.1 s' })
+      );
+      // Without the abort, the load line wait would take its full 3 s.
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+    });
+
+    it('waits until the emulator process is gone before it deletes the baked AVD', async () => {
+      const emulator = createEmulator();
+      mockStart(emulator, "INFO         | Loading snapshot 'default_boot'...\n");
+      mockWaitUntilEmulatorExits();
+      const rm = jest.spyOn(jest.requireMock('node:fs').promises, 'rm');
+
+      const result = await bootAsync({ timeoutMs: 100 });
+
+      expect(result.outcome).toEqual(expect.objectContaining({ fellBack: true }));
+      expect(emulator.onExit).toHaveBeenCalledTimes(1);
+      expect(emulator.onExit.mock.invocationCallOrder[0]).toBeLessThan(
+        rm.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('fails the session, and keeps the AVD, when the emulator does not stop', async () => {
+      jest.useFakeTimers();
+      try {
+        const emulator = createEmulator({ exitsOnKill: false });
+        mockStart(emulator, "INFO         | Loading snapshot 'default_boot'...\n");
+        mockWaitUntilEmulatorExits();
+
+        const result = bootAsync({ timeoutMs: 100 });
+        const assertion = expect(result).rejects.toEqual(
+          new SystemError(
+            'The baked Quick Boot snapshot of EasAndroidDevice01 failed (it did not finish in 0.1 s), and the worker cannot cold boot EasAndroidDevice01 next to it: its emulator did not stop in 30.0 s'
+          )
+        );
+        await jest.advanceTimersByTimeAsync(31_000);
+        await assertion;
+
+        expect(emulator.kill).toHaveBeenCalledWith('SIGKILL');
+        expect(vol.existsSync(AVD_DIRECTORY)).toBe(true);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('fails the session when it cannot delete the baked AVD', async () => {
+      jest.spyOn(AndroidEmulatorUtils, 'startAsync').mockRejectedValue(new Error('no serial'));
+      jest
+        .spyOn(jest.requireMock('node:fs').promises, 'rm')
+        .mockRejectedValueOnce(new Error('EACCES: permission denied'));
+
+      await expect(bootAsync()).rejects.toEqual(
+        new SystemError(
+          'The baked Quick Boot snapshot of EasAndroidDevice01 failed (no serial), and the worker cannot cold boot EasAndroidDevice01 next to it: EACCES: permission denied'
+        )
+      );
+    });
+
+    it('falls back when this launch of the emulator computes other hardware', async () => {
+      vol.writeFileSync(
+        `${AVD_DIRECTORY}/hardware-qemu.ini`,
+        createHardwareQemuIni({ ...EFFECTIVE_HARDWARE, 'hw.cpu.ncore': '8' })
+      );
+      const emulator = createEmulator();
+      mockStart(emulator);
+      jest.spyOn(AndroidEmulatorUtils, 'waitForReadyAsync').mockResolvedValue(undefined);
+
+      const result = await bootAsync();
+
+      expect(result.outcome).toEqual(
+        expect.objectContaining({
+          loaded: true,
+          fellBack: true,
+          reason:
+            'mismatch in hw.cpu.ncore of hardware-qemu.ini (the emulator has "8", the snapshot has "4")',
+        })
+      );
+    });
+
+    it('falls back when the emulator did not write hardware-qemu.ini for this start', async () => {
+      const bakedAt = new Date(Date.now() - 60 * 60 * 1_000);
+      vol.utimesSync(`${AVD_DIRECTORY}/hardware-qemu.ini`, bakedAt, bakedAt);
+      const emulator = createEmulator();
+      mockStart(emulator);
+      jest.spyOn(AndroidEmulatorUtils, 'waitForReadyAsync').mockResolvedValue(undefined);
+
+      const result = await bootAsync();
+
+      expect(result.outcome).toEqual(
+        expect.objectContaining({
+          fellBack: true,
+          reason: `the emulator did not write ${AVD_DIRECTORY}/hardware-qemu.ini`,
+        })
+      );
     });
   });
 
