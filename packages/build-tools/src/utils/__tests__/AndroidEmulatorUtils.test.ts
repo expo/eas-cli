@@ -819,6 +819,107 @@ describe('AndroidEmulatorUtils', () => {
         mkdirSpy.mockRestore();
       }
     });
+
+    it('passes the emulator output to onOutput also when no log source records it', async () => {
+      const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'on-output-'));
+      temporaryDirectories.push(outputDir);
+      const deviceName = 'output-emulator' as AndroidVirtualDeviceName;
+      const { child } = mockSuccessfulStart(deviceName);
+      const capture = new AndroidEmulatorLogFiles({ sources: [] });
+      const chunks: string[] = [];
+
+      await AndroidEmulatorUtils.startAsync({
+        logCapture: capture,
+        deviceName,
+        env: {},
+        logcatDirectory: outputDir,
+        onOutput: chunk => chunks.push(chunk),
+      });
+      child.stdout.emit('data', Buffer.from("INFO | Loading snapshot 'default_boot'...\n"));
+      child.stderr.emit('data', Buffer.from('WARNING | stderr line\n'));
+      await capture.finishAsync();
+
+      expect(mockedSpawn).toHaveBeenCalledWith(
+        expect.stringMatching(/\/emulator\/emulator$/),
+        [
+          '-no-window',
+          '-no-boot-anim',
+          '-writable-system',
+          '-noaudio',
+          '-no-snapshot-save',
+          '-avd',
+          deviceName,
+          '-accel',
+          'on',
+        ],
+        expect.objectContaining({
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: expect.objectContaining({ ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' }),
+        })
+      );
+      expect(chunks).toEqual([
+        "INFO | Loading snapshot 'default_boot'...\n",
+        'WARNING | stderr line\n',
+      ]);
+    });
+
+    it('kills the emulator and stops waiting for its serial when the signal aborts', async () => {
+      const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aborted-start-'));
+      temporaryDirectories.push(outputDir);
+      const deviceName = 'aborted-emulator' as AndroidVirtualDeviceName;
+      const { child, spawnPromise, kill } = createMockEmulatorSpawn();
+      const controller = new AbortController();
+      mockedRetryAsync.mockImplementation(async (fn, { retryOptions, signal }) => {
+        let lastErr: unknown;
+        for (let attempt = 0; attempt <= retryOptions.retries; attempt++) {
+          if (signal?.aborted) {
+            throw lastErr ?? new Error('aborted');
+          }
+          try {
+            return await fn(attempt);
+          } catch (err) {
+            lastErr = err;
+          }
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        throw lastErr;
+      });
+      let serialChecks = 0;
+      mockedSpawn.mockImplementation(((command: string, args: string[]) => {
+        if (command.endsWith('/emulator/emulator')) {
+          return spawnPromise;
+        }
+        if (command === 'adb' && args[0] === 'devices') {
+          serialChecks += 1;
+          if (serialChecks === 2) {
+            controller.abort();
+          }
+          return Promise.resolve({ stdout: 'List of devices attached\n\n', stderr: '' });
+        }
+        throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+      }) as any);
+      const logger = createMockLogger();
+      const onUnexpectedExit = jest.fn();
+
+      await expect(
+        AndroidEmulatorUtils.startAsync({
+          logCapture: buildCapture,
+          deviceName,
+          env: process.env,
+          logcatDirectory: outputDir,
+          logger,
+          onUnexpectedExit,
+          signal: controller.signal,
+        })
+      ).rejects.toThrow();
+      child.emit('exit', null, 'SIGKILL');
+
+      expect(kill).toHaveBeenCalledWith('SIGKILL');
+      expect(serialChecks).toBe(2);
+      // The worker stopped it, so the exit is expected.
+      expect(onUnexpectedExit).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('exited unexpectedly'));
+    });
   });
 
   describe(AndroidEmulatorUtils.findFreeConsolePortAsync, () => {

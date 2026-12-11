@@ -489,90 +489,146 @@ export namespace AndroidEmulatorUtils {
     }
 
     // Add extra config to the device's ini file.
-    const configIniFile = `${env.HOME}/.android/avd/${deviceName}.avd/config.ini`;
+    const configIniFile = `${getAvdDirectory({ env, deviceName })}/config.ini`;
     try {
-      let configIniFileContent = await fs.promises.readFile(configIniFile, 'utf-8');
-
-      // Keep the lower RAM default for older images; newer guests need more headroom for ADB.
-      const apiLevel = systemImagePackage.match(/^system-images;android-(\d+)/)?.[1];
-      const ramSize = !env.DEVICE_RUN_SESSION_ID && apiLevel && Number(apiLevel) < 35 ? 2048 : 4096;
-      logger.info(`Setting hw.ramSize to ${ramSize}.`);
-      configIniFileContent = `${configIniFileContent}\nhw.ramSize=${ramSize}\n`;
-
-      const shouldResizeScreen =
-        env.ANDROID_EMULATOR_ADJUST_SCREEN === 'true' || env.ANDROID_EMULATOR_ADJUST_SCREEN === '1';
-      if (shouldResizeScreen) {
-        const currentDensityString = configIniFileContent.match(/hw.lcd.density=(\d+)/)?.[1];
-        const currentDensity = currentDensityString
-          ? parseInt(currentDensityString, 10)
-          : undefined;
-        const currentHeightString = configIniFileContent.match(/hw.lcd.height=(\d+)/)?.[1];
-        const currentHeight = currentHeightString ? parseInt(currentHeightString, 10) : undefined;
-        const currentWidthString = configIniFileContent.match(/hw.lcd.width=(\d+)/)?.[1];
-        const currentWidth = currentWidthString ? parseInt(currentWidthString, 10) : undefined;
-
-        if (currentDensity && currentDensity > 220) {
-          logger.info(
-            `Current density is ${currentDensity}, which we believe may impact performance.`
-          );
-          if (currentHeight && currentWidth) {
-            const newDensity = 220;
-            logger.info(`Setting hw.lcd.density to ${newDensity}.`);
-            configIniFileContent = `${configIniFileContent}\nhw.lcd.density=${newDensity}\n`;
-
-            const newHeight = Math.round((currentHeight * newDensity) / currentDensity);
-            const newWidth = Math.round((currentWidth * newDensity) / currentDensity);
-            logger.info(
-              `Setting scaled screen resolution: hw.lcd.height to ${newHeight} and hw.lcd.width to ${newWidth}.`
-            );
-            configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${newHeight}\nhw.lcd.width=${newWidth}\n`;
-          } else {
-            logger.info(
-              'Could not find current screen resolution, setting to 1170x540 and 220 ppi.'
-            );
-            configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${1170}\nhw.lcd.width=${540}\nhw.lcd.density=220\n`;
-          }
-        }
-      }
-
-      if (lcdWidth !== null && lcdHeight !== null && lcdDensity !== null) {
-        logger.info(
-          `Setting screen resolution to ${lcdWidth}x${lcdHeight} and density to ${lcdDensity} ppi.`
-        );
-        configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${lcdHeight}\nhw.lcd.width=${lcdWidth}\nhw.lcd.density=${lcdDensity}\n`;
-      }
-
-      const shouldAdjustHeapSize =
-        env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== 'false' &&
-        env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== '0';
-      if (shouldAdjustHeapSize) {
-        const heapSizeString = configIniFileContent.match(/vm.heapSize=(\d\w+)/)?.[1];
-        if (!heapSizeString) {
-          logger.info('Setting vm.heapSize to 768 MB.');
-          configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
-        } else if (heapSizeString) {
-          const heapSize = parseInt(heapSizeString, 10);
-          const lowerCaseHeapSizeString = heapSizeString.toLocaleLowerCase();
-          if (lowerCaseHeapSizeString.includes('g')) {
-            logger.info('vm.heapSize is in GB, skipping adjustment.');
-          } else if (heapSize < 768) {
-            logger.info('Bumping vm.heapSize to 768 MB.');
-            configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
-          }
-        }
-      }
-
-      if (env.ANDROID_EMULATOR_EXTRA_CONFIG) {
-        logger.info(
-          `Adding extra config from $ANDROID_EMULATOR_EXTRA_CONFIG:\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}`
-        );
-        configIniFileContent = `${configIniFileContent}\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}\n`;
-      }
-
-      await fs.promises.writeFile(configIniFile, configIniFileContent);
+      const configIniFileContent = await fs.promises.readFile(configIniFile, 'utf-8');
+      await fs.promises.writeFile(
+        configIniFile,
+        applyAvdConfigEdits(configIniFileContent, {
+          systemImagePackage,
+          lcdWidth,
+          lcdHeight,
+          lcdDensity,
+          env,
+          logger,
+        })
+      );
     } catch (err) {
       logger.warn({ err }, `Failed to add extra config to ${configIniFile}.`);
     }
+  }
+
+  /** The directory of an AVD that `createAsync` creates. */
+  export function getAvdDirectory({
+    env,
+    deviceName,
+  }: {
+    env: NodeJS.ProcessEnv;
+    deviceName: AndroidVirtualDeviceName;
+  }): string {
+    return `${env.HOME}/.android/avd/${deviceName}.avd`;
+  }
+
+  /** The hw.ramSize that `createAsync` sets, in MB. */
+  export function getAvdRamSize({
+    systemImagePackage,
+    env,
+  }: {
+    systemImagePackage: string;
+    env: NodeJS.ProcessEnv;
+  }): number {
+    // Keep the lower RAM default for older images; newer guests need more headroom for ADB.
+    const apiLevel = systemImagePackage.match(/^system-images;android-(\d+)/)?.[1];
+    return !env.DEVICE_RUN_SESSION_ID && apiLevel && Number(apiLevel) < 35 ? 2048 : 4096;
+  }
+
+  /**
+   * The config.ini edits of `createAsync`, applied to the config that `avdmanager` wrote: RAM, the
+   * optional screen and heap changes, and $ANDROID_EMULATOR_EXTRA_CONFIG. Each edit appends lines.
+   */
+  export function applyAvdConfigEdits(
+    configIni: string,
+    {
+      systemImagePackage,
+      lcdWidth,
+      lcdHeight,
+      lcdDensity,
+      env,
+      logger,
+    }: {
+      systemImagePackage: string;
+      lcdWidth: number | null;
+      lcdHeight: number | null;
+      lcdDensity: number | null;
+      env: NodeJS.ProcessEnv;
+      logger?: bunyan;
+    }
+  ): string {
+    let configIniFileContent = configIni;
+
+    const ramSize = getAvdRamSize({ systemImagePackage, env });
+    logger?.info(`Setting hw.ramSize to ${ramSize}.`);
+    configIniFileContent = `${configIniFileContent}\nhw.ramSize=${ramSize}\n`;
+
+    const shouldResizeScreen =
+      env.ANDROID_EMULATOR_ADJUST_SCREEN === 'true' || env.ANDROID_EMULATOR_ADJUST_SCREEN === '1';
+    if (shouldResizeScreen) {
+      const currentDensityString = configIniFileContent.match(/hw.lcd.density=(\d+)/)?.[1];
+      const currentDensity = currentDensityString ? parseInt(currentDensityString, 10) : undefined;
+      const currentHeightString = configIniFileContent.match(/hw.lcd.height=(\d+)/)?.[1];
+      const currentHeight = currentHeightString ? parseInt(currentHeightString, 10) : undefined;
+      const currentWidthString = configIniFileContent.match(/hw.lcd.width=(\d+)/)?.[1];
+      const currentWidth = currentWidthString ? parseInt(currentWidthString, 10) : undefined;
+
+      if (currentDensity && currentDensity > 220) {
+        logger?.info(
+          `Current density is ${currentDensity}, which we believe may impact performance.`
+        );
+        if (currentHeight && currentWidth) {
+          const newDensity = 220;
+          logger?.info(`Setting hw.lcd.density to ${newDensity}.`);
+          configIniFileContent = `${configIniFileContent}\nhw.lcd.density=${newDensity}\n`;
+
+          const newHeight = Math.round((currentHeight * newDensity) / currentDensity);
+          const newWidth = Math.round((currentWidth * newDensity) / currentDensity);
+          logger?.info(
+            `Setting scaled screen resolution: hw.lcd.height to ${newHeight} and hw.lcd.width to ${newWidth}.`
+          );
+          configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${newHeight}\nhw.lcd.width=${newWidth}\n`;
+        } else {
+          logger?.info(
+            'Could not find current screen resolution, setting to 1170x540 and 220 ppi.'
+          );
+          configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${1170}\nhw.lcd.width=${540}\nhw.lcd.density=220\n`;
+        }
+      }
+    }
+
+    if (lcdWidth !== null && lcdHeight !== null && lcdDensity !== null) {
+      logger?.info(
+        `Setting screen resolution to ${lcdWidth}x${lcdHeight} and density to ${lcdDensity} ppi.`
+      );
+      configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${lcdHeight}\nhw.lcd.width=${lcdWidth}\nhw.lcd.density=${lcdDensity}\n`;
+    }
+
+    const shouldAdjustHeapSize =
+      env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== 'false' &&
+      env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== '0';
+    if (shouldAdjustHeapSize) {
+      const heapSizeString = configIniFileContent.match(/vm.heapSize=(\d\w+)/)?.[1];
+      if (!heapSizeString) {
+        logger?.info('Setting vm.heapSize to 768 MB.');
+        configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
+      } else if (heapSizeString) {
+        const heapSize = parseInt(heapSizeString, 10);
+        const lowerCaseHeapSizeString = heapSizeString.toLocaleLowerCase();
+        if (lowerCaseHeapSizeString.includes('g')) {
+          logger?.info('vm.heapSize is in GB, skipping adjustment.');
+        } else if (heapSize < 768) {
+          logger?.info('Bumping vm.heapSize to 768 MB.');
+          configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
+        }
+      }
+    }
+
+    if (env.ANDROID_EMULATOR_EXTRA_CONFIG) {
+      logger?.info(
+        `Adding extra config from $ANDROID_EMULATOR_EXTRA_CONFIG:\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}`
+      );
+      configIniFileContent = `${configIniFileContent}\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}\n`;
+    }
+
+    return configIniFileContent;
   }
 
   export async function cloneAsync({
@@ -661,6 +717,44 @@ export namespace AndroidEmulatorUtils {
     }
   }
 
+  /** Environment variables that `startAsync` sets for every emulator, after `extraEnv`. */
+  export const EMULATOR_ENV_OVERRIDES: Readonly<Record<string, string>> = {
+    // We don't need to wait for emulator to exit gracefully.
+    ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1',
+  };
+
+  /** The emulator arguments of `startAsync`, without the arguments of a launch gate. */
+  export function getEmulatorArgs({
+    deviceName,
+    logcatOutputPath,
+    consolePort,
+    env,
+  }: {
+    deviceName: AndroidVirtualDeviceName;
+    logcatOutputPath?: string;
+    consolePort?: number;
+    env: NodeJS.ProcessEnv;
+  }): string[] {
+    return [
+      '-no-window',
+      '-no-boot-anim',
+      '-writable-system',
+      '-noaudio',
+      '-no-snapshot-save',
+      ...(logcatOutputPath !== undefined
+        ? ['-logcat', '*:v', '-logcat-output', logcatOutputPath]
+        : []),
+      '-avd',
+      deviceName,
+      '-accel',
+      'on',
+      ...(consolePort !== undefined ? ['-port', String(consolePort)] : []),
+      ...(typeof env.ANDROID_EMULATOR_EXTRA_ARGS === 'string'
+        ? env.ANDROID_EMULATOR_EXTRA_ARGS.split(' ')
+        : []),
+    ];
+  }
+
   export async function startAsync({
     deviceName,
     env,
@@ -671,6 +765,8 @@ export namespace AndroidEmulatorUtils {
     extraEnv = {},
     logger,
     onUnexpectedExit,
+    onOutput,
+    signal,
   }: {
     deviceName: AndroidVirtualDeviceName;
     env: NodeJS.ProcessEnv;
@@ -688,6 +784,16 @@ export namespace AndroidEmulatorUtils {
     logger?: bunyan;
     /** Called after that warning, with the same exit. */
     onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
+    /**
+     * Gets each chunk of the emulator's stdout and stderr. The output is piped for it also when no
+     * log source records the emulator output.
+     */
+    onOutput?: (chunk: string) => void;
+    /**
+     * When it aborts before `startAsync` returns, `startAsync` kills the emulator process (an
+     * expected exit) and stops waiting for its serial.
+     */
+    signal?: AbortSignal;
   }): Promise<{
     emulatorPromise: SpawnPromise<SpawnResult>;
     serialId: AndroidDeviceSerialId;
@@ -717,29 +823,18 @@ export namespace AndroidEmulatorUtils {
       ? await logCapture.prepareLogcatOutputAsync(logcatOutputPath)
       : undefined;
     const emulatorCommand = `${process.env.ANDROID_HOME}/emulator/emulator`;
-    const emulatorArgs = [
-      '-no-window',
-      '-no-boot-anim',
-      '-writable-system',
-      '-noaudio',
-      '-no-snapshot-save',
-      ...(logcatOutput ? ['-logcat', '*:v', '-logcat-output', logcatOutput.path] : []),
-      '-avd',
+    const emulatorArgs = getEmulatorArgs({
       deviceName,
-      '-accel',
-      'on',
-      ...(consolePort !== undefined ? ['-port', String(consolePort)] : []),
-      ...(typeof env.ANDROID_EMULATOR_EXTRA_ARGS === 'string'
-        ? env.ANDROID_EMULATOR_EXTRA_ARGS.split(' ')
-        : []),
-    ];
+      logcatOutputPath: logcatOutput?.path,
+      consolePort,
+      env,
+    });
     const emulatorEnv = {
       ...env,
       ...extraEnv,
-      // We don't need to wait for emulator to exit gracefully.
-      ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1',
+      ...EMULATOR_ENV_OVERRIDES,
     };
-    const outputStdio = emulatorOutputPath ? 'pipe' : 'ignore';
+    const outputStdio = emulatorOutputPath || onOutput ? 'pipe' : 'ignore';
     const emulatorPromise = launchGate
       ? spawn(
           launchGate.wrapperCommand,
@@ -789,6 +884,14 @@ export namespace AndroidEmulatorUtils {
         void logCapture.finishFileAsync(emulatorOutputPath);
       });
     }
+    if (onOutput) {
+      // A 'data' listener also keeps the pipes flowing when no log source reads them.
+      for (const input of [emulatorPromise.child.stdout, emulatorPromise.child.stderr]) {
+        input?.on('data', (chunk: Buffer | string) => {
+          onOutput(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+        });
+      }
+    }
     // Piped stdio creates socket handles in this process which, unlike inherited
     // file descriptors, keep the event loop alive for as long as the emulator runs.
     // We never stop the emulator explicitly, so without unref-ing these the process
@@ -803,12 +906,25 @@ export namespace AndroidEmulatorUtils {
     // Track exit and capture a bounded startup output tail after logCapture.attach
     // so pipes stay in the right order and we never miss early fatal stderr lines.
     const tracker = trackEmulatorProcess(emulatorPromise, {
-      capturePipedStdio: Boolean(emulatorOutputPath),
+      capturePipedStdio: outputStdio === 'pipe',
     });
     // If emulator fails to start, throw its error.
     if (!emulatorPromise.child.pid) {
       tracker.stopOutputCapture();
       await emulatorPromise;
+    }
+    const stopOnAbort = (): void => {
+      launch.exitExpected = true;
+      try {
+        emulatorPromise.child.kill('SIGKILL');
+      } catch {
+        // Ignore errors when killing an already-terminated process.
+      }
+    };
+    if (signal?.aborted) {
+      stopOnAbort();
+    } else {
+      signal?.addEventListener('abort', stopOnAbort, { once: true });
     }
     if (launchGate && emulatorPromise.child.pid) {
       try {
@@ -853,10 +969,13 @@ export namespace AndroidEmulatorUtils {
             retryIntervalMs: 1_000,
           },
           shouldRetry: err => !(err instanceof AndroidEmulatorExitedError),
-          signal: abortController.signal,
+          signal: signal
+            ? AbortSignal.any([abortController.signal, signal])
+            : abortController.signal,
         }
       );
     } catch (err) {
+      signal?.removeEventListener('abort', stopOnAbort);
       // The caller deletes a launch that has no serial, so a later exit is expected.
       launch.exitExpected = true;
       if (err instanceof AndroidEmulatorExitedError) {
@@ -878,6 +997,7 @@ export namespace AndroidEmulatorUtils {
     } finally {
       unsubscribeAbort();
     }
+    signal?.removeEventListener('abort', stopOnAbort);
     launchSerialId = serialId;
     launchesBySerialId.set(serialId, launch);
 

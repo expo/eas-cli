@@ -525,6 +525,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdWidth: 720,
         lcdHeight: 1600,
         lcdDensity: 300,
+        // The session starts one emulator, so it can use a matching baked snapshot.
+        allowBakedSnapshot: true,
       })
     );
 
