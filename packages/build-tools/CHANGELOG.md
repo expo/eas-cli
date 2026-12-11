@@ -1,5 +1,29 @@
 # @expo/build-tools
 
+## 28.3.0
+
+### Minor Changes
+
+- Add `android.uploadDebugSymbols` to build profiles, which uploads the R8 mapping file of an Android build to Expo Observe so Java and Kotlin crashes are deobfuscated. ([#5052](https://github.com/expo/eas-cli/pull/5052) by [@kadikraman](https://github.com/kadikraman))
+- Upload a small WebP copy of each simulator session screenshot wider than 480 px as a `screenshot-thumbnail` artifact, so the website lists load faster. The screenshot and its copy share a `thumbnailKey` in their metadata. A separate queue makes the copies, so a slow copy never delays a screenshot upload. `eas simulator:get` does not show these copies. ([#4871](https://github.com/expo/eas-cli/pull/4871) by [@szdziedzic](https://github.com/szdziedzic))
+- Save the name, identifier, version and build version of the built app, and the hash and message of the checked-out commit, to the build metadata of build jobs that carry `builder: xcode`. ([#4997](https://github.com/expo/eas-cli/pull/4997) by [@hSATAC](https://github.com/hSATAC))
+- Set the build number of the Xcode project when a build job with `builder: xcode` carries `autoIncrement`. ([#4979](https://github.com/expo/eas-cli/pull/4979) by [@hSATAC](https://github.com/hSATAC))
+- Run the Xcode build steps when the build job carries `builder: xcode`. ([#4932](https://github.com/expo/eas-cli/pull/4932) by [@hSATAC](https://github.com/hSATAC))
+
+### Patch Changes
+
+- Open Android development-client server URLs in the installed app's initial intent when no launch arguments are supplied. ([#5049](https://github.com/expo/eas-cli/pull/5049) by [@vonovak](https://github.com/vonovak))
+- End a Simulator session with a system error (tracking code `EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY`) when its Android Emulator exits without the worker stopping it, so the session ends as errored instead of stopped. ([#5046](https://github.com/expo/eas-cli/pull/5046) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Resolve the Android launcher activity with the package manager of the emulator after `eas/install_build` installs the app, instead of `aapt2 dump badging`, so a launcher that the app disabled is never launched. Skip launchers that `adb shell am start` cannot start (not exported, or protected by an `android:permission` that the shell does not hold), and prefer launchers that require no permission. Prefer `LEANBACK_LAUNCHER` on Android TV and `LAUNCHER` on other devices. Launcher resolution requires Android 7.0 (API level 24) or newer. `eas/launch_application` resolves the launcher the same way when `activity_name` is not set or empty, adds the `MAIN` action when it launches a launcher activity (also when `activity_name` comes from `eas/install_build`) and `launch_args` sets no action, data URI, MIME type, or category, and uses the last `--user` from `launch_args` for the launch and `open_url`. ([#4988](https://github.com/expo/eas-cli/pull/4988) by [@szdziedzic](https://github.com/szdziedzic))
+- Send the display rotation with Android session previews by capturing them through serve-emu's automated screenshot, and keep adb screencap for expo-device-hub versions without it and for captures that serve-emu cannot take. ([#4994](https://github.com/expo/eas-cli/pull/4994) by [@gwdp](https://github.com/gwdp))
+- Preserve explicit archive URL extensions when redirects omit them in `eas/download_build`, report invalid-APK `aapt2 dump badging` format failures in `eas/install_build` as `EAS_INSTALL_BUILD_INVALID_ARTIFACT` user errors without misclassifying local I/O errors, and install valid APKs even when downloaded with a non-`.apk` filename. ([#4986](https://github.com/expo/eas-cli/pull/4986) by [@szdziedzic](https://github.com/szdziedzic))
+- Handle Android `am start -W` multi-attempt (`-R`) exit-0 launch failures and prefer terminal `Error type 3` activity-class diagnostics over echoed intent lines in `eas/launch_application`. ([#5032](https://github.com/expo/eas-cli/pull/5032) by [@szdziedzic](https://github.com/szdziedzic))
+- Capture iOS session previews as serve-sim exec-ws binary output instead of a staged file path. ([#4993](https://github.com/expo/eas-cli/pull/4993) by [@gwdp](https://github.com/gwdp))
+- Send the display rotation that serve-sim reports with iOS session previews. ([#4891](https://github.com/expo/eas-cli/pull/4891) by [@gwdp](https://github.com/gwdp))
+- Use the screenshot path returned by serve-sim for session previews, and reject paths outside the requested capture. ([#4840](https://github.com/expo/eas-cli/pull/4840) by [@gwdp](https://github.com/gwdp))
+- Tell the `eas/run_agent` agent the ID of the Expo project its job belongs to, so it can pass it as `appId` to the Expo MCP tools without help from the prompt. ([#4937](https://github.com/expo/eas-cli/pull/4937) by [@sswrk](https://github.com/sswrk))
+- Reduce simulator session startup latency by polling faster during startup with backoff and removing redundant `sudo xcode-select -s` calls from iOS simulator sessions. ([#5031](https://github.com/expo/eas-cli/pull/5031) by [@szdziedzic](https://github.com/szdziedzic))
+
 ## 28.2.0
 
 No changes in this release.

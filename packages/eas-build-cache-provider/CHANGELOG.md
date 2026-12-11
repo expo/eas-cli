@@ -1,5 +1,9 @@
 # eas-build-cache-provider
 
+## 28.3.0
+
+No changes in this release.
+
 ## 28.2.0
 
 No changes in this release.

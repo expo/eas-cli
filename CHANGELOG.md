@@ -2,6 +2,50 @@
 
 This is the log of notable changes to EAS CLI and related packages.
 
+## [28.3.0](https://github.com/expo/eas-cli/releases/tag/v28.3.0) - 2026-12-11
+
+### 🎉 New features
+
+- [eas-cli][eas-json][eas-build-job][build-tools] Add `android.uploadDebugSymbols` to build profiles, which uploads the R8 mapping file of an Android build to Expo Observe so Java and Kotlin crashes are deobfuscated. ([#5052](https://github.com/expo/eas-cli/pull/5052) by [@kadikraman](https://github.com/kadikraman))
+- [eas-cli] Add `integrations:github:connect` and `integrations:github:status` to link GitHub repositories to EAS projects from the CLI. ([#4538](https://github.com/expo/eas-cli/pull/4538) by [@tchayen](https://github.com/tchayen))
+- [eas-cli] Add a repeatable `--attribute key=value` filter to `observe:errors`. ([#5073](https://github.com/expo/eas-cli/pull/5073) by [@Ubax](https://github.com/Ubax))
+- [eas-cli] Accept `--attribute` as an alias of `--property` on `observe:events`. ([#5072](https://github.com/expo/eas-cli/pull/5072) by [@Ubax](https://github.com/Ubax))
+- [eas-cli] Use the account's available Observe errors and crashes query window and explain when a requested range requires an upgrade. ([#4977](https://github.com/expo/eas-cli/pull/4977) by [@AbbanMustafa](https://github.com/AbbanMustafa))
+- [eas-cli] Add a repeatable `--attribute key=value` filter to `observe:traces`. ([#5074](https://github.com/expo/eas-cli/pull/5074) by [@Ubax](https://github.com/Ubax))
+- [build-tools][eas-cli] Upload a small WebP copy of each simulator session screenshot wider than 480 px as a `screenshot-thumbnail` artifact, so the website lists load faster. The screenshot and its copy share a `thumbnailKey` in their metadata. A separate queue makes the copies, so a slow copy never delays a screenshot upload. `eas simulator:get` does not show these copies. ([#4871](https://github.com/expo/eas-cli/pull/4871) by [@szdziedzic](https://github.com/szdziedzic))
+- [build-tools] Save the name, identifier, version and build version of the built app, and the hash and message of the checked-out commit, to the build metadata of build jobs that carry `builder: xcode`. ([#4997](https://github.com/expo/eas-cli/pull/4997) by [@hSATAC](https://github.com/hSATAC))
+- [build-tools] Set the build number of the Xcode project when a build job with `builder: xcode` carries `autoIncrement`. ([#4979](https://github.com/expo/eas-cli/pull/4979) by [@hSATAC](https://github.com/hSATAC))
+- [build-tools] Run the Xcode build steps when the build job carries `builder: xcode`. ([#4932](https://github.com/expo/eas-cli/pull/4932) by [@hSATAC](https://github.com/hSATAC))
+
+### 🐛 Bug fixes
+
+- [build-tools] Open Android development-client server URLs in the installed app's initial intent when no launch arguments are supplied. ([#5049](https://github.com/expo/eas-cli/pull/5049) by [@vonovak](https://github.com/vonovak))
+- [build-tools] End a Simulator session with a system error (tracking code `EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY`) when its Android Emulator exits without the worker stopping it, so the session ends as errored instead of stopped. ([#5046](https://github.com/expo/eas-cli/pull/5046) by [@sjkim-expo](https://github.com/sjkim-expo))
+- [build-tools] Resolve the Android launcher activity with the package manager of the emulator after `eas/install_build` installs the app, instead of `aapt2 dump badging`, so a launcher that the app disabled is never launched. Skip launchers that `adb shell am start` cannot start (not exported, or protected by an `android:permission` that the shell does not hold), and prefer launchers that require no permission. Prefer `LEANBACK_LAUNCHER` on Android TV and `LAUNCHER` on other devices. Launcher resolution requires Android 7.0 (API level 24) or newer. `eas/launch_application` resolves the launcher the same way when `activity_name` is not set or empty, adds the `MAIN` action when it launches a launcher activity (also when `activity_name` comes from `eas/install_build`) and `launch_args` sets no action, data URI, MIME type, or category, and uses the last `--user` from `launch_args` for the launch and `open_url`. ([#4988](https://github.com/expo/eas-cli/pull/4988) by [@szdziedzic](https://github.com/szdziedzic))
+- [build-tools] Send the display rotation with Android session previews by capturing them through serve-emu's automated screenshot, and keep adb screencap for expo-device-hub versions without it and for captures that serve-emu cannot take. ([#4994](https://github.com/expo/eas-cli/pull/4994) by [@gwdp](https://github.com/gwdp))
+- [build-tools] Preserve explicit archive URL extensions when redirects omit them in `eas/download_build`, report invalid-APK `aapt2 dump badging` format failures in `eas/install_build` as `EAS_INSTALL_BUILD_INVALID_ARTIFACT` user errors without misclassifying local I/O errors, and install valid APKs even when downloaded with a non-`.apk` filename. ([#4986](https://github.com/expo/eas-cli/pull/4986) by [@szdziedzic](https://github.com/szdziedzic))
+- [eas-cli] Don't warn that a production build uses Expo Go when the project doesn't depend on `expo`. ([#5053](https://github.com/expo/eas-cli/pull/5053) by [@gabrieldonadel](https://github.com/gabrieldonadel))
+- [build-tools] Handle Android `am start -W` multi-attempt (`-R`) exit-0 launch failures and prefer terminal `Error type 3` activity-class diagnostics over echoed intent lines in `eas/launch_application`. ([#5032](https://github.com/expo/eas-cli/pull/5032) by [@szdziedzic](https://github.com/szdziedzic))
+- [eas-cli] Include Google Cloud Storage error details (`Code`, `Message`, and `Details`) and a `GCS request details` line (the UTC time, the request URL without its query string, and, when available, the upload ID) when signed upload requests fail, log safe upload diagnostics with `EXPO_DEBUG=1`, and stop retrying non-retryable 4xx presigned POST uploads. ([#5083](https://github.com/expo/eas-cli/pull/5083) by [@gwdp](https://github.com/gwdp))
+- [build-tools] Capture iOS session previews as serve-sim exec-ws binary output instead of a staged file path. ([#4993](https://github.com/expo/eas-cli/pull/4993) by [@gwdp](https://github.com/gwdp))
+- [build-tools] Send the display rotation that serve-sim reports with iOS session previews. ([#4891](https://github.com/expo/eas-cli/pull/4891) by [@gwdp](https://github.com/gwdp))
+- [build-tools] Use the screenshot path returned by serve-sim for session previews, and reject paths outside the requested capture. ([#4840](https://github.com/expo/eas-cli/pull/4840) by [@gwdp](https://github.com/gwdp))
+- [eas-cli] Name the Xcode target of a managed iOS project with the project's own `@expo/config-plugins`, so an app name with accented letters (`Café Example`) gets the same target name as SDK 58 prebuild instead of failing with "Could not find target". ([#4802](https://github.com/expo/eas-cli/pull/4802) by [@LizunovSergey](https://github.com/LizunovSergey))
+- [eas-cli] Use active incidents in outage warnings so the CLI doesn't show a resolved incident as the reason. ([#5087](https://github.com/expo/eas-cli/pull/5087) by [@gwdp](https://github.com/gwdp))
+- [build-tools] Tell the `eas/run_agent` agent the ID of the Expo project its job belongs to, so it can pass it as `appId` to the Expo MCP tools without help from the prompt. ([#4937](https://github.com/expo/eas-cli/pull/4937) by [@sswrk](https://github.com/sswrk))
+- [eas-cli] Send the reason when the CLI stops a simulator session: a user stop for `eas simulator:stop` and Ctrl+C, the startup timeout, or a local error such as a failed import or a local egress failure. ([#5045](https://github.com/expo/eas-cli/pull/5045) by [@sjkim-expo](https://github.com/sjkim-expo))
+- [eas-cli][build-tools] Reduce simulator session startup latency by polling faster during startup with backoff and removing redundant `sudo xcode-select -s` calls from iOS simulator sessions. ([#5031](https://github.com/expo/eas-cli/pull/5031) by [@szdziedzic](https://github.com/szdziedzic))
+- [eas-cli] Fetch only the newest TestFlight builds in `eas submit:status` instead of the whole build history, which took an hour or more on apps with many builds. ([#5022](https://github.com/expo/eas-cli/pull/5022) by [@sswrk](https://github.com/sswrk))
+- [worker] Copy the shared type declarations into the directory where the worker tarball is built, so build-tools compiles there. ([#5047](https://github.com/expo/eas-cli/pull/5047) by [@hSATAC](https://github.com/hSATAC))
+- [worker] Skip the project dependencies report for build jobs that carry `builder`. ([#4933](https://github.com/expo/eas-cli/pull/4933) by [@hSATAC](https://github.com/hSATAC))
+
+### 🧹 Chores
+
+- [build-tools] Add the step functions that install the iOS signing credentials stored on EAS, configure the Xcode project to sign with them, and build it with fastlane gym. ([#4930](https://github.com/expo/eas-cli/pull/4930) by [@hSATAC](https://github.com/hSATAC))
+- [build-tools] Add the step functions that install pods when the project directory holds a Podfile and detect the Xcode project. ([#4929](https://github.com/expo/eas-cli/pull/4929) by [@hSATAC](https://github.com/hSATAC))
+- [build-tools] Add the function that reads the signing credentials stored on EAS for an iOS build and checks that the build can use them. ([#4963](https://github.com/expo/eas-cli/pull/4963) by [@hSATAC](https://github.com/hSATAC))
+- [build-tools] Add the step function that verifies the built iOS app, an IPA or a simulator app bundle. ([#4931](https://github.com/expo/eas-cli/pull/4931) by [@hSATAC](https://github.com/hSATAC))
+
 ## [28.2.0](https://github.com/expo/eas-cli/releases/tag/v28.2.0) - 2026-12-05
 
 ### 🎉 New features

@@ -1,5 +1,27 @@
 # eas-cli
 
+## 28.3.0
+
+### Minor Changes
+
+- Add `android.uploadDebugSymbols` to build profiles, which uploads the R8 mapping file of an Android build to Expo Observe so Java and Kotlin crashes are deobfuscated. ([#5052](https://github.com/expo/eas-cli/pull/5052) by [@kadikraman](https://github.com/kadikraman))
+- Add `integrations:github:connect` and `integrations:github:status` to link GitHub repositories to EAS projects from the CLI. ([#4538](https://github.com/expo/eas-cli/pull/4538) by [@tchayen](https://github.com/tchayen))
+- Add a repeatable `--attribute key=value` filter to `observe:errors`. ([#5073](https://github.com/expo/eas-cli/pull/5073) by [@Ubax](https://github.com/Ubax))
+- Accept `--attribute` as an alias of `--property` on `observe:events`. ([#5072](https://github.com/expo/eas-cli/pull/5072) by [@Ubax](https://github.com/Ubax))
+- Use the account's available Observe errors and crashes query window and explain when a requested range requires an upgrade. ([#4977](https://github.com/expo/eas-cli/pull/4977) by [@AbbanMustafa](https://github.com/AbbanMustafa))
+- Add a repeatable `--attribute key=value` filter to `observe:traces`. ([#5074](https://github.com/expo/eas-cli/pull/5074) by [@Ubax](https://github.com/Ubax))
+
+### Patch Changes
+
+- Don't warn that a production build uses Expo Go when the project doesn't depend on `expo`. ([#5053](https://github.com/expo/eas-cli/pull/5053) by [@gabrieldonadel](https://github.com/gabrieldonadel))
+- Include Google Cloud Storage error details (`Code`, `Message`, and `Details`) and a `GCS request details` line (the UTC time, the request URL without its query string, and, when available, the upload ID) when signed upload requests fail, log safe upload diagnostics with `EXPO_DEBUG=1`, and stop retrying non-retryable 4xx presigned POST uploads. ([#5083](https://github.com/expo/eas-cli/pull/5083) by [@gwdp](https://github.com/gwdp))
+- Name the Xcode target of a managed iOS project with the project's own `@expo/config-plugins`, so an app name with accented letters (`Café Example`) gets the same target name as SDK 58 prebuild instead of failing with "Could not find target". ([#4802](https://github.com/expo/eas-cli/pull/4802) by [@LizunovSergey](https://github.com/LizunovSergey))
+- Use active incidents in outage warnings so the CLI doesn't show a resolved incident as the reason. ([#5087](https://github.com/expo/eas-cli/pull/5087) by [@gwdp](https://github.com/gwdp))
+- Upload a small WebP copy of each simulator session screenshot wider than 480 px as a `screenshot-thumbnail` artifact, so the website lists load faster. The screenshot and its copy share a `thumbnailKey` in their metadata. A separate queue makes the copies, so a slow copy never delays a screenshot upload. `eas simulator:get` does not show these copies. ([#4871](https://github.com/expo/eas-cli/pull/4871) by [@szdziedzic](https://github.com/szdziedzic))
+- Send the reason when the CLI stops a simulator session: a user stop for `eas simulator:stop` and Ctrl+C, the startup timeout, or a local error such as a failed import or a local egress failure. ([#5045](https://github.com/expo/eas-cli/pull/5045) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Reduce simulator session startup latency by polling faster during startup with backoff and removing redundant `sudo xcode-select -s` calls from iOS simulator sessions. ([#5031](https://github.com/expo/eas-cli/pull/5031) by [@szdziedzic](https://github.com/szdziedzic))
+- Fetch only the newest TestFlight builds in `eas submit:status` instead of the whole build history, which took an hour or more on apps with many builds. ([#5022](https://github.com/expo/eas-cli/pull/5022) by [@sswrk](https://github.com/sswrk))
+
 ## 28.2.0
 
 ### Minor Changes

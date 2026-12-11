@@ -1,5 +1,11 @@
 # @expo/eas-build-job
 
+## 28.3.0
+
+### Minor Changes
+
+- Add `android.uploadDebugSymbols` to build profiles, which uploads the R8 mapping file of an Android build to Expo Observe so Java and Kotlin crashes are deobfuscated. ([#5052](https://github.com/expo/eas-cli/pull/5052) by [@kadikraman](https://github.com/kadikraman))
+
 ## 28.2.0
 
 No changes in this release.

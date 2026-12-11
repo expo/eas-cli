@@ -1,5 +1,12 @@
 # @expo/worker
 
+## 28.3.0
+
+### Patch Changes
+
+- Copy the shared type declarations into the directory where the worker tarball is built, so build-tools compiles there. ([#5047](https://github.com/expo/eas-cli/pull/5047) by [@hSATAC](https://github.com/hSATAC))
+- Skip the project dependencies report for build jobs that carry `builder`. ([#4933](https://github.com/expo/eas-cli/pull/4933) by [@hSATAC](https://github.com/hSATAC))
+
 ## 28.2.0
 
 No changes in this release.
