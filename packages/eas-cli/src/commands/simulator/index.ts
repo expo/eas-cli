@@ -274,6 +274,12 @@ With local egress, actions wait for the connection and require interactive mode.
       description:
         'Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the link can control the simulator. With --json, include previewApiUrl and its token for API clients when available.',
     }),
+    'screen-recording': Flags.boolean({
+      description:
+        '[default: true] Record simulator screen video and periodic preview thumbnails for the session. Pass --no-screen-recording to disable.',
+      default: true,
+      allowNo: true,
+    }),
     ...EasNonInteractiveAndJsonFlags,
   };
 
@@ -486,6 +492,7 @@ With local egress, actions wait for the connection and require interactive mode.
             platform,
             type: DEVICE_RUN_SESSION_TYPE_BY_FLAG_VALUE[flags.type],
             publicPreview: flags['public-link'] ?? false,
+            ...(flags['screen-recording'] === false ? { screenRecording: false } : {}),
             packageVersion: flags['package-version'],
             networkCapture: flags['network-capture'],
             ...(flags['network-capture-recording'] ? { networkCaptureRecording: true } : {}),

@@ -48546,6 +48546,18 @@
             "deprecationReason": null
           },
           {
+            "name": "screenRecording",
+            "description": "Record simulator screen video and periodic preview thumbnails for the session. Defaults to\ntrue. Set to false to disable automatic screen recording and preview thumbnails for privacy.",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Boolean",
+              "ofType": null
+            },
+            "defaultValue": null,
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "sdkVersion",
             "description": "Expo SDK version used to select an Expo Go application archive. Only supported when expoGo is\ntrue. If omitted, the current Expo Go archive for the platform is used.",
             "type": {
@@ -52900,6 +52912,22 @@
               "kind": "UNION",
               "name": "DeviceRunSessionRemoteConfig",
               "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "screenRecording",
+            "description": "Whether default session screen recording and periodic preview thumbnails are enabled.",
+            "args": [],
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Boolean",
+                "ofType": null
+              }
             },
             "isDeprecated": false,
             "deprecationReason": null

@@ -157,6 +157,7 @@ function makeDeviceRunSession(overrides: Partial<DeviceRunSessionById> = {}): De
     name: null,
     tags: [],
     publicPreview: false,
+    screenRecording: true,
     status: DeviceRunSessionStatus.InProgress,
     type: DeviceRunSessionType.AgentDevice,
     platform: AppPlatform.Ios,
@@ -3941,6 +3942,45 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(Log.warn).toHaveBeenCalledWith(
       'Failed to stop simulator session session-123: gateway timeout'
+    );
+  });
+
+  it('omits screenRecording by default and sends screenRecording: false when --no-screen-recording is passed', async () => {
+    const { command: defaultCommand } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--json',
+    ]);
+    await defaultCommand.runAsync();
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('screenRecording');
+
+    jest.clearAllMocks();
+    const { command: explicitEnabledCommand } = createCommand([
+      '--platform',
+      'ios',
+      '--screen-recording',
+      '--non-interactive',
+      '--json',
+    ]);
+    await explicitEnabledCommand.runAsync();
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledTimes(1);
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('screenRecording');
+
+    jest.clearAllMocks();
+    mockByIdAsync.mockResolvedValue(makeDeviceRunSession({ screenRecording: false }));
+    const { command: disabledCommand } = createCommand([
+      '--platform',
+      'ios',
+      '--no-screen-recording',
+      '--non-interactive',
+      '--json',
+    ]);
+    await disabledCommand.runAsync();
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({ screenRecording: false })
     );
   });
 });
