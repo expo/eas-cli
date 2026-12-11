@@ -27,7 +27,6 @@ export default class Download extends EasCommand {
   static override description =
     'download a simulator/emulator build by build ID or fingerprint hash';
 
-
   static override flags = {
     'build-id': Flags.string({
       aliases: ['id'],
@@ -192,7 +191,9 @@ export default class Download extends EasCommand {
     try {
       return await BuildQuery.byIdAsync(graphqlClient, buildId);
     } catch (error: any) {
-      throw new Error(`Could not find build with ID ${buildId}: ${error.message}`);
+      throw new Error(`Could not find build with ID ${buildId}: ${error.message}`, {
+        cause: error,
+      });
     }
   }
 
@@ -233,11 +234,7 @@ export default class Download extends EasCommand {
   }
 
   async getPathToBuildArtifactAsync(build: BuildFragment, platform: AppPlatform): Promise<string> {
-    const cachedBuildArtifactPath = getEasBuildRunCachedAppPath(
-      build.app.id,
-      build.id,
-      platform
-    );
+    const cachedBuildArtifactPath = getEasBuildRunCachedAppPath(build.app.id, build.id, platform);
     if (await fs.pathExists(cachedBuildArtifactPath)) {
       Log.newLine();
       Log.log(`Using cached build...`);

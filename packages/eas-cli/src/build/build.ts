@@ -1,4 +1,11 @@
-import { ArchiveSource, ArchiveSourceType, BuildJob, Metadata, Platform, formatBytes } from '@expo/eas-build-job';
+import {
+  ArchiveSource,
+  ArchiveSourceType,
+  BuildJob,
+  Metadata,
+  Platform,
+  formatBytes,
+} from '@expo/eas-build-job';
 import { CredentialsSource } from '@expo/eas-json';
 import assert from 'assert';
 import chalk from 'chalk';
@@ -51,6 +58,7 @@ import { BuildEvent } from '../analytics/AnalyticsManager';
 import { withAnalyticsAsync } from '../analytics/common';
 import { formatStarterSubscribeCommand } from '../billing/plans';
 import { ExpoGraphqlClient } from '../commandUtils/context/contextUtils/createGraphqlClient';
+import { isPermissionDenied, isPermissionErrorCode } from '../commandUtils/commandError';
 import { EasCommandError } from '../commandUtils/errors';
 import { LogsState } from '../commandUtils/logs/state';
 import { LogsWatcher } from '../commandUtils/logs/watcher';
@@ -283,17 +291,25 @@ export async function handleBuildRequestErrorAsync(
     throw new EasBuildTooManyPendingBuildsError(
       `You have already reached the maximum number of pending ${requestedPlatformDisplayNames[platform]} builds for your account. Try again later.`
     );
-  } else if (graphQLErrorCode === 'UNAUTHORIZED') {
+  } else if (!error?.networkError && isPermissionErrorCode(graphQLErrorCode)) {
     const requestId = graphQLErrors[0]?.extensions?.requestId;
-    throw new EasBuildUnauthorizedError(
-      `${graphQLErrors[0]?.message}${requestId ? `\nRequest ID: ${requestId}` : ''}\n\nRun ${chalk.bold(
-        'eas whoami'
-      )} to check the user you are logged in as and your permission grant. Run ${chalk.bold(
-        'eas login'
-      )} to change the user or permission grant.\n\nIf your build profile in eas.json uses ${chalk.bold(
-        'permissions.account.role'
-      )}, it may mean your credentials do not grant the requested role.`
+    const diagnostics = graphQLErrors.map(({ message, extensions }) =>
+      extensions?.requestId ? `${message}\nRequest ID: ${extensions.requestId}` : message
     );
+    const message = `${diagnostics.join('\n')}\n\nRun ${chalk.bold(
+      'eas whoami'
+    )} to check the user you are logged in as and your permission grant. Run ${chalk.bold(
+      'eas login'
+    )} to change the user or permission grant.\n\nIf your build profile in eas.json uses ${chalk.bold(
+      'permissions.account.role'
+    )}, it may mean your credentials do not grant the requested role.`;
+    if (isPermissionDenied(graphQLErrors)) {
+      throw new EasBuildUnauthorizedError(
+        message,
+        typeof requestId === 'string' ? requestId : undefined
+      );
+    }
+    throw new Error(message, { cause: error });
   } else if (Array.isArray(error?.graphQLErrors)) {
     const errorDetails = formatBuildRequestErrorDetails(error, graphQLErrors);
     throw new Error(

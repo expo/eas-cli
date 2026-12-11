@@ -22,6 +22,13 @@ export class EasBuildDownForMaintenanceError extends EasCommandError {}
 
 export class EasBuildTooManyPendingBuildsError extends EasCommandError {}
 
-export class EasBuildUnauthorizedError extends EasCommandError {}
+export class EasBuildUnauthorizedError extends EasCommandError {
+  override readonly details: { requestId?: string };
+
+  constructor(message: string, requestId?: string) {
+    super(message, { code: 'EAS_PERMISSION_DENIED' });
+    this.details = { requestId };
+  }
+}
 
 export class EasBuildProjectArchiveUploadError extends EasCommandError {}

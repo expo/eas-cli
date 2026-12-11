@@ -1,5 +1,8 @@
+import { CombinedError } from '@urql/core';
+
+import { describeCommandError } from '../../../commandUtils/commandError';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
-import { getMockOclifConfig } from '../../../__tests__/commands/utils';
+import { getErrorAsync, getMockOclifConfig } from '../../../__tests__/commands/utils';
 import { AppPlatform, BuildFragment } from '../../../graphql/generated';
 import { BuildQuery } from '../../../graphql/queries/BuildQuery';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../../utils/json';
@@ -80,6 +83,27 @@ describe(Download, () => {
     expect(mockViewBuildsOnAppAsync).not.toHaveBeenCalled();
   });
 
+  it('preserves the permission denial and request ID on a build lookup', async () => {
+    const denial = new CombinedError({
+      graphQLErrors: [
+        {
+          message: 'Access denied',
+          extensions: { errorCode: 'UNAUTHORIZED', requestId: 'example-request' },
+        },
+      ],
+    });
+    mockByIdAsync.mockRejectedValueOnce(denial);
+    const handled = await getErrorAsync<Error>(() =>
+      createCommand(['--id', 'build-123', '--json']).runAsync()
+    );
+    expect(handled.cause).toBe(denial);
+    expect(describeCommandError(handled, 'build:download').error).toMatchObject({
+      message: expect.stringContaining('Could not find build with ID build-123'),
+      errorCode: 'EAS_PERMISSION_DENIED',
+      requestId: 'example-request',
+    });
+  });
+
   it('fetches builds by fingerprint when --fingerprint is provided', async () => {
     mockViewBuildsOnAppAsync.mockResolvedValue([makeBuild()]);
 
@@ -134,7 +158,9 @@ describe(Download, () => {
     );
 
     const command = createCommand(['--build-id', 'build-123']);
-    await expect(command.runAsync()).rejects.toThrow('Build does not have an application archive url');
+    await expect(command.runAsync()).rejects.toThrow(
+      'Build does not have an application archive url'
+    );
   });
 
   it('does not throw when applicationArchiveUrl is missing but --all-artifacts is set', async () => {

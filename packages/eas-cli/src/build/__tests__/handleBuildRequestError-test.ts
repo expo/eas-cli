@@ -5,6 +5,7 @@ import { GraphQLError } from 'graphql/error';
 import { v4 as uuidv4 } from 'uuid';
 
 import { getErrorAsync } from '../../__tests__/commands/utils';
+import { describeCommandError } from '../../commandUtils/commandError';
 import { EasCommandError } from '../../commandUtils/errors';
 import Build from '../../commands/build';
 import Log, { link } from '../../log';
@@ -593,7 +594,43 @@ describe(Build.name, () => {
         });
       });
 
-      describe('for UNAUTHORIZED', () => {
+      describe('for permission errors', () => {
+        it.each(['UNAUTHORIZED', 'UNAUTHORIZED_ERROR'])(
+          'keeps the permission hint and both diagnostics for %s followed by another error',
+          async code => {
+            const second = getGraphQLError('Other failure', 'INTERNAL_ERROR');
+            second.extensions.requestId = 'second-request';
+            const error = new CombinedError({
+              graphQLErrors: [getGraphQLError('First denial', code), second],
+            });
+            const handled = await getErrorAsync<Error>(() =>
+              handleBuildRequestErrorAsync(error, Platform.IOS)
+            );
+            const result = describeCommandError(handled, 'build').error;
+            expect(result.message).toContain(
+              `First denial\nRequest ID: ${mockRequestId}\nOther failure\nRequest ID: second-request`
+            );
+            expect(result.message).toContain('eas whoami');
+            expect(result.errorCode).toBeUndefined();
+          }
+        );
+
+        it('includes every denial and its request ID', async () => {
+          const second = getGraphQLError('Second denial', 'UNAUTHORIZED_ERROR');
+          second.extensions.requestId = 'second-request';
+          const error = new CombinedError({
+            graphQLErrors: [getGraphQLError('First denial', 'UNAUTHORIZED'), second],
+          });
+          const handled = await getErrorAsync<EasBuildUnauthorizedError>(() =>
+            handleBuildRequestErrorAsync(error, Platform.ANDROID)
+          );
+          const result = describeCommandError(handled, 'build').error;
+          expect(result.errorCode).toBe('EAS_PERMISSION_DENIED');
+          expect(result.message).toContain(
+            `First denial\nRequest ID: ${mockRequestId}\nSecond denial\nRequest ID: second-request`
+          );
+        });
+
         it('points to the permission grant and permissions.account.role in eas.json', async () => {
           const platform = Platform.ANDROID;
           const graphQLError = getGraphQLError(
@@ -608,6 +645,14 @@ describe(Build.name, () => {
             }
           );
 
+          const { error: jsonError } = describeCommandError(
+            handleBuildRequestErrorThrownError,
+            'build'
+          );
+          expect(jsonError).toMatchObject({
+            errorCode: 'EAS_PERMISSION_DENIED',
+            requestId: mockRequestId,
+          });
           assertReThrownError(
             handleBuildRequestErrorThrownError,
             EasBuildUnauthorizedError,

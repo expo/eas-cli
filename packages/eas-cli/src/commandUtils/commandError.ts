@@ -45,23 +45,56 @@ function formatGraphQLError(graphQLError: GraphQLError): string {
   )} to change users.\n\nOriginal error message: ${defaultMsg}`;
 }
 
+export function isPermissionErrorCode(code: unknown): boolean {
+  return code === 'UNAUTHORIZED_ERROR' || code === 'UNAUTHORIZED';
+}
+
+export function isPermissionDenied(
+  graphQLErrors: readonly GraphQLError[],
+  networkError?: Error
+): boolean {
+  return (
+    !networkError &&
+    graphQLErrors.length > 0 &&
+    graphQLErrors.every(({ extensions }) => isPermissionErrorCode(extensions?.errorCode))
+  );
+}
+
+function findGraphQLError(error: Error): CombinedError | undefined {
+  const seen = new Set<Error>();
+  let current: unknown = error;
+  while (current instanceof Error && !seen.has(current)) {
+    if (current instanceof CombinedError) {
+      return current;
+    }
+    seen.add(current);
+    current = current.cause;
+  }
+  return undefined;
+}
+
 export function describeCommandError(
   err: Error,
   commandId: string
 ): { summary: string; error: JsonErrorOutput } {
   const summary = `${commandId} command failed.`;
+  const graphQLError = findGraphQLError(err);
+  const requestId = graphQLError?.graphQLErrors[0]?.extensions?.requestId;
+  const metadata = {
+    errorCode:
+      graphQLError && isPermissionDenied(graphQLError.graphQLErrors, graphQLError.networkError)
+        ? 'EAS_PERMISSION_DENIED'
+        : undefined,
+    requestId: typeof requestId === 'string' ? requestId : undefined,
+  };
   if (err instanceof CombinedError) {
     const messages = err.graphQLErrors.map(formatGraphQLError);
     if (err.networkError) {
       messages.push(err.networkError.message);
     }
-    const requestId = err.graphQLErrors[0]?.extensions?.requestId;
     return {
       summary: 'GraphQL request failed.',
-      error: {
-        message: messages.join('\n') || err.message,
-        requestId: typeof requestId === 'string' ? requestId : undefined,
-      },
+      error: { ...metadata, message: messages.join('\n') || err.message },
     };
   }
   if (err instanceof Errors.ExitError) {
@@ -70,9 +103,11 @@ export function describeCommandError(
   return {
     summary,
     error: {
+      ...metadata,
       ...(err instanceof EasCommandError ? err.details : undefined),
       message: err.message || summary,
-      errorCode: err instanceof Errors.CLIError ? err.code : undefined,
+      errorCode:
+        err instanceof Errors.CLIError ? (err.code ?? metadata.errorCode) : metadata.errorCode,
     },
   };
 }

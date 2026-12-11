@@ -242,7 +242,8 @@ export default class WorkflowRun extends EasCommand {
         );
       } catch (err) {
         throw new Error(
-          `Failed to find or create workflow revision for ${fileName} at ${flags.ref}: ${err}`
+          `Failed to find or create workflow revision for ${fileName} at ${flags.ref}: ${err}`,
+          { cause: err }
         );
       }
       Log.debug(`Workflow revision: ${JSON.stringify(revisionResult, null, 2)}`);
