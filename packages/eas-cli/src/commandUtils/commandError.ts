@@ -14,38 +14,34 @@ function formatGraphQLError(graphQLError: GraphQLError): string {
 
   const defaultMsg = `${messageLine}${requestIdLine}`;
 
-  if (graphQLError.extensions?.errorCode === 'UNAUTHORIZED_ERROR') {
-    if (defaultMsg.includes('ScopedAccountActorViewerContext')) {
-      if (process.env.EAS_BUILD) {
-        // We're within an EAS job, authenticated with our minted scoped account actor access token.
-        // There's a chance that this operation should be allowed, so we want to provide a way for the user to report this to us.
-        return `${chalk.bold(
-          `You don't have the required permissions to perform this operation.`
-        )}\n\nWe are in the process of migrating EAS to a more granular permissioning system. If you believe what you're doing is a legitimate operation you should be able to perform, report this to us at ${link(
-          'https://expo.dev/contact'
-        )}\n\nOriginal error message: ${defaultMsg}`;
-      } else {
-        // We're not in EAS, authenticated with a scoped account actor access token.
-        return `${chalk.bold(
-          `You don't have the required permissions to perform this operation.`
-        )}\n\nThis can sometimes happen if you are logged in as incorrect user or if the permissions granted during authentication are insufficient to perform the operation.\nRun ${chalk.bold(
-          'eas whoami'
-        )} to check the user you are logged in as and your permission grant.\nRun ${chalk.bold(
-          'eas login'
-        )} to change the user or permission grant.\n\nOriginal error message: ${defaultMsg}`;
-      }
+  if (graphQLError.extensions?.errorCode !== 'UNAUTHORIZED_ERROR') {
+    return defaultMsg;
+  }
+  if (defaultMsg.includes('ScopedAccountActorViewerContext')) {
+    if (process.env.EAS_BUILD) {
+      return `${chalk.bold(
+        `You don't have the required permissions to perform this operation.`
+      )}\n\nWe are in the process of migrating EAS to a more granular permissioning system. If you believe what you're doing is a legitimate operation you should be able to perform, report this to us at ${link(
+        'https://expo.dev/contact'
+      )}\n\nOriginal error message: ${defaultMsg}`;
     }
 
     return `${chalk.bold(
       `You don't have the required permissions to perform this operation.`
-    )}\n\nThis can sometimes happen if you are logged in as incorrect user.\nRun ${chalk.bold(
+    )}\n\nThis can sometimes happen if you are logged in as incorrect user or if the permissions granted during authentication are insufficient to perform the operation.\nRun ${chalk.bold(
       'eas whoami'
-    )} to check the user you are logged in as.\nRun ${chalk.bold(
+    )} to check the user you are logged in as and your permission grant.\nRun ${chalk.bold(
       'eas login'
-    )} to change users.\n\nOriginal error message: ${defaultMsg}`;
+    )} to change the user or permission grant.\n\nOriginal error message: ${defaultMsg}`;
   }
 
-  return defaultMsg;
+  return `${chalk.bold(
+    `You don't have the required permissions to perform this operation.`
+  )}\n\nThis can sometimes happen if you are logged in as incorrect user.\nRun ${chalk.bold(
+    'eas whoami'
+  )} to check the user you are logged in as.\nRun ${chalk.bold(
+    'eas login'
+  )} to change users.\n\nOriginal error message: ${defaultMsg}`;
 }
 
 export function describeCommandError(
