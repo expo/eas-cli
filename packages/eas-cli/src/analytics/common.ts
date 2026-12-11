@@ -23,7 +23,9 @@ export async function withAnalyticsAsync<Result>(
   } catch (error: any) {
     analytics.logEvent(failureEvent, {
       ...properties,
-      reason: error.message,
+      // An error can set `analyticsReason` to leave out per-request details, such as upload IDs,
+      // so that the same failure has the same reason.
+      reason: typeof error?.analyticsReason === 'string' ? error.analyticsReason : error?.message,
     });
     throw error;
   }

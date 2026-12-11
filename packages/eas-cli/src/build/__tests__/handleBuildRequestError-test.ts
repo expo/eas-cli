@@ -7,8 +7,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { getErrorAsync } from '../../__tests__/commands/utils';
 import { EasCommandError } from '../../commandUtils/errors';
 import Build from '../../commands/build';
+import { RequestError, Response } from '../../fetch';
 import Log, { link } from '../../log';
-import { handleBuildRequestErrorAsync } from '../build';
+import {
+  formatProjectArchiveUploadErrorMessage,
+  handleBuildRequestErrorAsync,
+} from '../build';
 import {
   EasBuildDownForMaintenanceError,
   EasBuildFreeTierDisabledAndroidError,
@@ -892,5 +896,35 @@ describe(Build.name, () => {
         });
       });
     });
+  });
+});
+
+describe(formatProjectArchiveUploadErrorMessage, () => {
+  it('adds EXPO_DEBUG hint and troubleshooting link for RequestError', () => {
+    const error = new RequestError(
+      'Request failed: 403 (Forbidden) - AccessDenied: Access denied.',
+      new Response(undefined, { status: 403, statusText: 'Forbidden' })
+    );
+
+    const message = formatProjectArchiveUploadErrorMessage(error);
+    expect(message).toContain('Failed to upload the project tarball to EAS Build');
+    expect(message).toContain(
+      'Reason: Request failed: 403 (Forbidden) - AccessDenied: Access denied.'
+    );
+    expect(message).toContain('Run with EXPO_DEBUG=1 for more details.');
+    expect(message).toContain(
+      'https://docs.expo.dev/build-reference/project-upload/#troubleshooting-upload-errors'
+    );
+  });
+
+  it('omits EXPO_DEBUG hint for non-RequestError failures', () => {
+    const message = formatProjectArchiveUploadErrorMessage(new Error('network reset'));
+    expect(message).toBe('Failed to upload the project tarball to EAS Build\n\nReason: network reset');
+  });
+
+  it('returns the base message when the error has no message', () => {
+    expect(formatProjectArchiveUploadErrorMessage({})).toBe(
+      'Failed to upload the project tarball to EAS Build'
+    );
   });
 });
