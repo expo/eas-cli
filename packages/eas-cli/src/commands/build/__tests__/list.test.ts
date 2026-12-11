@@ -16,12 +16,10 @@ function runBuildList(): SpawnSyncReturns<string> {
     fs.writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'app' }));
     fs.writeFileSync(
       path.join(projectDir, 'app.config.js'),
-      [
-        `console.log(${JSON.stringify(configLog)});`,
-        `require('fs').writeSync(1, ${JSON.stringify(`${configFdWrite}\n`)});`,
-        `require('child_process').execFileSync(process.execPath, ['-e', ${JSON.stringify(`console.log(${JSON.stringify(configChildLog)})`)}], { stdio: 'inherit' });`,
-        `module.exports = { name: 'app', slug: 'app', sdkVersion: '56.0.0' };`,
-      ].join('\n')
+      `console.log('${configLog}');
+       require('fs').writeSync(1, '${configFdWrite}\\n');
+       require('child_process').execFileSync(process.execPath, ['-e', "console.log('${configChildLog}')"], { stdio: 'inherit' });
+       module.exports = { name: 'app', slug: 'app', sdkVersion: '56.0.0' };`
     );
     // A fresh update-check cache keeps oclif from spawning a registry request in the fixture.
     fs.writeFileSync(path.join(projectDir, 'version'), '{}');
