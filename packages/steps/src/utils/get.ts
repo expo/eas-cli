@@ -41,15 +41,20 @@ export function parsePath(path: string): string[] {
   return keys;
 }
 
+// `Object.hasOwn` also accepts strings, so `length` and character indices still resolve.
+function hasKey(value: unknown, key: string): boolean {
+  return value != null && Object.hasOwn(value, key);
+}
+
 export function get(object: unknown, path: string): any {
   // Like lodash.get, a path that exists verbatim as an own property wins
   // over interpreting it as a nested path.
-  if (object != null && typeof object === 'object' && Object.hasOwn(object, path)) {
+  if (hasKey(object, path)) {
     return (object as Record<string, unknown>)[path];
   }
   let current: any = object;
   for (const key of parsePath(path)) {
-    if (current == null) {
+    if (!hasKey(current, key)) {
       return undefined;
     }
     current = current[key];
