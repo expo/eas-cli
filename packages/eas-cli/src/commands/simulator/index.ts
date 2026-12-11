@@ -1,6 +1,7 @@
 import { Flags } from '@oclif/core';
 import nullthrows from 'nullthrows';
 
+import { ApiV2Error } from '../../ApiV2Error';
 import {
   AnalyticsEventProperties,
   AnalyticsWithOrchestration,
@@ -8,6 +9,7 @@ import {
   isAnalyticsOptedOutAsync,
 } from '../../analytics/AnalyticsManager';
 import { getAgentTelemetryContext } from '../../analytics/agent';
+import { ApiV2Client } from '../../api';
 import { getDeviceRunSessionPreviewUrl, getDeviceRunSessionUrl } from '../../build/utils/url';
 import EasCommand from '../../commandUtils/EasCommand';
 import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
@@ -16,6 +18,7 @@ import {
   EasNonInteractiveAndJsonFlags,
   resolveNonInteractiveAndJsonFlags,
 } from '../../commandUtils/flags';
+import { RequestError } from '../../fetch';
 import {
   AppPlatform,
   DeviceRunSessionClientStopReason,
@@ -97,6 +100,8 @@ const QUEUED_BACKOFF_DURATION_MS = 45_000; // smoothly reach POLL_INTERVAL_MS at
 const STARTING_FAST_POLL_DURATION_MS = 60_000; // 1 minute
 const STARTING_BACKOFF_DURATION_MS = 60_000; // smoothly reach POLL_INTERVAL_MS at 2m starting
 const STARTUP_TIMEOUT_MS = 15 * 60 * 1_000; // 15 minutes, excluding time in the queue
+const LONG_POLL_MAX_WAIT_MS = 25_000; // matches server max timeoutMs (0..25000)
+const MAX_LONG_POLL_TRANSIENT_RETRIES = 2;
 const OUT_CONFIG_TYPE_VALUES = {
   Env: 'env',
   Dotenv: 'dotenv',
@@ -296,11 +301,12 @@ With local egress, actions wait for the connection and require interactive mode.
     const {
       projectId,
       projectDir,
-      loggedIn: { actor, graphqlClient },
+      loggedIn: { actor, graphqlClient, authenticationInfo },
       analytics,
     } = await this.getContextAsync(Simulator, {
       nonInteractive,
     });
+    const apiV2Client = new ApiV2Client(authenticationInfo);
 
     // The server would reject the session anyway, but check the gate first so gated
     // accounts get the upgrade link instead of a generic permission error. Expo admins
@@ -557,9 +563,94 @@ With local egress, actions wait for the connection and require interactive mode.
     let queuedSince: number | undefined;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
     let jobRunEnded = false;
+    let useLongPoll = true;
+    let transientWaitErrors = 0;
 
     try {
       while (!sessionInterrupt.signal.aborted) {
+        if (useLongPoll) {
+          const waitMs =
+            startupDeadline !== undefined
+              ? Math.max(
+                  0,
+                  Math.min(LONG_POLL_MAX_WAIT_MS, Math.floor(startupDeadline - Date.now()))
+                )
+              : LONG_POLL_MAX_WAIT_MS;
+          const waitPromise = apiV2Client.getAsync(
+            `device-run-sessions/${encodeURIComponent(deviceRunSessionId)}/wait?timeoutMs=${waitMs}`,
+            { signal: sessionInterrupt.signal }
+          );
+          // Avoid an unhandled rejection if abortPromise wins the race before fetch rejects.
+          waitPromise.catch(() => {});
+
+          let waitResponse: unknown;
+          try {
+            waitResponse = await Promise.race([
+              waitPromise,
+              sessionInterrupt.abortPromise.then(() => undefined),
+            ]);
+          } catch (err) {
+            if (sessionInterrupt.signal.aborted) {
+              break;
+            }
+            const status = getHttpStatus(err);
+            if (status === 404 || status === 405) {
+              Log.debug(
+                `Simulator wait endpoint unavailable (HTTP ${status}); falling back to GraphQL polling.`
+              );
+              useLongPoll = false;
+              continue;
+            }
+            if (status === undefined || status >= 500) {
+              if (startupDeadline !== undefined && Date.now() >= startupDeadline) {
+                break;
+              }
+              transientWaitErrors += 1;
+              if (transientWaitErrors <= MAX_LONG_POLL_TRANSIENT_RETRIES) {
+                Log.debug(
+                  `Simulator wait request failed transiently: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+                await sleepAsync(STARTUP_POLL_INTERVAL_MS, sessionInterrupt.signal);
+                continue;
+              }
+            }
+            throw err;
+          }
+
+          if (sessionInterrupt.signal.aborted) {
+            break;
+          }
+
+          transientWaitErrors = 0;
+          const waitResult = parseDeviceRunSessionWaitResult(waitResponse);
+          if (!waitResult) {
+            Log.debug('Unexpected simulator wait response; falling back to GraphQL polling.');
+            useLongPoll = false;
+            continue;
+          }
+
+          if (!isWaitReadyOrTerminal(waitResult)) {
+            const now = Date.now();
+            if (isWaitResultQueued(waitResult)) {
+              startingSince = undefined;
+              startupDeadline = undefined;
+              queuedSince ??= now;
+              pollSpinner.text = '⏳ Simulator session queued or waiting for available concurrency';
+            } else {
+              queuedSince = undefined;
+              startingSince ??= now;
+              startupDeadline ??= now + STARTUP_TIMEOUT_MS;
+              pollSpinner.text = `⏳ Waiting for ${flags.type} session to start`;
+              if (now >= startupDeadline) {
+                break;
+              }
+            }
+            continue;
+          }
+        }
+
         const session = await Promise.race([
           DeviceRunSessionQuery.byIdAsync(graphqlClient, deviceRunSessionId),
           sessionInterrupt.abortPromise,
@@ -977,6 +1068,85 @@ With local egress, actions wait for the connection and require interactive mode.
       await egressPromise;
     }
   }
+}
+
+type DeviceRunSessionWaitStatus =
+  | 'new'
+  | 'queued'
+  | 'starting'
+  | 'in-progress'
+  | 'stopped'
+  | 'errored';
+
+type DeviceRunSessionWaitJobRunStatus =
+  | 'new'
+  | 'in-queue'
+  | 'in-progress'
+  | 'pending-cancel'
+  | 'errored'
+  | 'finished'
+  | 'canceled';
+
+interface DeviceRunSessionWaitResult {
+  status: DeviceRunSessionWaitStatus;
+  ready: boolean;
+  jobRunStatus: DeviceRunSessionWaitJobRunStatus | null;
+}
+
+function parseDeviceRunSessionWaitResult(response: unknown): DeviceRunSessionWaitResult | null {
+  if (!response || typeof response !== 'object') {
+    return null;
+  }
+  const data = (response as { data?: unknown }).data;
+  if (!data || typeof data !== 'object') {
+    return null;
+  }
+  const candidate = data as Record<string, unknown>;
+  if (typeof candidate.ready !== 'boolean' || typeof candidate.status !== 'string') {
+    return null;
+  }
+  const jobRunStatus = typeof candidate.jobRunStatus === 'string' ? candidate.jobRunStatus : null;
+  return {
+    status: candidate.status as DeviceRunSessionWaitStatus,
+    ready: candidate.ready,
+    jobRunStatus: jobRunStatus as DeviceRunSessionWaitJobRunStatus | null,
+  };
+}
+
+function isWaitReadyOrTerminal(waitResult: DeviceRunSessionWaitResult): boolean {
+  return (
+    waitResult.ready ||
+    waitResult.status === 'stopped' ||
+    waitResult.status === 'errored' ||
+    waitResult.jobRunStatus === 'errored' ||
+    waitResult.jobRunStatus === 'canceled' ||
+    waitResult.jobRunStatus === 'finished'
+  );
+}
+
+function isWaitResultQueued(waitResult: DeviceRunSessionWaitResult): boolean {
+  return (
+    waitResult.jobRunStatus === 'new' ||
+    waitResult.jobRunStatus === 'in-queue' ||
+    (waitResult.jobRunStatus === null && waitResult.status === 'queued')
+  );
+}
+
+function getHttpStatus(error: unknown): number | undefined {
+  if (error instanceof ApiV2Error) {
+    return error.httpStatus;
+  }
+  if (error instanceof RequestError) {
+    return error.response.status;
+  }
+  if (
+    error instanceof Error &&
+    'httpStatus' in error &&
+    typeof (error as { httpStatus?: unknown }).httpStatus === 'number'
+  ) {
+    return (error as { httpStatus: number }).httpStatus;
+  }
+  return undefined;
 }
 
 function getStartupPollIntervalMs({
