@@ -247,6 +247,79 @@ describe(Simulator, () => {
     return { command, getContextAsync };
   }
 
+  describe('startup timings', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('emits opt-in step durations on stderr and preserves the JSON result', async () => {
+      const env = { ...process.env };
+      delete env.EAS_SIMULATOR_START_TIMING;
+      jest.replaceProperty(process, 'env', env);
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const args = ['--platform', 'ios', '--json'];
+      await createCommand(args).command.runAsync();
+      expect(stderr).not.toHaveBeenCalled();
+      const originalResult = mockPrintJsonOnlyOutput.mock.calls[0];
+
+      env.EAS_SIMULATOR_START_TIMING = '1';
+      jest.useFakeTimers();
+      jest.advanceTimersByTime(23);
+      mockCreateDeviceRunSessionAsync.mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(41);
+        return makeCreatedDeviceRunSession();
+      });
+      mockByIdAsync.mockResolvedValueOnce(makeDeviceRunSession({ remoteConfig: null }));
+      jest.mocked(promiseUtils.sleepAsync).mockImplementationOnce(async ms => {
+        jest.advanceTimersByTime(ms);
+      });
+
+      await createCommand(args).command.runAsync();
+
+      const expected = [
+        ['startup', 23],
+        ['parseOptions', 0],
+        ['resolveContext', 0],
+        ['checkAvailability', 0],
+        ['prepareSession', 0],
+        ['checkOutages', 0],
+        ['prepareRequest', 0],
+        ['createSession', 41],
+        ['handleCreatedSession', 0],
+        ['waitForReady', 1000],
+        ['output', 0],
+      ];
+      expect(stderr.mock.calls).toEqual(
+        expected.map(([step, durationMs]) => [
+          JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n',
+        ])
+      );
+      expect(stdout).not.toHaveBeenCalled();
+      expect(mockPrintJsonOnlyOutput.mock.calls).toEqual([originalResult, originalResult]);
+    });
+
+    it('times optional Expo Go resolution and excludes unavailable steps on a failed create', async () => {
+      jest.replaceProperty(process, 'env', { ...process.env, EAS_SIMULATOR_START_TIMING: '1' });
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+      mockCreateDeviceRunSessionAsync.mockRejectedValueOnce(new Error('Create failed'));
+      const { command } = createCommand(['--platform', 'ios', '--expo-go', '--non-interactive'], {
+        isExpoAdmin: true,
+      });
+      await expect(command.runAsync()).rejects.toThrow('Create failed');
+      expect(stderr.mock.calls.map(([line]) => JSON.parse(String(line)).step)).toEqual([
+        'startup',
+        'parseOptions',
+        'resolveContext',
+        'prepareSession',
+        'resolveExpoGo',
+        'checkOutages',
+        'prepareRequest',
+      ]);
+    });
+  });
+
   describe('imported session configuration', () => {
     const configPath = '/test/simulator.json';
     const localEgressSession = makeDeviceRunSession({
@@ -821,6 +894,37 @@ describe(Simulator, () => {
           process.env.CI = priorCi;
         }
         Object.defineProperty(process.stdin, 'isTTY', { value: priorTty, writable: true });
+      }
+    });
+
+    it('times the initial egress connection and imported actions once during attached startup', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        EAS_SIMULATOR_START_TIMING: '1',
+      });
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        config({ platform: 'ios', egress: 'local' }, [{ action: 'appearance.get' }]);
+        mockByIdAsync.mockResolvedValueOnce(localEgressSession).mockResolvedValueOnce({
+          ...localEgressSession,
+          status: DeviceRunSessionStatus.Stopped,
+        });
+        jest.mocked(runLocalEgressAsync).mockImplementationOnce(async ({ onConnected }) => {
+          onConnected?.();
+          onConnected?.();
+        });
+        await createCommand(['--import', configPath]).command.runAsync();
+        const steps = stderr.mock.calls.map(([line]) => JSON.parse(String(line)).step);
+        expect(steps.slice(steps.indexOf('waitForReady'))).toEqual([
+          'waitForReady',
+          'prepareActions',
+          'connectEgress',
+          'applyActions',
+          'output',
+        ]);
+      } finally {
+        stderr.mockRestore();
+        env.restore();
       }
     });
 
