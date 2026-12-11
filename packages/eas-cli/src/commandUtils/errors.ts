@@ -1,12 +1,12 @@
 import { Errors } from '@oclif/core';
 
-import type { ProjectRecoveryDetails } from '../utils/json';
+import type { JsonErrorOutput } from '../utils/json';
 
 export class EasCommandError extends Errors.CLIError {
   /** True when the command already printed the message, so `EasCommand.catch` must not print it again. */
   public readonly messageAlreadyPrinted: boolean;
 
-  readonly details?: ProjectRecoveryDetails;
+  readonly details?: Omit<JsonErrorOutput, 'message' | 'errorCode'>;
 
   constructor(
     message: string,
