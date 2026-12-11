@@ -348,6 +348,28 @@ describe(Simulator, () => {
       expect(flushAsync).toHaveBeenCalledTimes(1);
     });
 
+    it('tolerates a closed stderr pipe without failing session start and disables animated spinners when timing', async () => {
+      jest.replaceProperty(process, 'env', { ...process.env, EAS_SIMULATOR_START_TIMING: '1' });
+      let writes = 0;
+      const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => {
+        writes += 1;
+        if (writes === 2) {
+          process.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        }
+        return true;
+      });
+      const { command } = createCommand(['--platform', 'ios', '--json']);
+      await command.runAsync();
+      await command.finally(undefined as unknown as Error);
+
+      expect(writes).toBe(2);
+      expect(mockPrintJsonOnlyOutput).toHaveBeenCalledTimes(1);
+      expect(ora).toHaveBeenCalledWith(
+        expect.objectContaining({ isEnabled: false, stream: process.stderr })
+      );
+      expect(stderr).toHaveBeenCalledTimes(2);
+    });
+
     it('times optional Expo Go resolution and excludes unavailable steps on a failed create', async () => {
       jest.replaceProperty(process, 'env', { ...process.env, EAS_SIMULATOR_START_TIMING: '1' });
       const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);

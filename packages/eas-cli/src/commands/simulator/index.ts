@@ -306,6 +306,7 @@ With local egress, actions wait for the connection and require interactive mode.
     if (!this.isInteractiveWait) {
       timing?.finish('finalize');
     }
+    timing?.dispose();
     return result;
   }
 
@@ -492,7 +493,9 @@ With local egress, actions wait for the connection and require interactive mode.
     ]);
     finishStep?.('checkOutages');
 
-    const createSpinner = ora('🚀 Creating simulator session').start();
+    const startStepSpinner = (text: string): Ora =>
+      timing ? ora({ text, isEnabled: false, stream: process.stderr }).start() : ora(text).start();
+    const createSpinner = startStepSpinner('🚀 Creating simulator session');
     let deviceRunSessionId: string;
     let deviceRunSessionUrl: string;
     let deviceRunSessionPreviewUrl: string;
@@ -601,7 +604,7 @@ With local egress, actions wait for the connection and require interactive mode.
     }
 
     finishStep?.('handleCreatedSession');
-    const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
+    const pollSpinner = startStepSpinner(`⏳ Waiting for ${flags.type} session to be ready`);
     const initialNow = Date.now();
     let startingSince: number | undefined = initialNow;
     let startupDeadline: number | undefined = initialNow + STARTUP_TIMEOUT_MS;
@@ -836,7 +839,7 @@ With local egress, actions wait for the connection and require interactive mode.
           );
         }
         startLocalEgress();
-        const setupSpinner = ora('Importing simulator configuration').start();
+        const setupSpinner = startStepSpinner('Importing simulator configuration');
         try {
           if (egress && !localEgress) {
             throw new Error('The ready session did not provide local egress connection settings.');
@@ -1046,6 +1049,7 @@ With local egress, actions wait for the connection and require interactive mode.
 type StartTimingReporter = {
   finish: (step: string) => void;
   mark: () => void;
+  dispose: () => void;
 };
 
 function createStartTimingReporter(): StartTimingReporter | undefined {
@@ -1054,17 +1058,32 @@ function createStartTimingReporter(): StartTimingReporter | undefined {
   }
   // performance.now() starts at Node process startup, including time spent loading the CLI.
   let previousMs = 0;
+  let failed = false;
+  const onStderrError = (): void => {
+    failed = true;
+  };
+  process.stderr.on('error', onStderrError);
   return {
     finish(step: string) {
+      if (failed) {
+        return;
+      }
       const nowMs = Math.round(performance.now());
       const durationMs = Math.max(0, nowMs - previousMs);
       previousMs = nowMs;
-      process.stderr.write(
-        JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
-      );
+      try {
+        process.stderr.write(
+          JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
+        );
+      } catch {
+        failed = true;
+      }
     },
     mark() {
       previousMs = Math.round(performance.now());
+    },
+    dispose() {
+      process.stderr.off('error', onStderrError);
     },
   };
 }
