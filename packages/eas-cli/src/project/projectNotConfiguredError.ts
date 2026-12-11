@@ -1,5 +1,15 @@
 import { EasCommandError } from '../commandUtils/errors';
 import { Actor, getCreatableAccountNames } from '../user/User';
+import type { ProjectRecoveryDetails } from '../utils/json';
+
+class ProjectNotConfiguredError extends EasCommandError {
+  constructor(
+    message: string,
+    public override readonly details: ProjectRecoveryDetails
+  ) {
+    super(message, { code: 'EAS_PROJECT_NOT_CONFIGURED' });
+  }
+}
 
 /**
  * Build the error shown when an EAS project is not configured and the CLI cannot configure it
@@ -21,16 +31,27 @@ export function getUnconfiguredProjectError({
   accountName?: string;
   reason?: string;
   additionalFix?: string;
-}): EasCommandError {
-  return new EasCommandError(
+}): ProjectNotConfiguredError {
+  const accountsWithProjectCreationPermission = getCreatableAccountNames(actor);
+  const accountsMessage = accountsWithProjectCreationPermission.length
+    ? `Accounts you can create projects in: ${accountsWithProjectCreationPermission.join(', ')}`
+    : 'Your current credential cannot create projects in any account.';
+  const targetMessage =
+    accountName &&
+    accountsWithProjectCreationPermission.length &&
+    !accountsWithProjectCreationPermission.includes(accountName)
+      ? `\nCreating a project in ${accountName} requires a credential with permission to create projects there.`
+      : '';
+  return new ProjectNotConfiguredError(
     `EAS project not configured. ${reason} ` +
       `Run one of the following, then re-run this command:\n\n` +
       `To link an existing project:\n\n` +
       `  eas init --id <project-id> --non-interactive\n\n` +
       `To create a new project:\n\n` +
       `  eas init --account ${accountName ?? '<account-name>'} --non-interactive\n\n` +
-      `Accounts you can create projects in: ${getCreatableAccountNames(actor).join(', ')}` +
+      accountsMessage +
+      targetMessage +
       (additionalFix ? `\n\n${additionalFix}` : ''),
-    { code: 'EAS_PROJECT_NOT_CONFIGURED' }
+    { accountName, accountsWithProjectCreationPermission }
   );
 }
