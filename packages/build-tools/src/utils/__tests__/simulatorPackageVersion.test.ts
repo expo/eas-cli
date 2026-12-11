@@ -20,6 +20,8 @@ it.each([
   'https://artifacts.example.com/serve-sim.tgz',
   'https://artifacts.example.com/serve-sim.tgz?X-Amz-Signature=abc&x-id=GetObject',
   'file:../serve-sim.tgz',
+  'serve-sim.tgz',
+  './serve-sim.tgz',
   'github:example/serve-sim#main',
   'git+https://github.com/example/serve-sim.git',
   'npm:@example/serve-sim@1.2.3',
