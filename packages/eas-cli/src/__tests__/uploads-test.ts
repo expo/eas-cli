@@ -375,9 +375,9 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(await reqErr.response.text()).toBe('');
     expect(reqErr.message).toBe(
       "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)\n" +
-        'GCS details for support: upload ID upload-id-123, time 2026-12-10T21:04:05Z, URL https://storage.googleapis.com/example-bucket/prod/actor/key'
+        'GCS request details: upload ID upload-id-123, time 2026-12-10T21:04:05Z, URL https://storage.googleapis.com/example-bucket/prod/actor/key'
     );
-    // Analytics groups failures by reason, so the reason leaves out the per-request support details.
+    // Analytics groups failures by reason, so the reason leaves out the per-request details.
     expect((reqErr as RequestError & { analyticsReason?: string }).analyticsReason).toBe(
       "Request failed: 403 (Forbidden) - AccessDenied: Access denied. (We're sorry, but this service is not available in your location)"
     );
@@ -447,7 +447,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
     expect(reqErr.message).not.toContain('\u001b');
     expect(reqErr.message).not.toContain('Corporate Proxy Blocked Upload');
     expect(reqErr.message).toMatch(
-      /\nGCS details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/storage\.googleapis\.com\/example-bucket\/prod\/actor\/key$/
+      /\nGCS request details: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/storage\.googleapis\.com\/example-bucket\/prod\/actor\/key$/
     );
     expect(String(debugSpy.mock.calls[0][0])).not.toContain('Corporate Proxy Blocked Upload');
   });
@@ -496,7 +496,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
       expect(firstLine).toBe('Request failed: 403 (Forbidden) - AccessDenied: Access denied.');
       expect(otherLines).toEqual([]);
       const match = supportLine.match(
-        /^GCS details for support: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), URL https:\/\/example-bucket\.storage\.googleapis\.com\/prod\/actor\/key$/
+        /^GCS request details: upload ID upload-id-456, time (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z), URL https:\/\/example-bucket\.storage\.googleapis\.com\/prod\/actor\/key$/
       );
       expect(match).not.toBeNull();
       const reportedTimeMs = Date.parse(match![1]);
@@ -544,7 +544,7 @@ describe(uploadFileAtPathToGCSAsync, () => {
 
     expect(caughtError).toBeInstanceOf(RequestError);
     expect((caughtError as RequestError).message).toMatch(
-      /^Request failed: 403 \(Forbidden\)\nGCS details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/storage\.googleapis\.com\/example-bucket\/prod\/actor\/key$/
+      /^Request failed: 403 \(Forbidden\)\nGCS request details: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/storage\.googleapis\.com\/example-bucket\/prod\/actor\/key$/
     );
     expect(debugSpy).toHaveBeenCalledTimes(1);
     const debugText = String(debugSpy.mock.calls[0][0]);
@@ -969,7 +969,7 @@ describe('loopback HTTP upload error handling', () => {
     const [, supportLine, ...otherLines] = reqErr.message.split('\n');
     expect(supportLine).toMatch(
       new RegExp(
-        `^GCS details for support: time \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z, URL http://127\\.0\\.0\\.1:${address.port}/prod/actor/key$`
+        `^GCS request details: time \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z, URL http://127\\.0\\.0\\.1:${address.port}/prod/actor/key$`
       )
     );
     expect(otherLines).toEqual([]);
@@ -1163,7 +1163,7 @@ describe(uploadWithPresignedPostWithRetryAsync, () => {
         onBegin
       )
     ).rejects.toThrow(
-      /^Request failed: 403 \(Forbidden\) - AccessDenied: Access denied\. \(We're sorry, but this service is not available in your location\)\nGCS details for support: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/example-bucket\.storage\.googleapis\.com\/$/
+      /^Request failed: 403 \(Forbidden\) - AccessDenied: Access denied\. \(We're sorry, but this service is not available in your location\)\nGCS request details: time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, URL https:\/\/example-bucket\.storage\.googleapis\.com\/$/
     );
     expect(onBegin).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);

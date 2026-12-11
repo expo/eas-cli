@@ -462,14 +462,14 @@ function sanitizeUrlForDebug(rawUrl: string): string {
 }
 
 /** Returns the request URL without its query string, which holds the signature. */
-function formatUrlForSupport(rawUrl: string): string | undefined {
+function formatUrlForRequestDetails(rawUrl: string): string | undefined {
   return sanitizeDiagnosticField(sanitizeUrlForDebug(rawUrl), 512) || undefined;
 }
 
 /**
  * Formats when a request failed as an ISO 8601 UTC timestamp. Uses the response `Date` header
- * (the server clock, which Google Cloud support uses) when it has the IMF-fixdate format, and
- * the local clock otherwise. `Date.parse` reads other formats, such as asctime, as local time.
+ * (the server clock) when it has the IMF-fixdate format, and the local clock otherwise.
+ * `Date.parse` reads other formats, such as asctime, as local time.
  */
 function formatFailureTimestamp(dateHeader: string | undefined): string {
   const serverTimeMs =
@@ -479,10 +479,10 @@ function formatFailureTimestamp(dateHeader: string | undefined): string {
 }
 
 /**
- * Formats the details that Google Cloud support needs to trace a failed upload request:
- * the `x-guploader-uploadid` response header, the time, and the request URL.
+ * Formats request details for a failed upload: the `x-guploader-uploadid` response header,
+ * the time, and the request URL without its query string.
  */
-function formatSupportDetails({
+function formatRequestDetails({
   uploadId,
   time,
   url,
@@ -496,7 +496,7 @@ function formatSupportDetails({
     `time ${time}`,
     ...(url ? [`URL ${url}`] : []),
   ];
-  return `GCS details for support: ${parts.join(', ')}`;
+  return `GCS request details: ${parts.join(', ')}`;
 }
 
 function collectSafeResponseHeaders(response: Response): Record<string, string> {
@@ -716,10 +716,10 @@ async function enrichGcsUploadErrorAsync(
         headers.server ? ` (server: ${headers.server})` : ''
       } instead of a Google Cloud Storage response, which may indicate a proxy or firewall intercepted the upload.`;
     }
-    const supportDetails = formatSupportDetails({
+    const requestDetails = formatRequestDetails({
       uploadId: headers['x-guploader-uploadid'],
       time: formatFailureTimestamp(headers.date),
-      url: formatUrlForSupport(context.url),
+      url: formatUrlForRequestDetails(context.url),
     });
 
     Log.debug(
@@ -744,7 +744,7 @@ async function enrichGcsUploadErrorAsync(
     );
 
     return new GcsUploadRequestError(
-      `${enrichedMessage}\n${supportDetails}`,
+      `${enrichedMessage}\n${requestDetails}`,
       createSanitizedErrorResponse(error.response, context.url, sanitizedStatusText, headers),
       gcsError?.code,
       enrichedMessage
