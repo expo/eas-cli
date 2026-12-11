@@ -11267,14 +11267,21 @@ export type StatuspageService = {
   description?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   /**
-   * List of last inicdents for a service from Expo status page (we always query for 50 latest incidents for all services)
+   * List of last incidents for a service from Expo status page (we always query for 50 latest incidents for all services)
    * sorted by createdAt field in descending order.
+   * Set activeOnly to exclude resolved incidents and completed maintenance.
    */
   incidents: Array<StatuspageIncident>;
   /** Name of a service monitored by Expo status page. */
   name: StatuspageServiceName;
   /** Current status of a service from Expo status page. */
   status: StatuspageServiceStatus;
+};
+
+
+/** Service monitored by Expo status page. */
+export type StatuspageService_IncidentsArgs = {
+  activeOnly?: Scalars['Boolean']['input'];
 };
 
 /** Name of a service monitored by Expo status page. */
