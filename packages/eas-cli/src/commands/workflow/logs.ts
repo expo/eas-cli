@@ -81,6 +81,9 @@ export default class WorkflowLogView extends EasCommand {
       });
 
     if (finalSelectionState.state === WorkflowCommandSelectionStateValue.ERROR) {
+      if (flags.json) {
+        throw new Error(finalSelectionState.message);
+      }
       Log.error(finalSelectionState.message);
       return;
     }

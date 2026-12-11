@@ -189,6 +189,9 @@ export default class Build extends EasCommand {
       authenticationInfo,
     });
 
+    if (process.exitCode) {
+      return;
+    }
     this.maybeSuggestUsingEasBuildDev({
       buildProfiles,
       nonInteractive: flags.nonInteractive,
@@ -268,7 +271,7 @@ export default class Build extends EasCommand {
       localBuildOptions: flags['local']
         ? {
             localBuildMode: LocalBuildMode.LOCAL_BUILD_PLUGIN,
-            verbose: true,
+            logOutput: json ? 'stderr' : 'inherit',
             artifactPath: flags.output && path.resolve(process.cwd(), flags.output),
           }
         : {},

@@ -109,7 +109,7 @@ describe('WorkflowRun --git-branch and --git-commit-hash', () => {
   it('passes the branch and commit hash into createWorkflowRunAsync', async () => {
     await expect(
       createCommand({ 'git-branch': 'feature/foo', 'git-commit-hash': commitHash }).runAsync()
-    ).rejects.toThrow('process.exit:0');
+    ).resolves.toBeUndefined();
 
     expect(mockCreateRun).toHaveBeenCalledWith(
       {},
@@ -119,11 +119,11 @@ describe('WorkflowRun --git-branch and --git-commit-hash', () => {
         }),
       })
     );
-    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('leaves git undefined when the flags are unset', async () => {
-    await expect(createCommand({}).runAsync()).rejects.toThrow('process.exit:0');
+    await expect(createCommand({}).runAsync()).resolves.toBeUndefined();
 
     expect(mockCreateRun).toHaveBeenCalledTimes(1);
     expect(mockCreateRun.mock.calls[0][1].workflowRunInput.git).toBeUndefined();

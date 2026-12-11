@@ -103,6 +103,9 @@ export default class WorkflowView extends EasCommand {
       runId: args.id,
     });
     if (actionResult.state === WorkflowCommandSelectionStateValue.ERROR) {
+      if (flags.json) {
+        throw new Error(actionResult.message);
+      }
       Log.error(actionResult.message);
       return;
     }

@@ -4,14 +4,38 @@ import path from 'path';
 import fs from 'fs-extra';
 import { create } from 'tar';
 
-import { extractAppFromLocalArchiveAsync } from '../download';
+import { downloadFileWithProgressTrackerAsync, extractAppFromLocalArchiveAsync } from '../download';
 import * as Paths from '../paths';
+import * as Fetch from '../../fetch';
 import { AppPlatform } from '../../graphql/generated';
 import { promptAsync } from '../../prompts';
 
 jest.mock('../../prompts');
 
 const mockPromptAsync = jest.mocked(promptAsync);
+
+it.each([
+  ['ECONNREFUSED', ' (ECONNREFUSED)'],
+  ['ENOTFOUND', ' (ENOTFOUND)'],
+  ['EAI_AGAIN', ' (EAI_AGAIN)'],
+  ['UNKNOWN_PRIVATE_VALUE', ''],
+])('omits signed URLs from download failures with code %s', async (code, reason) => {
+  const url = 'https://storage.example/artifact?signature=private';
+  const fetch = jest
+    .spyOn(Fetch, 'default')
+    .mockRejectedValue(Object.assign(new Error(`request to ${url} failed`), { code }));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-download-'));
+  try {
+    await expect(
+      downloadFileWithProgressTrackerAsync(url, path.join(tmpDir, 'app'), 'Downloading', 'Done')
+    ).rejects.toMatchObject({
+      message: `File download failed${reason}. Check your connection and try again.`,
+    });
+  } finally {
+    fetch.mockRestore();
+    await fs.remove(tmpDir);
+  }
+});
 
 describe(extractAppFromLocalArchiveAsync, () => {
   let tmpDir: string;

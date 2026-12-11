@@ -10,7 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { getTmpDirectory } from './paths';
 import { ProgressHandler, createProgressTracker } from './progress';
-import fetch, { RequestInit, Response } from '../fetch';
+import fetch, { RequestInit, Response, formatTransferError } from '../fetch';
 import { AppPlatform } from '../graphql/generated';
 import Log from '../log';
 import { promptAsync } from '../prompts';
@@ -24,7 +24,10 @@ function wrapFetchWithProgress(): (
 ) => Promise<Response> {
   let didProgressBarFinish = false;
   return async (url: string, init: RequestInit, progressHandler: ProgressHandler) => {
-    const response = await fetch(url, init);
+    // Fetch errors can include the full signed URL, including after a redirect.
+    const response = await fetch(url, init).catch((error: unknown) => {
+      throw formatTransferError(error, 'File download');
+    });
 
     if (response.ok) {
       const totalDownloadSize = response.headers.get('Content-Length');
@@ -32,8 +35,7 @@ function wrapFetchWithProgress(): (
 
       if (!totalDownloadSize || isNaN(total) || total < 0) {
         Log.warn(
-          'Progress callback not supported for network request because "Content-Length" header missing or invalid in response from URL:',
-          url.toString()
+          'Download progress is unavailable because the response has no valid Content-Length header.'
         );
         return response;
       }
@@ -91,7 +93,7 @@ export async function downloadFileWithProgressTrackerAsync(
     );
 
     if (!response.ok) {
-      throw new Error(`Failed to download file from ${url}`);
+      throw new Error(`File download failed (HTTP ${response.status}).`);
     }
 
     await pipeline(response.body, fs.createWriteStream(outputPath));

@@ -56,7 +56,8 @@ An unsuccessful lookup exits 1 with status "signed-out", "token-rejected", or "i
       }
       printJsonOnlyOutput({ status: 'indeterminate' });
     }
-    return super.catch(error);
+    // whoami has its own JSON status response, including on lookup failures.
+    return super.catch(error, { json: false });
   }
 
   async runAsync(actor: Actor | undefined): Promise<void> {

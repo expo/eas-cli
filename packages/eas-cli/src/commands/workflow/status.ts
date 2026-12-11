@@ -93,7 +93,11 @@ export default class WorkflowStatus extends EasCommand {
       );
       const runs = processWorkflowRuns(queryResult);
       if (runs.length === 0) {
-        Log.warn('No workflow runs to show');
+        const message = 'No workflow runs to show';
+        if (flags.json) {
+          throw new Error(message);
+        }
+        Log.warn(message);
         return;
       }
       const answers = await promptAsync({
@@ -132,9 +136,9 @@ export default class WorkflowStatus extends EasCommand {
     }
 
     if (status === WorkflowRunStatus.Failure) {
-      process.exit(workflowRunExitCodes.WORKFLOW_FAILED);
+      process.exitCode = workflowRunExitCodes.WORKFLOW_FAILED;
     } else if (status === WorkflowRunStatus.Canceled) {
-      process.exit(workflowRunExitCodes.WORKFLOW_CANCELED);
+      process.exitCode = workflowRunExitCodes.WORKFLOW_CANCELED;
     }
   }
 }

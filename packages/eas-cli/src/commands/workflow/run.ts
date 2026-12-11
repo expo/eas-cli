@@ -446,7 +446,7 @@ export default class WorkflowRun extends EasCommand {
         });
       }
 
-      process.exit(0);
+      return;
     }
 
     const spinnerUsesStdErr = isCI() || flags.json;
@@ -468,9 +468,9 @@ export default class WorkflowRun extends EasCommand {
     }
 
     if (status === WorkflowRunStatus.Failure) {
-      process.exit(workflowRunExitCodes.WORKFLOW_FAILED);
+      process.exitCode = workflowRunExitCodes.WORKFLOW_FAILED;
     } else if (status === WorkflowRunStatus.Canceled) {
-      process.exit(workflowRunExitCodes.WORKFLOW_CANCELED);
+      process.exitCode = workflowRunExitCodes.WORKFLOW_CANCELED;
     }
   }
 }

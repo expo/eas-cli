@@ -4,9 +4,36 @@ import os from 'os';
 import path from 'path';
 
 import Log from '../../../log';
+import * as git from '../../git';
 import GitClient from '../git';
 
 describe('git', () => {
+  describe('ensureRepoExistsAsync', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('reports a missing Git executable', async () => {
+      jest.spyOn(git, 'isGitInstalledAsync').mockResolvedValue(false);
+      const vcs = new GitClient({ requireCommit: false });
+      await expect(vcs.ensureRepoExistsAsync()).rejects.toThrow(
+        'command not found. Install it before proceeding'
+      );
+    });
+
+    it('preserves the diagnostic from a broken Git executable', async () => {
+      jest
+        .spyOn(git, 'isGitInstalledAsync')
+        .mockRejectedValue(
+          Object.assign(new Error('git failed'), { status: 72, stderr: 'Xcode tools missing' })
+        );
+      const vcs = new GitClient({ requireCommit: false });
+      await expect(vcs.ensureRepoExistsAsync()).rejects.toThrow(
+        /exited with status 72:\nXcode tools missing/
+      );
+    });
+  });
+
   describe('GitClient that does not require a commit', () => {
     let vcs: GitClient;
     let repoRoot: string;

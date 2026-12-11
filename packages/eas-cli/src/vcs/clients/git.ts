@@ -1,6 +1,5 @@
 import * as PackageManagerUtils from '@expo/package-manager';
 import spawnAsync from '@expo/spawn-async';
-import { Errors } from '@oclif/core';
 import chalk from 'chalk';
 import fs from 'fs-extra';
 import getenv from 'getenv';
@@ -32,34 +31,32 @@ export default class GitClient extends Client {
   }
 
   public override async ensureRepoExistsAsync(): Promise<void> {
+    let gitInstalled: boolean;
     try {
-      if (!(await isGitInstalledAsync())) {
-        Log.error(
-          `${chalk.bold('git')} command not found. Install it before proceeding or set ${chalk.bold(
-            'EAS_NO_VCS=1'
-          )} to use EAS CLI without Git (or any other version control system).`
-        );
-        Log.error(learnMore('https://expo.fyi/eas-vcs-workflow'));
-        Errors.exit(1);
-      }
+      gitInstalled = await isGitInstalledAsync();
     } catch (error: any) {
-      Log.error(
-        `${chalk.bold('git')} found, but ${chalk.bold(
-          'git --help'
-        )} exited with status ${error?.status}${error?.stderr ? `:` : '.'}`
+      const status = error.status == null ? 'failed' : `exited with status ${error.status}`;
+      const reason = error.stderr?.trim() || error.message;
+      throw new Error(
+        [
+          `${chalk.bold('git')} found, but ${chalk.bold('git --help')} ${status}${reason ? ':' : '.'}`,
+          reason,
+          `Repair your Git installation, or set ${chalk.bold(
+            'EAS_NO_VCS=1'
+          )} to use EAS CLI without Git (or any other version control system).`,
+          learnMore('https://expo.fyi/eas-vcs-workflow'),
+        ]
+          .filter(Boolean)
+          .join('\n')
       );
-
-      if (error?.stderr) {
-        Log.error(error?.stderr);
-      }
-
-      Log.error(
-        `Repair your Git installation, or set ${chalk.bold(
+    }
+    if (!gitInstalled) {
+      throw new Error(
+        `${chalk.bold('git')} command not found. Install it before proceeding or set ${chalk.bold(
           'EAS_NO_VCS=1'
-        )} to use EAS CLI without Git (or any other version control system).`
+        )} to use EAS CLI without Git (or any other version control system).\n` +
+          learnMore('https://expo.fyi/eas-vcs-workflow')
       );
-      Log.error(learnMore('https://expo.fyi/eas-vcs-workflow'));
-      Errors.exit(1);
     }
 
     if (await doesGitRepoExistAsync(this.maybeCwdOverride)) {

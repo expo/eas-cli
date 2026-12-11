@@ -176,7 +176,7 @@ export default class BuildDev extends EasCommand {
       );
     }
 
-    await runBuildAndSubmitAsync({
+    const { builds: completedBuilds } = await runBuildAndSubmitAsync({
       graphqlClient,
       analytics,
       vcsClient,
@@ -199,7 +199,10 @@ export default class BuildDev extends EasCommand {
       downloadSimBuildAutoConfirm: true,
       evaluatedConfig,
     });
-    if (!flags['skip-bundler']) {
+    if (
+      !flags['skip-bundler'] &&
+      completedBuilds?.some(build => build?.status === BuildStatus.Finished)
+    ) {
       await this.startDevServerAsync({ projectDir, platform });
     }
   }

@@ -41,6 +41,7 @@ import {
   BuildFragment,
   BuildStatus,
   SubmissionFragment,
+  SubmissionStatus,
 } from '../graphql/generated';
 import { BuildQuery, BuildWithSubmissions } from '../graphql/queries/BuildQuery';
 import { toAppPlatform, toPlatform } from '../graphql/types/AppPlatform';
@@ -75,7 +76,6 @@ import { SimulatorRunTarget } from '../run/ios/run';
 import { isRunnableOnSimulatorOrEmulator } from '../run/utils';
 import { createSubmissionContextAsync } from '../submit/context';
 import {
-  exitWithNonZeroCodeIfSomeSubmissionsDidntFinish,
   submitAsync,
   waitToCompleteAsync as waitForSubmissionsToCompleteAsync,
 } from '../submit/submit';
@@ -361,7 +361,9 @@ export async function runBuildAndSubmitAsync({
     if (flags.json) {
       printJsonOnlyOutput(builds);
     }
-    exitWithNonZeroCodeIfSomeBuildsFailed(builds);
+    if (builds.some(build => build?.status === BuildStatus.Errored)) {
+      process.exitCode = 1;
+    }
   } else {
     const completedSubmissions = await waitForSubmissionsToCompleteAsync(
       graphqlClient,
@@ -376,7 +378,9 @@ export async function runBuildAndSubmitAsync({
         )
       );
     }
-    exitWithNonZeroCodeIfSomeSubmissionsDidntFinish(completedSubmissions);
+    if (completedSubmissions.some(submission => submission.status !== SubmissionStatus.Finished)) {
+      process.exitCode = 1;
+    }
   }
   return {
     buildIds: startedBuilds.map(({ build }) => build.id),
@@ -615,15 +619,6 @@ async function prepareAndStartAutoSubmissionAsync({
   }
 
   return await submitAsync(submissionCtx);
-}
-
-function exitWithNonZeroCodeIfSomeBuildsFailed(maybeBuilds: (BuildFragment | null)[]): void {
-  const failedBuilds = (maybeBuilds.filter(i => i) as BuildFragment[]).filter(
-    i => i.status === BuildStatus.Errored
-  );
-  if (failedBuilds.length > 0) {
-    process.exit(1);
-  }
 }
 
 export async function downloadAndRunAsync(

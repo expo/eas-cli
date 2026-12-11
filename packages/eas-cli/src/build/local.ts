@@ -36,7 +36,8 @@ export interface LocalBuildOptions {
   artifactsDir?: string;
   artifactPath?: string;
   workingdir?: string;
-  verbose?: boolean;
+  /** Where to stream plugin logs. Omit to show only a progress spinner. */
+  logOutput?: 'inherit' | 'stderr';
 }
 
 export async function runLocalBuildAsync(
@@ -52,7 +53,7 @@ export async function runLocalBuildAsync(
   // message (which includes the command line) printed to stderr.
   const pluginInput = Buffer.from(JSON.stringify({ job, metadata })).toString('base64');
   let spinner;
-  if (!options.verbose) {
+  if (!options.logOutput) {
     spinner = ora().start(options.skipNativeBuild ? 'Preparing project' : 'Building project');
   }
   let childProcess: ChildProcess | undefined;
@@ -76,15 +77,9 @@ export async function runLocalBuildAsync(
       ...(options.artifactsDir ? { EAS_LOCAL_BUILD_ARTIFACTS_DIR: options.artifactsDir } : {}),
       ...(options.artifactPath ? { EAS_LOCAL_BUILD_ARTIFACT_PATH: options.artifactPath } : {}),
     };
-    // log command execution to assist in debugging local builds; redact the job
-    // input since it contains build credentials.
-    Log.debug('Running local build, using local-build-plugin', {
-      command,
-      args,
-      env: { ...mergedEnv, EAS_LOCAL_BUILD_PLUGIN_INPUT: '[redacted]' },
-    });
+    Log.debug('Running local build, using local-build-plugin', { command, args });
     const spawnPromise = spawnAsync(command, args, {
-      stdio: options.verbose ? 'inherit' : 'pipe',
+      stdio: options.logOutput === 'stderr' ? ['inherit', 2, 2] : (options.logOutput ?? 'pipe'),
       env: mergedEnv,
     });
     childProcess = spawnPromise.child;

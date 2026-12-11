@@ -6,7 +6,7 @@ import { Response } from 'node-fetch';
 import promiseRetry from 'promise-retry';
 
 import { ExpoGraphqlClient } from './commandUtils/context/contextUtils/createGraphqlClient';
-import fetch from './fetch';
+import fetch, { formatTransferError } from './fetch';
 import {
   AccountUploadSessionType,
   AppUploadSessionType,
@@ -143,6 +143,8 @@ async function uploadWithPresignedPostAsync(
     headers: {
       ...formHeaders,
     },
+  }).catch(error => {
+    throw formatTransferError(error, 'File upload');
   });
 }
 
@@ -170,6 +172,8 @@ async function uploadWithSignedUrlWithProgressAsync(
       'Content-Length': String(fileSize), // make GCS reject the request if the file size changes during the upload
       'Content-MD5': contentMd5, // make GCS reject the request if the uploaded bytes do not match this checksum
     },
+  }).catch(error => {
+    throw formatTransferError(error, 'File upload');
   });
 
   let currentSize = 0;

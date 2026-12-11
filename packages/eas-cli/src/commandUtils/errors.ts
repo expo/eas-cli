@@ -1,12 +1,17 @@
-export class EasCommandError extends Error {
+import { Errors } from '@oclif/core';
+
+export class EasCommandError extends Errors.CLIError {
   /** True when the command already printed the message, so `EasCommand.catch` must not print it again. */
   public readonly messageAlreadyPrinted: boolean;
-
   constructor(
     message: string,
-    { messageAlreadyPrinted = false }: { messageAlreadyPrinted?: boolean } = {}
+    {
+      messageAlreadyPrinted = false,
+      code,
+      exitCode,
+    }: { messageAlreadyPrinted?: boolean; code?: string; exitCode?: number } = {}
   ) {
-    super(message);
+    super(message, { code, exit: exitCode ?? 1 });
     this.messageAlreadyPrinted = messageAlreadyPrinted;
   }
 }

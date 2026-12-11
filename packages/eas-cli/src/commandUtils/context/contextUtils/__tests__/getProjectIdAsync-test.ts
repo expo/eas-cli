@@ -493,13 +493,13 @@ describe(getProjectIdAsync, () => {
     });
 
     it('throws in non-interactive mode when the user has multiple accounts and no owner is set', async () => {
-      await expect(
-        getProjectIdAsync(
-          sessionManager,
-          { sdkVersion: '52.0.0', name: 'test', slug: 'test' },
-          { nonInteractive: true }
-        )
-      ).rejects.toThrow(
+      const result = getProjectIdAsync(
+        sessionManager,
+        { sdkVersion: '52.0.0', name: 'test', slug: 'test' },
+        { nonInteractive: true }
+      );
+      await expect(result).rejects.toMatchObject({ code: 'EAS_PROJECT_NOT_CONFIGURED' });
+      await expect(result).rejects.toThrow(
         `EAS project not configured. This command cannot configure it in non-interactive mode. ` +
           `Run one of the following, then re-run this command:\n\n` +
           `To link an existing project:\n\n` +

@@ -118,7 +118,7 @@ describe('WorkflowRun referenced workflow files', () => {
   }
 
   it('sends the collected files to validation and to the run creation', async () => {
-    await expect(createCommand({}).runAsync()).rejects.toThrow('process.exit:0');
+    await expect(createCommand({}).runAsync()).resolves.toBeUndefined();
 
     expect(mockCollectReferencedFiles).toHaveBeenCalledWith({
       projectDir: '/test/project',
@@ -152,7 +152,7 @@ describe('WorkflowRun referenced workflow files', () => {
   });
 
   it('does not collect local files when --ref is set', async () => {
-    await expect(createCommand({ ref: 'main' }).runAsync()).rejects.toThrow('process.exit:0');
+    await expect(createCommand({ ref: 'main' }).runAsync()).resolves.toBeUndefined();
 
     expect(mockCollectReferencedFiles).not.toHaveBeenCalled();
     expect(mockValidate).toHaveBeenCalledWith(

@@ -1,8 +1,13 @@
 import assert from 'assert';
+import { stripVTControlCharacters } from 'util';
 
 import Log from '../log';
 
 let stdoutWrite: NodeJS.WriteStream['write'] | undefined;
+
+export function isJsonOutputEnabled(): boolean {
+  return stdoutWrite !== undefined;
+}
 
 export function enableJsonOutput(): void {
   if (stdoutWrite) {
@@ -23,6 +28,34 @@ export function printJsonOnlyOutput(
   } finally {
     process.stdout.write = process.stderr.write.bind(process.stderr);
   }
+}
+
+// process.exit() and oclif's top-level error handler can terminate before a piped write finishes.
+export async function flushJsonOutputAsync(): Promise<void> {
+  const write = stdoutWrite;
+  if (write && process.stdout.writableLength > 0) {
+    await new Promise<void>((resolve, reject) => {
+      write.call(process.stdout, '', 'utf8', error => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
+    });
+  }
+}
+
+export interface JsonErrorOutput {
+  message: string;
+  errorCode?: string;
+  requestId?: string;
+}
+
+export function printJsonErrorOutput(error: JsonErrorOutput): void {
+  // The command may have failed before it could enable JSON output.
+  enableJsonOutput();
+  printJsonOnlyOutput({ error: { ...error, message: stripVTControlCharacters(error.message) } });
 }
 
 function sanitizeValue(value: any, preserveNulls: boolean): unknown {

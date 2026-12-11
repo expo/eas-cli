@@ -1,11 +1,20 @@
-import { ExpoConfig, getConfig, getConfigFilePaths, modifyConfigAsync } from '@expo/config';
+import {
+  ConfigError,
+  ExpoConfig,
+  getConfig,
+  getConfigFilePaths,
+  modifyConfigAsync,
+} from '@expo/config';
 import { Env } from '@expo/eas-build-job';
+import { JSONObject } from '@expo/json-file';
+import { fork } from 'child_process';
 import fs from 'fs-extra';
 import Joi from 'joi';
 import path from 'path';
 
 import { isExpoInstalled } from './projectUtils';
 import { spawnExpoCommand } from '../utils/expoCli';
+import { isJsonOutputEnabled } from '../utils/json';
 
 export type PublicExpoConfig = Omit<
   ExpoConfig,
@@ -33,6 +42,13 @@ export async function createOrModifyExpoConfigAsync(
 ): ReturnType<typeof modifyConfigAsync> {
   ensureExpoConfigExists(projectDir);
 
+  if (isJsonOutputEnabled()) {
+    return await runConfigWorkerAsync(projectDir, {
+      operation: 'modify',
+      options: readOptions,
+      modifications: exp,
+    });
+  }
   if (readOptions) {
     return await modifyConfigAsync(projectDir, exp, readOptions);
   } else {
@@ -44,44 +60,100 @@ async function getExpoConfigInternalAsync(
   projectDir: string,
   opts: ExpoConfigOptionsInternal = {}
 ): Promise<ExpoConfig> {
-  const originalProcessEnv: NodeJS.ProcessEnv = process.env;
-  try {
-    process.env = {
-      ...process.env,
-      ...opts.env,
-    };
-
-    let exp: ExpoConfig;
-    if (isExpoInstalled(projectDir)) {
-      const { stdout } = await spawnExpoCommand(
-        projectDir,
-        ['config', '--json', ...(opts.isPublicConfig ? ['--type', 'public'] : [])],
-        {
-          env: {
-            EXPO_NO_DOTENV: '1',
-          },
-        }
-      );
+  let exp: ExpoConfig;
+  if (isExpoInstalled(projectDir)) {
+    const { stdout } = await spawnExpoCommand(
+      projectDir,
+      ['config', '--json', ...(opts.isPublicConfig ? ['--type', 'public'] : [])],
+      { env: { ...opts.env, EXPO_NO_DOTENV: '1' } }
+    );
+    try {
       exp = JSON.parse(stdout);
+    } catch {
+      throw new Error(
+        'The installed Expo CLI returned invalid JSON from `expo config --json`. ' +
+          'Check whether your app config, its plugins, or their subprocesses write logs to stdout. Send those logs to stderr.'
+      );
+    }
+  } else {
+    const options = {
+      skipSDKVersionRequirement: true,
+      ...(opts.isPublicConfig ? { isPublicConfig: true } : {}),
+      ...(opts.skipPlugins ? { skipPlugins: true } : {}),
+    };
+    if (isJsonOutputEnabled()) {
+      exp = await runConfigWorkerAsync(projectDir, { operation: 'read', options, env: opts.env });
     } else {
-      exp = getConfig(projectDir, {
-        skipSDKVersionRequirement: true,
-        ...(opts.isPublicConfig ? { isPublicConfig: true } : {}),
-        ...(opts.skipPlugins ? { skipPlugins: true } : {}),
-      }).exp;
+      const originalProcessEnv = process.env;
+      try {
+        process.env = { ...originalProcessEnv, ...opts.env };
+        exp = getConfig(projectDir, options).exp;
+      } finally {
+        process.env = originalProcessEnv;
+      }
     }
-
-    const { error } = MinimalAppConfigSchema.validate(exp, {
-      allowUnknown: true,
-      abortEarly: true,
-    });
-    if (error) {
-      throw new Error(`Invalid app config.\n${error.message}`);
-    }
-    return exp;
-  } finally {
-    process.env = originalProcessEnv;
   }
+
+  const { error } = MinimalAppConfigSchema.validate(exp, {
+    allowUnknown: true,
+    abortEarly: true,
+  });
+  if (error) {
+    throw new Error(`Invalid app config.\n${error.message}`);
+  }
+  return exp;
+}
+
+type ReadConfig = { operation: 'read'; options: Parameters<typeof getConfig>[1]; env?: Env };
+type ModifyConfig = {
+  operation: 'modify';
+  options: Parameters<typeof modifyConfigAsync>[2];
+  modifications: Partial<ExpoConfig>;
+};
+type ReadEntitlements = { operation: 'entitlements'; ignoreExistingNativeFiles: boolean; env: Env };
+type ConfigWorkerResult = ExpoConfig | Awaited<ReturnType<typeof modifyConfigAsync>> | JSONObject;
+
+export function runConfigWorkerAsync(projectDir: string, request: ReadConfig): Promise<ExpoConfig>;
+export function runConfigWorkerAsync(
+  projectDir: string,
+  request: ModifyConfig
+): ReturnType<typeof modifyConfigAsync>;
+export function runConfigWorkerAsync(
+  projectDir: string,
+  request: ReadEntitlements
+): Promise<JSONObject>;
+export async function runConfigWorkerAsync(
+  projectDir: string,
+  request: ReadConfig | ModifyConfig | ReadEntitlements
+): Promise<ConfigWorkerResult> {
+  const child = fork(path.resolve(__dirname, '../../bin/read-project-config.cjs'), [], {
+    stdio: ['inherit', 2, 2, 'ipc'],
+    serialization: 'advanced',
+  });
+  return await new Promise((resolve, reject) => {
+    let result:
+      | { result: ConfigWorkerResult }
+      | { error: string; configErrorCode?: ConfigError['code'] }
+      | undefined;
+    child.on('message', message => {
+      result = message as typeof result;
+    });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code !== 0 || !result) {
+        reject(new Error(`Reading the Expo app config exited with ${signal ?? code}.`));
+      } else if ('error' in result) {
+        reject(
+          result.configErrorCode
+            ? new ConfigError(result.error, result.configErrorCode)
+            : new Error(result.error)
+        );
+      } else {
+        resolve(result.result);
+      }
+    });
+    child.send({ projectDir, ...request });
+  });
 }
 
 const MinimalAppConfigSchema = Joi.object({
