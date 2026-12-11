@@ -4233,6 +4233,39 @@ describe(Simulator, () => {
       expect(mockByIdAsync).toHaveBeenCalledTimes(1);
     });
 
+    it('falls back to GraphQL polling after consecutive transient /wait errors instead of stopping the session', async () => {
+      const transientError = new ApiV2Error(
+        { code: 'GATEWAY_TIMEOUT', message: 'Proxy timeout' },
+        504
+      );
+      mockApiV2GetAsync
+        .mockRejectedValueOnce(transientError)
+        .mockRejectedValueOnce(transientError)
+        .mockRejectedValueOnce(transientError);
+      mockByIdAsync
+        .mockResolvedValueOnce(makeDeviceRunSession({ remoteConfig: null }))
+        .mockResolvedValueOnce(makeDeviceRunSession());
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(3);
+      expect(mockByIdAsync).toHaveBeenCalledTimes(2);
+      expect(mockEnsureDeviceRunSessionStoppedAsync).not.toHaveBeenCalled();
+    });
+
+    it('falls back to GraphQL polling when /wait returns an unexpected payload', async () => {
+      mockApiV2GetAsync.mockResolvedValueOnce({ unexpected: true });
+      mockByIdAsync.mockResolvedValueOnce(makeDeviceRunSession());
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(1);
+      expect(mockByIdAsync).toHaveBeenCalledTimes(1);
+      expect(mockEnsureDeviceRunSessionStoppedAsync).not.toHaveBeenCalled();
+    });
+
     it('fails immediately without retrying on 401/403 auth errors during /wait', async () => {
       mockApiV2GetAsync.mockRejectedValueOnce(
         new ApiV2Error({ code: 'UNAUTHORIZED', message: 'Invalid token' }, 401)

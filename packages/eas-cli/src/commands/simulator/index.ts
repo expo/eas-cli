@@ -601,7 +601,7 @@ With local egress, actions wait for the connection and require interactive mode.
               useLongPoll = false;
               continue;
             }
-            if (status === undefined || status >= 500) {
+            if (status === undefined || status === 408 || status === 429 || status >= 500) {
               if (startupDeadline !== undefined && Date.now() >= startupDeadline) {
                 break;
               }
@@ -615,6 +615,11 @@ With local egress, actions wait for the connection and require interactive mode.
                 await sleepAsync(STARTUP_POLL_INTERVAL_MS, sessionInterrupt.signal);
                 continue;
               }
+              Log.debug(
+                `Simulator wait request failed repeatedly (${transientWaitErrors}x); falling back to GraphQL polling.`
+              );
+              useLongPoll = false;
+              continue;
             }
             throw err;
           }
