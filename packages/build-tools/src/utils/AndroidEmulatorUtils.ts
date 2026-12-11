@@ -1,7 +1,7 @@
 import { ExpoError, SystemError, UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
-import spawn, { SpawnPromise, SpawnResult } from '@expo/turtle-spawn';
+import spawn, { SpawnOptions, SpawnPromise, SpawnResult } from '@expo/turtle-spawn';
 import assert from 'assert';
 import FastGlob from 'fast-glob';
 import { randomBytes } from 'node:crypto';
@@ -330,7 +330,11 @@ function raceWithEmulatorExitAsync<T>(
     };
     const failWithExit = (): void => {
       finish(() => {
-        void tracker.createExitedErrorAsync(target).then(reject, reject);
+        // The caller's probe stops when the emulator exits (its signal aborts). Wait until it has
+        // ended, so no adb command of the probe runs after the caller has moved on.
+        void asyncResult(promise)
+          .then(() => tracker.createExitedErrorAsync(target))
+          .then(reject, reject);
       });
     };
 
@@ -375,6 +379,31 @@ export namespace AndroidEmulatorUtils {
     return result.stdout.split('\0').filter(line => line !== '') as AndroidDeviceName[];
   }
 
+  /**
+   * Runs adb from the env's PATH. An abort of `signal` kills it, and the promise then settles only
+   * after the process has exited, so a caller that waits for it knows that the command has ended.
+   */
+  export async function adbAsync(
+    args: string[],
+    {
+      env,
+      signal,
+      stdio,
+    }: { env: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: SpawnOptions['stdio'] }
+  ): Promise<SpawnResult> {
+    signal?.throwIfAborted();
+    const adb = spawn('adb', args, { env, signal, ...(stdio ? { stdio } : {}) });
+    try {
+      return await adb;
+    } catch (err) {
+      const child = adb.child;
+      if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        await new Promise(resolve => child.once('exit', resolve));
+      }
+      throw err;
+    }
+  }
+
   export async function getAttachedDevicesAsync({
     env,
     signal,
@@ -402,11 +431,14 @@ export namespace AndroidEmulatorUtils {
   export async function getSerialIdAsync({
     deviceName,
     env,
+    signal,
   }: {
     deviceName: AndroidVirtualDeviceName;
     env: NodeJS.ProcessEnv;
+    /** Stops the lookup: it kills the running adb command and starts no other. */
+    signal?: AbortSignal;
   }): Promise<AndroidDeviceSerialId | null> {
-    const adbDevices = await spawn('adb', ['devices'], { env });
+    const adbDevices = await adbAsync(['devices'], { env, signal });
     for (const adbDeviceLine of adbDevices.stdout.split('\n')) {
       if (!adbDeviceLine.startsWith('emulator')) {
         continue;
@@ -422,10 +454,16 @@ export namespace AndroidEmulatorUtils {
       // but this does not work for newer emulators, because there is
       // a limit on properties and custom properties get ignored.
       // See https://stackoverflow.com/questions/2214377/how-to-get-serial-number-or-id-of-android-emulator-after-it-runs#comment98259121_42038655
-      const adbEmuAvdName = await spawn('adb', ['-s', serialId, 'emu', 'avd', 'name'], {
-        env,
-      });
-      if (adbEmuAvdName.stdout.replace(/\r\n/g, '\n').split('\n')[0] === deviceName) {
+      // A listed emulator without a console, such as one that has exited and is still "offline",
+      // fails this query. It is not the emulator we look for, so the lookup goes on.
+      const adbEmuAvdName = await asyncResult(
+        adbAsync(['-s', serialId, 'emu', 'avd', 'name'], { env, signal })
+      );
+      signal?.throwIfAborted();
+      if (
+        adbEmuAvdName.ok &&
+        adbEmuAvdName.value.stdout.replace(/\r\n/g, '\n').split('\n')[0] === deviceName
+      ) {
         return serialId as AndroidDeviceSerialId;
       }
     }
@@ -954,6 +992,10 @@ export namespace AndroidEmulatorUtils {
 
     const abortController = new AbortController();
     const unsubscribeAbort = tracker.onExit(() => abortController.abort());
+    // An exit or the caller's abort also stops a running lookup and its adb command.
+    const lookupSignal = signal
+      ? AbortSignal.any([abortController.signal, signal])
+      : abortController.signal;
     let serialId: AndroidDeviceSerialId;
     try {
       serialId = await retryAsync(
@@ -962,7 +1004,7 @@ export namespace AndroidEmulatorUtils {
             throw await tracker.createExitedErrorAsync(deviceName);
           }
           const foundSerialId = await raceWithEmulatorExitAsync(
-            getSerialIdAsync({ deviceName, env }),
+            getSerialIdAsync({ deviceName, env, signal: lookupSignal }),
             tracker,
             deviceName
           );
@@ -978,9 +1020,7 @@ export namespace AndroidEmulatorUtils {
             retryIntervalMs: 1_000,
           },
           shouldRetry: err => !(err instanceof AndroidEmulatorExitedError),
-          signal: signal
-            ? AbortSignal.any([abortController.signal, signal])
-            : abortController.signal,
+          signal: lookupSignal,
         }
       );
     } catch (err) {
@@ -1022,6 +1062,7 @@ export namespace AndroidEmulatorUtils {
     logger,
     networkReadyTarget,
     emulatorPromise,
+    signal,
   }: {
     serialId: AndroidDeviceSerialId;
     env: NodeJS.ProcessEnv;
@@ -1031,6 +1072,8 @@ export namespace AndroidEmulatorUtils {
     networkReadyTarget?: { host: string; port: number };
     /** Running emulator process promise; when provided, polling fails fast if the emulator exits. */
     emulatorPromise?: Promise<unknown>;
+    /** Stops the wait: it kills the running adb command and starts no other. */
+    signal?: AbortSignal;
   }): Promise<void> {
     const retries = Math.max(0, Math.ceil(timeoutMs / RETRY_INTERVAL_MS) - 1);
     const tracker = emulatorPromise
@@ -1043,6 +1086,11 @@ export namespace AndroidEmulatorUtils {
     const abortController = tracker ? new AbortController() : undefined;
     const unsubscribeAbort =
       tracker && abortController ? tracker.onExit(() => abortController.abort()) : undefined;
+    // An exit or the caller's abort also stops a running adb command of the wait.
+    const probeSignals = [abortController?.signal, signal].filter(
+      (probeSignal): probeSignal is AbortSignal => probeSignal !== undefined
+    );
+    const probeSignal = probeSignals.length > 0 ? AbortSignal.any(probeSignals) : undefined;
 
     try {
       await retryAsync(
@@ -1051,11 +1099,10 @@ export namespace AndroidEmulatorUtils {
             throw await tracker.createExitedErrorAsync(serialId);
           }
 
-          const bootCheck = spawn(
-            'adb',
-            ['-s', serialId, 'shell', 'getprop', 'sys.boot_completed'],
-            { env }
-          );
+          const bootCheck = adbAsync(['-s', serialId, 'shell', 'getprop', 'sys.boot_completed'], {
+            env,
+            signal: probeSignal,
+          });
           const { stdout } = tracker
             ? await raceWithEmulatorExitAsync(bootCheck, tracker, serialId)
             : await bootCheck;
@@ -1068,6 +1115,7 @@ export namespace AndroidEmulatorUtils {
             serialId,
             env,
             target: networkReadyTarget,
+            signal: probeSignal,
           });
           const hasNetworkConnection = tracker
             ? await raceWithEmulatorExitAsync(networkCheck, tracker, serialId)
@@ -1083,11 +1131,9 @@ export namespace AndroidEmulatorUtils {
           },
           logger,
           ...(tracker
-            ? {
-                shouldRetry: (err: unknown) => !(err instanceof AndroidEmulatorExitedError),
-                signal: abortController?.signal,
-              }
+            ? { shouldRetry: (err: unknown) => !(err instanceof AndroidEmulatorExitedError) }
             : {}),
+          signal: probeSignal,
         }
       );
     } catch (err) {
@@ -1141,25 +1187,26 @@ export namespace AndroidEmulatorUtils {
     serialId,
     env,
     target = { host: '1.1.1.1', port: 443 },
+    signal,
   }: {
     serialId: AndroidDeviceSerialId;
     env: NodeJS.ProcessEnv;
     target?: { host: string; port: number };
+    signal?: AbortSignal;
   }): Promise<boolean> {
     const networkReadyCheckCommand = env.ANDROID_EMULATOR_NETWORK_READY_COMMAND?.trim();
     if (networkReadyCheckCommand) {
       const customNetworkCheckResult = await asyncResult(
-        spawn('adb', ['-s', serialId, 'shell', networkReadyCheckCommand], { env })
+        adbAsync(['-s', serialId, 'shell', networkReadyCheckCommand], { env, signal })
       );
       return customNetworkCheckResult.ok;
     }
 
     const netcatResult = await asyncResult(
-      spawn(
-        'adb',
+      adbAsync(
         ['-s', serialId, 'shell', 'nc', '-w', '1', target.host, String(target.port)],
         // Close stdin to make netcat exit cleanly on Android images that don't support `-z`.
-        { env, stdio: ['ignore', 'pipe', 'pipe'] }
+        { env, signal, stdio: ['ignore', 'pipe', 'pipe'] }
       )
     );
     return netcatResult.ok;

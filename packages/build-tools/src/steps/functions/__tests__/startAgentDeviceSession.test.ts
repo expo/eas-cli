@@ -104,10 +104,13 @@ async function flushAsync(): Promise<void> {
   }
 }
 
-/** The job that www submits for a device run session: a job run with the session token secret. */
+/**
+ * The job that www submits for a device run session: a job run whose only credential is the
+ * session token, as a secret and as `robotAccessToken`.
+ */
 const SESSION_JOB = {
   secrets: {
-    robotAccessToken: 'robot-token',
+    robotAccessToken: 'session-token',
     environmentSecrets: [
       {
         name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
@@ -525,8 +528,20 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   });
 
   it('does not allow the baked snapshot for a job that is not a device run session', async () => {
-    // A workflow job that uses this step, with a session ID in its step env.
-    stepJob = { secrets: { robotAccessToken: 'robot-token', environmentSecrets: [] } };
+    // A workflow job that uses this step, with a session ID in its step env and a project secret
+    // named like the session token.
+    stepJob = {
+      secrets: {
+        robotAccessToken: 'workflow-job-run-token',
+        environmentSecrets: [
+          {
+            name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+            value: 'session-token',
+            type: EnvironmentSecretType.STRING,
+          },
+        ],
+      },
+    };
 
     await runStep(BuildRuntimePlatform.LINUX, {}, undefined, ctx, false, {
       DEVICE_RUN_SESSION_ID: 'session',

@@ -741,9 +741,12 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       value: 'session-token',
       type: EnvironmentSecretType.STRING,
     };
-    /** The job that www submits for a device run session: a job run with the session token. */
+    /**
+     * The job that www submits for a device run session: a job run whose only credential is the
+     * session token, as a secret and as `robotAccessToken`.
+     */
     const sessionJob = {
-      secrets: { robotAccessToken: 'robot', environmentSecrets: [sessionToken] },
+      secrets: { robotAccessToken: 'session-token', environmentSecrets: [sessionToken] },
     };
     const sessionInputs = {
       log_sources: ['emulator-output'],
@@ -919,6 +922,25 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         'a workflow job with a session ID in its step env',
         sessionInputs,
         { secrets: { robotAccessToken: 'robot', environmentSecrets: [] } },
+      ],
+      [
+        // www does not reserve the name, so a project can have a secret with it. Its job still
+        // gets a robot access token that www creates for the job run.
+        'a workflow job with a project secret named like the session token',
+        sessionInputs,
+        {
+          secrets: {
+            robotAccessToken: 'workflow-job-run-token',
+            environmentSecrets: [
+              {
+                name: 'EXPO_TOKEN',
+                value: 'workflow-job-run-token',
+                type: EnvironmentSecretType.STRING,
+              },
+              sessionToken,
+            ],
+          },
+        },
       ],
       ['a build job with the session token', sessionInputs, { ...sessionJob, platform: 'android' }],
       ['a session that starts more than one emulator', { ...sessionInputs, count: 2 }, sessionJob],
