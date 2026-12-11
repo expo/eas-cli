@@ -1,4 +1,4 @@
-import { SystemError } from '@expo/eas-build-job';
+import { EnvironmentSecretType, SystemError } from '@expo/eas-build-job';
 
 import { CustomBuildContext } from '../../../customBuildContext';
 import { turtleFetch } from '../../../utils/turtleFetch';
@@ -6,6 +6,7 @@ import {
   DEVICE_RUN_SESSION_TOKEN_HEADER,
   DeviceRunSessionWorkerApi,
   getDeviceRunSessionWorkerApi,
+  isDeviceRunSessionJob,
   requireDeviceRunSessionWorkerApi,
 } from '../deviceRunSessionWorkerApi';
 
@@ -28,6 +29,54 @@ function jsonResponse(body: unknown, status = 200): Response {
 function createApi(): DeviceRunSessionWorkerApi {
   return new DeviceRunSessionWorkerApi(BASE_URL, TOKEN);
 }
+
+describe(isDeviceRunSessionJob, () => {
+  const sessionToken = {
+    name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+    value: TOKEN,
+    type: EnvironmentSecretType.STRING,
+  };
+
+  it('accepts the job of a session, whose only credential is the session token', () => {
+    expect(
+      isDeviceRunSessionJob({
+        secrets: { robotAccessToken: TOKEN, environmentSecrets: [sessionToken] },
+      })
+    ).toBe(true);
+  });
+
+  it.each([
+    ['no job', undefined],
+    ['a job without the session token', { secrets: { robotAccessToken: TOKEN } }],
+    [
+      // www does not reserve the name, so a Workflow job can have a project secret with it. www
+      // gives the job a robot access token of its own job run.
+      'a Workflow job with a project secret named like the session token',
+      {
+        secrets: {
+          robotAccessToken: 'workflow-job-run-token',
+          environmentSecrets: [
+            {
+              name: 'EXPO_TOKEN',
+              value: 'workflow-job-run-token',
+              type: EnvironmentSecretType.STRING,
+            },
+            sessionToken,
+          ],
+        },
+      },
+    ],
+    [
+      'a Build',
+      {
+        platform: 'android',
+        secrets: { robotAccessToken: TOKEN, environmentSecrets: [sessionToken] },
+      },
+    ],
+  ])('rejects %s', (_, job) => {
+    expect(isDeviceRunSessionJob(job)).toBe(false);
+  });
+});
 
 describe(getDeviceRunSessionWorkerApi, () => {
   it('returns null when the job has no device run session token', () => {

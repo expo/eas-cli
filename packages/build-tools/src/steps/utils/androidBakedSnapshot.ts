@@ -44,6 +44,12 @@ const EMULATOR_VERSION_TIMEOUT_MS = 30_000;
  * or load other libraries. A session with any of them cold boots, except for the allowed ones.
  */
 const LAUNCH_ENV_VAR_PATTERN = /^(ANDROID_|ADB_|QEMU_|LD_)/;
+/**
+ * Proxy variables. The emulator routes the guest network through `http_proxy` (like
+ * `-http-proxy`), and programs that it starts can read the others. A restore needs the values of
+ * the bake, which records the env of its restore in `launch.restoreEnv`.
+ */
+const NETWORK_ENV_VAR_PATTERN = /^(http|https|ftp|all|no)_proxy$/i;
 const ALLOWED_LAUNCH_ENV_VARS = new Set([
   // Compared with the manifest.
   'ANDROID_HOME',
@@ -92,16 +98,17 @@ export type BakedSnapshotWorkerState = {
   ramSize: string;
   home: string | null;
   avdDirectory: string;
-  /** The `path` in $HOME/.android/avd/<name>.ini: the AVD directory that the emulator opens. */
-  avdIniPath: string | null;
+  /** The AVD directory that the emulator opens for $HOME/.android/avd/<name>.ini, canonical. */
+  selectedAvdDirectory: string | null;
+  /** The adb that the job's PATH selects, canonical. The worker runs it for the whole session. */
+  adb: string | null;
   /** $ANDROID_HOME and $ANDROID_SDK_ROOT of the job and $ANDROID_HOME of the worker, without repeats. */
   androidSdkRoots: string[];
   /** The job env variables that match LAUNCH_ENV_VAR_PATTERN and are not allowed. */
   unsupportedEnvVars: string[];
   emulatorArgs: string[];
+  /** The proxy variables of the job and the env values that startAsync sets for the emulator. */
   emulatorEnv: Record<string, string>;
-  /** "<version> (build_id <id>)" from `emulator -version`, the binary that startAsync runs. */
-  emulatorBuild: string | null;
   systemImageRevision: string | null;
   cpu: string | null;
   configIniSha256: string | null;
@@ -153,29 +160,31 @@ export function matchBakedSnapshot(
     ['hw.ramSize', worker.ramSize, avd.ramSize],
     ['HOME', worker.home, manifest.home],
     ['AVD directory', worker.avdDirectory, avd.dir],
-    // The emulator uses `path` when it is a directory, which config.ini below shows.
-    [`AVD path in ${avd.name}.ini`, worker.avdIniPath, avd.dir],
+    [`AVD directory that ${avd.name}.ini selects`, worker.selectedAvdDirectory, avd.dir],
     ['Android SDK', worker.androidSdkRoots, [manifest.androidHome]],
+    ['adb on the PATH', worker.adb, `${manifest.androidHome}/platform-tools/adb`],
     ['environment variables of the launch', worker.unsupportedEnvVars, []],
     ['config.ini keys that the worker would change', worker.configIniChanges, []],
     ['config.ini sha256', worker.configIniSha256, avd.configIniSha256],
     ['baked snapshot files', worker.hasSnapshotFiles, true],
     ['emulator arguments', worker.emulatorArgs, manifest.launch.restoreArgs],
     ['emulator environment', worker.emulatorEnv, manifest.launch.restoreEnv],
-    [
-      'emulator build',
-      worker.emulatorBuild,
-      `${manifest.emulator.version} (build_id ${manifest.emulator.buildId})`,
-    ],
     ['system image revision', worker.systemImageRevision, manifest.systemImage.revision],
     ['host CPU', worker.cpu, `${manifest.host.cpuVendor} ${manifest.host.cpuModel}`],
   ];
   for (const [what, workerValue, bakedValue] of comparisons) {
-    if (!isDeepStrictEqual(workerValue, bakedValue)) {
-      return `mismatch in ${what} (the session needs ${JSON.stringify(workerValue)}, the snapshot has ${JSON.stringify(bakedValue)})`;
+    const reason = findMismatch(what, workerValue, bakedValue);
+    if (reason) {
+      return reason;
     }
   }
   return undefined;
+}
+
+function findMismatch(what: string, workerValue: unknown, bakedValue: unknown): string | undefined {
+  return isDeepStrictEqual(workerValue, bakedValue)
+    ? undefined
+    : `mismatch in ${what} (the session needs ${JSON.stringify(workerValue)}, the snapshot has ${JSON.stringify(bakedValue)})`;
 }
 
 /**
@@ -218,7 +227,14 @@ export async function findBakedSnapshotAsync(
     };
   }
   const manifest = parsed.data;
-  const reason = matchBakedSnapshot(manifest, await getBakedSnapshotWorkerStateAsync(request));
+  const reason =
+    matchBakedSnapshot(manifest, await getBakedSnapshotWorkerStateAsync(request)) ??
+    // It runs the emulator binary, so only after the env and the files match.
+    findMismatch(
+      'emulator build',
+      await readEmulatorBuildAsync(env),
+      `${manifest.emulator.version} (build_id ${manifest.emulator.buildId})`
+    );
   return reason ? { reason } : { manifest };
 }
 
@@ -239,10 +255,6 @@ export async function getBakedSnapshotWorkerStateAsync({
     lcdDensity: lcdDensity ?? null,
   };
   const configIni = await readTextFileAsync(`${avdDirectory}/config.ini`);
-  const avdIniPath = readProperty(
-    await readTextFileAsync(`${env.HOME}/.android/avd/${deviceName}.ini`),
-    'path'
-  );
   const sdkRoot = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
   return {
     avdName: deviceName,
@@ -255,7 +267,8 @@ export async function getBakedSnapshotWorkerStateAsync({
     ramSize: String(AndroidEmulatorUtils.getAvdRamSize({ systemImagePackage, env })),
     home: env.HOME ?? null,
     avdDirectory,
-    avdIniPath: avdIniPath ? path.resolve(avdIniPath) : null,
+    selectedAvdDirectory: await readSelectedAvdDirectoryAsync(`${env.HOME}/.android`, deviceName),
+    adb: await findCommandAsync('adb', env.PATH),
     androidSdkRoots: [
       ...new Set([
         env.ANDROID_HOME ?? '(ANDROID_HOME not set)',
@@ -274,8 +287,15 @@ export async function getBakedSnapshotWorkerStateAsync({
       .sort(),
     // device-logcat and the emulator capture already ruled out -logcat and -port.
     emulatorArgs: AndroidEmulatorUtils.getEmulatorArgs({ deviceName, env }),
-    emulatorEnv: { ...AndroidEmulatorUtils.EMULATOR_ENV_OVERRIDES },
-    emulatorBuild: await readEmulatorBuildAsync(env),
+    emulatorEnv: {
+      ...Object.fromEntries(
+        Object.entries(env).filter(
+          (entry): entry is [string, string] =>
+            entry[1] !== undefined && NETWORK_ENV_VAR_PATTERN.test(entry[0])
+        )
+      ),
+      ...AndroidEmulatorUtils.EMULATOR_ENV_OVERRIDES,
+    },
     systemImageRevision: readProperty(
       await readTextFileAsync(
         `${sdkRoot}/${systemImagePackage.split(';').join('/')}/source.properties`
@@ -386,6 +406,7 @@ export async function bootFromBakedSnapshotAsync({
       timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - startedAt)),
       logger,
       emulatorPromise: emulator.emulatorPromise,
+      signal: attempt.signal,
     });
     await load.waitForLoadAsync(LOAD_LINE_GRACE_MS, attempt.signal);
     await checkEffectiveHardwareAsync({
@@ -534,10 +555,13 @@ async function waitForGuestClockAsync({
 }): Promise<void> {
   await retryAsync(
     async () => {
-      const { stdout } = await spawn('adb', ['-s', serialId, 'shell', 'date', '+%s'], {
-        env,
-        signal,
-      });
+      const { stdout } = await AndroidEmulatorUtils.adbAsync(
+        ['-s', serialId, 'shell', 'date', '+%s'],
+        {
+          env,
+          signal,
+        }
+      );
       const skewSeconds = Number(stdout.trim()) - Date.now() / 1000;
       if (!Number.isFinite(skewSeconds) || Math.abs(skewSeconds) > MAX_GUEST_CLOCK_SKEW_SECONDS) {
         throw new Error(`the guest clock is off by ${stdout.trim() || 'an unknown time'}`);
@@ -649,13 +673,19 @@ async function checkEffectiveHardwareAsync({
   }
 }
 
-/** "<version> (build_id <id>)" from the banner of `emulator -version`, or null. */
+/**
+ * "<version> (build_id <id>)" from the banner of `emulator -version`, the binary that startAsync
+ * runs, or null. The match rejects loader variables before, and this run drops them too.
+ */
 async function readEmulatorBuildAsync(env: NodeJS.ProcessEnv): Promise<string | null> {
   try {
     const { stdout, stderr } = await spawn(
       `${process.env.ANDROID_HOME}/emulator/emulator`,
       ['-version'],
-      { env, signal: AbortSignal.timeout(EMULATOR_VERSION_TIMEOUT_MS) }
+      {
+        env: Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('LD_'))),
+        signal: AbortSignal.timeout(EMULATOR_VERSION_TIMEOUT_MS),
+      }
     );
     // "Android emulator version 37.2.13.0 (build_id 16740729) (CL:N/A)"
     const match = `${stdout}\n${stderr}`.match(
@@ -725,6 +755,58 @@ function readCpu(cpuinfo: string | null): string | null {
   const vendor = field('vendor_id');
   const model = field('model name');
   return vendor && model ? `${vendor} ${model}` : null;
+}
+
+/**
+ * The AVD directory that the emulator opens, canonical, or null. Like its
+ * `_avdInfo_getContentPath`: `<avd home>/../<path.rel>` when that is a directory, else `path`. The
+ * avd home is $HOME/.android/avd, because the match rejects the variables that move it.
+ */
+async function readSelectedAvdDirectoryAsync(
+  androidDirectory: string,
+  deviceName: string
+): Promise<string | null> {
+  const ini = await readTextFileAsync(`${androidDirectory}/avd/${deviceName}.ini`);
+  const relativePath = readProperty(ini, 'path.rel');
+  const candidates = [
+    // Not path.join: the kernel resolves "avd/.." like the emulator does, also through a link.
+    relativePath === null ? null : `${androidDirectory}/avd/../${relativePath}`,
+    readProperty(ini, 'path'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate !== null && (await isDirectoryAsync(candidate))) {
+      return await fs.promises.realpath(candidate);
+    }
+  }
+  return null;
+}
+
+/** The file that a spawn of `command` runs with this PATH, canonical, or null. */
+async function findCommandAsync(
+  command: string,
+  pathEnv: string | undefined
+): Promise<string | null> {
+  for (const directory of (pathEnv ?? '').split(path.delimiter)) {
+    // An empty entry is the working directory, as for execvp.
+    try {
+      const file = await fs.promises.realpath(path.resolve(directory, command));
+      await fs.promises.access(file, fs.constants.X_OK);
+      if ((await fs.promises.stat(file)).isFile()) {
+        return file;
+      }
+    } catch {
+      // Not in this directory.
+    }
+  }
+  return null;
+}
+
+async function isDirectoryAsync(file: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(file)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 async function readTextFileAsync(file: string): Promise<string | null> {

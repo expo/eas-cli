@@ -217,16 +217,23 @@ export function getDeviceRunSessionTokenFromEnvironmentSecrets(
 }
 
 /**
- * Whether the job itself is the job of a device run session: a job run (no platform, so not a
- * Build) with the session token secret, the same check as the worker's Datadog and Sentry setup.
- * It reads the job that www submitted, so the env of a step cannot change it.
+ * Whether the job itself is the job of a device run session. It reads the job that www submitted,
+ * so the env of a step cannot change it. www gives a session job its session token as its only
+ * credential: as the session token secret and as `robotAccessToken`. Every other job run gets a
+ * `robotAccessToken` that www creates for that run, so a project secret with the session token's
+ * name (which a Workflow job can have) never equals it. A Build (with a platform) is never one.
  */
 export function isDeviceRunSessionJob(
-  job: { platform?: unknown; secrets?: { environmentSecrets?: EnvironmentSecret[] } } | undefined
+  job:
+    | {
+        platform?: unknown;
+        secrets?: { environmentSecrets?: EnvironmentSecret[]; robotAccessToken?: string };
+      }
+    | undefined
 ): boolean {
-  return (
-    job !== undefined &&
-    !job.platform &&
-    getDeviceRunSessionTokenFromEnvironmentSecrets(job.secrets?.environmentSecrets) !== null
-  );
+  if (job === undefined || job.platform) {
+    return false;
+  }
+  const token = getDeviceRunSessionTokenFromEnvironmentSecrets(job.secrets?.environmentSecrets);
+  return token !== null && job.secrets?.robotAccessToken === token;
 }
