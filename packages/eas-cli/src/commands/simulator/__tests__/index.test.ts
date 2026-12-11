@@ -3,8 +3,13 @@ import { CombinedError } from '@urql/core';
 import * as fs from 'fs-extra';
 import { GraphQLError } from 'graphql';
 
-import { SimulatorEvent, isAnalyticsOptedOutAsync } from '../../../analytics/AnalyticsManager';
+import {
+  SimulatorEvent,
+  createAnalyticsAsync,
+  isAnalyticsOptedOutAsync,
+} from '../../../analytics/AnalyticsManager';
 import { getAgentTelemetryContext } from '../../../analytics/agent';
+import SessionManager from '../../../user/SessionManager';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
 import fetch from '../../../fetch';
 import {
@@ -47,6 +52,7 @@ jest.mock('fs-extra');
 jest.mock('../../../simulator/startSetup');
 jest.mock('../../../analytics/AnalyticsManager', () => ({
   ...jest.requireActual('../../../analytics/AnalyticsManager'),
+  createAnalyticsAsync: jest.fn(),
   isAnalyticsOptedOutAsync: jest.fn(),
 }));
 jest.mock('../../../analytics/agent');
@@ -298,6 +304,48 @@ describe(Simulator, () => {
       );
       expect(stdout).not.toHaveBeenCalled();
       expect(mockPrintJsonOnlyOutput.mock.calls).toEqual([originalResult, originalResult]);
+    });
+
+    it('splits startup from EasCommand auth initialization and times non-interactive finalization', async () => {
+      jest.replaceProperty(process, 'env', { ...process.env, EAS_SIMULATOR_START_TIMING: '1' });
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+      jest.useFakeTimers();
+      jest.advanceTimersByTime(23);
+
+      const flushAsync = jest.fn(async () => {
+        jest.advanceTimersByTime(700);
+      });
+      jest.mocked(createAnalyticsAsync).mockResolvedValueOnce({
+        logEvent: jest.fn(),
+        flushAsync,
+      } as any);
+      jest.spyOn(SessionManager.prototype, 'getUserAsync').mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(1000);
+        return { id: 'user-1', __typename: 'User', username: 'test-user' } as any;
+      });
+      mockCreateDeviceRunSessionAsync.mockResolvedValueOnce(makeCreatedDeviceRunSession());
+
+      const { command } = createCommand(['--platform', 'ios', '--json']);
+      await command.run();
+      await command.finally(undefined as unknown as Error);
+
+      const events = stderr.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(events[0]).toEqual({
+        event: 'simulator:start:timing',
+        step: 'startup',
+        durationMs: 23,
+      });
+      expect(events[1]).toEqual({
+        event: 'simulator:start:timing',
+        step: 'commandInit',
+        durationMs: 1000,
+      });
+      expect(events[events.length - 1]).toEqual({
+        event: 'simulator:start:timing',
+        step: 'finalize',
+        durationMs: 700,
+      });
+      expect(flushAsync).toHaveBeenCalledTimes(1);
     });
 
     it('times optional Expo Go resolution and excludes unavailable steps on a failed create', async () => {
@@ -639,6 +687,9 @@ describe(Simulator, () => {
     });
 
     it('stops only the newly created session on setup failure and retains completed JSON results', async () => {
+      jest.replaceProperty(process, 'env', { ...process.env, EAS_SIMULATOR_START_TIMING: '1' });
+      const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+      jest.useFakeTimers();
       config(undefined, [{ action: 'appearance.set' }, { action: 'appearance.get' }]);
       process.env[EAS_SIMULATOR_SESSION_ID] = 'previous-session';
       jest
@@ -651,6 +702,10 @@ describe(Simulator, () => {
             new Error('refused')
           )
         );
+      mockEnsureDeviceRunSessionStoppedAsync.mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(250);
+        return { id: 'session-123', status: DeviceRunSessionStatus.Stopped };
+      });
       const prior = process.exitCode;
       const listeners = process.listenerCount('SIGINT');
       try {
@@ -674,9 +729,17 @@ describe(Simulator, () => {
             }),
           })
         );
+        const timingEvents = stderr.mock.calls.map(([line]) => JSON.parse(String(line)));
+        expect(timingEvents[timingEvents.length - 1]).toEqual({
+          event: 'simulator:start:timing',
+          step: 'output',
+          durationMs: 0,
+        });
         expect(process.listenerCount('SIGINT')).toBe(listeners);
       } finally {
         process.exitCode = prior;
+        jest.useRealTimers();
+        jest.restoreAllMocks();
       }
     });
 

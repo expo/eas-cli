@@ -286,9 +286,43 @@ With local egress, actions wait for the connection and require interactive mode.
     ...this.ContextOptions.Analytics,
   };
 
+  private startTimingReporter: StartTimingReporter | undefined;
+  private isInteractiveWait = false;
+
+  // eslint-disable-next-line async-protect/async-suffix
+  override async run(): Promise<any> {
+    this.startTimingReporter = createStartTimingReporter();
+    this.startTimingReporter?.finish('startup');
+    return await super.run();
+  }
+
+  // eslint-disable-next-line async-protect/async-suffix
+  override async finally(err: Error): Promise<any> {
+    const timing = this.startTimingReporter;
+    if (err) {
+      timing?.mark();
+    }
+    const result = await super.finally(err);
+    if (!this.isInteractiveWait) {
+      timing?.finish('finalize');
+    }
+    return result;
+  }
+
   async runAsync(): Promise<void> {
-    const finishStep = createStartTimingReporter();
-    finishStep?.('startup');
+    let timing = this.startTimingReporter;
+    if (timing) {
+      timing.finish('commandInit');
+    } else {
+      timing = createStartTimingReporter();
+      this.startTimingReporter = timing;
+      timing?.finish('startup');
+    }
+    const finishStep = timing
+      ? (step: string) => {
+          timing.finish(step);
+        }
+      : undefined;
     // Import preflight can fail before parsing; keep diagnostics off JSON stdout.
     if (this.argv.includes('--json')) {
       enableJsonOutput();
@@ -909,6 +943,7 @@ With local egress, actions wait for the connection and require interactive mode.
           }
           sessionInterrupt.dispose();
           if (jsonFlag) {
+            timing?.mark();
             printJsonOnlyOutput({
               id: deviceRunSessionId,
               deviceRunSessionUrl,
@@ -927,6 +962,7 @@ With local egress, actions wait for the connection and require interactive mode.
                 },
               },
             });
+            finishStep?.('output');
             process.exitCode = 1;
             return;
           }
@@ -983,6 +1019,7 @@ With local egress, actions wait for the connection and require interactive mode.
         startLocalEgress();
       }
 
+      this.isInteractiveWait = true;
       await waitForSessionEndOrInterruptAsync({
         graphqlClient,
         deviceRunSessionId,
@@ -1006,19 +1043,29 @@ With local egress, actions wait for the connection and require interactive mode.
   }
 }
 
-function createStartTimingReporter(): ((step: string) => void) | undefined {
+type StartTimingReporter = {
+  finish: (step: string) => void;
+  mark: () => void;
+};
+
+function createStartTimingReporter(): StartTimingReporter | undefined {
   if (process.env.EAS_SIMULATOR_START_TIMING !== '1') {
     return undefined;
   }
   // performance.now() starts at Node process startup, including time spent loading the CLI.
   let previousMs = 0;
-  return step => {
-    const nowMs = Math.round(performance.now());
-    const durationMs = nowMs - previousMs;
-    previousMs = nowMs;
-    process.stderr.write(
-      JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
-    );
+  return {
+    finish(step: string) {
+      const nowMs = Math.round(performance.now());
+      const durationMs = Math.max(0, nowMs - previousMs);
+      previousMs = nowMs;
+      process.stderr.write(
+        JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
+      );
+    },
+    mark() {
+      previousMs = Math.round(performance.now());
+    },
   };
 }
 
