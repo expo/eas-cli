@@ -14,7 +14,18 @@ const FDA_HELPER = '/usr/local/libexec/turtle-tcc-fda';
 const WARMUP_TIMEOUT_MS = 120_000;
 
 /** Appium or WDA may still be running, so no other XCTest runner may start on the device. */
-export class WarmupCleanupError extends Error {}
+export class WarmupCleanupError extends Error {
+  /**
+   * Set when Appium stopped and only the WDA check failed. A confirmed shutdown of this Simulator
+   * also stops WDA, so it resolves this failure.
+   */
+  readonly webDriverAgentOnlyUdid: string | undefined;
+
+  constructor(message: string, options?: ErrorOptions & { webDriverAgentOnlyUdid?: string }) {
+    super(message, options);
+    this.webDriverAgentOnlyUdid = options?.webDriverAgentOnlyUdid;
+  }
+}
 
 /** The Appium home that `prefetch` recorded, or undefined when it did not prepare Appium. */
 export async function readPreparedAppiumHomeAsync(): Promise<string | undefined> {
@@ -125,23 +136,33 @@ export async function warmWebDriverAgentAsync(
       )
     );
     await requestAsync(`${url}/session/${created.value.sessionId}`, 'DELETE', undefined, signal);
-    process.stderr.write(
-      `Warmed WebDriverAgent on ${udid} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s.\n`
-    );
   } finally {
-    const errors: unknown[] = [];
-    await terminateProcessGroupAsync(server).catch(error => errors.push(error));
+    const appiumErrors = await terminateProcessGroupAsync(server).then(
+      () => [],
+      error => [error]
+    );
     // WDA runs in the Simulator, outside Appium's process group. Ending the session stops it, but
     // a failed or interrupted session can leave it running, and it would then conflict with the
     // next XCTest runner on this device.
-    await stopWebDriverAgentAsync(udid, bundleId).catch(error => errors.push(error));
+    const wdaErrors = await stopWebDriverAgentAsync(udid, bundleId).then(
+      () => [],
+      error => [error]
+    );
+    const errors = [...appiumErrors, ...wdaErrors];
     if (errors.length) {
       throw new WarmupCleanupError(
         `Could not confirm that the WebDriverAgent warm-up stopped on ${udid}.`,
-        { cause: errors.length === 1 ? errors[0] : new AggregateError(errors) }
+        {
+          cause: errors.length === 1 ? errors[0] : new AggregateError(errors),
+          ...(appiumErrors.length ? {} : { webDriverAgentOnlyUdid: udid }),
+        }
       );
     }
   }
+  // Logged only after cleanup, so the time includes the whole wait before agent-device can start.
+  process.stderr.write(
+    `Warmed WebDriverAgent on ${udid} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s.\n`
+  );
 }
 
 async function stopWebDriverAgentAsync(udid: string, bundleId: string): Promise<void> {

@@ -195,11 +195,25 @@ it.each([
   expect(simctlCalls('terminate')).toHaveLength(0);
 });
 
-it('reports a cleanup failure when WDA cannot be checked on a booted Simulator', async () => {
+it('reports a WDA-only cleanup failure when WDA cannot be checked on a booted Simulator', async () => {
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
   launchctlLists = [new Error('launchctl failed')];
-  await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toBeInstanceOf(
-    WarmupCleanupError
-  );
+  const warming = warmWebDriverAgentAsync('DUO', new AbortController().signal);
+  await expect(warming).rejects.toBeInstanceOf(WarmupCleanupError);
+  // Appium stopped, so a confirmed shutdown of this Simulator resolves the failure.
+  await expect(warming).rejects.toMatchObject({ webDriverAgentOnlyUdid: 'DUO' });
+  // The session itself succeeded, but the warm-up is not reported as done.
+  expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining('Warmed WebDriverAgent'));
+});
+
+it('logs the warm-up time only after cleanup', async () => {
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  jest.mocked(terminateProcessGroupAsync).mockImplementation(async () => {
+    expect(stderr).not.toHaveBeenCalled();
+  });
+  await warmWebDriverAgentAsync('DUO', new AbortController().signal);
+  expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/^Warmed WebDriverAgent on DUO in /));
+  expect(simctlCalls('launchctl')).toHaveLength(1);
 });
 
 it('reports a cleanup failure when WDA is still running', async () => {
@@ -213,9 +227,10 @@ it('reports a cleanup failure when WDA is still running', async () => {
 
 it('reports a cleanup failure when Appium cannot be stopped, and still checks WDA', async () => {
   jest.mocked(terminateProcessGroupAsync).mockRejectedValue(new Error('still running'));
-  await expect(warmWebDriverAgentAsync('DUO', new AbortController().signal)).rejects.toBeInstanceOf(
-    WarmupCleanupError
-  );
+  const warming = warmWebDriverAgentAsync('DUO', new AbortController().signal);
+  await expect(warming).rejects.toBeInstanceOf(WarmupCleanupError);
+  // A Simulator shutdown does not stop a host Appium process.
+  await expect(warming).rejects.toMatchObject({ webDriverAgentOnlyUdid: undefined });
   expect(simctlCalls('launchctl')).toHaveLength(1);
 });
 

@@ -598,10 +598,9 @@ export function createWarmSimulatorSession({
       );
       await toolRetirement;
       await launcherCachePriming.catch(() => {});
-      const errors = [
-        ...wdaCleanup,
-        ...preinstall.flatMap(result => (result.status === 'rejected' ? [result.reason] : [])),
-      ];
+      const errors = preinstall.flatMap(result =>
+        result.status === 'rejected' ? [result.reason] : []
+      );
       const attemptAsync = async (operation: Promise<void>) => {
         await operation.catch(error => errors.push(error));
       };
@@ -621,13 +620,26 @@ export function createWarmSimulatorSession({
           })
         );
       }
+      const shutDownDevices = new Set<string>();
       await Promise.all(
         [...ownedDevices].map(udid =>
           attemptAsync(
             shutdownSimulatorAsync(udid).then(() => {
               ownedDevices.delete(udid);
+              shutDownDevices.add(udid);
             })
           )
+        )
+      );
+      // A confirmed shutdown stops WDA too. An Appium process that may still run stays a failure.
+      errors.push(
+        ...wdaCleanup.filter(
+          error =>
+            !(
+              error instanceof WarmupCleanupError &&
+              error.webDriverAgentOnlyUdid !== undefined &&
+              shutDownDevices.has(error.webDriverAgentOnlyUdid)
+            )
         )
       );
       try {

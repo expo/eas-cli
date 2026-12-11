@@ -760,6 +760,40 @@ it('an unconfirmed warm-up cleanup fails the session and its stop, and starts no
   expect(starts('prepare')).toHaveLength(0);
 });
 
+it('a confirmed shutdown of the default Simulator resolves a WDA-only cleanup failure', async () => {
+  const failure = new WarmupCleanupError('WDA may still be running.', {
+    webDriverAgentOnlyUdid: 'DUO',
+  });
+  jest.mocked(warmWebDriverAgentAsync).mockRejectedValue(failure);
+  const session = createSession();
+  await session.prepareAsync();
+  await until(() => onPreparationFailure.mock.calls.length > 0);
+  expect(onPreparationFailure).toHaveBeenCalledWith(failure);
+  // The session still fails, but its stop is confirmed, so a job can start cold.
+  await session.stopAsync();
+  expect(shutdownSimulatorAsync).toHaveBeenCalledWith('DUO');
+  expect(starts('prepare')).toHaveLength(0);
+});
+
+it('keeps a WDA-only cleanup failure when the default Simulator shutdown fails', async () => {
+  const failure = new WarmupCleanupError('WDA may still be running.', {
+    webDriverAgentOnlyUdid: 'DUO',
+  });
+  jest.mocked(warmWebDriverAgentAsync).mockRejectedValue(failure);
+  const shutdownFailure = new Error('DUO did not shut down');
+  jest
+    .mocked(shutdownSimulatorAsync)
+    .mockImplementation(async udid =>
+      udid === 'DUO' ? Promise.reject(shutdownFailure) : undefined
+    );
+  const session = createSession();
+  await session.prepareAsync();
+  await until(() => onPreparationFailure.mock.calls.length > 0);
+  await expect(session.stopAsync()).rejects.toMatchObject({
+    errors: expect.arrayContaining([failure, shutdownFailure]),
+  });
+});
+
 it.each([{ engine: 'appium' as const }, { engine: 'agent-device' as const }])(
   'a $engine claim on the default device keeps and waits for the WDA warm-up',
   async claim => {
