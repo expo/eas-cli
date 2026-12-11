@@ -39,22 +39,53 @@ export async function validateWorkflowFileAsync(
 
   // Check that all job types are valid
   Log.debug(`Validating workflow job types...`);
-  validateWorkflowJobTypes(parsedYaml, workflowSchema);
+  await runLocalCheckAsync('job types', () => {
+    validateWorkflowJobTypes(parsedYaml, workflowSchema);
+  });
 
   // Check for build jobs that do not match any EAS build profiles
   Log.debug(`Validating workflow build jobs...`);
-  await validateWorkflowBuildJobsAsync(parsedYaml, projectDir);
+  await runLocalCheckAsync('build jobs', () =>
+    validateWorkflowBuildJobsAsync(parsedYaml, projectDir)
+  );
 
   // Check that result passes validation against workflow schema
   Log.debug(`Validating workflow structure...`);
-  validateWorkflowStructure(parsedYaml, workflowSchema);
+  await runLocalCheckAsync('workflow structure', () => {
+    validateWorkflowStructure(parsedYaml, workflowSchema);
+  });
 
   Log.debug(`Validating workflow local composite functions...`);
-  await validateWorkflowLocalCompositeFunctionsAsync(parsedYaml, projectDir);
+  await runLocalCheckAsync('local composite functions', () =>
+    validateWorkflowLocalCompositeFunctionsAsync(parsedYaml, projectDir)
+  );
 
   // Check for other errors using the server-side validation
   Log.debug(`Validating workflow on server...`);
   await validateWorkflowOnServerAsync(graphqlClient, projectId, workflowFileContents);
+}
+
+async function runLocalCheckAsync(
+  checkName: string,
+  check: () => void | Promise<void>
+): Promise<void> {
+  try {
+    await check();
+  } catch (error) {
+    if (
+      error instanceof TypeError ||
+      error instanceof ReferenceError ||
+      error instanceof RangeError
+    ) {
+      throw new Error(
+        `Could not check the ${checkName} of this workflow: ${error.message}\n` +
+          'Make sure that the workflow file matches the documented format. ' +
+          'If the file is correct, this is a bug in EAS CLI. Report it at https://github.com/expo/eas-cli/issues.',
+        { cause: error }
+      );
+    }
+    throw error;
+  }
 }
 
 export function logWorkflowValidationErrors(error: unknown): void {
@@ -205,13 +236,14 @@ async function fetchWorkflowSchemaAsync(): Promise<any> {
   return jsonResponse.data;
 }
 
-function jobsFromWorkflow(parsedYaml: any): any[] {
-  return Object.entries(parsedYaml?.jobs).flatMap(([key, value]: [string, any]) => {
-    return {
-      key,
-      value,
-    };
-  });
+function jobsFromWorkflow(parsedYaml: any): { key: string; value: any }[] {
+  const jobs = parsedYaml?.jobs;
+  if (jobs === null || typeof jobs !== 'object' || Array.isArray(jobs)) {
+    return [];
+  }
+  return Object.entries(jobs)
+    .filter(([, value]) => value !== null && typeof value === 'object')
+    .map(([key, value]) => ({ key, value }));
 }
 
 function jobTypesFromWorkflowSchema(workflowJsonSchema: any): string[] {

@@ -1,5 +1,6 @@
 import { ExpoGraphqlClient } from '../../context/contextUtils/createGraphqlClient';
 import { buildProfileNamesFromProjectAsync } from '../buildProfileUtils';
+import { validateWorkflowLocalCompositeFunctionsAsync } from '../compositeFunctions';
 import { validateWorkflowFileAsync, validateWorkflowStructure } from '../validation';
 
 jest.mock('../buildProfileUtils');
@@ -220,6 +221,62 @@ jobs:
     type: build
 `)
     ).rejects.toThrow("The value at /jobs/build_ios is missing the required field 'uses'.");
+  });
+
+  it.each([
+    ['has no jobs', 'name: No jobs\n', "is missing the required field 'jobs'"],
+    ['has null jobs', 'jobs:\n', 'The value at /jobs must be'],
+    ['is a scalar', 'just a string\n', 'The root value must be an object'],
+    ['has a null job', 'jobs:\n  hello:\n', 'The value at /jobs/hello'],
+  ])('reports the schema error when the workflow %s', async (_, yamlConfig, message) => {
+    mockSchema([buildJobVariant, repackJobVariant]);
+
+    const result = validateAsync(yamlConfig);
+    await expect(result).rejects.not.toBeInstanceOf(TypeError);
+    await expect(result).rejects.toThrow(message);
+  });
+
+  const buildJobYaml = `
+jobs:
+  build_ios:
+    type: build
+    params:
+      platform: ios
+      profile: production
+`;
+
+  it('reports an unexpected error in a local check without blaming only EAS CLI', async () => {
+    mockSchema([buildJobVariant]);
+    jest
+      .mocked(buildProfileNamesFromProjectAsync)
+      .mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'x')"));
+
+    const result = validateAsync(buildJobYaml);
+    await expect(result).rejects.not.toBeInstanceOf(TypeError);
+    await expect(result).rejects.toThrow(
+      "Could not check the build jobs of this workflow: Cannot read properties of undefined (reading 'x')\n" +
+        'Make sure that the workflow file matches the documented format. ' +
+        'If the file is correct, this is a bug in EAS CLI.'
+    );
+  });
+
+  it('reports an unexpected error in the local composite function check', async () => {
+    mockSchema([buildJobVariant]);
+    jest
+      .mocked(validateWorkflowLocalCompositeFunctionsAsync)
+      .mockRejectedValueOnce(new TypeError('uses.trim is not a function'));
+
+    await expect(validateAsync(buildJobYaml)).rejects.toThrow(
+      'Could not check the local composite functions of this workflow: uses.trim is not a function'
+    );
+  });
+
+  it('does not relabel a network error from the schema request', async () => {
+    fetchSpy.mockRejectedValueOnce(new TypeError('fetch failed'));
+
+    const result = validateAsync(buildJobYaml);
+    await expect(result).rejects.toBeInstanceOf(TypeError);
+    await expect(result).rejects.toThrow('fetch failed');
   });
 
   it('still rejects a repack job whose profile is not in eas.json', async () => {
