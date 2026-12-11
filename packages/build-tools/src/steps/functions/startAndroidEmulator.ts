@@ -26,6 +26,12 @@ import {
 import { type AndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogCapture';
 import { retryAsync } from '../../utils/retry';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
+import {
+  type BakedSnapshotRequest,
+  bootFromBakedSnapshotAsync,
+  findBakedSnapshotAsync,
+  logBakedSnapshotOutcome,
+} from '../utils/androidBakedSnapshot';
 import { resolveAndroidEmulatorLocalEgressAsync } from '../utils/androidLocalEgress';
 import { ALL_ANDROID_EMULATOR_LOG_SOURCES } from '../../utils/androidEmulatorLogSources';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
@@ -340,6 +346,8 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           emulatorCaptureLibrary,
           // When this job runs a session, the session then ends with an error.
           onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
+          // Clones copy the source AVD, so only a single emulator can start from the snapshot.
+          allowBakedSnapshot: count === 1,
         });
       if (emulatorCaptureLibrary && emulatorCaptureSocketPath) {
         // The session step starts expo-device-hub with the job env. A Hub version without the
@@ -472,6 +480,7 @@ export async function startAndroidEmulatorAsync({
   logger,
   emulatorCaptureLibrary,
   onUnexpectedExit,
+  allowBakedSnapshot = false,
 }: {
   deviceName: AndroidVirtualDeviceName;
   systemImagePackage: string;
@@ -487,6 +496,11 @@ export async function startAndroidEmulatorAsync({
   emulatorCaptureLibrary?: string;
   /** Called when the returned emulator exits and the worker did not stop it. */
   onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
+  /**
+   * The caller starts only this emulator. A device session ($DEVICE_RUN_SESSION_ID) then first tries
+   * the image's baked Quick Boot snapshot when it matches the request exactly.
+   */
+  allowBakedSnapshot?: boolean;
 }): Promise<{
   serialId: AndroidDeviceSerialId;
   emulatorPromise: Promise<unknown>;
@@ -504,6 +518,37 @@ export async function startAndroidEmulatorAsync({
     );
   }
 
+  const shouldAdjustAnimationScale =
+    env.ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE !== 'false' &&
+    env.ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE !== '0';
+  // It only reads the local egress handoff, so it logs nothing and can run before the snapshot path.
+  const localEgress = await resolveAndroidEmulatorLocalEgressAsync();
+
+  if (allowBakedSnapshot && env.DEVICE_RUN_SESSION_ID) {
+    const fromSnapshot = await startFromBakedSnapshotAsync({
+      request: {
+        deviceName,
+        deviceIdentifier,
+        systemImagePackage,
+        lcdWidth,
+        lcdHeight,
+        lcdDensity,
+        logSources: logCapture.sources,
+        emulatorCaptureLibrary,
+        hasLocalEgress: localEgress !== null,
+        env,
+      },
+      logcatDirectory,
+      logCapture,
+      logger,
+      onUnexpectedExit,
+      shouldAdjustAnimationScale,
+    });
+    if (fromSnapshot) {
+      return { ...fromSnapshot, shouldAdjustAnimationScale };
+    }
+  }
+
   try {
     const availableDevices = await AndroidEmulatorUtils.getAvailableDevicesAsync({ env });
     logger.info(`Available Android devices:\n- ${availableDevices.join(`\n- `)}`);
@@ -513,17 +558,11 @@ export async function startAndroidEmulatorAsync({
     logger.info('');
   }
 
-  const shouldAdjustAnimationScale =
-    env.ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE !== 'false' &&
-    env.ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE !== '0';
-
   if (!shouldAdjustAnimationScale) {
     logger.info(
       'Skipping Android emulator animation scale adjustments because $ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE is disabled.'
     );
   }
-
-  const localEgress = await resolveAndroidEmulatorLocalEgressAsync();
 
   await installAndroidSystemImageAsync({ systemImagePackage, env, logger });
 
@@ -674,6 +713,64 @@ export async function startAndroidEmulatorAsync({
     shouldAdjustAnimationScale,
     emulatorCaptureSocketPath: captureLaunch?.socketPath,
   };
+}
+
+/**
+ * Starts the emulator from the image's baked Quick Boot snapshot when the request matches it.
+ * Returns null after one line with the reason when the caller must cold boot: there is no matching
+ * snapshot, or the one attempt failed and deleted the baked AVD.
+ */
+async function startFromBakedSnapshotAsync({
+  request,
+  logcatDirectory,
+  logCapture,
+  logger,
+  onUnexpectedExit,
+  shouldAdjustAnimationScale,
+}: {
+  request: BakedSnapshotRequest;
+  logcatDirectory: string;
+  logCapture: AndroidEmulatorLogCapture;
+  logger: bunyan;
+  onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
+  shouldAdjustAnimationScale: boolean;
+}): Promise<{ serialId: AndroidDeviceSerialId; emulatorPromise: Promise<unknown> } | null> {
+  const { deviceName, env } = request;
+  const found = await findBakedSnapshotAsync(request);
+  if ('reason' in found) {
+    logBakedSnapshotOutcome(logger, deviceName, {
+      attempted: false,
+      loaded: false,
+      fellBack: false,
+      reason: found.reason,
+    });
+    return null;
+  }
+
+  logger.info(`Starting ${deviceName} from the baked Quick Boot snapshot.`);
+  const boot = await bootFromBakedSnapshotAsync({
+    deviceName,
+    env,
+    logcatDirectory,
+    logCapture,
+    logger,
+    onUnexpectedExit,
+    prepareAsync: async serialId => {
+      if (shouldAdjustAnimationScale) {
+        await AndroidEmulatorUtils.disableWindowAndTransitionAnimationsAsync({
+          env,
+          logger,
+          serialId,
+        });
+      }
+    },
+  });
+  logBakedSnapshotOutcome(logger, deviceName, boot.outcome);
+  if (!boot.started) {
+    return null;
+  }
+  logger.info(`${deviceName} is ready.`);
+  return { serialId: boot.serialId, emulatorPromise: boot.emulatorPromise };
 }
 
 async function assertAndroidEmulatorHostSupportAsync({

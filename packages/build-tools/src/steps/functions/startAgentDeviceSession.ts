@@ -315,6 +315,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                 env,
                 logger: taskLogger,
                 onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
+                allowBakedSnapshot: true,
               });
             });
           }
