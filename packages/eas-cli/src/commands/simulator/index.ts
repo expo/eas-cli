@@ -287,10 +287,11 @@ With local egress, actions wait for the connection and require interactive mode.
   };
 
   private startTimingReporter: StartTimingReporter | undefined;
-  private isInteractiveWait = false;
+  private shouldTimeFinalize = false;
 
   // eslint-disable-next-line async-protect/async-suffix
   override async run(): Promise<any> {
+    this.shouldTimeFinalize = false;
     this.startTimingReporter = createStartTimingReporter();
     this.startTimingReporter?.finish('startup');
     return await super.run();
@@ -298,19 +299,15 @@ With local egress, actions wait for the connection and require interactive mode.
 
   // eslint-disable-next-line async-protect/async-suffix
   override async finally(err: Error): Promise<any> {
-    const timing = this.startTimingReporter;
-    if (err) {
-      timing?.mark();
-    }
     const result = await super.finally(err);
-    if (!this.isInteractiveWait) {
-      timing?.finish('finalize');
+    if (this.shouldTimeFinalize && !err && !process.exitCode) {
+      this.startTimingReporter?.finish('finalize');
     }
-    timing?.dispose();
     return result;
   }
 
   async runAsync(): Promise<void> {
+    this.shouldTimeFinalize = false;
     let timing = this.startTimingReporter;
     if (timing) {
       timing.finish('commandInit');
@@ -319,11 +316,6 @@ With local egress, actions wait for the connection and require interactive mode.
       this.startTimingReporter = timing;
       timing?.finish('startup');
     }
-    const finishStep = timing
-      ? (step: string) => {
-          timing.finish(step);
-        }
-      : undefined;
     // Import preflight can fail before parsing; keep diagnostics off JSON stdout.
     if (this.argv.includes('--json')) {
       enableJsonOutput();
@@ -331,7 +323,7 @@ With local egress, actions wait for the connection and require interactive mode.
     const imported = await resolveStartConfigAsync(this.argv, Simulator.flags);
     const { flags } = await this.parse(Simulator, imported.argv);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
-    finishStep?.('parseOptions');
+    timing?.finish('parseOptions');
 
     const {
       projectId,
@@ -341,7 +333,7 @@ With local egress, actions wait for the connection and require interactive mode.
     } = await this.getContextAsync(Simulator, {
       nonInteractive,
     });
-    finishStep?.('resolveContext');
+    timing?.finish('resolveContext');
 
     // The server would reject the session anyway, but check the gate first so gated
     // accounts get the upgrade link instead of a generic permission error. Expo admins
@@ -351,7 +343,7 @@ With local egress, actions wait for the connection and require interactive mode.
         graphqlClient,
         projectId
       );
-      finishStep?.('checkAvailability');
+      timing?.finish('checkAvailability');
       if (!available) {
         throw new EasCommandError(formatSimulatorUnavailableMessage(accountName));
       }
@@ -467,14 +459,14 @@ With local egress, actions wait for the connection and require interactive mode.
       );
     }
 
-    finishStep?.('prepareSession');
+    timing?.finish('prepareSession');
     let expoGoSdkVersion: string | undefined;
     if (flags['expo-go']) {
       expoGoSdkVersion = await resolveExpoGoSdkVersionAsync({
         projectDir,
         sdkVersion: sdkVersionFromFlag,
       });
-      finishStep?.('resolveExpoGo');
+      timing?.finish('resolveExpoGo');
     }
 
     if (existingDeviceRunSessionId) {
@@ -491,10 +483,10 @@ With local egress, actions wait for the connection and require interactive mode.
       StatuspageServiceName.EasSimulator,
       StatuspageServiceName.EasWorkflows,
     ]);
-    finishStep?.('checkOutages');
+    timing?.finish('checkOutages');
 
     const startStepSpinner = (text: string): Ora =>
-      timing ? ora({ text, isEnabled: false, stream: process.stderr }).start() : ora(text).start();
+      timing ? ora({ text, isEnabled: false }).start() : ora(text).start();
     const createSpinner = startStepSpinner('🚀 Creating simulator session');
     let deviceRunSessionId: string;
     let deviceRunSessionUrl: string;
@@ -525,7 +517,7 @@ With local egress, actions wait for the connection and require interactive mode.
           : Object.keys(android).length
             ? { android }
             : {};
-      finishStep?.('prepareRequest');
+      timing?.finish('prepareRequest');
       const session = await withSimulatorRequestAnalyticsAsync(
         analytics,
         requestProperties,
@@ -563,7 +555,7 @@ With local egress, actions wait for the connection and require interactive mode.
         createdSession =>
           stopDeviceRunSessionCreatedAfterCancelAsync(graphqlClient, createdSession.id)
       );
-      finishStep?.('createSession');
+      timing?.finish('createSession');
       deviceRunSessionId = session.id;
       nullthrows(session.turtleJobRun?.id, 'Expected simulator session to start');
       deviceRunSessionUrl = getDeviceRunSessionUrl(
@@ -603,7 +595,7 @@ With local egress, actions wait for the connection and require interactive mode.
       throw err;
     }
 
-    finishStep?.('handleCreatedSession');
+    timing?.finish('handleCreatedSession');
     const pollSpinner = startStepSpinner(`⏳ Waiting for ${flags.type} session to be ready`);
     const initialNow = Date.now();
     let startingSince: number | undefined = initialNow;
@@ -646,7 +638,7 @@ With local egress, actions wait for the connection and require interactive mode.
 
         if (session.remoteConfig) {
           remoteConfig = session.remoteConfig;
-          finishStep?.('waitForReady');
+          timing?.finish('waitForReady');
           pollSpinner.succeed(`🎉 ${flags.type} session is ready`);
           break;
         }
@@ -736,12 +728,6 @@ With local egress, actions wait for the connection and require interactive mode.
     const startLocalEgress = (): void => {
       if (localEgress && !nonInteractive) {
         sessionInterrupt.signal.addEventListener('abort', onSessionAbort, { once: true });
-        if (finishStep) {
-          // A tunnel can reconnect later. Only the first connection is part of startup.
-          void egressReady.then(() => {
-            finishStep('connectEgress');
-          });
-        }
         egressPromise = runLocalEgressAsync({
           ...localEgress,
           signal: egressAbortController.signal,
@@ -830,7 +816,7 @@ With local egress, actions wait for the connection and require interactive mode.
         | { config: string; results: ReturnType<typeof serializeControlConfigResults> }
         | undefined;
       if (imported.config?.actions?.length) {
-        finishStep?.('prepareActions');
+        timing?.finish('prepareActions');
         const total = imported.config.actions.length;
         if (!jsonFlag) {
           Log.newLine();
@@ -866,6 +852,7 @@ With local egress, actions wait for the connection and require interactive mode.
               throw egressError;
             }
             sessionInterrupt.signal.throwIfAborted();
+            timing?.finish('connectEgress');
           }
           const access = getPreviewApiAccess(remoteConfig);
           if (!access) {
@@ -892,7 +879,7 @@ With local egress, actions wait for the connection and require interactive mode.
                 },
           });
           sessionInterrupt.signal.throwIfAborted();
-          finishStep?.('applyActions');
+          timing?.finish('applyActions');
           setup = { config: imported.config.path, results: serializeControlConfigResults(results) };
           setupSpinner.succeed(
             `Import complete: ${total} action${total === 1 ? '' : 's'} completed`
@@ -946,7 +933,6 @@ With local egress, actions wait for the connection and require interactive mode.
           }
           sessionInterrupt.dispose();
           if (jsonFlag) {
-            timing?.mark();
             printJsonOnlyOutput({
               id: deviceRunSessionId,
               deviceRunSessionUrl,
@@ -965,7 +951,6 @@ With local egress, actions wait for the connection and require interactive mode.
                 },
               },
             });
-            finishStep?.('output');
             process.exitCode = 1;
             return;
           }
@@ -1012,9 +997,10 @@ With local egress, actions wait for the connection and require interactive mode.
           ),
         });
       }
-      finishStep?.('output');
+      timing?.finish('output');
 
       if (nonInteractive) {
+        this.shouldTimeFinalize = true;
         return;
       }
 
@@ -1022,7 +1008,6 @@ With local egress, actions wait for the connection and require interactive mode.
         startLocalEgress();
       }
 
-      this.isInteractiveWait = true;
       await waitForSessionEndOrInterruptAsync({
         graphqlClient,
         deviceRunSessionId,
@@ -1048,8 +1033,6 @@ With local egress, actions wait for the connection and require interactive mode.
 
 type StartTimingReporter = {
   finish: (step: string) => void;
-  mark: () => void;
-  dispose: () => void;
 };
 
 function createStartTimingReporter(): StartTimingReporter | undefined {
@@ -1058,32 +1041,14 @@ function createStartTimingReporter(): StartTimingReporter | undefined {
   }
   // performance.now() starts at Node process startup, including time spent loading the CLI.
   let previousMs = 0;
-  let failed = false;
-  const onStderrError = (): void => {
-    failed = true;
-  };
-  process.stderr.on('error', onStderrError);
   return {
     finish(step: string) {
-      if (failed) {
-        return;
-      }
       const nowMs = Math.round(performance.now());
       const durationMs = Math.max(0, nowMs - previousMs);
       previousMs = nowMs;
-      try {
-        process.stderr.write(
-          JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
-        );
-      } catch {
-        failed = true;
-      }
-    },
-    mark() {
-      previousMs = Math.round(performance.now());
-    },
-    dispose() {
-      process.stderr.off('error', onStderrError);
+      process.stderr.write(
+        JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
+      );
     },
   };
 }
