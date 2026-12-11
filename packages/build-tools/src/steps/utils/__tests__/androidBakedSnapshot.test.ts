@@ -594,6 +594,23 @@ describe('baked Quick Boot snapshot', () => {
       expect(vol.existsSync(AVD_DIRECTORY)).toBe(false);
     });
 
+    it('stops an emulator that startAsync returns after the deadline', async () => {
+      const emulator = createEmulator();
+      // startAsync has passed its serial wait, so the abort no longer reaches it.
+      jest
+        .spyOn(AndroidEmulatorUtils, 'startAsync')
+        .mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(emulator), 200)));
+
+      const result = await bootAsync({ timeoutMs: 100 });
+
+      expect(result.outcome).toEqual(
+        expect.objectContaining({ fellBack: true, reason: 'it did not finish in 0.1 s' })
+      );
+      expect(AndroidEmulatorUtils.expectExit).toHaveBeenCalledWith({ serialId: SERIAL_ID });
+      expect(emulator.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(vol.existsSync(AVD_DIRECTORY)).toBe(false);
+    });
+
     it('falls back with the first line of the error when the emulator exits during the start', async () => {
       jest
         .spyOn(AndroidEmulatorUtils, 'startAsync')
@@ -609,7 +626,7 @@ describe('baked Quick Boot snapshot', () => {
       expect(result.outcome).toEqual(
         expect.objectContaining({
           fellBack: true,
-          reason: 'Android emulator exited prematurely during startup with exit code 1.',
+          reason: 'Android emulator exited prematurely during startup with exit code 1',
         })
       );
       expect(vol.existsSync(AVD_DIRECTORY)).toBe(false);
