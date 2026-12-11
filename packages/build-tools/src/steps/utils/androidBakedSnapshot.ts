@@ -781,15 +781,22 @@ async function readSelectedAvdDirectoryAsync(
   return null;
 }
 
-/** The file that a spawn of `command` runs with this PATH, canonical, or null. */
+/**
+ * The file that a spawn of `command` runs with this PATH, canonical, or null. Walks the entries in
+ * order, like the exec lookup. An entry before the first hit that is empty, relative or not
+ * normal ("." or ".." parts) gives null: a spawn resolves such an entry on the filesystem (it skips
+ * "missing/.."), where `path` functions only edit the text.
+ */
 async function findCommandAsync(
   command: string,
   pathEnv: string | undefined
 ): Promise<string | null> {
   for (const directory of (pathEnv ?? '').split(path.delimiter)) {
-    // An empty entry is the working directory, as for execvp.
+    if (!path.isAbsolute(directory) || path.normalize(directory) !== directory) {
+      return null;
+    }
     try {
-      const file = await fs.promises.realpath(path.resolve(directory, command));
+      const file = await fs.promises.realpath(`${directory}/${command}`);
       await fs.promises.access(file, fs.constants.X_OK);
       if ((await fs.promises.stat(file)).isFile()) {
         return file;

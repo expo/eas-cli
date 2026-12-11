@@ -541,6 +541,36 @@ describe('baked Quick Boot snapshot', () => {
       });
     });
 
+    it.each([
+      // A spawn skips this entry when "missing" does not exist; path.resolve would not.
+      ['a ".." entry', `${SDK}/missing/../platform-tools`],
+      ['a "." entry', `${SDK}/./platform-tools:${SDK}/platform-tools`],
+      ['an empty entry', `:${SDK}/platform-tools`],
+      ['a relative entry', `platform-tools:${SDK}/platform-tools`],
+    ])('cold boots when the job PATH has %s before the adb of the SDK', async (_, pathEnv) => {
+      createBakedVm();
+
+      const found = await findBakedSnapshotAsync(
+        createRequest({ env: { ...SESSION_ENV, PATH: pathEnv } })
+      );
+
+      expect(found).toEqual({
+        reason: `mismatch in adb on the PATH (the session needs null, the snapshot has "${ADB}")`,
+      });
+    });
+
+    it('matches when an entry that is not normal comes after the adb of the SDK', async () => {
+      createBakedVm();
+
+      const found = await findBakedSnapshotAsync(
+        createRequest({
+          env: { ...SESSION_ENV, PATH: `${SDK}/platform-tools:${SDK}/missing/../bin:` },
+        })
+      );
+
+      expect(found).toEqual({ manifest: expect.anything() });
+    });
+
     it('matches an adb on the PATH that links to the adb of the SDK', async () => {
       createBakedVm();
       vol.mkdirSync('/usr/local/bin', { recursive: true });
