@@ -156,14 +156,14 @@ function evaluateExpressionNode(node: jsep.Expression, context: Record<string, u
     }
     case 'Identifier': {
       const identifier = (node as jsep.Identifier).name;
-      if (!(identifier in context)) {
+      if (!Object.hasOwn(context, identifier)) {
         throw new Error(
           `Invalid identifier "${identifier}". Expected one of [${Object.keys(context).join(
             ', '
           )}].`
         );
       }
-      return get(context, identifier);
+      return context[identifier];
     }
     case 'MemberExpression': {
       const memberNode = node as jsep.MemberExpression;
