@@ -79071,8 +79071,25 @@
           },
           {
             "name": "incidents",
-            "description": "List of last inicdents for a service from Expo status page (we always query for 50 latest incidents for all services)\nsorted by createdAt field in descending order.",
-            "args": [],
+            "description": "List of last incidents for a service from Expo status page (we always query for 50 latest incidents for all services)\nsorted by createdAt field in descending order.\nSet activeOnly to exclude resolved incidents and completed maintenance.",
+            "args": [
+              {
+                "name": "activeOnly",
+                "description": null,
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "Boolean",
+                    "ofType": null
+                  }
+                },
+                "defaultValue": "false",
+                "isDeprecated": false,
+                "deprecationReason": null
+              }
+            ],
             "type": {
               "kind": "NON_NULL",
               "name": null,
