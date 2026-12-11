@@ -215,3 +215,18 @@ export function getDeviceRunSessionTokenFromEnvironmentSecrets(
 ): string | null {
   return getStringEnvironmentSecretValue(environmentSecrets, DEVICE_RUN_SESSION_TOKEN_ENV);
 }
+
+/**
+ * Whether the job itself is the job of a device run session: a job run (no platform, so not a
+ * Build) with the session token secret, the same check as the worker's Datadog and Sentry setup.
+ * It reads the job that www submitted, so the env of a step cannot change it.
+ */
+export function isDeviceRunSessionJob(
+  job: { platform?: unknown; secrets?: { environmentSecrets?: EnvironmentSecret[] } } | undefined
+): boolean {
+  return (
+    job !== undefined &&
+    !job.platform &&
+    getDeviceRunSessionTokenFromEnvironmentSecrets(job.secrets?.environmentSecrets) !== null
+  );
+}

@@ -920,6 +920,57 @@ describe('AndroidEmulatorUtils', () => {
       expect(onUnexpectedExit).not.toHaveBeenCalled();
       expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('exited unexpectedly'));
     });
+
+    it('does not spawn the emulator when the signal aborts during the setup', async () => {
+      const controller = new AbortController();
+      const mkdirSpy = jest.spyOn(fs.promises, 'mkdir').mockImplementationOnce(async () => {
+        // The caller gives up while the output directory is still being made.
+        controller.abort(new Error('it did not finish in 90.0 s'));
+        return undefined;
+      });
+      const onSpawn = jest.fn();
+
+      try {
+        await expect(
+          AndroidEmulatorUtils.startAsync({
+            logCapture: new AndroidEmulatorLogFiles({ sources: ['emulator-output'] }),
+            deviceName: 'late-emulator' as AndroidVirtualDeviceName,
+            env: process.env,
+            logcatDirectory: '/tmp/late-emulator',
+            onSpawn,
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('it did not finish in 90.0 s');
+        expect(mockedSpawn).not.toHaveBeenCalled();
+        expect(onSpawn).not.toHaveBeenCalled();
+      } finally {
+        mkdirSpy.mockRestore();
+      }
+    });
+
+    it('gives the emulator process to onSpawn before it looks for the serial', async () => {
+      const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'on-spawn-'));
+      temporaryDirectories.push(outputDir);
+      const deviceName = 'spawned-emulator' as AndroidVirtualDeviceName;
+      mockSuccessfulStart(deviceName);
+      const spawnedBeforeSerial: boolean[] = [];
+      const onSpawn = jest.fn(() => {
+        spawnedBeforeSerial.push(
+          !mockedSpawn.mock.calls.some(([command]) => (command as string) === 'adb')
+        );
+      });
+
+      const { emulatorPromise } = await AndroidEmulatorUtils.startAsync({
+        logCapture: buildCapture,
+        deviceName,
+        env: {},
+        logcatDirectory: outputDir,
+        onSpawn,
+      });
+
+      expect(onSpawn).toHaveBeenCalledWith(emulatorPromise);
+      expect(spawnedBeforeSerial).toEqual([true]);
+    });
   });
 
   describe(AndroidEmulatorUtils.findFreeConsolePortAsync, () => {

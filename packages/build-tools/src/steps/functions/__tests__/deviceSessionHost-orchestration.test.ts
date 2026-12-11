@@ -150,7 +150,7 @@ describe.each([
     await fn.fn!(
       {
         logger,
-        global: { runtimePlatform: BuildRuntimePlatform.LINUX },
+        global: { runtimePlatform: BuildRuntimePlatform.LINUX, staticContext: { job: {} } },
       } as unknown as BuildStepContext,
       {
         // Match step execution: omitted inputs use their declared defaults.
@@ -368,7 +368,7 @@ describe('Appium ffmpeg setup', () => {
     await fn.fn!(
       {
         logger,
-        global: { runtimePlatform: BuildRuntimePlatform.LINUX },
+        global: { runtimePlatform: BuildRuntimePlatform.LINUX, staticContext: { job: {} } },
       } as unknown as BuildStepContext,
       {
         inputs: new Proxy({} as Record<string, { value: unknown }>, {

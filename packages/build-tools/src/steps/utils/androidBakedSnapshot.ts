@@ -1,8 +1,10 @@
+import { SystemError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
 import spawn, { type SpawnPromise, type SpawnResult } from '@expo/turtle-spawn';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
@@ -31,23 +33,28 @@ const SNAPSHOT_NAME = 'default_boot';
 const MAX_GUEST_CLOCK_SKEW_SECONDS = 30;
 /** How long the load line of the emulator output can come after the guest is ready. */
 const LOAD_LINE_GRACE_MS = 3_000;
-const STOP_TIMEOUT_MS = 10_000;
+/** How long a failed attempt has to stop its emulator before the session fails instead. */
+const STOP_TIMEOUT_MS = 30_000;
+const EMULATOR_VERSION_TIMEOUT_MS = 30_000;
 
 /**
- * Variables that move the AVD (the emulator looks for it in $HOME/.android/avd only when they are
- * not set), change config.ini, or add emulator arguments. A session with one of them cold boots.
+ * The emulator and adb run with the job env. Variables with these prefixes can move the AVD (the
+ * emulator looks in $HOME/.android/avd only when ANDROID_AVD_HOME and the like are not set), change
+ * config.ini or the emulator arguments, select another adb server, replace the guest network check,
+ * or load other libraries. A session with any of them cold boots, except for the allowed ones.
  */
-const ENV_VARS_THAT_CHANGE_THE_AVD = [
-  'ANDROID_AVD_HOME',
-  'ANDROID_EMULATOR_HOME',
-  'ANDROID_USER_HOME',
-  'ANDROID_SDK_HOME',
-  'ANDROID_PREFS_ROOT',
-  'ANDROID_EMULATOR_ADJUST_SCREEN',
-  'ANDROID_EMULATOR_ADJUST_HEAP_SIZE',
-  'ANDROID_EMULATOR_EXTRA_CONFIG',
-  'ANDROID_EMULATOR_EXTRA_ARGS',
-];
+const LAUNCH_ENV_VAR_PATTERN = /^(ANDROID_|ADB_|QEMU_|LD_)/;
+const ALLOWED_LAUNCH_ENV_VARS = new Set([
+  // Compared with the manifest.
+  'ANDROID_HOME',
+  'ANDROID_SDK_ROOT',
+  // The image's NDK. The emulator start does not use it.
+  'ANDROID_NDK_HOME',
+  // Read only by the animation setup after the boot.
+  'ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE',
+  // startAsync sets its own value.
+  'ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL',
+]);
 
 /** The fields of the manifest (schema version 1) that the match reads. Other fields are ignored. */
 const BakedSnapshotManifestSchema = z.object({
@@ -62,13 +69,15 @@ const BakedSnapshotManifestSchema = z.object({
     lcd: z.object({ width: z.string(), height: z.string(), density: z.string() }),
     ramSize: z.string(),
     configIniSha256: z.string(),
+    /** The hardware-qemu.ini values of the bake's emulator. A restore must get the same values. */
+    effectiveHardware: z.record(z.string(), z.string()),
   }),
   snapshot: z.object({ name: z.literal(SNAPSHOT_NAME) }),
   launch: z.object({
     restoreArgs: z.array(z.string()),
     restoreEnv: z.record(z.string(), z.string()),
   }),
-  emulator: z.object({ revision: z.string() }),
+  emulator: z.object({ version: z.string(), buildId: z.string() }),
   systemImage: z.object({ package: z.string(), revision: z.string() }),
   host: z.object({ cpuVendor: z.string(), cpuModel: z.string() }),
 });
@@ -83,13 +92,16 @@ export type BakedSnapshotWorkerState = {
   ramSize: string;
   home: string | null;
   avdDirectory: string;
+  /** The `path` in $HOME/.android/avd/<name>.ini: the AVD directory that the emulator opens. */
+  avdIniPath: string | null;
   /** $ANDROID_HOME and $ANDROID_SDK_ROOT of the job and $ANDROID_HOME of the worker, without repeats. */
   androidSdkRoots: string[];
-  /** The names of the set variables of ENV_VARS_THAT_CHANGE_THE_AVD. */
-  envVarsThatChangeTheAvd: string[];
+  /** The job env variables that match LAUNCH_ENV_VAR_PATTERN and are not allowed. */
+  unsupportedEnvVars: string[];
   emulatorArgs: string[];
   emulatorEnv: Record<string, string>;
-  emulatorRevision: string | null;
+  /** "<version> (build_id <id>)" from `emulator -version`, the binary that startAsync runs. */
+  emulatorBuild: string | null;
   systemImageRevision: string | null;
   cpu: string | null;
   configIniSha256: string | null;
@@ -106,7 +118,8 @@ export type BakedSnapshotRequest = {
   lcdHeight: number | undefined;
   lcdDensity: number | undefined;
   logSources: readonly AndroidEmulatorLogSource[];
-  emulatorCaptureLibrary: string | undefined;
+  /** The request asked for the emulator capture, also when its install failed. */
+  emulatorCaptureRequested: boolean;
   hasLocalEgress: boolean;
   env: NodeJS.ProcessEnv;
 };
@@ -140,14 +153,20 @@ export function matchBakedSnapshot(
     ['hw.ramSize', worker.ramSize, avd.ramSize],
     ['HOME', worker.home, manifest.home],
     ['AVD directory', worker.avdDirectory, avd.dir],
+    // The emulator uses `path` when it is a directory, which config.ini below shows.
+    [`AVD path in ${avd.name}.ini`, worker.avdIniPath, avd.dir],
     ['Android SDK', worker.androidSdkRoots, [manifest.androidHome]],
-    ['environment variables that change the AVD', worker.envVarsThatChangeTheAvd, []],
+    ['environment variables of the launch', worker.unsupportedEnvVars, []],
     ['config.ini keys that the worker would change', worker.configIniChanges, []],
     ['config.ini sha256', worker.configIniSha256, avd.configIniSha256],
     ['baked snapshot files', worker.hasSnapshotFiles, true],
     ['emulator arguments', worker.emulatorArgs, manifest.launch.restoreArgs],
     ['emulator environment', worker.emulatorEnv, manifest.launch.restoreEnv],
-    ['emulator package revision', worker.emulatorRevision, manifest.emulator.revision],
+    [
+      'emulator build',
+      worker.emulatorBuild,
+      `${manifest.emulator.version} (build_id ${manifest.emulator.buildId})`,
+    ],
     ['system image revision', worker.systemImageRevision, manifest.systemImage.revision],
     ['host CPU', worker.cpu, `${manifest.host.cpuVendor} ${manifest.host.cpuModel}`],
   ];
@@ -175,7 +194,7 @@ export async function findBakedSnapshotAsync(
   if (request.logSources.includes('device-logcat')) {
     return { reason: 'the device-logcat log source changes the emulator boot properties' };
   }
-  if (request.emulatorCaptureLibrary) {
+  if (request.emulatorCaptureRequested) {
     return { reason: 'the experimental emulator capture is not qualified with the snapshot' };
   }
   if (request.hasLocalEgress) {
@@ -220,13 +239,11 @@ export async function getBakedSnapshotWorkerStateAsync({
     lcdDensity: lcdDensity ?? null,
   };
   const configIni = await readTextFileAsync(`${avdDirectory}/config.ini`);
-  const sdkRoot = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
-  const snapshotFiles = await Promise.all(
-    [
-      `${avdDirectory}/snapshots/${SNAPSHOT_NAME}/snapshot.pb`,
-      `${env.HOME}/.android/avd/${deviceName}.ini`,
-    ].map(file => fileExistsAsync(file))
+  const avdIniPath = readProperty(
+    await readTextFileAsync(`${env.HOME}/.android/avd/${deviceName}.ini`),
+    'path'
   );
+  const sdkRoot = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
   return {
     avdName: deviceName,
     deviceIdentifier: deviceIdentifier ?? null,
@@ -238,6 +255,7 @@ export async function getBakedSnapshotWorkerStateAsync({
     ramSize: String(AndroidEmulatorUtils.getAvdRamSize({ systemImagePackage, env })),
     home: env.HOME ?? null,
     avdDirectory,
+    avdIniPath: avdIniPath ? path.resolve(avdIniPath) : null,
     androidSdkRoots: [
       ...new Set([
         env.ANDROID_HOME ?? '(ANDROID_HOME not set)',
@@ -246,14 +264,18 @@ export async function getBakedSnapshotWorkerStateAsync({
         process.env.ANDROID_HOME ?? '(worker ANDROID_HOME not set)',
       ]),
     ],
-    envVarsThatChangeTheAvd: ENV_VARS_THAT_CHANGE_THE_AVD.filter(name => env[name] !== undefined),
+    unsupportedEnvVars: Object.keys(env)
+      .filter(
+        name =>
+          env[name] !== undefined &&
+          LAUNCH_ENV_VAR_PATTERN.test(name) &&
+          !ALLOWED_LAUNCH_ENV_VARS.has(name)
+      )
+      .sort(),
     // device-logcat and the emulator capture already ruled out -logcat and -port.
     emulatorArgs: AndroidEmulatorUtils.getEmulatorArgs({ deviceName, env }),
     emulatorEnv: { ...AndroidEmulatorUtils.EMULATOR_ENV_OVERRIDES },
-    emulatorRevision: readProperty(
-      await readTextFileAsync(`${process.env.ANDROID_HOME}/emulator/source.properties`),
-      'Pkg.Revision'
-    ),
+    emulatorBuild: await readEmulatorBuildAsync(env),
     systemImageRevision: readProperty(
       await readTextFileAsync(
         `${sdkRoot}/${systemImagePackage.split(';').join('/')}/source.properties`
@@ -270,7 +292,9 @@ export async function getBakedSnapshotWorkerStateAsync({
             configIni,
             AndroidEmulatorUtils.applyAvdConfigEdits(configIni, { systemImagePackage, ...lcd, env })
           ),
-    hasSnapshotFiles: snapshotFiles.every(Boolean),
+    hasSnapshotFiles: await fileExistsAsync(
+      `${avdDirectory}/snapshots/${SNAPSHOT_NAME}/snapshot.pb`
+    ),
   };
 }
 
@@ -286,11 +310,13 @@ export type BakedSnapshotBootResult =
 /**
  * Starts the baked AVD once, under one deadline. The emulator loads the snapshot by itself, with the
  * same arguments as a cold boot. On any failure it stops that emulator process, deletes the baked
- * AVD, and returns, so the caller runs the normal install, create and retry path.
+ * AVD, and returns, so the caller runs the normal install, create and retry path. It throws when it
+ * cannot do that cleanup, because a cold boot next to the old emulator or AVD is not safe.
  */
 export async function bootFromBakedSnapshotAsync({
   deviceName,
   env,
+  effectiveHardware,
   logcatDirectory,
   logCapture,
   logger,
@@ -300,6 +326,8 @@ export async function bootFromBakedSnapshotAsync({
 }: {
   deviceName: AndroidVirtualDeviceName;
   env: NodeJS.ProcessEnv;
+  /** The manifest's `avd.effectiveHardware`. */
+  effectiveHardware: Record<string, string>;
   logcatDirectory: string;
   logCapture: AndroidEmulatorLogCapture;
   logger: bunyan;
@@ -320,10 +348,9 @@ export async function bootFromBakedSnapshotAsync({
     timeoutMs
   );
   const load = watchSnapshotLoad(line => abort(`the emulator did not load it: ${line}`));
-  // Set when startAsync returns. Before that, the abort makes startAsync kill its process.
-  const started: {
-    emulator?: { serialId: AndroidDeviceSerialId; emulatorPromise: SpawnPromise<SpawnResult> };
-  } = {};
+  // The process from its spawn, and its serial when startAsync returns.
+  let emulatorProcess: SpawnPromise<SpawnResult> | undefined;
+  let serialId: AndroidDeviceSerialId | undefined;
   let succeeded = false;
 
   const bootAsync = async (): Promise<void> => {
@@ -333,15 +360,25 @@ export async function bootFromBakedSnapshotAsync({
       logcatDirectory,
       logCapture,
       logger,
+      // Any exit before the handoff fails the attempt. Later exits go to the caller.
       onUnexpectedExit: exit => {
         if (succeeded) {
           onUnexpectedExit?.(exit);
+        } else {
+          abort(
+            `the emulator exited (exit code: ${exit.code ?? 'none'}, signal: ${exit.signal ?? 'none'})`
+          );
         }
       },
       onOutput: load.push,
+      onSpawn: child => {
+        emulatorProcess = child;
+      },
       signal: attempt.signal,
     });
-    started.emulator = emulator;
+    // The same process that onSpawn gave.
+    emulatorProcess = emulator.emulatorPromise;
+    serialId = emulator.serialId;
     attempt.signal.throwIfAborted();
     await AndroidEmulatorUtils.waitForReadyAsync({
       env,
@@ -350,9 +387,54 @@ export async function bootFromBakedSnapshotAsync({
       logger,
       emulatorPromise: emulator.emulatorPromise,
     });
-    await load.waitForLoadAsync(LOAD_LINE_GRACE_MS);
+    await load.waitForLoadAsync(LOAD_LINE_GRACE_MS, attempt.signal);
+    await checkEffectiveHardwareAsync({
+      avdDirectory: AndroidEmulatorUtils.getAvdDirectory({ env, deviceName }),
+      expected: effectiveHardware,
+      launchedAt: startedAt,
+    });
     await waitForGuestClockAsync({ serialId: emulator.serialId, env, signal: attempt.signal });
     await prepareAsync?.(emulator.serialId);
+  };
+
+  /** Kills the emulator of the attempt, if it has one yet, as an expected exit. */
+  const killEmulator = (): void => {
+    if (!emulatorProcess) {
+      return;
+    }
+    // Before startAsync returns, its abort listener marks the exit as expected.
+    if (serialId) {
+      AndroidEmulatorUtils.expectExit({ serialId });
+    }
+    try {
+      emulatorProcess.child.kill('SIGKILL');
+    } catch {
+      // Ignore errors when killing an already-terminated process.
+    }
+  };
+  /**
+   * Waits until the aborted attempt is over and its process is gone, so the cold path does not
+   * share the AVD name or the console ports with it. startAsync does not spawn after the abort.
+   */
+  const stopAsync = async (): Promise<void> => {
+    killEmulator();
+    const stopWait = new AbortController();
+    const stopped = await Promise.race([
+      (async () => {
+        await asyncResult(boot);
+        // startAsync can return its emulator after the abort.
+        killEmulator();
+        if (emulatorProcess) {
+          await asyncResult(emulatorProcess);
+        }
+        return true;
+      })(),
+      sleepAsync(STOP_TIMEOUT_MS, stopWait.signal).then(() => false),
+    ]);
+    stopWait.abort();
+    if (!stopped) {
+      throw new Error(`its emulator did not stop in ${formatSeconds(STOP_TIMEOUT_MS)}`);
+    }
   };
 
   const boot = bootAsync();
@@ -363,13 +445,19 @@ export async function bootFromBakedSnapshotAsync({
   });
   try {
     await Promise.race([boot, aborted]);
-    const emulator = started.emulator!;
+    // Hand off only a running emulator: an exit until here fails the attempt, a later one goes
+    // to the caller.
+    attempt.signal.throwIfAborted();
+    const { child } = emulatorProcess!;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error('the emulator exited after the last check');
+    }
     succeeded = true;
     load.stop();
     return {
       started: true,
-      serialId: emulator.serialId,
-      emulatorPromise: emulator.emulatorPromise,
+      serialId: serialId!,
+      emulatorPromise: emulatorProcess!,
       outcome: {
         attempted: true,
         loaded: true,
@@ -379,41 +467,24 @@ export async function bootFromBakedSnapshotAsync({
       },
     };
   } catch (err) {
-    // The first reason wins: the deadline, a failed load, or this error.
+    // The first reason wins: the deadline, a failed load, an exit, or this error.
     abort(err instanceof Error ? err.message : String(err));
     // The log line ends the reason with its own period.
     const reason = (attempt.signal.reason as Error).message.split('\n')[0].replace(/\.+$/, '');
     load.stop();
-    let killed: typeof started.emulator;
-    const killStartedEmulator = (): void => {
-      const { emulator } = started;
-      if (!emulator || emulator === killed) {
-        return;
-      }
-      killed = emulator;
-      AndroidEmulatorUtils.expectExit({ serialId: emulator.serialId });
-      try {
-        emulator.emulatorPromise.child.kill('SIGKILL');
-      } catch {
-        // Ignore errors when killing an already-terminated process.
-      }
-    };
-    killStartedEmulator();
-    // Wait until the process has exited, so the cold path never sees it.
-    const stopWait = new AbortController();
-    await Promise.race([
-      (async () => {
-        await asyncResult(boot);
-        // startAsync can return after the abort and before the kill above.
-        killStartedEmulator();
-        if (started.emulator) {
-          await asyncResult(started.emulator.emulatorPromise);
-        }
-      })(),
-      sleepAsync(STOP_TIMEOUT_MS, stopWait.signal),
-    ]);
-    stopWait.abort();
-    await discardBakedAvdAsync({ deviceName, env, logger });
+    try {
+      await stopAsync();
+      await fs.promises.rm(AndroidEmulatorUtils.getAvdDirectory({ env, deviceName }), {
+        recursive: true,
+        force: true,
+      });
+      await fs.promises.rm(`${env.HOME}/.android/avd/${deviceName}.ini`, { force: true });
+    } catch (cleanupErr) {
+      throw new SystemError(
+        `The baked Quick Boot snapshot of ${deviceName} failed (${reason}), and the worker cannot cold boot ${deviceName} next to it: ${(cleanupErr as Error).message}`,
+        { cause: cleanupErr }
+      );
+    }
     return {
       started: false,
       outcome: {
@@ -451,27 +522,6 @@ export function logBakedSnapshotOutcome(
   }
 }
 
-async function discardBakedAvdAsync({
-  deviceName,
-  env,
-  logger,
-}: {
-  deviceName: AndroidVirtualDeviceName;
-  env: NodeJS.ProcessEnv;
-  logger: bunyan;
-}): Promise<void> {
-  try {
-    await fs.promises.rm(AndroidEmulatorUtils.getAvdDirectory({ env, deviceName }), {
-      recursive: true,
-      force: true,
-    });
-    await fs.promises.rm(`${env.HOME}/.android/avd/${deviceName}.ini`, { force: true });
-  } catch (err) {
-    // The cold path's `avdmanager create avd --force` replaces the AVD anyway.
-    logger.warn({ err }, `Failed to delete the baked AVD ${deviceName}.`);
-  }
-}
-
 /** Waits until the guest clock is near the host clock, because the snapshot saved an old time. */
 async function waitForGuestClockAsync({
   serialId,
@@ -504,7 +554,7 @@ async function waitForGuestClockAsync({
 /** Reads the emulator output for the result of the snapshot load. */
 function watchSnapshotLoad(onFailed: (line: string) => void): {
   push: (chunk: string) => void;
-  waitForLoadAsync: (graceMs: number) => Promise<void>;
+  waitForLoadAsync: (graceMs: number, signal: AbortSignal) => Promise<void>;
   loaded: () => boolean;
   loadMs: () => number | undefined;
   stop: () => void;
@@ -537,16 +587,20 @@ function watchSnapshotLoad(onFailed: (line: string) => void): {
         }
       }
     },
-    waitForLoadAsync: async graceMs => {
-      if (!loadLine) {
+    waitForLoadAsync: async (graceMs, signal) => {
+      if (!loadLine && !signal.aborted) {
         await new Promise<void>(resolve => {
-          const timer = setTimeout(resolve, graceMs);
-          onLoaded = () => {
+          const done = (): void => {
             clearTimeout(timer);
+            signal.removeEventListener('abort', done);
             resolve();
           };
+          const timer = setTimeout(done, graceMs);
+          onLoaded = done;
+          signal.addEventListener('abort', done, { once: true });
         });
       }
+      signal.throwIfAborted();
       if (!loadLine) {
         throw new Error(`the emulator output has no "Successfully loaded snapshot" line`);
       }
@@ -560,6 +614,57 @@ function watchSnapshotLoad(onFailed: (line: string) => void): {
       stopped = true;
     },
   };
+}
+
+/**
+ * Compares the hardware that this launch of the emulator computed, in hardware-qemu.ini, with the
+ * bake's values. The emulator binary and the host set some of them (such as the CPU cores).
+ */
+async function checkEffectiveHardwareAsync({
+  avdDirectory,
+  expected,
+  launchedAt,
+}: {
+  avdDirectory: string;
+  expected: Record<string, string>;
+  launchedAt: number;
+}): Promise<void> {
+  const file = `${avdDirectory}/hardware-qemu.ini`;
+  const [stat, text] = await Promise.all([
+    fs.promises.stat(file),
+    fs.promises.readFile(file, 'utf8'),
+  ]);
+  // The emulator writes the file at each start; an older file is the bake's. The 2 s cover a
+  // coarse file system clock.
+  if (stat.mtimeMs < launchedAt - 2_000) {
+    throw new Error(`the emulator did not write ${file}`);
+  }
+  for (const [key, bakedValue] of Object.entries(expected)) {
+    const value = readProperty(text, key);
+    if (value !== bakedValue) {
+      throw new Error(
+        `mismatch in ${key} of hardware-qemu.ini (the emulator has ${JSON.stringify(value)}, the snapshot has ${JSON.stringify(bakedValue)})`
+      );
+    }
+  }
+}
+
+/** "<version> (build_id <id>)" from the banner of `emulator -version`, or null. */
+async function readEmulatorBuildAsync(env: NodeJS.ProcessEnv): Promise<string | null> {
+  try {
+    const { stdout, stderr } = await spawn(
+      `${process.env.ANDROID_HOME}/emulator/emulator`,
+      ['-version'],
+      { env, signal: AbortSignal.timeout(EMULATOR_VERSION_TIMEOUT_MS) }
+    );
+    // "Android emulator version 37.2.13.0 (build_id 16740729) (CL:N/A)"
+    const match = `${stdout}\n${stderr}`.match(
+      /^Android emulator version ([0-9][0-9.]*)[^(]*\(build_id ([0-9]+)\)/m
+    );
+    return match ? `${match[1]} (build_id ${match[2]})` : null;
+  } catch {
+    return null;
+  }
 }
 
 function formatLcd(lcd: {

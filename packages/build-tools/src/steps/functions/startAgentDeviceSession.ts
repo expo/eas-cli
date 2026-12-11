@@ -19,7 +19,10 @@ import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
-import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
+import {
+  getDeviceRunSessionWorkerApi,
+  isDeviceRunSessionJob,
+} from '../utils/deviceRunSessionWorkerApi';
 import { readIosApplicationIdentifierAsync } from '../utils/iosAppArtifact';
 import {
   parseSessionDeviceIdentifierInput,
@@ -275,7 +278,8 @@ export function createStartAgentDeviceSessionBuildFunction(
                   env,
                   logger: taskLogger,
                   onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
-                  allowBakedSnapshot: true,
+                  // Workflows and custom builds can use this step too, so the job must be a session.
+                  allowBakedSnapshot: isDeviceRunSessionJob(global.staticContext.job),
                 });
               });
 

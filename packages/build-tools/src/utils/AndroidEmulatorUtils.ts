@@ -766,6 +766,7 @@ export namespace AndroidEmulatorUtils {
     logger,
     onUnexpectedExit,
     onOutput,
+    onSpawn,
     signal,
   }: {
     deviceName: AndroidVirtualDeviceName;
@@ -789,9 +790,11 @@ export namespace AndroidEmulatorUtils {
      * log source records the emulator output.
      */
     onOutput?: (chunk: string) => void;
+    /** Gets the emulator process right after the spawn, before `startAsync` has its serial. */
+    onSpawn?: (emulatorPromise: SpawnPromise<SpawnResult>) => void;
     /**
-     * When it aborts before `startAsync` returns, `startAsync` kills the emulator process (an
-     * expected exit) and stops waiting for its serial.
+     * When it aborts before `startAsync` returns, `startAsync` does not spawn the emulator, or it
+     * kills the emulator process (an expected exit) and stops waiting for its serial.
      */
     signal?: AbortSignal;
   }): Promise<{
@@ -822,6 +825,11 @@ export namespace AndroidEmulatorUtils {
     const logcatOutput = logcatOutputPath
       ? await logCapture.prepareLogcatOutputAsync(logcatOutputPath)
       : undefined;
+    // The last await before the spawn is above, so an aborted caller never gets a late emulator.
+    if (signal?.aborted) {
+      logcatOutput?.close();
+      signal.throwIfAborted();
+    }
     const emulatorCommand = `${process.env.ANDROID_HOME}/emulator/emulator`;
     const emulatorArgs = getEmulatorArgs({
       deviceName,
@@ -852,6 +860,7 @@ export namespace AndroidEmulatorUtils {
           ignoreStdio: true,
           env: emulatorEnv,
         });
+    onSpawn?.(emulatorPromise);
     // The worker marks the exits that it causes. Any other exit, such as a crash or a kill by
     // the host, gets one line in the job log and in the emulator output.
     const launch = { exitExpected: false };

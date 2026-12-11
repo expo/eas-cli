@@ -1,4 +1,4 @@
-import { SystemError, UserError } from '@expo/eas-build-job';
+import { EnvironmentSecretType, SystemError, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -78,12 +78,19 @@ const mockedFindBakedSnapshot = jest.mocked(findBakedSnapshotAsync);
 const mockedBootFromBakedSnapshot = jest.mocked(bootFromBakedSnapshotAsync);
 const mockedMkdtemp = jest.spyOn(fs.promises, 'mkdtemp');
 const mockedArch = jest.spyOn(os, 'arch');
-function createStep(callInputs?: Record<string, unknown>, envOverrides?: NodeJS.ProcessEnv) {
+function createStep(
+  callInputs?: Record<string, unknown>,
+  envOverrides?: NodeJS.ProcessEnv,
+  job?: object
+) {
   const logger = createMockLogger();
   // A new job for each step, so an exit that one test records does not reach another.
   const jobCtx = {} as CustomBuildContext;
   const fn = createStartAndroidEmulatorBuildFunction(jobCtx);
-  const globalCtx = createGlobalContextMock({ logger });
+  const globalCtx = createGlobalContextMock({
+    logger,
+    ...(job ? { staticContextContent: { job } } : {}),
+  });
   globalCtx.updateEnv({ HOME: '/home/expo', ANDROID_HOME: '/android/home', ...envOverrides });
   const step = fn.createBuildStepFromFunctionCall(globalCtx, {
     callInputs,
@@ -729,6 +736,15 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
 
   describe('baked Quick Boot snapshot', () => {
     const sessionEnv = { DEVICE_RUN_SESSION_ID: 'session' };
+    const sessionToken = {
+      name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+      value: 'session-token',
+      type: EnvironmentSecretType.STRING,
+    };
+    /** The job that www submits for a device run session: a job run with the session token. */
+    const sessionJob = {
+      secrets: { robotAccessToken: 'robot', environmentSecrets: [sessionToken] },
+    };
     const sessionInputs = {
       log_sources: ['emulator-output'],
       device_identifier: 'medium_phone',
@@ -738,6 +754,10 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       lcd_density: 300,
     };
 
+    const bakedManifest = {
+      avd: { effectiveHardware: { 'hw.cpu.ncore': '4' } },
+    } as unknown as BakedSnapshotManifest;
+
     function allLogLines(step: ReturnType<typeof createStep>): string[] {
       const logger = stepLogger(step);
       return [...logger.info.mock.calls, ...logger.warn.mock.calls].map(call =>
@@ -746,7 +766,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     }
 
     it('starts a single session emulator from a matching snapshot without sdkmanager or avdmanager', async () => {
-      mockedFindBakedSnapshot.mockResolvedValue({ manifest: {} as BakedSnapshotManifest });
+      mockedFindBakedSnapshot.mockResolvedValue({ manifest: bakedManifest });
       mockedBootFromBakedSnapshot.mockImplementation(async ({ prepareAsync }) => {
         await prepareAsync?.('emulator-5554' as any);
         return {
@@ -762,10 +782,13 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
           },
         };
       });
-      const step = createStep(sessionInputs, sessionEnv);
+      const step = createStep(sessionInputs, sessionEnv, sessionJob);
 
       await step.executeAsync();
 
+      expect(mockedBootFromBakedSnapshot).toHaveBeenCalledWith(
+        expect.objectContaining({ effectiveHardware: { 'hw.cpu.ncore': '4' } })
+      );
       expect(mockedFindBakedSnapshot).toHaveBeenCalledWith(
         expect.objectContaining({
           deviceName: 'EasAndroidDevice01',
@@ -775,7 +798,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
           lcdHeight: 1600,
           lcdDensity: 300,
           logSources: ['emulator-output'],
-          emulatorCaptureLibrary: undefined,
+          emulatorCaptureRequested: false,
           hasLocalEgress: false,
         })
       );
@@ -801,7 +824,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     });
 
     it('cold boots with the original inputs and a full retry budget after a failed snapshot attempt', async () => {
-      mockedFindBakedSnapshot.mockResolvedValue({ manifest: {} as BakedSnapshotManifest });
+      mockedFindBakedSnapshot.mockResolvedValue({ manifest: bakedManifest });
       mockedBootFromBakedSnapshot.mockResolvedValue({
         started: false,
         outcome: {
@@ -813,7 +836,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         },
       });
       mockedAndroidUtils.startAsync.mockResolvedValue(createStartResult('emulator-cold'));
-      const step = createStep(sessionInputs, sessionEnv);
+      const step = createStep(sessionInputs, sessionEnv, sessionJob);
 
       await step.executeAsync();
 
@@ -867,7 +890,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       });
       const step = createStep(
         { ...sessionInputs, device_identifier: 'pixel_9_pro_fold' },
-        sessionEnv
+        sessionEnv,
+        sessionJob
       );
 
       await step.executeAsync();
@@ -891,14 +915,42 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     });
 
     it.each([
-      ['a job that is not a device session', sessionInputs, {}],
-      ['a session that starts more than one emulator', { ...sessionInputs, count: 2 }, sessionEnv],
-    ])('does not look for a snapshot in %s', async (_, inputs, env) => {
-      await createStep(inputs, env).executeAsync();
+      [
+        'a workflow job with a session ID in its step env',
+        sessionInputs,
+        { secrets: { robotAccessToken: 'robot', environmentSecrets: [] } },
+      ],
+      ['a build job with the session token', sessionInputs, { ...sessionJob, platform: 'android' }],
+      ['a session that starts more than one emulator', { ...sessionInputs, count: 2 }, sessionJob],
+    ])('does not look for a snapshot in %s', async (_, inputs, job) => {
+      await createStep(inputs, sessionEnv, job).executeAsync();
 
       expect(mockedFindBakedSnapshot).not.toHaveBeenCalled();
       expect(mockedBootFromBakedSnapshot).not.toHaveBeenCalled();
       expect(mockedAndroidUtils.createAsync).toHaveBeenCalled();
+    });
+
+    it('tells the snapshot check about a requested emulator capture whose install failed', async () => {
+      jest.mocked(installEmulatorCaptureAsync).mockResolvedValue(undefined);
+
+      await createStep(
+        { ...sessionInputs, experimental_emulator_capture_version: '0.1.0' },
+        sessionEnv,
+        sessionJob
+      ).executeAsync();
+
+      expect(mockedFindBakedSnapshot).toHaveBeenCalledWith(
+        expect.objectContaining({ emulatorCaptureRequested: true })
+      );
+    });
+
+    it('reads the local egress handoff at its old place, after the device list, for other jobs', async () => {
+      await createStep(sessionInputs, sessionEnv).executeAsync();
+
+      expect(mockedAndroidUtils.getAvailableDevicesAsync.mock.invocationCallOrder[0]).toBeLessThan(
+        mockedResolveLocalEgress.mock.invocationCallOrder[0]
+      );
+      expect(mockedResolveLocalEgress).toHaveBeenCalledTimes(1);
     });
   });
 

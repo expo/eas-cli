@@ -26,6 +26,7 @@ import {
 import { type AndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogCapture';
 import { retryAsync } from '../../utils/retry';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
+import { isDeviceRunSessionJob } from '../utils/deviceRunSessionWorkerApi';
 import {
   type BakedSnapshotRequest,
   bootFromBakedSnapshotAsync,
@@ -344,10 +345,12 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           env,
           logger,
           emulatorCaptureLibrary,
+          emulatorCaptureRequested: emulatorCaptureVersion !== undefined,
           // When this job runs a session, the session then ends with an error.
           onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
+          // Workflows and custom builds can use this step too, so the job itself must be a session.
           // Clones copy the source AVD, so only a single emulator can start from the snapshot.
-          allowBakedSnapshot: count === 1,
+          allowBakedSnapshot: count === 1 && isDeviceRunSessionJob(global.staticContext.job),
         });
       if (emulatorCaptureLibrary && emulatorCaptureSocketPath) {
         // The session step starts expo-device-hub with the job env. A Hub version without the
@@ -479,6 +482,7 @@ export async function startAndroidEmulatorAsync({
   env,
   logger,
   emulatorCaptureLibrary,
+  emulatorCaptureRequested = false,
   onUnexpectedExit,
   allowBakedSnapshot = false,
 }: {
@@ -494,11 +498,14 @@ export async function startAndroidEmulatorAsync({
   logger: bunyan;
   /** The expo-emulator-capture agent library that the emulator preloads (experimental). */
   emulatorCaptureLibrary?: string;
+  /** The request asked for the emulator capture, also when its install failed. */
+  emulatorCaptureRequested?: boolean;
   /** Called when the returned emulator exits and the worker did not stop it. */
   onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
   /**
-   * The caller starts only this emulator. A device session ($DEVICE_RUN_SESSION_ID) then first tries
-   * the image's baked Quick Boot snapshot when it matches the request exactly.
+   * The job is a device run session (see `isDeviceRunSessionJob`) and the caller starts only this
+   * emulator. It then first tries the image's baked Quick Boot snapshot when it matches the
+   * request exactly.
    */
   allowBakedSnapshot?: boolean;
 }): Promise<{
@@ -521,10 +528,12 @@ export async function startAndroidEmulatorAsync({
   const shouldAdjustAnimationScale =
     env.ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE !== 'false' &&
     env.ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE !== '0';
-  // It only reads the local egress handoff, so it logs nothing and can run before the snapshot path.
-  const localEgress = await resolveAndroidEmulatorLocalEgressAsync();
+  // Read once. A session reads it before the snapshot check, so a bad local egress handoff fails
+  // it before the device list. Other jobs read it at the same place as before.
+  let localEgress: Awaited<ReturnType<typeof resolveAndroidEmulatorLocalEgressAsync>> | undefined;
 
-  if (allowBakedSnapshot && env.DEVICE_RUN_SESSION_ID) {
+  if (allowBakedSnapshot) {
+    localEgress = await resolveAndroidEmulatorLocalEgressAsync();
     const fromSnapshot = await startFromBakedSnapshotAsync({
       request: {
         deviceName,
@@ -534,7 +543,7 @@ export async function startAndroidEmulatorAsync({
         lcdHeight,
         lcdDensity,
         logSources: logCapture.sources,
-        emulatorCaptureLibrary,
+        emulatorCaptureRequested: emulatorCaptureRequested || emulatorCaptureLibrary !== undefined,
         hasLocalEgress: localEgress !== null,
         env,
       },
@@ -562,6 +571,10 @@ export async function startAndroidEmulatorAsync({
     logger.info(
       'Skipping Android emulator animation scale adjustments because $ANDROID_EMULATOR_ADJUST_ANIMATION_SCALE is disabled.'
     );
+  }
+
+  if (localEgress === undefined) {
+    localEgress = await resolveAndroidEmulatorLocalEgressAsync();
   }
 
   await installAndroidSystemImageAsync({ systemImagePackage, env, logger });
@@ -751,6 +764,7 @@ async function startFromBakedSnapshotAsync({
   const boot = await bootFromBakedSnapshotAsync({
     deviceName,
     env,
+    effectiveHardware: found.manifest.avd.effectiveHardware,
     logcatDirectory,
     logCapture,
     logger,
