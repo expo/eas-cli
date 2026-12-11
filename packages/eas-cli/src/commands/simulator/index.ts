@@ -576,9 +576,18 @@ With local egress, actions wait for the connection and require interactive mode.
                   Math.min(LONG_POLL_MAX_WAIT_MS, Math.floor(startupDeadline - Date.now()))
                 )
               : LONG_POLL_MAX_WAIT_MS;
+          const waitTimeoutController = new AbortController();
+          const waitTimeoutId = setTimeout(() => {
+            waitTimeoutController.abort(new Error('Simulator wait request timed out.'));
+          }, waitMs + 10_000);
+          waitTimeoutId.unref?.();
+          const waitRequestSignal = AbortSignal.any([
+            sessionInterrupt.signal,
+            waitTimeoutController.signal,
+          ]);
           const waitPromise = apiV2Client.getAsync(
             `device-run-sessions/${encodeURIComponent(deviceRunSessionId)}/wait?timeoutMs=${waitMs}`,
-            { signal: sessionInterrupt.signal }
+            { signal: waitRequestSignal }
           );
           // Avoid an unhandled rejection if abortPromise wins the race before fetch rejects.
           waitPromise.catch(() => {});
@@ -603,7 +612,8 @@ With local egress, actions wait for the connection and require interactive mode.
             }
             if (status === undefined || status === 408 || status === 429 || status >= 500) {
               if (startupDeadline !== undefined && Date.now() >= startupDeadline) {
-                break;
+                useLongPoll = false;
+                continue;
               }
               transientWaitErrors += 1;
               if (transientWaitErrors <= MAX_LONG_POLL_TRANSIENT_RETRIES) {
@@ -622,6 +632,8 @@ With local egress, actions wait for the connection and require interactive mode.
               continue;
             }
             throw err;
+          } finally {
+            clearTimeout(waitTimeoutId);
           }
 
           if (sessionInterrupt.signal.aborted) {
