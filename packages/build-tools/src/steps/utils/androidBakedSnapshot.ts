@@ -381,21 +381,35 @@ export async function bootFromBakedSnapshotAsync({
   } catch (err) {
     // The first reason wins: the deadline, a failed load, or this error.
     abort(err instanceof Error ? err.message : String(err));
-    const reason = (attempt.signal.reason as Error).message.split('\n')[0];
+    // The log line ends the reason with its own period.
+    const reason = (attempt.signal.reason as Error).message.split('\n')[0].replace(/\.+$/, '');
     load.stop();
-    const { emulator } = started;
-    if (emulator) {
+    let killed: typeof started.emulator;
+    const killStartedEmulator = (): void => {
+      const { emulator } = started;
+      if (!emulator || emulator === killed) {
+        return;
+      }
+      killed = emulator;
       AndroidEmulatorUtils.expectExit({ serialId: emulator.serialId });
       try {
         emulator.emulatorPromise.child.kill('SIGKILL');
       } catch {
         // Ignore errors when killing an already-terminated process.
       }
-    }
+    };
+    killStartedEmulator();
     // Wait until the process has exited, so the cold path never sees it.
     const stopWait = new AbortController();
     await Promise.race([
-      Promise.allSettled([boot, ...(emulator ? [asyncResult(emulator.emulatorPromise)] : [])]),
+      (async () => {
+        await asyncResult(boot);
+        // startAsync can return after the abort and before the kill above.
+        killStartedEmulator();
+        if (started.emulator) {
+          await asyncResult(started.emulator.emulatorPromise);
+        }
+      })(),
       sleepAsync(STOP_TIMEOUT_MS, stopWait.signal),
     ]);
     stopWait.abort();
