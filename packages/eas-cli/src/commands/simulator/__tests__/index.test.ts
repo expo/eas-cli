@@ -3,10 +3,12 @@ import { CombinedError } from '@urql/core';
 import * as fs from 'fs-extra';
 import { GraphQLError } from 'graphql';
 
+import { ApiV2Error } from '../../../ApiV2Error';
 import { SimulatorEvent, isAnalyticsOptedOutAsync } from '../../../analytics/AnalyticsManager';
 import { getAgentTelemetryContext } from '../../../analytics/agent';
+import { ApiV2Client } from '../../../api';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
-import fetch from '../../../fetch';
+import fetch, { RequestError, Response } from '../../../fetch';
 import {
   AppPlatform,
   CreateDeviceRunSessionMutation,
@@ -50,9 +52,17 @@ jest.mock('../../../analytics/AnalyticsManager', () => ({
   isAnalyticsOptedOutAsync: jest.fn(),
 }));
 jest.mock('../../../analytics/agent');
+jest.mock('../../../api', () => ({
+  ...jest.requireActual('../../../api'),
+  ApiV2Client: jest.fn(),
+}));
 jest.mock('../../../graphql/mutations/DeviceRunSessionMutation');
 jest.mock('../../../graphql/queries/DeviceRunSessionAvailabilityQuery');
-jest.mock('../../../fetch');
+jest.mock('../../../fetch', () => ({
+  ...jest.requireActual('../../../fetch'),
+  __esModule: true,
+  default: jest.fn(),
+}));
 jest.mock('../../../graphql/queries/DeviceRunSessionQuery');
 jest.mock('../../../log', () => ({
   __esModule: true,
@@ -102,11 +112,15 @@ type CreatedDeviceRunSession =
 type DeviceRunSessionById = DeviceRunSessionByIdQuery['deviceRunSessions']['byId'];
 
 const graphqlClient = {} as ExpoGraphqlClient;
+const authenticationInfo = { accessToken: 'test-token', sessionSecret: null };
 const projectDir = '/test/project';
 const simulatorDotenvPath = `${projectDir}/.env.eas-simulator`;
 const deviceRunSessionUrl =
   'https://expo.dev/accounts/testuser/projects/testapp/simulator-sessions/session-123';
 const deviceRunSessionPreviewUrl = `${deviceRunSessionUrl}/preview`;
+
+const mockApiV2GetAsync = jest.fn();
+const mockApiV2Client = jest.mocked(ApiV2Client);
 
 const mockCreateDeviceRunSessionAsync = jest.mocked(
   DeviceRunSessionMutation.createDeviceRunSessionAsync
@@ -213,6 +227,13 @@ describe(Simulator, () => {
       status: DeviceRunSessionStatus.Stopped,
     });
     mockByIdAsync.mockReset().mockResolvedValue(makeDeviceRunSession());
+    // Default to 404 so legacy GraphQL-polling tests exercise the fallback path unless they configure /wait.
+    mockApiV2GetAsync
+      .mockReset()
+      .mockRejectedValue(new ApiV2Error({ code: 'NOT_FOUND', message: 'Not Found' }, 404));
+    mockApiV2Client.mockImplementation(
+      () => ({ getAsync: mockApiV2GetAsync }) as unknown as ApiV2Client
+    );
     mockLoadSimulatorEnvAsync.mockResolvedValue();
     mockResetSimulatorEnvAsync.mockResolvedValue();
     mockResolveExpoGoSdkVersionAsync.mockResolvedValue('55.0.0');
@@ -239,7 +260,7 @@ describe(Simulator, () => {
     const command = new Simulator(argv, mockConfig);
     // @ts-expect-error getContextAsync is protected
     const getContextAsync = jest.spyOn(command, 'getContextAsync').mockResolvedValue({
-      loggedIn: { actor: { isExpoAdmin }, graphqlClient },
+      loggedIn: { actor: { isExpoAdmin }, graphqlClient, authenticationInfo },
       analytics: { logEvent: mockLogEvent, flushAsync: mockFlushAsync, setActor: jest.fn() },
       projectDir,
       projectId: 'project-123',
@@ -3942,5 +3963,325 @@ describe(Simulator, () => {
     expect(Log.warn).toHaveBeenCalledWith(
       'Failed to stop simulator session session-123: gateway timeout'
     );
+  });
+
+  describe('long-polling for readiness', () => {
+    it('uses the wait endpoint with AbortSignal, does not sleep, and fetches GraphQL once when ready', async () => {
+      mockApiV2GetAsync.mockResolvedValueOnce({
+        data: {
+          status: 'in-progress',
+          ready: true,
+          jobRunStatus: 'in-progress',
+        },
+      });
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2Client).toHaveBeenCalledWith(authenticationInfo);
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(1);
+      expect(mockApiV2GetAsync).toHaveBeenCalledWith(
+        'device-run-sessions/session-123/wait?timeoutMs=25000',
+        { signal: expect.any(AbortSignal) }
+      );
+      expect(promiseUtils.sleepAsync).not.toHaveBeenCalled();
+      expect(mockByIdAsync).toHaveBeenCalledTimes(1);
+      expect(mockByIdAsync).toHaveBeenCalledWith(graphqlClient, 'session-123');
+    });
+
+    it('immediately re-polls on long-poll timeout without sleeping and updates spinner text from jobRunStatus', async () => {
+      let now = 0;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const spinnerTextsAfterWait: string[] = [];
+
+      mockApiV2GetAsync
+        .mockImplementationOnce(async () => {
+          now = 25_000;
+          return {
+            data: { status: 'queued', ready: false, jobRunStatus: 'in-queue' },
+          };
+        })
+        .mockImplementationOnce(async () => {
+          spinnerTextsAfterWait.push(mockOra.mock.results[1].value.text);
+          // Stay queued for more than the 15-minute startup timeout window.
+          now = 20 * 60 * 1_000;
+          return {
+            data: { status: 'starting', ready: false, jobRunStatus: 'in-progress' },
+          };
+        })
+        .mockImplementationOnce(async () => {
+          spinnerTextsAfterWait.push(mockOra.mock.results[1].value.text);
+          // 10s before the 15-minute startup deadline expires (at 35m).
+          now = 34 * 60 * 1_000 + 50_000;
+          return {
+            data: { status: 'starting', ready: false, jobRunStatus: 'in-progress' },
+          };
+        })
+        .mockImplementationOnce(async () => {
+          now = 34 * 60 * 1_000 + 55_000;
+          return {
+            data: { status: 'in-progress', ready: true, jobRunStatus: 'in-progress' },
+          };
+        });
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2GetAsync.mock.calls.map(([path]) => path)).toEqual([
+        'device-run-sessions/session-123/wait?timeoutMs=25000',
+        'device-run-sessions/session-123/wait?timeoutMs=25000',
+        'device-run-sessions/session-123/wait?timeoutMs=25000',
+        'device-run-sessions/session-123/wait?timeoutMs=10000',
+      ]);
+      expect(spinnerTextsAfterWait).toEqual([
+        '⏳ Simulator session queued or waiting for available concurrency',
+        '⏳ Waiting for agent-device session to start',
+      ]);
+      expect(promiseUtils.sleepAsync).not.toHaveBeenCalled();
+      expect(mockByIdAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it('times out and stops the session when long-polling exceeds the startup window after queuing', async () => {
+      let now = 0;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+      mockApiV2GetAsync
+        .mockImplementationOnce(async () => {
+          now = 20 * 60 * 1_000;
+          return { data: { status: 'queued', ready: false, jobRunStatus: 'in-queue' } };
+        })
+        .mockImplementationOnce(async () => {
+          now = 20 * 60 * 1_000;
+          return { data: { status: 'starting', ready: false, jobRunStatus: 'in-progress' } };
+        })
+        .mockImplementationOnce(async () => {
+          now = 35 * 60 * 1_000;
+          return { data: { status: 'starting', ready: false, jobRunStatus: 'in-progress' } };
+        });
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+
+      await expect(command.runAsync()).rejects.toThrow(
+        'session to start (excluding time in the queue)'
+      );
+      expect(promiseUtils.sleepAsync).not.toHaveBeenCalled();
+      expect(mockByIdAsync).not.toHaveBeenCalled();
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
+        graphqlClient,
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientStartupTimeout
+      );
+    });
+
+    it.each([
+      {
+        label: 'session status stopped',
+        waitData: { status: 'stopped', ready: false, jobRunStatus: 'in-progress' },
+        sessionOverrides: { status: DeviceRunSessionStatus.Stopped, remoteConfig: null },
+        expectedMessage: 'stopped before the agent-device session was ready',
+        expectedStopReason: DeviceRunSessionClientStopReason.ClientError,
+      },
+      {
+        label: 'session status errored',
+        waitData: { status: 'errored', ready: false, jobRunStatus: 'in-progress' },
+        sessionOverrides: { status: DeviceRunSessionStatus.Errored, remoteConfig: null },
+        expectedMessage: 'errored before the agent-device session was ready',
+        expectedStopReason: DeviceRunSessionClientStopReason.ClientError,
+      },
+      {
+        label: 'jobRunStatus errored',
+        waitData: { status: 'starting', ready: false, jobRunStatus: 'errored' },
+        sessionOverrides: {
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.Errored },
+        },
+        expectedMessage: 'errored before the agent-device session was ready',
+        expectedStopReason: undefined,
+      },
+      {
+        label: 'jobRunStatus canceled',
+        waitData: { status: 'starting', ready: false, jobRunStatus: 'canceled' },
+        sessionOverrides: {
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.Canceled },
+        },
+        expectedMessage: 'canceled before the agent-device session was ready',
+        expectedStopReason: undefined,
+      },
+      {
+        label: 'jobRunStatus finished',
+        waitData: { status: 'starting', ready: false, jobRunStatus: 'finished' },
+        sessionOverrides: {
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.Finished },
+        },
+        expectedMessage: 'finished before the agent-device session was ready',
+        expectedStopReason: undefined,
+      },
+    ])(
+      'breaks immediately on terminal $label and reports error via GraphQL lookup',
+      async ({ waitData, sessionOverrides, expectedMessage, expectedStopReason }) => {
+        mockApiV2GetAsync.mockResolvedValueOnce({ data: waitData });
+        mockByIdAsync.mockResolvedValueOnce(makeDeviceRunSession(sessionOverrides));
+
+        const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+
+        await expect(command.runAsync()).rejects.toThrow(expectedMessage);
+        expect(mockApiV2GetAsync).toHaveBeenCalledTimes(1);
+        expect(mockByIdAsync).toHaveBeenCalledTimes(1);
+        expect(promiseUtils.sleepAsync).not.toHaveBeenCalled();
+        expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
+          graphqlClient,
+          'session-123',
+          expectedStopReason
+        );
+      }
+    );
+
+    it.each([
+      ['ApiV2Error 404', new ApiV2Error({ code: 'NOT_FOUND', message: 'Not Found' }, 404)],
+      [
+        'ApiV2Error 405',
+        new ApiV2Error({ code: 'METHOD_NOT_ALLOWED', message: 'Method Not Allowed' }, 405),
+      ],
+      [
+        'RequestError 404',
+        new RequestError('Request failed: 404', new Response('', { status: 404 })),
+      ],
+      [
+        'malformed response 405',
+        Object.assign(new Error('Malformed api response: Method Not Allowed'), { httpStatus: 405 }),
+      ],
+    ])(
+      'falls back cleanly to GraphQL polling when /wait returns %s',
+      async (_label, fallbackError) => {
+        mockApiV2GetAsync.mockRejectedValueOnce(fallbackError);
+        mockByIdAsync
+          .mockResolvedValueOnce(makeDeviceRunSession({ remoteConfig: null }))
+          .mockResolvedValueOnce(makeDeviceRunSession());
+
+        const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+        await command.runAsync();
+
+        expect(mockApiV2GetAsync).toHaveBeenCalledTimes(1);
+        expect(mockByIdAsync).toHaveBeenCalledTimes(2);
+        expect(promiseUtils.sleepAsync).toHaveBeenCalledTimes(1);
+        expect(promiseUtils.sleepAsync).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
+      }
+    );
+
+    it('cancels the in-flight /wait request cleanly on Ctrl+C', async () => {
+      const processExitSpy = jest.spyOn(process, 'exit').mockImplementation(code => {
+        throw new Error(`process.exit(${code})`);
+      });
+      let receivedSignal: AbortSignal | undefined;
+      let notifyWaitStarted: () => void = () => {};
+      const waitStarted = new Promise<void>(resolve => {
+        notifyWaitStarted = resolve;
+      });
+      mockApiV2GetAsync.mockImplementationOnce(
+        (_path: string, options?: { signal?: AbortSignal }) => {
+          receivedSignal = options?.signal;
+          notifyWaitStarted();
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => {
+                const abortError = new Error('The user aborted a request.');
+                abortError.name = 'AbortError';
+                reject(abortError);
+              },
+              { once: true }
+            );
+          });
+        }
+      );
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      const runPromise = command.runAsync();
+      await waitStarted;
+      expect(receivedSignal?.aborted).toBe(false);
+
+      process.emit('SIGINT');
+
+      await expect(runPromise).rejects.toThrow('process.exit(130)');
+      expect(receivedSignal?.aborted).toBe(true);
+      expect(processExitSpy).toHaveBeenCalledWith(130);
+      expect(mockByIdAsync).not.toHaveBeenCalled();
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
+        graphqlClient,
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
+      );
+      expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
+    });
+
+    it('retries transient 5xx errors during /wait and succeeds on recovery', async () => {
+      mockApiV2GetAsync
+        .mockRejectedValueOnce(
+          new ApiV2Error({ code: 'INTERNAL_SERVER_ERROR', message: 'Temporary error' }, 503)
+        )
+        .mockResolvedValueOnce({
+          data: { status: 'in-progress', ready: true, jobRunStatus: 'in-progress' },
+        });
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(2);
+      expect(promiseUtils.sleepAsync).toHaveBeenCalledTimes(1);
+      expect(mockByIdAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to GraphQL polling after consecutive transient /wait errors instead of stopping the session', async () => {
+      const transientError = new ApiV2Error(
+        { code: 'GATEWAY_TIMEOUT', message: 'Proxy timeout' },
+        504
+      );
+      mockApiV2GetAsync
+        .mockRejectedValueOnce(transientError)
+        .mockRejectedValueOnce(transientError)
+        .mockRejectedValueOnce(transientError);
+      mockByIdAsync
+        .mockResolvedValueOnce(makeDeviceRunSession({ remoteConfig: null }))
+        .mockResolvedValueOnce(makeDeviceRunSession());
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(3);
+      expect(mockByIdAsync).toHaveBeenCalledTimes(2);
+      expect(mockEnsureDeviceRunSessionStoppedAsync).not.toHaveBeenCalled();
+    });
+
+    it('falls back to GraphQL polling when /wait returns an unexpected payload', async () => {
+      mockApiV2GetAsync.mockResolvedValueOnce({ unexpected: true });
+      mockByIdAsync.mockResolvedValueOnce(makeDeviceRunSession());
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+      await command.runAsync();
+
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(1);
+      expect(mockByIdAsync).toHaveBeenCalledTimes(1);
+      expect(mockEnsureDeviceRunSessionStoppedAsync).not.toHaveBeenCalled();
+    });
+
+    it('fails immediately without retrying on 401/403 auth errors during /wait', async () => {
+      mockApiV2GetAsync.mockRejectedValueOnce(
+        new ApiV2Error({ code: 'UNAUTHORIZED', message: 'Invalid token' }, 401)
+      );
+
+      const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+
+      await expect(command.runAsync()).rejects.toThrow('Invalid token');
+      expect(mockApiV2GetAsync).toHaveBeenCalledTimes(1);
+      expect(promiseUtils.sleepAsync).not.toHaveBeenCalled();
+      expect(mockByIdAsync).not.toHaveBeenCalled();
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
+        graphqlClient,
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
+      );
+    });
   });
 });
