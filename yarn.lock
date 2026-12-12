@@ -2543,6 +2543,7 @@ __metadata:
     "@types/node": "npm:22.20.5"
     "@types/node-fetch": "npm:^2.6.11"
     "@types/node-forge": "npm:^1.3.11"
+    "@types/npm-package-arg": "npm:^6.1.4"
     "@types/plist": "npm:^3.0.5"
     "@types/promise-retry": "npm:^1.1.6"
     "@types/retry": "npm:^0.12.5"
@@ -2566,6 +2567,7 @@ __metadata:
     node-forge: "npm:^1.4.3"
     node-pty: "npm:1.2.0-beta.15"
     node-stream-zip: "npm:1.15.0"
+    npm-package-arg: "npm:^13.0.0"
     nullthrows: "npm:^1.1.1"
     plist: "npm:^3.1.0"
     promise-limit: "npm:^2.7.0"
@@ -7897,6 +7899,13 @@ __metadata:
   version: 2.4.0
   resolution: "@types/normalize-package-data@npm:2.4.0"
   checksum: 10c0/f5504a9fe5cb6b82d9d2fb7982e4681f51bd31dc6c4750f833ca6499a2372294e58c0e2e0f5d78066f3c212c553c85cdbf653c5d6035f902d00822e7f3590c28
+  languageName: node
+  linkType: hard
+
+"@types/npm-package-arg@npm:^6.1.4":
+  version: 6.1.4
+  resolution: "@types/npm-package-arg@npm:6.1.4"
+  checksum: 10c0/aa881ce030580fcf7fa64c0e47171a7b2d6053253b6ee14c4fa1d779017a797f4865939cdcbd4095d8afc82b78c16532e67caea7aa7561a9c2a669a695121b36
   languageName: node
   linkType: hard
 
