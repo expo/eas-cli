@@ -205,6 +205,35 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     }
   });
 
+  it('collects events from the session journals of agent-device 0.22 and later', async () => {
+    const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
+    const eventsDir = path.join(stateDir, 'session-journals', 'journal-id');
+    await fs.promises.mkdir(eventsDir, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(eventsDir, 'events.ndjson'),
+      `${JSON.stringify(createAgentDeviceEvent({ requestId: 'request-1', command: 'tap' }))}\n`
+    );
+    const collection = await startAgentDeviceEventCollectionAsync({
+      ctx: createContext(),
+      deviceRunSessionId: 'session-id',
+      stateDir,
+      logger: createLogger(),
+      pollIntervalMs: 10,
+    });
+
+    try {
+      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+      expect(collection.getLastEventObservedAt()).toBeInstanceOf(Date);
+    } finally {
+      await collection.stopAsync();
+      await fs.promises.rm(stateDir, { recursive: true, force: true });
+    }
+
+    expect(mockEventLogStream.write.mock.calls[0][0].eventId).toBe(
+      'agent-device:session-id:journal-id:1'
+    );
+  });
+
   it('reports invalid timestamps and publishes only buffered events at or after session start', async () => {
     const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
     const eventsDir = path.join(stateDir, 'sessions', 'default');
