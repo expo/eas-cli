@@ -23,6 +23,7 @@ import {
 } from '../utils/state';
 import { deferred, until } from './helpers';
 
+jest.mock('../utils/appiumWarmup');
 jest.mock('../utils/expoGo');
 jest.mock('../utils/argent');
 const boot = 'boot-one';
