@@ -107,11 +107,13 @@ function createVerifyStep({
   distribution = 'internal',
   expectedIdentifier,
   expectedCertificateSha256,
+  expectedBuildNumber,
 }: {
   artifactPaths?: string[];
   distribution?: 'store' | 'internal';
   expectedIdentifier?: string;
   expectedCertificateSha256?: string;
+  expectedBuildNumber?: string;
 } = {}): ReturnType<
   ReturnType<typeof createVerifyAndroidAppBuildFunction>['createBuildStepFromFunctionCall']
 > {
@@ -123,6 +125,7 @@ function createVerifyStep({
         distribution,
         expected_identifier: expectedIdentifier,
         expected_certificate_sha256: expectedCertificateSha256,
+        expected_build_number: expectedBuildNumber,
       },
     }
   );
@@ -234,6 +237,29 @@ describe(createVerifyAndroidAppBuildFunction, () => {
     }
     expect(step.outputById.application_identifier.value).toBe('dev.expo.nativeapp');
     expect(step.outputById.app_version.value).toBe('1.2');
+  });
+
+  it('warns for each artifact that does not carry the build number that EAS set', async () => {
+    mockTools({
+      [`aapt2 dump badging ${APK_PATH}`]: apkBadging().replace(
+        "versionCode='7'",
+        "versionCode='58'"
+      ),
+      'aapt2 dump badging': apkBadging(),
+      'apksigner verify --print-certs': apksignerCertificates(KEYSTORE_CERTIFICATE_SHA256),
+    });
+    const step = createVerifyStep({
+      artifactPaths: [APK_PATH, X86_64_APK_PATH],
+      expectedBuildNumber: '58',
+    });
+
+    await step.executeAsync();
+
+    expect(jest.mocked(step.ctx.logger.warn).mock.calls).toEqual([
+      [
+        'EAS set the version code to 58, but the build artifact "app/build/outputs/apk/release/app-x86_64-release.apk" has 7. The build of the project does not use the number that EAS set. To use the version code that EAS set, remove the code in the Gradle build files that sets the version code of a build output, such as "versionCodeOverride". To build with the version code of the project, set "auto_increment: false".',
+      ],
+    ]);
   });
 
   it('accepts a debuggable APK that the project signed with any certificate', async () => {

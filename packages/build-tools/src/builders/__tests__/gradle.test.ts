@@ -205,6 +205,64 @@ describe(createGradleWorkflowAsync, () => {
     });
   });
 
+  it('reads the versions, increments the build number and sets it on the build of a job with autoIncrement', async () => {
+    const workflow = await createWorkflowAsync(
+      createTestGradleJob({
+        autoIncrement: true,
+        projectDirectory: 'android',
+        gradleCommand: ':mobile:bundlePaidRelease',
+      })
+    );
+    workflow.buildSteps[0].ctx.global.markAsCheckedOut();
+
+    expect(workflow.buildSteps.map(step => step.__metricsId)).toEqual([
+      'eas/checkout',
+      'eas/configure_gradle_signing',
+      'eas/read_gradle_versions',
+      'eas/increment_remote_build_number',
+      'eas/set_gradle_build_number',
+      'eas/build_gradle_project',
+      'eas/verify_android_app',
+      'eas/update_remote_build_metadata',
+      'eas/upload_artifact',
+    ]);
+    const readStep = workflow.buildSteps[2];
+    const buildStep = workflow.buildSteps[5];
+    expect(readStep.ctx.workingDirectory).toBe(buildStep.ctx.workingDirectory);
+    expect(rawInputsOf(workflow, 'eas/read_gradle_versions')).toEqual({
+      command: ':mobile:bundlePaidRelease',
+      expected_identifier: 'dev.expo.nativeapp',
+    });
+    expect(rawInputsOf(workflow, 'eas/increment_remote_build_number')).toEqual({
+      application_identifier: '${{ steps.read_gradle_versions.outputs.application_identifier }}',
+      current_build_number: '${{ steps.read_gradle_versions.outputs.build_number }}',
+      app_version: '${{ steps.read_gradle_versions.outputs.app_version }}',
+    });
+    const buildNumber = '${{ steps.increment_remote_build_number.outputs.build_number }}';
+    expect(rawInputsOf(workflow, 'eas/set_gradle_build_number')).toEqual({
+      variants: '${{ steps.read_gradle_versions.outputs.variants }}',
+      build_number: buildNumber,
+    });
+    expect(rawInputsOf(workflow, 'eas/build_gradle_project')).toEqual({
+      command: ':mobile:bundlePaidRelease',
+      init_script_path: '${{ steps.set_gradle_build_number.outputs.init_script_path }}',
+    });
+    expect(rawInputsOf(workflow, 'eas/verify_android_app')).toMatchObject({
+      expected_build_number: buildNumber,
+    });
+  });
+
+  it('gives the build and verification no build number when autoIncrement is false', async () => {
+    const workflow = await createWorkflowAsync(createTestGradleJob({ autoIncrement: false }));
+
+    const metricsIds = workflow.buildSteps.map(step => step.__metricsId);
+    expect(metricsIds).not.toContain('eas/read_gradle_versions');
+    expect(metricsIds).not.toContain('eas/increment_remote_build_number');
+    expect(metricsIds).not.toContain('eas/set_gradle_build_number');
+    expect(rawInputsOf(workflow, 'eas/build_gradle_project').init_script_path).toBeUndefined();
+    expect(rawInputsOf(workflow, 'eas/verify_android_app').expected_build_number).toBeUndefined();
+  });
+
   it('passes every artifact of the build to the upload, and what verification read to the metadata update', async () => {
     const workflow = await createWorkflowAsync(createTestGradleJob());
 
@@ -223,6 +281,7 @@ describe(createGradleWorkflowAsync, () => {
   it.each([
     ['a job that EAS signs', createTestGradleJob()],
     ['a job that the project signs', createTestGradleJob(PROJECT_SIGNED_JOB_OVERRIDES)],
+    ['a job with autoIncrement', createTestGradleJob({ autoIncrement: true })],
   ])('gives each step only outputs that an earlier step declares, for %s', async (_name, job) => {
     const workflow = await createWorkflowAsync(job);
 

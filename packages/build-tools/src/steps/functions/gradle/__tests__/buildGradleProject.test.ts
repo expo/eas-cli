@@ -14,11 +14,13 @@ function createBuildStep({
   workingDirectory,
   applicationArchivePath,
   baseDirectory,
+  initScriptPath,
 }: {
   command?: string;
   workingDirectory?: string;
   applicationArchivePath?: string;
   baseDirectory?: string;
+  initScriptPath?: string;
 } = {}): ReturnType<
   ReturnType<typeof createBuildGradleProjectBuildFunction>['createBuildStepFromFunctionCall']
 > {
@@ -28,7 +30,11 @@ function createBuildStep({
   });
   globalContext.markAsCheckedOut();
   return createBuildGradleProjectBuildFunction().createBuildStepFromFunctionCall(globalContext, {
-    callInputs: { command, application_archive_path: applicationArchivePath },
+    callInputs: {
+      command,
+      application_archive_path: applicationArchivePath,
+      init_script_path: initScriptPath,
+    },
     workingDirectory,
     env: { STEP_ENV: 'value' },
   });
@@ -66,6 +72,23 @@ describe(createBuildGradleProjectBuildFunction, () => {
     });
     expect(step.outputById.artifact_paths.value).toBe(
       `${REPOSITORY_DIRECTORY}/android/app/build/outputs/apk/release/app-release.apk`
+    );
+  });
+
+  it('passes the init script to Gradle before the command', async () => {
+    mockGradleProducing(['app/build/outputs/bundle/release/app-release.aab']);
+    const step = createBuildStep({
+      command: ':app:bundleRelease --stacktrace',
+      initScriptPath: '/tmp/gradle-build-number-a1/set-build-number.init.gradle',
+    });
+
+    await step.executeAsync();
+
+    expect(runGradleCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gradleCommand:
+          '--init-script "/tmp/gradle-build-number-a1/set-build-number.init.gradle" :app:bundleRelease --stacktrace',
+      })
     );
   });
 
