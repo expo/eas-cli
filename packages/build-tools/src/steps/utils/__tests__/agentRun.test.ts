@@ -418,7 +418,7 @@ describe(runAgentAsync, () => {
 
     const npmArgs = installMock.mock.calls[0][1]!;
     expect(npmArgs).not.toContain('--registry');
-    expect(npmArgs.at(-1)).toBe('@openai/codex@0.160.1');
+    expect(npmArgs.at(-1)).toBe('@openai/codex@0.177.3');
     const [agent] = invocations;
     const runDirectory = path.dirname(agent.env.HOME);
     expect(agent.command).toBe(path.join(runDirectory, 'cli', 'node_modules', '.bin', 'codex'));
