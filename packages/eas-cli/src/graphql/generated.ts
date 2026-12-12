@@ -6827,6 +6827,11 @@ export type CreateDeviceRunSessionInput = {
    */
   launchArgs?: InputMaybe<Array<Scalars['String']['input']>>;
   /**
+   * Device language and region as a BCP 47 tag, such as de-DE or pt-BR. The simulator or emulator
+   * uses it when the session is ready. Omit it to keep the language of the system image.
+   */
+  locale?: InputMaybe<Scalars['String']['input']>;
+  /**
    * Stop the session automatically after this many minutes without observed
    * session activity. Must be positive and no greater than the session's maximum
    * duration (maxRunTimeMinutes when set). Only supported for
