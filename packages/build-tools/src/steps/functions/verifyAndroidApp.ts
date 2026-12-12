@@ -1,0 +1,282 @@
+import { Android, UserError } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
+import {
+  BuildFunction,
+  BuildStepInput,
+  BuildStepInputValueTypeName,
+  BuildStepOutput,
+} from '@expo/steps';
+import spawn from '@expo/spawn-async';
+import { XMLParser } from 'fast-xml-parser';
+import path from 'node:path';
+
+import { parseAaptOutput, parseManifestXml } from './updateResolvedVersion';
+import { throwIfToolDidNotFinish } from '../../utils/processes';
+import { AndroidArtifactType, detectAndroidArtifactTypeAsync } from '../utils/android/appArtifact';
+
+interface ArtifactInfo {
+  appName?: string;
+  applicationIdentifier?: string;
+  appVersion?: string;
+  appBuildVersion?: string;
+  debuggable: boolean;
+}
+
+interface Artifact {
+  path: string;
+  name: string;
+  type: AndroidArtifactType;
+  info: ArtifactInfo;
+}
+
+interface AabManifest {
+  '@_package'?: string;
+  application?: { '@_android:label'?: string; '@_android:debuggable'?: string };
+}
+
+type Distribution = NonNullable<Android.Job['distribution']>;
+
+const ARTIFACT_TYPE_BY_DISTRIBUTION: Record<Distribution, AndroidArtifactType> = {
+  store: 'aab',
+  internal: 'apk',
+};
+
+const CERTIFICATE_READERS = {
+  apk: {
+    tool: 'apksigner',
+    args: ['verify', '--print-certs'],
+    digestPattern: /^Signer .+ certificate SHA-256 digest: ([0-9a-f]+)$/gm,
+  },
+  aab: {
+    tool: 'keytool',
+    args: ['-printcert', '-jarfile'],
+    digestPattern: /^\s*SHA256: ([0-9A-F:]+)$/gm,
+  },
+};
+
+const HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE =
+  'EAS wrote the signing properties of the stored keystore to "gradle.properties" in the Gradle user home. If "gradle_command" sets another Gradle user home ("-g" or "--gradle-user-home"), remove that option. If the project must sign the build itself, set "credentials: none".';
+
+export function createVerifyAndroidAppBuildFunction(): BuildFunction {
+  return new BuildFunction({
+    namespace: 'eas',
+    id: 'verify_android_app',
+    name: 'Verify the build artifacts',
+    __metricsId: 'eas/verify_android_app',
+    inputProviders: [
+      BuildStepInput.createProvider({
+        id: 'artifact_paths',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'distribution',
+        required: true,
+        allowedValues: Object.keys(ARTIFACT_TYPE_BY_DISTRIBUTION),
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'expected_identifier',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'expected_certificate_sha256',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+    ],
+    outputProviders: [
+      BuildStepOutput.createProvider({ id: 'app_name', required: false }),
+      BuildStepOutput.createProvider({ id: 'application_identifier', required: false }),
+      BuildStepOutput.createProvider({ id: 'app_version', required: false }),
+      BuildStepOutput.createProvider({ id: 'build_number', required: false }),
+    ],
+    fn: async (stepsCtx, { inputs, outputs }) => {
+      const artifactPaths = (inputs.artifact_paths.value as string).split('\n').filter(Boolean);
+      const expectedArtifactType =
+        ARTIFACT_TYPE_BY_DISTRIBUTION[inputs.distribution.value as Distribution];
+      const expectedIdentifier = inputs.expected_identifier.value as string | undefined;
+      const expectedCertificateSha256 = inputs.expected_certificate_sha256.value as
+        | string
+        | undefined;
+
+      const artifacts: Artifact[] = [];
+      for (const artifactPath of artifactPaths) {
+        const artifactName = path.relative(stepsCtx.global.projectTargetDirectory, artifactPath);
+        const artifactType = await detectAndroidArtifactTypeAsync(artifactPath);
+        artifacts.push({
+          path: artifactPath,
+          name: artifactName,
+          type: artifactType,
+          info:
+            artifactType === 'aab'
+              ? await readAabInfoAsync(artifactPath)
+              : await readApkInfoAsync(artifactPath),
+        });
+      }
+
+      const applicationIdentifiers = new Set(
+        artifacts.map(({ info }) => info.applicationIdentifier)
+      );
+      if (applicationIdentifiers.size > 1) {
+        throw new UserError(
+          'ANDROID_ARTIFACTS_OF_SEVERAL_APPLICATIONS',
+          `The build produced artifacts of more than one application: ${artifacts
+            .map(({ name, info }) => `"${name}" (${info.applicationIdentifier})`)
+            .join(
+              ', '
+            )}. A build job builds one application. Set "gradle_command" to a task that names one module and one variant, such as ":app:${
+            expectedArtifactType === 'aab' ? 'bundle' : 'assemble'
+          }PaidRelease". To build another application, add a build job for it.`
+        );
+      }
+      const [applicationIdentifier] = applicationIdentifiers;
+      if (expectedIdentifier && applicationIdentifier !== expectedIdentifier) {
+        throw new UserError(
+          'ANDROID_ARTIFACT_IDENTIFIER_MISMATCH',
+          `The build produced the application "${applicationIdentifier}", but "app_identifier" is "${expectedIdentifier}". Set "app_identifier" to "${applicationIdentifier}", or set "gradle_command" to the task that builds "${expectedIdentifier}".`
+        );
+      }
+
+      for (const artifact of artifacts) {
+        if (artifact.type !== expectedArtifactType) {
+          stepsCtx.logger.warn(
+            artifact.type === 'apk'
+              ? `The build artifact "${artifact.name}" is an APK, and a build with "distribution: store" is expected to produce AABs. To build AABs only, set "gradle_command" to a bundle task, such as "bundleRelease". To build APKs, set "distribution: internal".`
+              : `The build artifact "${artifact.name}" is an AAB, and a build with "distribution: internal" is expected to produce APKs, because a device cannot install an AAB. To build APKs only, set "gradle_command" to an assemble task, such as "assembleRelease". To build AABs, set "distribution: store".`
+          );
+        } else if (artifact.type === 'aab' && artifact.info.debuggable) {
+          stepsCtx.logger.warn(
+            `The build artifact "${artifact.name}" is debuggable, and Google Play does not accept a debuggable AAB. Set "gradle_command" to the bundle task of a variant that is not debuggable, such as "bundleRelease".`
+          );
+        }
+
+        const certificateSha256s = await readCertificateSha256sAsync(stepsCtx.logger, artifact);
+        if (expectedCertificateSha256) {
+          if (certificateSha256s.length === 0) {
+            throw new UserError(
+              'ANDROID_ARTIFACT_SIGNATURE_NOT_VERIFIED',
+              `EAS could not verify a signature in the build artifact "${artifact.name}". ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
+            );
+          }
+          if (!certificateSha256s.includes(expectedCertificateSha256)) {
+            throw new UserError(
+              'ANDROID_ARTIFACT_CERTIFICATE_MISMATCH',
+              `The build artifact "${artifact.name}" is signed with the certificate ${certificateSha256s.join(', ')} (SHA-256), and the certificate of the keystore stored on EAS is ${expectedCertificateSha256}. ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
+            );
+          }
+        } else if (certificateSha256s.length === 0) {
+          stepsCtx.logger.warn(
+            `EAS could not verify a signature in the build artifact "${artifact.name}", ${
+              artifact.type === 'aab'
+                ? 'and an AAB must be signed before it is uploaded to Google Play. With "credentials: none" the project signs the build: add a signing configuration to the build type'
+                : 'and a device installs only an APK with a valid signature. With "credentials: none" the project signs the build: add a signing configuration to the build type, set "gradle_command" to a debug task such as "assembleDebug"'
+            }, or set "credentials: remote" to sign with the keystore stored on EAS.`
+          );
+        }
+        stepsCtx.logger.info(
+          `Checked "${artifact.name}": ${artifact.info.applicationIdentifier}${
+            artifact.info.debuggable ? ' (debuggable)' : ''
+          }, ${
+            certificateSha256s.length === 0
+              ? 'signature not verified'
+              : `signed with the certificate ${certificateSha256s.join(', ')} (SHA-256)`
+          }.`
+        );
+      }
+
+      const [firstArtifact] = artifacts;
+      outputs.app_name.set(firstArtifact.info.appName);
+      outputs.application_identifier.set(applicationIdentifier);
+      outputs.app_version.set(firstArtifact.info.appVersion);
+      outputs.build_number.set(firstArtifact.info.appBuildVersion);
+    },
+  });
+}
+
+async function readApkInfoAsync(apkPath: string): Promise<ArtifactInfo> {
+  const badging = await dumpArtifactAsync(apkPath, 'aapt2', ['dump', 'badging', apkPath]);
+  return {
+    appName: /^application-label:'(.*)'$/m.exec(badging)?.[1],
+    applicationIdentifier: /^package: name='([^']+)'/m.exec(badging)?.[1],
+    ...parseAaptOutput(badging),
+    debuggable: /^application-debuggable$/m.test(badging),
+  };
+}
+
+async function readAabInfoAsync(aabPath: string): Promise<ArtifactInfo> {
+  const manifestXml = await dumpArtifactAsync(aabPath, 'bundletool', [
+    'dump',
+    'manifest',
+    '--bundle',
+    aabPath,
+  ]);
+  const { manifest } = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' }).parse(
+    manifestXml
+  ) as { manifest?: AabManifest };
+  const label = manifest?.application?.['@_android:label'];
+  return {
+    appName: label === undefined ? undefined : await resolveAabLabelAsync(aabPath, label),
+    applicationIdentifier: manifest?.['@_package'],
+    ...parseManifestXml(manifestXml),
+    debuggable: manifest?.application?.['@_android:debuggable'] === 'true',
+  };
+}
+
+async function resolveAabLabelAsync(aabPath: string, label: string): Promise<string | undefined> {
+  if (!label.startsWith('@')) {
+    return label;
+  }
+  if (!label.startsWith('@string/')) {
+    return undefined;
+  }
+  const values = await dumpArtifactAsync(aabPath, 'bundletool', [
+    'dump',
+    'resources',
+    '--bundle',
+    aabPath,
+    '--resource',
+    label.slice(1),
+    '--values',
+  ]);
+  return /^\s*\(default\) - \[STR\] "(.*)"$/m.exec(values)?.[1];
+}
+
+async function dumpArtifactAsync(
+  artifactPath: string,
+  tool: string,
+  args: string[]
+): Promise<string> {
+  try {
+    return (await spawn(tool, args, { stdio: 'pipe' })).stdout;
+  } catch (error) {
+    throwIfToolDidNotFinish(tool, error);
+    throw new UserError(
+      'ANDROID_ARTIFACT_NOT_READABLE',
+      `EAS cannot read the build artifact "${path.basename(artifactPath)}" with ${tool}. Check that the build produces a valid application archive.`,
+      { cause: error }
+    );
+  }
+}
+
+async function readCertificateSha256sAsync(
+  logger: bunyan,
+  { path: artifactPath, type: artifactType }: Pick<Artifact, 'path' | 'type'>
+): Promise<string[]> {
+  const { tool, args, digestPattern } = CERTIFICATE_READERS[artifactType];
+  let stdout: string;
+  try {
+    ({ stdout } = await spawn(tool, [...args, artifactPath], { stdio: 'pipe' }));
+  } catch (error) {
+    throwIfToolDidNotFinish(tool, error);
+    const { stdout: failedStdout, stderr } = error as { stdout?: string; stderr?: string };
+    logger.info(
+      `${tool} did not verify a signature in "${path.basename(artifactPath)}":\n${[failedStdout, stderr].join('\n').trim()}`
+    );
+    return [];
+  }
+  return [...stdout.matchAll(digestPattern)].map(([, digest]) =>
+    digest.replaceAll(':', '').toLowerCase()
+  );
+}

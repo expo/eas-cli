@@ -24,7 +24,9 @@ export async function readAndroidArtifactInfoAsync(
   }
 }
 
-async function detectAndroidArtifactTypeAsync(artifactPath: string): Promise<AndroidArtifactType> {
+export async function detectAndroidArtifactTypeAsync(
+  artifactPath: string
+): Promise<AndroidArtifactType> {
   const zip = new StreamZip.async({ file: artifactPath });
   try {
     const bundleConfig = await zip.entry('BundleConfig.pb');
