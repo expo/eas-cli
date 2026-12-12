@@ -14,6 +14,11 @@ import { resolveArtifactPath as resolveAndroidArtifactPath } from '../android/re
 import { resolveArtifactPath as resolveIosArtifactPath } from '../ios/resolve';
 import { isEASUpdateConfigured } from '../steps/utils/expoUpdates';
 
+// Match only the app bundle's own files. App extensions in Payload/<App>.app/PlugIns/*.appex
+// can ship their own main.jsbundle and EXUpdates.bundle/app.manifest.
+const IOS_BUNDLE_ENTRY_REGEX = /^Payload\/[^/]+\.app\/main\.jsbundle$/;
+const IOS_MANIFEST_ENTRY_REGEX = /^Payload\/[^/]+\.app\/EXUpdates\.bundle\/app\.manifest$/;
+
 function parseBooleanEnvVar(value: string | undefined): boolean | undefined {
   if (!value) {
     return undefined;
@@ -108,12 +113,12 @@ export async function uploadEmbeddedBundleAsync({
     const entries = Object.values(await zip.entries());
     const bundleEntry = entries.find(e =>
       platform === Platform.IOS
-        ? e.name.endsWith('/main.jsbundle')
+        ? IOS_BUNDLE_ENTRY_REGEX.test(e.name)
         : e.name.endsWith('assets/index.android.bundle')
     );
     const manifestEntry = entries.find(e =>
       platform === Platform.IOS
-        ? e.name.includes('EXUpdates.bundle/app.manifest')
+        ? IOS_MANIFEST_ENTRY_REGEX.test(e.name)
         : e.name.endsWith('assets/app.manifest')
     );
 
