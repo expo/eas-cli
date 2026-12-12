@@ -9,7 +9,7 @@ import { createMockLogger } from './utils/logger';
 import { GENERATED_STEP_ID_REGEX } from './utils/stepId';
 import { BuildFunction } from '../BuildFunction';
 import { BuildRuntimePlatform } from '../BuildRuntimePlatform';
-import { BuildStep, BuildStepFunction, BuildStepStatus } from '../BuildStep';
+import { BuildStep, BuildStepFunction, BuildStepLogMarker, BuildStepStatus } from '../BuildStep';
 import { BuildStepCompositeFunctionScope } from '../BuildStepCompositeFunctionScope';
 import { BuildStepContext, BuildStepGlobalContext } from '../BuildStepContext';
 import { BuildStepEnv } from '../BuildStepEnv';
@@ -1476,5 +1476,22 @@ describe(BuildStep.prototype.shouldExecuteStep, () => {
       ifCondition: '${ success() }',
     });
     expect(step.shouldExecuteStep({ runByDefault: true })).toBe(false);
+  });
+});
+
+describe(BuildStep.prototype.skip, () => {
+  it('logs the display name of the step in the start line of a skipped step', () => {
+    const step = new BuildStep(createGlobalContextMock(), {
+      id: 'test1',
+      displayName: 'Test 1',
+      command: 'echo 123',
+    });
+
+    step.skip();
+
+    expect(step.ctx.logger.info).toHaveBeenCalledWith(
+      { marker: BuildStepLogMarker.START_STEP },
+      'Executing build step "Test 1"'
+    );
   });
 });
