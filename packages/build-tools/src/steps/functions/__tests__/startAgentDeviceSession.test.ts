@@ -1,5 +1,5 @@
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
-import { UserError } from '@expo/eas-build-job';
+import { EnvironmentSecretType, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
@@ -104,6 +104,24 @@ async function flushAsync(): Promise<void> {
   }
 }
 
+/**
+ * The job that www submits for a device run session: a job run whose only credential is the
+ * session token, as a secret and as `robotAccessToken`.
+ */
+const SESSION_JOB = {
+  secrets: {
+    robotAccessToken: 'session-token',
+    environmentSecrets: [
+      {
+        name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+        value: 'session-token',
+        type: EnvironmentSecretType.STRING,
+      },
+    ],
+  },
+};
+let stepJob: object = SESSION_JOB;
+
 function runStep(
   runtimePlatform: BuildRuntimePlatform,
   inputValues: Record<string, unknown> = {},
@@ -116,7 +134,7 @@ function runStep(
   const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
   const global = createGlobalContextMock({
     runtimePlatform,
-    staticContextContent: { job: { secrets: { robotAccessToken: 'robot-token' } } },
+    staticContextContent: { job: stepJob },
   });
   const inputs = Object.fromEntries(
     (buildFunction.inputProviders ?? []).map(provider => {
@@ -165,6 +183,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         jest.requireActual('../../utils/androidEmulatorLogs').getAndroidEmulatorLogCapture
       );
     deviceLaunch = undefined;
+    stepJob = SESSION_JOB;
     jest.clearAllMocks();
     jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue(null);
     jest.mocked(startLocalEgressGuardRelayAsync).mockResolvedValue(undefined);
@@ -508,6 +527,31 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
   });
 
+  it('does not allow the baked snapshot for a job that is not a device run session', async () => {
+    // A workflow job that uses this step, with a session ID in its step env and a project secret
+    // named like the session token.
+    stepJob = {
+      secrets: {
+        robotAccessToken: 'workflow-job-run-token',
+        environmentSecrets: [
+          {
+            name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+            value: 'session-token',
+            type: EnvironmentSecretType.STRING,
+          },
+        ],
+      },
+    };
+
+    await runStep(BuildRuntimePlatform.LINUX, {}, undefined, ctx, false, {
+      DEVICE_RUN_SESSION_ID: 'session',
+    });
+
+    expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ allowBakedSnapshot: false })
+    );
+  });
+
   it('boots the Android Emulator with the device inputs', async () => {
     await runStep(BuildRuntimePlatform.LINUX, {
       device_identifier: 'pixel_7',
@@ -525,6 +569,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdWidth: 720,
         lcdHeight: 1600,
         lcdDensity: 300,
+        // The session starts one emulator, so it can use a matching baked snapshot.
+        allowBakedSnapshot: true,
       })
     );
 

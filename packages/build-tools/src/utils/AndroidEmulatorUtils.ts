@@ -1,7 +1,7 @@
 import { ExpoError, SystemError, UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
-import spawn, { SpawnPromise, SpawnResult } from '@expo/turtle-spawn';
+import spawn, { SpawnOptions, SpawnPromise, SpawnResult } from '@expo/turtle-spawn';
 import assert from 'assert';
 import FastGlob from 'fast-glob';
 import { randomBytes } from 'node:crypto';
@@ -330,7 +330,11 @@ function raceWithEmulatorExitAsync<T>(
     };
     const failWithExit = (): void => {
       finish(() => {
-        void tracker.createExitedErrorAsync(target).then(reject, reject);
+        // The caller's probe stops when the emulator exits (its signal aborts). Wait until it has
+        // ended, so no adb command of the probe runs after the caller has moved on.
+        void asyncResult(promise)
+          .then(() => tracker.createExitedErrorAsync(target))
+          .then(reject, reject);
       });
     };
 
@@ -375,6 +379,31 @@ export namespace AndroidEmulatorUtils {
     return result.stdout.split('\0').filter(line => line !== '') as AndroidDeviceName[];
   }
 
+  /**
+   * Runs adb from the env's PATH. An abort of `signal` kills it, and the promise then settles only
+   * after the process has exited, so a caller that waits for it knows that the command has ended.
+   */
+  export async function adbAsync(
+    args: string[],
+    {
+      env,
+      signal,
+      stdio,
+    }: { env: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: SpawnOptions['stdio'] }
+  ): Promise<SpawnResult> {
+    signal?.throwIfAborted();
+    const adb = spawn('adb', args, { env, signal, ...(stdio ? { stdio } : {}) });
+    try {
+      return await adb;
+    } catch (err) {
+      const child = adb.child;
+      if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        await new Promise(resolve => child.once('exit', resolve));
+      }
+      throw err;
+    }
+  }
+
   export async function getAttachedDevicesAsync({
     env,
     signal,
@@ -402,11 +431,14 @@ export namespace AndroidEmulatorUtils {
   export async function getSerialIdAsync({
     deviceName,
     env,
+    signal,
   }: {
     deviceName: AndroidVirtualDeviceName;
     env: NodeJS.ProcessEnv;
+    /** Stops the lookup: it kills the running adb command and starts no other. */
+    signal?: AbortSignal;
   }): Promise<AndroidDeviceSerialId | null> {
-    const adbDevices = await spawn('adb', ['devices'], { env });
+    const adbDevices = await adbAsync(['devices'], { env, signal });
     for (const adbDeviceLine of adbDevices.stdout.split('\n')) {
       if (!adbDeviceLine.startsWith('emulator')) {
         continue;
@@ -422,10 +454,16 @@ export namespace AndroidEmulatorUtils {
       // but this does not work for newer emulators, because there is
       // a limit on properties and custom properties get ignored.
       // See https://stackoverflow.com/questions/2214377/how-to-get-serial-number-or-id-of-android-emulator-after-it-runs#comment98259121_42038655
-      const adbEmuAvdName = await spawn('adb', ['-s', serialId, 'emu', 'avd', 'name'], {
-        env,
-      });
-      if (adbEmuAvdName.stdout.replace(/\r\n/g, '\n').split('\n')[0] === deviceName) {
+      // A listed emulator without a console, such as one that has exited and is still "offline",
+      // fails this query. It is not the emulator we look for, so the lookup goes on.
+      const adbEmuAvdName = await asyncResult(
+        adbAsync(['-s', serialId, 'emu', 'avd', 'name'], { env, signal })
+      );
+      signal?.throwIfAborted();
+      if (
+        adbEmuAvdName.ok &&
+        adbEmuAvdName.value.stdout.replace(/\r\n/g, '\n').split('\n')[0] === deviceName
+      ) {
         return serialId as AndroidDeviceSerialId;
       }
     }
@@ -489,90 +527,146 @@ export namespace AndroidEmulatorUtils {
     }
 
     // Add extra config to the device's ini file.
-    const configIniFile = `${env.HOME}/.android/avd/${deviceName}.avd/config.ini`;
+    const configIniFile = `${getAvdDirectory({ env, deviceName })}/config.ini`;
     try {
-      let configIniFileContent = await fs.promises.readFile(configIniFile, 'utf-8');
-
-      // Keep the lower RAM default for older images; newer guests need more headroom for ADB.
-      const apiLevel = systemImagePackage.match(/^system-images;android-(\d+)/)?.[1];
-      const ramSize = !env.DEVICE_RUN_SESSION_ID && apiLevel && Number(apiLevel) < 35 ? 2048 : 4096;
-      logger.info(`Setting hw.ramSize to ${ramSize}.`);
-      configIniFileContent = `${configIniFileContent}\nhw.ramSize=${ramSize}\n`;
-
-      const shouldResizeScreen =
-        env.ANDROID_EMULATOR_ADJUST_SCREEN === 'true' || env.ANDROID_EMULATOR_ADJUST_SCREEN === '1';
-      if (shouldResizeScreen) {
-        const currentDensityString = configIniFileContent.match(/hw.lcd.density=(\d+)/)?.[1];
-        const currentDensity = currentDensityString
-          ? parseInt(currentDensityString, 10)
-          : undefined;
-        const currentHeightString = configIniFileContent.match(/hw.lcd.height=(\d+)/)?.[1];
-        const currentHeight = currentHeightString ? parseInt(currentHeightString, 10) : undefined;
-        const currentWidthString = configIniFileContent.match(/hw.lcd.width=(\d+)/)?.[1];
-        const currentWidth = currentWidthString ? parseInt(currentWidthString, 10) : undefined;
-
-        if (currentDensity && currentDensity > 220) {
-          logger.info(
-            `Current density is ${currentDensity}, which we believe may impact performance.`
-          );
-          if (currentHeight && currentWidth) {
-            const newDensity = 220;
-            logger.info(`Setting hw.lcd.density to ${newDensity}.`);
-            configIniFileContent = `${configIniFileContent}\nhw.lcd.density=${newDensity}\n`;
-
-            const newHeight = Math.round((currentHeight * newDensity) / currentDensity);
-            const newWidth = Math.round((currentWidth * newDensity) / currentDensity);
-            logger.info(
-              `Setting scaled screen resolution: hw.lcd.height to ${newHeight} and hw.lcd.width to ${newWidth}.`
-            );
-            configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${newHeight}\nhw.lcd.width=${newWidth}\n`;
-          } else {
-            logger.info(
-              'Could not find current screen resolution, setting to 1170x540 and 220 ppi.'
-            );
-            configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${1170}\nhw.lcd.width=${540}\nhw.lcd.density=220\n`;
-          }
-        }
-      }
-
-      if (lcdWidth !== null && lcdHeight !== null && lcdDensity !== null) {
-        logger.info(
-          `Setting screen resolution to ${lcdWidth}x${lcdHeight} and density to ${lcdDensity} ppi.`
-        );
-        configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${lcdHeight}\nhw.lcd.width=${lcdWidth}\nhw.lcd.density=${lcdDensity}\n`;
-      }
-
-      const shouldAdjustHeapSize =
-        env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== 'false' &&
-        env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== '0';
-      if (shouldAdjustHeapSize) {
-        const heapSizeString = configIniFileContent.match(/vm.heapSize=(\d\w+)/)?.[1];
-        if (!heapSizeString) {
-          logger.info('Setting vm.heapSize to 768 MB.');
-          configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
-        } else if (heapSizeString) {
-          const heapSize = parseInt(heapSizeString, 10);
-          const lowerCaseHeapSizeString = heapSizeString.toLocaleLowerCase();
-          if (lowerCaseHeapSizeString.includes('g')) {
-            logger.info('vm.heapSize is in GB, skipping adjustment.');
-          } else if (heapSize < 768) {
-            logger.info('Bumping vm.heapSize to 768 MB.');
-            configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
-          }
-        }
-      }
-
-      if (env.ANDROID_EMULATOR_EXTRA_CONFIG) {
-        logger.info(
-          `Adding extra config from $ANDROID_EMULATOR_EXTRA_CONFIG:\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}`
-        );
-        configIniFileContent = `${configIniFileContent}\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}\n`;
-      }
-
-      await fs.promises.writeFile(configIniFile, configIniFileContent);
+      const configIniFileContent = await fs.promises.readFile(configIniFile, 'utf-8');
+      await fs.promises.writeFile(
+        configIniFile,
+        applyAvdConfigEdits(configIniFileContent, {
+          systemImagePackage,
+          lcdWidth,
+          lcdHeight,
+          lcdDensity,
+          env,
+          logger,
+        })
+      );
     } catch (err) {
       logger.warn({ err }, `Failed to add extra config to ${configIniFile}.`);
     }
+  }
+
+  /** The directory of an AVD that `createAsync` creates. */
+  export function getAvdDirectory({
+    env,
+    deviceName,
+  }: {
+    env: NodeJS.ProcessEnv;
+    deviceName: AndroidVirtualDeviceName;
+  }): string {
+    return `${env.HOME}/.android/avd/${deviceName}.avd`;
+  }
+
+  /** The hw.ramSize that `createAsync` sets, in MB. */
+  export function getAvdRamSize({
+    systemImagePackage,
+    env,
+  }: {
+    systemImagePackage: string;
+    env: NodeJS.ProcessEnv;
+  }): number {
+    // Keep the lower RAM default for older images; newer guests need more headroom for ADB.
+    const apiLevel = systemImagePackage.match(/^system-images;android-(\d+)/)?.[1];
+    return !env.DEVICE_RUN_SESSION_ID && apiLevel && Number(apiLevel) < 35 ? 2048 : 4096;
+  }
+
+  /**
+   * The config.ini edits of `createAsync`, applied to the config that `avdmanager` wrote: RAM, the
+   * optional screen and heap changes, and $ANDROID_EMULATOR_EXTRA_CONFIG. Each edit appends lines.
+   */
+  export function applyAvdConfigEdits(
+    configIni: string,
+    {
+      systemImagePackage,
+      lcdWidth,
+      lcdHeight,
+      lcdDensity,
+      env,
+      logger,
+    }: {
+      systemImagePackage: string;
+      lcdWidth: number | null;
+      lcdHeight: number | null;
+      lcdDensity: number | null;
+      env: NodeJS.ProcessEnv;
+      logger?: bunyan;
+    }
+  ): string {
+    let configIniFileContent = configIni;
+
+    const ramSize = getAvdRamSize({ systemImagePackage, env });
+    logger?.info(`Setting hw.ramSize to ${ramSize}.`);
+    configIniFileContent = `${configIniFileContent}\nhw.ramSize=${ramSize}\n`;
+
+    const shouldResizeScreen =
+      env.ANDROID_EMULATOR_ADJUST_SCREEN === 'true' || env.ANDROID_EMULATOR_ADJUST_SCREEN === '1';
+    if (shouldResizeScreen) {
+      const currentDensityString = configIniFileContent.match(/hw.lcd.density=(\d+)/)?.[1];
+      const currentDensity = currentDensityString ? parseInt(currentDensityString, 10) : undefined;
+      const currentHeightString = configIniFileContent.match(/hw.lcd.height=(\d+)/)?.[1];
+      const currentHeight = currentHeightString ? parseInt(currentHeightString, 10) : undefined;
+      const currentWidthString = configIniFileContent.match(/hw.lcd.width=(\d+)/)?.[1];
+      const currentWidth = currentWidthString ? parseInt(currentWidthString, 10) : undefined;
+
+      if (currentDensity && currentDensity > 220) {
+        logger?.info(
+          `Current density is ${currentDensity}, which we believe may impact performance.`
+        );
+        if (currentHeight && currentWidth) {
+          const newDensity = 220;
+          logger?.info(`Setting hw.lcd.density to ${newDensity}.`);
+          configIniFileContent = `${configIniFileContent}\nhw.lcd.density=${newDensity}\n`;
+
+          const newHeight = Math.round((currentHeight * newDensity) / currentDensity);
+          const newWidth = Math.round((currentWidth * newDensity) / currentDensity);
+          logger?.info(
+            `Setting scaled screen resolution: hw.lcd.height to ${newHeight} and hw.lcd.width to ${newWidth}.`
+          );
+          configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${newHeight}\nhw.lcd.width=${newWidth}\n`;
+        } else {
+          logger?.info(
+            'Could not find current screen resolution, setting to 1170x540 and 220 ppi.'
+          );
+          configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${1170}\nhw.lcd.width=${540}\nhw.lcd.density=220\n`;
+        }
+      }
+    }
+
+    if (lcdWidth !== null && lcdHeight !== null && lcdDensity !== null) {
+      logger?.info(
+        `Setting screen resolution to ${lcdWidth}x${lcdHeight} and density to ${lcdDensity} ppi.`
+      );
+      configIniFileContent = `${configIniFileContent}\nhw.lcd.height=${lcdHeight}\nhw.lcd.width=${lcdWidth}\nhw.lcd.density=${lcdDensity}\n`;
+    }
+
+    const shouldAdjustHeapSize =
+      env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== 'false' &&
+      env.ANDROID_EMULATOR_ADJUST_HEAP_SIZE !== '0';
+    if (shouldAdjustHeapSize) {
+      const heapSizeString = configIniFileContent.match(/vm.heapSize=(\d\w+)/)?.[1];
+      if (!heapSizeString) {
+        logger?.info('Setting vm.heapSize to 768 MB.');
+        configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
+      } else if (heapSizeString) {
+        const heapSize = parseInt(heapSizeString, 10);
+        const lowerCaseHeapSizeString = heapSizeString.toLocaleLowerCase();
+        if (lowerCaseHeapSizeString.includes('g')) {
+          logger?.info('vm.heapSize is in GB, skipping adjustment.');
+        } else if (heapSize < 768) {
+          logger?.info('Bumping vm.heapSize to 768 MB.');
+          configIniFileContent = `${configIniFileContent}\nvm.heapSize=768\n`;
+        }
+      }
+    }
+
+    if (env.ANDROID_EMULATOR_EXTRA_CONFIG) {
+      logger?.info(
+        `Adding extra config from $ANDROID_EMULATOR_EXTRA_CONFIG:\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}`
+      );
+      configIniFileContent = `${configIniFileContent}\n${env.ANDROID_EMULATOR_EXTRA_CONFIG}\n`;
+    }
+
+    return configIniFileContent;
   }
 
   export async function cloneAsync({
@@ -661,6 +755,44 @@ export namespace AndroidEmulatorUtils {
     }
   }
 
+  /** Environment variables that `startAsync` sets for every emulator, after `extraEnv`. */
+  export const EMULATOR_ENV_OVERRIDES: Readonly<Record<string, string>> = {
+    // We don't need to wait for emulator to exit gracefully.
+    ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1',
+  };
+
+  /** The emulator arguments of `startAsync`, without the arguments of a launch gate. */
+  export function getEmulatorArgs({
+    deviceName,
+    logcatOutputPath,
+    consolePort,
+    env,
+  }: {
+    deviceName: AndroidVirtualDeviceName;
+    logcatOutputPath?: string;
+    consolePort?: number;
+    env: NodeJS.ProcessEnv;
+  }): string[] {
+    return [
+      '-no-window',
+      '-no-boot-anim',
+      '-writable-system',
+      '-noaudio',
+      '-no-snapshot-save',
+      ...(logcatOutputPath !== undefined
+        ? ['-logcat', '*:v', '-logcat-output', logcatOutputPath]
+        : []),
+      '-avd',
+      deviceName,
+      '-accel',
+      'on',
+      ...(consolePort !== undefined ? ['-port', String(consolePort)] : []),
+      ...(typeof env.ANDROID_EMULATOR_EXTRA_ARGS === 'string'
+        ? env.ANDROID_EMULATOR_EXTRA_ARGS.split(' ')
+        : []),
+    ];
+  }
+
   export async function startAsync({
     deviceName,
     env,
@@ -671,6 +803,9 @@ export namespace AndroidEmulatorUtils {
     extraEnv = {},
     logger,
     onUnexpectedExit,
+    onOutput,
+    onSpawn,
+    signal,
   }: {
     deviceName: AndroidVirtualDeviceName;
     env: NodeJS.ProcessEnv;
@@ -688,6 +823,18 @@ export namespace AndroidEmulatorUtils {
     logger?: bunyan;
     /** Called after that warning, with the same exit. */
     onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
+    /**
+     * Gets each chunk of the emulator's stdout and stderr. The output is piped for it also when no
+     * log source records the emulator output.
+     */
+    onOutput?: (chunk: string) => void;
+    /** Gets the emulator process right after the spawn, before `startAsync` has its serial. */
+    onSpawn?: (emulatorPromise: SpawnPromise<SpawnResult>) => void;
+    /**
+     * When it aborts before `startAsync` returns, `startAsync` does not spawn the emulator, or it
+     * kills the emulator process (an expected exit) and stops waiting for its serial.
+     */
+    signal?: AbortSignal;
   }): Promise<{
     emulatorPromise: SpawnPromise<SpawnResult>;
     serialId: AndroidDeviceSerialId;
@@ -716,30 +863,24 @@ export namespace AndroidEmulatorUtils {
     const logcatOutput = logcatOutputPath
       ? await logCapture.prepareLogcatOutputAsync(logcatOutputPath)
       : undefined;
+    // The last await before the spawn is above, so an aborted caller never gets a late emulator.
+    if (signal?.aborted) {
+      logcatOutput?.close();
+      signal.throwIfAborted();
+    }
     const emulatorCommand = `${process.env.ANDROID_HOME}/emulator/emulator`;
-    const emulatorArgs = [
-      '-no-window',
-      '-no-boot-anim',
-      '-writable-system',
-      '-noaudio',
-      '-no-snapshot-save',
-      ...(logcatOutput ? ['-logcat', '*:v', '-logcat-output', logcatOutput.path] : []),
-      '-avd',
+    const emulatorArgs = getEmulatorArgs({
       deviceName,
-      '-accel',
-      'on',
-      ...(consolePort !== undefined ? ['-port', String(consolePort)] : []),
-      ...(typeof env.ANDROID_EMULATOR_EXTRA_ARGS === 'string'
-        ? env.ANDROID_EMULATOR_EXTRA_ARGS.split(' ')
-        : []),
-    ];
+      logcatOutputPath: logcatOutput?.path,
+      consolePort,
+      env,
+    });
     const emulatorEnv = {
       ...env,
       ...extraEnv,
-      // We don't need to wait for emulator to exit gracefully.
-      ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1',
+      ...EMULATOR_ENV_OVERRIDES,
     };
-    const outputStdio = emulatorOutputPath ? 'pipe' : 'ignore';
+    const outputStdio = emulatorOutputPath || onOutput ? 'pipe' : 'ignore';
     const emulatorPromise = launchGate
       ? spawn(
           launchGate.wrapperCommand,
@@ -757,6 +898,7 @@ export namespace AndroidEmulatorUtils {
           ignoreStdio: true,
           env: emulatorEnv,
         });
+    onSpawn?.(emulatorPromise);
     // The worker marks the exits that it causes. Any other exit, such as a crash or a kill by
     // the host, gets one line in the job log and in the emulator output.
     const launch = { exitExpected: false };
@@ -789,6 +931,14 @@ export namespace AndroidEmulatorUtils {
         void logCapture.finishFileAsync(emulatorOutputPath);
       });
     }
+    if (onOutput) {
+      // A 'data' listener also keeps the pipes flowing when no log source reads them.
+      for (const input of [emulatorPromise.child.stdout, emulatorPromise.child.stderr]) {
+        input?.on('data', (chunk: Buffer | string) => {
+          onOutput(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+        });
+      }
+    }
     // Piped stdio creates socket handles in this process which, unlike inherited
     // file descriptors, keep the event loop alive for as long as the emulator runs.
     // We never stop the emulator explicitly, so without unref-ing these the process
@@ -803,12 +953,25 @@ export namespace AndroidEmulatorUtils {
     // Track exit and capture a bounded startup output tail after logCapture.attach
     // so pipes stay in the right order and we never miss early fatal stderr lines.
     const tracker = trackEmulatorProcess(emulatorPromise, {
-      capturePipedStdio: Boolean(emulatorOutputPath),
+      capturePipedStdio: outputStdio === 'pipe',
     });
     // If emulator fails to start, throw its error.
     if (!emulatorPromise.child.pid) {
       tracker.stopOutputCapture();
       await emulatorPromise;
+    }
+    const stopOnAbort = (): void => {
+      launch.exitExpected = true;
+      try {
+        emulatorPromise.child.kill('SIGKILL');
+      } catch {
+        // Ignore errors when killing an already-terminated process.
+      }
+    };
+    if (signal?.aborted) {
+      stopOnAbort();
+    } else {
+      signal?.addEventListener('abort', stopOnAbort, { once: true });
     }
     if (launchGate && emulatorPromise.child.pid) {
       try {
@@ -829,6 +992,10 @@ export namespace AndroidEmulatorUtils {
 
     const abortController = new AbortController();
     const unsubscribeAbort = tracker.onExit(() => abortController.abort());
+    // An exit or the caller's abort also stops a running lookup and its adb command.
+    const lookupSignal = signal
+      ? AbortSignal.any([abortController.signal, signal])
+      : abortController.signal;
     let serialId: AndroidDeviceSerialId;
     try {
       serialId = await retryAsync(
@@ -837,7 +1004,7 @@ export namespace AndroidEmulatorUtils {
             throw await tracker.createExitedErrorAsync(deviceName);
           }
           const foundSerialId = await raceWithEmulatorExitAsync(
-            getSerialIdAsync({ deviceName, env }),
+            getSerialIdAsync({ deviceName, env, signal: lookupSignal }),
             tracker,
             deviceName
           );
@@ -853,10 +1020,11 @@ export namespace AndroidEmulatorUtils {
             retryIntervalMs: 1_000,
           },
           shouldRetry: err => !(err instanceof AndroidEmulatorExitedError),
-          signal: abortController.signal,
+          signal: lookupSignal,
         }
       );
     } catch (err) {
+      signal?.removeEventListener('abort', stopOnAbort);
       // The caller deletes a launch that has no serial, so a later exit is expected.
       launch.exitExpected = true;
       if (err instanceof AndroidEmulatorExitedError) {
@@ -878,6 +1046,7 @@ export namespace AndroidEmulatorUtils {
     } finally {
       unsubscribeAbort();
     }
+    signal?.removeEventListener('abort', stopOnAbort);
     launchSerialId = serialId;
     launchesBySerialId.set(serialId, launch);
 
@@ -893,6 +1062,7 @@ export namespace AndroidEmulatorUtils {
     logger,
     networkReadyTarget,
     emulatorPromise,
+    signal,
   }: {
     serialId: AndroidDeviceSerialId;
     env: NodeJS.ProcessEnv;
@@ -902,6 +1072,8 @@ export namespace AndroidEmulatorUtils {
     networkReadyTarget?: { host: string; port: number };
     /** Running emulator process promise; when provided, polling fails fast if the emulator exits. */
     emulatorPromise?: Promise<unknown>;
+    /** Stops the wait: it kills the running adb command and starts no other. */
+    signal?: AbortSignal;
   }): Promise<void> {
     const retries = Math.max(0, Math.ceil(timeoutMs / RETRY_INTERVAL_MS) - 1);
     const tracker = emulatorPromise
@@ -914,6 +1086,11 @@ export namespace AndroidEmulatorUtils {
     const abortController = tracker ? new AbortController() : undefined;
     const unsubscribeAbort =
       tracker && abortController ? tracker.onExit(() => abortController.abort()) : undefined;
+    // An exit or the caller's abort also stops a running adb command of the wait.
+    const probeSignals = [abortController?.signal, signal].filter(
+      (probeSignal): probeSignal is AbortSignal => probeSignal !== undefined
+    );
+    const probeSignal = probeSignals.length > 0 ? AbortSignal.any(probeSignals) : undefined;
 
     try {
       await retryAsync(
@@ -922,11 +1099,10 @@ export namespace AndroidEmulatorUtils {
             throw await tracker.createExitedErrorAsync(serialId);
           }
 
-          const bootCheck = spawn(
-            'adb',
-            ['-s', serialId, 'shell', 'getprop', 'sys.boot_completed'],
-            { env }
-          );
+          const bootCheck = adbAsync(['-s', serialId, 'shell', 'getprop', 'sys.boot_completed'], {
+            env,
+            signal: probeSignal,
+          });
           const { stdout } = tracker
             ? await raceWithEmulatorExitAsync(bootCheck, tracker, serialId)
             : await bootCheck;
@@ -939,6 +1115,7 @@ export namespace AndroidEmulatorUtils {
             serialId,
             env,
             target: networkReadyTarget,
+            signal: probeSignal,
           });
           const hasNetworkConnection = tracker
             ? await raceWithEmulatorExitAsync(networkCheck, tracker, serialId)
@@ -954,11 +1131,9 @@ export namespace AndroidEmulatorUtils {
           },
           logger,
           ...(tracker
-            ? {
-                shouldRetry: (err: unknown) => !(err instanceof AndroidEmulatorExitedError),
-                signal: abortController?.signal,
-              }
+            ? { shouldRetry: (err: unknown) => !(err instanceof AndroidEmulatorExitedError) }
             : {}),
+          signal: probeSignal,
         }
       );
     } catch (err) {
@@ -1012,25 +1187,26 @@ export namespace AndroidEmulatorUtils {
     serialId,
     env,
     target = { host: '1.1.1.1', port: 443 },
+    signal,
   }: {
     serialId: AndroidDeviceSerialId;
     env: NodeJS.ProcessEnv;
     target?: { host: string; port: number };
+    signal?: AbortSignal;
   }): Promise<boolean> {
     const networkReadyCheckCommand = env.ANDROID_EMULATOR_NETWORK_READY_COMMAND?.trim();
     if (networkReadyCheckCommand) {
       const customNetworkCheckResult = await asyncResult(
-        spawn('adb', ['-s', serialId, 'shell', networkReadyCheckCommand], { env })
+        adbAsync(['-s', serialId, 'shell', networkReadyCheckCommand], { env, signal })
       );
       return customNetworkCheckResult.ok;
     }
 
     const netcatResult = await asyncResult(
-      spawn(
-        'adb',
+      adbAsync(
         ['-s', serialId, 'shell', 'nc', '-w', '1', target.host, String(target.port)],
         // Close stdin to make netcat exit cleanly on Android images that don't support `-z`.
-        { env, stdio: ['ignore', 'pipe', 'pipe'] }
+        { env, signal, stdio: ['ignore', 'pipe', 'pipe'] }
       )
     );
     return netcatResult.ok;
