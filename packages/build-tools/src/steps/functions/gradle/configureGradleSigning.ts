@@ -1,0 +1,150 @@
+import { Android, UserError } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
+import {
+  BuildFunction,
+  BuildStepEnv,
+  BuildStepInput,
+  BuildStepInputValueTypeName,
+  BuildStepOutput,
+} from '@expo/steps';
+import spawn from '@expo/spawn-async';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { CustomBuildContext } from '../../../customBuildContext';
+import { throwIfToolDidNotFinish } from '../../../utils/processes';
+import { resolveStoredAndroidKeystoreAsync } from '../../utils/android/credentials/storedKeystore';
+
+const KEYSTORE_PASSWORD_ENV = 'EAS_KEYSTORE_PASSWORD';
+
+export function createConfigureGradleSigningBuildFunction(
+  ctx: CustomBuildContext<Android.Job>
+): BuildFunction {
+  return new BuildFunction({
+    namespace: 'eas',
+    id: 'configure_gradle_signing',
+    name: 'Configure Gradle signing',
+    __metricsId: 'eas/configure_gradle_signing',
+    inputProviders: [
+      BuildStepInput.createProvider({
+        id: 'application_identifier',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'keystore_name',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+    ],
+    outputProviders: [BuildStepOutput.createProvider({ id: 'certificate_sha256', required: true })],
+    fn: async (stepsCtx, { inputs, outputs, env }) => {
+      const { appId } = stepsCtx.global.staticContext.job as Android.Job;
+      const keystore = await resolveStoredAndroidKeystoreAsync(ctx.graphqlClient, {
+        appId,
+        applicationIdentifier: inputs.application_identifier.value as string,
+        keystoreName: inputs.keystore_name.value as string | undefined,
+      });
+      const keyPassword = keystore.keyPassword ?? keystore.keystorePassword;
+      for (const password of [keystore.keystorePassword, keyPassword]) {
+        ctx.runtimeApi.addBuildLogMask?.(password);
+        ctx.runtimeApi.addBuildLogMask?.(escapePropertyValue(password));
+      }
+
+      const keystorePath = path.join(
+        await fs.promises.mkdtemp(path.join(os.tmpdir(), 'android-keystore-')),
+        'keystore'
+      );
+      await fs.promises.writeFile(keystorePath, Buffer.from(keystore.dataBase64, 'base64'), {
+        mode: 0o600,
+      });
+      const certificateSha256 = await readCertificateSha256Async({
+        keystorePath,
+        keystorePassword: keystore.keystorePassword,
+        keyAlias: keystore.keyAlias,
+        env,
+        logger: stepsCtx.logger,
+      });
+
+      const gradleUserHome = env.GRADLE_USER_HOME ?? path.join(os.homedir(), '.gradle');
+      await fs.promises.mkdir(gradleUserHome, { recursive: true });
+      // The Android Gradle plugin signs every variant with these properties, in place of the signing
+      // configuration of the project.
+      await fs.promises.appendFile(
+        path.join(gradleUserHome, 'gradle.properties'),
+        `\n${Object.entries({
+          'android.injected.signing.store.file': keystorePath,
+          'android.injected.signing.store.password': keystore.keystorePassword,
+          'android.injected.signing.key.alias': keystore.keyAlias,
+          'android.injected.signing.key.password': keyPassword,
+        })
+          .map(([name, value]) => `${name}=${escapePropertyValue(value)}`)
+          .join('\n')}\n`
+      );
+
+      stepsCtx.logger.info(
+        `Gradle signs the build with the key "${keystore.keyAlias}" of the stored keystore. SHA-256 of its certificate: ${certificateSha256}.`
+      );
+      outputs.certificate_sha256.set(certificateSha256);
+    },
+  });
+}
+
+async function readCertificateSha256Async({
+  keystorePath,
+  keystorePassword,
+  keyAlias,
+  env,
+  logger,
+}: {
+  keystorePath: string;
+  keystorePassword: string;
+  keyAlias: string;
+  env: BuildStepEnv;
+  logger: bunyan;
+}): Promise<string> {
+  const certificatePath = path.join(path.dirname(keystorePath), 'certificate.der');
+  try {
+    await spawn(
+      'keytool',
+      [
+        '-exportcert',
+        '-alias',
+        keyAlias,
+        '-keystore',
+        keystorePath,
+        '-storepass:env',
+        KEYSTORE_PASSWORD_ENV,
+        '-file',
+        certificatePath,
+      ],
+      { stdio: 'pipe', env: { ...env, [KEYSTORE_PASSWORD_ENV]: keystorePassword } }
+    );
+  } catch (error) {
+    throwIfToolDidNotFinish('keytool', error);
+    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+    logger.error([stdout, stderr].join('\n').trim());
+    throw new UserError(
+      'ANDROID_CREDENTIALS_NOT_USABLE',
+      `EAS cannot read the key "${keyAlias}" from the stored keystore. The keytool output above has the reason. Check the keystore, its password and the key alias on the Credentials page of the project on expo.dev.`,
+      { cause: error }
+    );
+  }
+  return crypto
+    .createHash('sha256')
+    .update(await fs.promises.readFile(certificatePath))
+    .digest('hex');
+}
+
+// Gradle reads the file with java.util.Properties: ISO 8859-1, with "\", space, "#", "!", "=" and
+// ":" as syntax.
+function escapePropertyValue(value: string): string {
+  return value
+    .replace(/[\\ #!=:]/g, character => `\\${character}`)
+    .replace(
+      /[^\x20-\x7e]/g,
+      character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`
+    );
+}
