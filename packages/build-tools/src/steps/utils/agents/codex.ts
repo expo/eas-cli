@@ -18,7 +18,7 @@ import { type AgentRunProviderCredentials } from '../agentRunLease';
 
 // The flags, settings and output format below are only known to hold for this version.
 export const CODEX_CLI: AgentCli = {
-  packageSpec: '@openai/codex@0.160.1',
+  packageSpec: '@openai/codex@0.177.3',
   bin: 'codex',
   formatOutputLine: formatCodexOutputLine,
 };
