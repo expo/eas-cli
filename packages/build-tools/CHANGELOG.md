@@ -1,5 +1,12 @@
 # @expo/build-tools
 
+## 28.3.1
+
+### Patch Changes
+
+- Collect agent-device 0.22 session events, so agent-device Simulator sessions on a cold simulator, such as local egress sessions, no longer stop at their idle timeout while commands run. ([#5095](https://github.com/expo/eas-cli/pull/5095) by [@alanjhughes](https://github.com/alanjhughes))
+- Update the Codex CLI used by agent jobs to `0.177.3` so they can use newer models. ([#5096](https://github.com/expo/eas-cli/pull/5096) by [@brentvatne](https://github.com/brentvatne))
+
 ## 28.3.0
 
 ### Minor Changes

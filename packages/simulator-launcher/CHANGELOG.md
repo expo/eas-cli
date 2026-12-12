@@ -1,5 +1,9 @@
 # @expo/simulator-launcher
 
+## 28.3.1
+
+No changes in this release.
+
 ## 28.3.0
 
 No changes in this release.
