@@ -19,6 +19,7 @@ import path from 'path';
 
 import { resolveBuildPhaseErrorAsync } from './buildErrors/detectError';
 import { Datadog } from './datadog';
+import { AGENT_RUN_WORKER_TOKEN_ENV } from './steps/utils/agentRunLease';
 import { SANDBOX_WORKER_TOKEN_ENV } from './steps/utils/sandboxWorkerApi';
 import { readAppConfig } from './utils/appConfig';
 import { createTemporaryEnvironmentSecretFile } from './utils/environmentSecrets';
@@ -425,7 +426,10 @@ export class BuildContext<TJob extends Job = Job> {
   }
 }
 
-const EXCLUDED_JOB_SECRET_NAMES: ReadonlySet<string> = new Set([SANDBOX_WORKER_TOKEN_ENV]);
+const EXCLUDED_JOB_SECRET_NAMES: ReadonlySet<string> = new Set([
+  SANDBOX_WORKER_TOKEN_ENV,
+  AGENT_RUN_WORKER_TOKEN_ENV,
+]);
 
 function isJobSecret({ name }: EnvironmentSecret): boolean {
   return !EXCLUDED_JOB_SECRET_NAMES.has(name);

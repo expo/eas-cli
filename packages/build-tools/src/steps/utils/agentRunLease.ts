@@ -4,6 +4,10 @@ import { z } from 'zod';
 
 import { promiseRetryWithCondition } from '../../utils/promiseRetryWithCondition';
 
+export const AGENT_RUN_WORKER_TOKEN_ENV = 'EAS_AGENT_RUN_WORKER_TOKEN';
+
+const AGENT_RUN_WORKER_TOKEN_HEADER = 'expo-agent-run-worker-token';
+
 const AgentRunProviderCredentialsZ = z.discriminatedUnion('provider', [
   z.object({
     provider: z.literal('anthropic'),
@@ -31,8 +35,7 @@ class RetryableLeaseError extends Error {}
 
 export async function leaseAgentRunProviderCredentialsAsync(options: {
   expoApiV2BaseUrl: string;
-  expoToken: string;
-  agentRunId: string;
+  agentRunWorkerToken: string;
   signal?: AbortSignal;
 }): Promise<AgentRunProviderCredentials> {
   try {
@@ -55,22 +58,20 @@ export async function leaseAgentRunProviderCredentialsAsync(options: {
 // Which failures count as retryable follows www's contract for this route.
 async function requestLeaseAsync({
   expoApiV2BaseUrl,
-  expoToken,
-  agentRunId,
+  agentRunWorkerToken,
   signal,
 }: {
   expoApiV2BaseUrl: string;
-  expoToken: string;
-  agentRunId: string;
+  agentRunWorkerToken: string;
   signal?: AbortSignal;
 }): Promise<AgentRunProviderCredentials> {
-  const url = new URL(`agent-runs/${agentRunId}/auth-lease`, expoApiV2BaseUrl).toString();
+  const url = new URL('agent-run-worker/auth-lease', expoApiV2BaseUrl).toString();
   let response;
   let body: unknown;
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${expoToken}` },
+      headers: { [AGENT_RUN_WORKER_TOKEN_HEADER]: agentRunWorkerToken },
       timeout: REQUEST_TIMEOUT_MS,
       signal,
     });
