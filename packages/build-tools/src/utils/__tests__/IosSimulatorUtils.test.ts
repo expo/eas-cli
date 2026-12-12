@@ -179,6 +179,7 @@ describe('IosSimulatorUtils', () => {
     });
 
     it('writes accessibility prefs for an exact shutdown simulator match', async () => {
+      jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValueOnce('unconfirmed');
       mockAvailableDevices([
         device({
           udid: 'test-udid-pro',
@@ -237,6 +238,19 @@ describe('IosSimulatorUtils', () => {
           env: process.env,
         })
       ).rejects.toThrow(UserError);
+    });
+
+    it('reports an infrastructure error when the matched simulator is still booted after unconfirmed cleanup', async () => {
+      jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValueOnce('unconfirmed');
+      mockAvailableDevices([device({ state: 'Booted' })]);
+
+      await expect(
+        IosSimulatorUtils.enableAccessibilitySettingsAsync({
+          deviceIdentifier: 'test-udid' as any,
+          env: process.env,
+        })
+      ).rejects.toThrow(SystemError);
+      expect(mockedSpawn).not.toHaveBeenCalledWith('plutil', expect.anything(), expect.anything());
     });
 
     it('throws SystemError when pre-boot accessibility setup fails', async () => {

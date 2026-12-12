@@ -61,6 +61,7 @@ export const LauncherStateSchema = WarmSessionInfoSchema.partial().extend({
   toolsReady: z.boolean().optional(),
   tools: ToolServerSchema.optional(),
   error: z.string().optional(),
+  forcedStopAttempted: z.literal(true).optional(),
 });
 export type ClaimInput = z.infer<typeof ClaimInputSchema>;
 export type LauncherState = z.infer<typeof LauncherStateSchema>;
@@ -84,7 +85,7 @@ export async function readLauncherStateAsync(bootUuid: string): Promise<Launcher
   return state.bootUuid === bootUuid ? state : undefined;
 }
 
-/** Serialize only state I/O. The callback is synchronous; native work belongs outside this lock. */
+/** Serialize state changes. The callback must be synchronous and bounded. */
 export async function updateLauncherStateAsync(
   bootUuid: string,
   update: (state: LauncherState | undefined) => LauncherState,
@@ -129,6 +130,8 @@ export async function updateLauncherStateAsync(
   }
 }
 
+export class LauncherStateTimeoutError extends Error {}
+
 export async function waitForLauncherStateAsync(
   bootUuid: string,
   isComplete: (state: LauncherState | undefined) => boolean,
@@ -141,7 +144,7 @@ export async function waitForLauncherStateAsync(
       return state;
     }
     if (Date.now() >= deadline) {
-      throw new Error(
+      throw new LauncherStateTimeoutError(
         'Timed out waiting for the Simulator launcher; cleanup may still be running.'
       );
     }
