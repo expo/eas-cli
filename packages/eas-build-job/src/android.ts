@@ -110,6 +110,8 @@ export interface Job {
   projectDirectory?: string;
   gradleCommand?: string;
   applicationArchivePath?: string;
+  distribution?: 'store' | 'internal';
+  credentials?: 'remote' | 'none';
   appIdentifier?: string;
   keystoreName?: string;
   autoIncrement?: boolean;
@@ -226,12 +228,21 @@ const JobWithBuilderSchema = BaseJobSchema.keys({
   secrets: SecretsSchema.keys({ buildCredentials: Joi.forbidden() }).required(),
   builderEnvironment: BuilderEnvironmentSchema.keys({ env: EnvWithEmptyValuesSchema }),
   projectDirectory: Joi.string(),
-  appIdentifier: Joi.string(),
-  keystoreName: Joi.string(),
-  autoIncrement: Joi.boolean(),
-})
-  .fork('buildType', schema => schema.required())
-  .with('keystoreName', 'appIdentifier');
+  buildType: Joi.forbidden(),
+  distribution: Joi.string().valid('store', 'internal').required(),
+  credentials: Joi.string().valid('remote', 'none').required(),
+  appIdentifier: Joi.when('credentials', {
+    is: 'none',
+    then: Joi.string(),
+    otherwise: Joi.string().required(),
+  }),
+  keystoreName: Joi.when('credentials', {
+    is: 'none',
+    then: Joi.forbidden(),
+    otherwise: Joi.string(),
+  }),
+  autoIncrement: Joi.boolean().required(),
+});
 
 export const JobSchema = Joi.object().when('.builder', {
   is: Joi.exist(),
