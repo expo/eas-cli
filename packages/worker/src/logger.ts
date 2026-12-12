@@ -1,9 +1,16 @@
-import { HttpLogStream, LogBuffer, RemoteLoggerStream } from '@expo/build-tools';
+import {
+  HttpLogStream,
+  LogBuffer,
+  RemoteLoggerStream,
+  SignedUrlUploadApiError,
+  SignedUrlUploadNetworkError,
+} from '@expo/build-tools';
 import { BuildPhase, Job } from '@expo/eas-build-job';
 import { LoggerLevel, bunyan, createLogger } from '@expo/logger';
 import { Readable, Transform, TransformCallback, Writable } from 'stream';
 
 import config from './config';
+import sentry from './sentry';
 import { maybeStringBase64Decode, simpleSecretsWhitelist } from './secrets';
 import { uuidv7 } from 'uuidv7';
 
@@ -212,7 +219,12 @@ export async function createBuildLoggerWithSecretsFilter(secrets: Job['secrets']
       logger: defaultLogger,
     });
     transformStream.pipe(remoteLoggerStream);
-    await remoteLoggerStream.init();
+    const createOnlySignedUrl = config.loggers.gcs.signedUploadUrlForInitialLogs;
+    await remoteLoggerStream.init(
+      createOnlySignedUrl
+        ? { createOnlySignedUrl, timeoutMs: 5_000, onFailure: reportInitialLogUploadFailure }
+        : undefined
+    );
   }
 
   const logBuffer = new WorkerLogBuffer(MAX_LINES_IN_BUFFER, secretPatterns);
@@ -247,6 +259,33 @@ export async function createBuildLoggerWithSecretsFilter(secrets: Job['secrets']
     outputStream: transformStream,
     logBuffer,
   };
+}
+
+function reportInitialLogUploadFailure({
+  error,
+  timedOut,
+  elapsedMs,
+}: RemoteLoggerStream.InitialUploadFailure): void {
+  const httpStatus = error instanceof SignedUrlUploadApiError ? error.status : undefined;
+  const isNetworkError = error instanceof SignedUrlUploadNetworkError;
+  const reason = timedOut
+    ? 'deadline'
+    : httpStatus
+      ? 'http'
+      : isNetworkError
+        ? 'network'
+        : 'unknown';
+  sentry.capture('Initial worker log upload failed', {
+    level: 'warning',
+    includeBreadcrumbs: false,
+    tags: { phase: 'worker-log-initial-upload', reason },
+    extras: {
+      buildId: config.buildId,
+      elapsedMs,
+      httpStatus,
+      networkCode: isNetworkError ? error.code : undefined,
+    },
+  });
 }
 
 export default defaultLogger;

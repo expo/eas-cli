@@ -4,6 +4,7 @@ type CaptureOptions = {
   tags?: Record<string, string>;
   extras?: Record<string, unknown>;
   level?: sentryNode.SeverityLevel;
+  includeBreadcrumbs?: boolean;
 };
 
 type SentryAPI = {
@@ -60,6 +61,9 @@ export const Sentry: SentryAPI = {
     }
 
     sentryNode.withScope(scope => {
+      if (options.includeBreadcrumbs === false) {
+        scope.clearBreadcrumbs();
+      }
       if (options.tags) {
         scope.setTags(options.tags);
       }
