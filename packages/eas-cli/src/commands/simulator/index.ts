@@ -116,6 +116,8 @@ export default class Simulator extends EasCommand {
 
 Preview links require sign-in by default.
 
+Set EAS_SIMULATOR_START_TIMING=1 to print one JSON timing record per completed startup step to stderr.
+
 Use --import to load saved start options and actions. CLI flags override saved options, including lists:
 
 {
@@ -284,7 +286,36 @@ With local egress, actions wait for the connection and require interactive mode.
     ...this.ContextOptions.Analytics,
   };
 
+  private startTimingReporter: StartTimingReporter | undefined;
+  private shouldTimeFinalize = false;
+
+  // eslint-disable-next-line async-protect/async-suffix
+  override async run(): Promise<any> {
+    this.shouldTimeFinalize = false;
+    this.startTimingReporter = createStartTimingReporter();
+    this.startTimingReporter?.finish('startup');
+    return await super.run();
+  }
+
+  // eslint-disable-next-line async-protect/async-suffix
+  override async finally(err: Error): Promise<any> {
+    const result = await super.finally(err);
+    if (this.shouldTimeFinalize && !err && !process.exitCode) {
+      this.startTimingReporter?.finish('finalize');
+    }
+    return result;
+  }
+
   async runAsync(): Promise<void> {
+    this.shouldTimeFinalize = false;
+    let timing = this.startTimingReporter;
+    if (timing) {
+      timing.finish('commandInit');
+    } else {
+      timing = createStartTimingReporter();
+      this.startTimingReporter = timing;
+      timing?.finish('startup');
+    }
     // Import preflight can fail before parsing; keep diagnostics off JSON stdout.
     if (this.argv.includes('--json')) {
       enableJsonOutput();
@@ -292,6 +323,7 @@ With local egress, actions wait for the connection and require interactive mode.
     const imported = await resolveStartConfigAsync(this.argv, Simulator.flags);
     const { flags } = await this.parse(Simulator, imported.argv);
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
+    timing?.finish('parseOptions');
 
     const {
       projectId,
@@ -301,6 +333,7 @@ With local egress, actions wait for the connection and require interactive mode.
     } = await this.getContextAsync(Simulator, {
       nonInteractive,
     });
+    timing?.finish('resolveContext');
 
     // The server would reject the session anyway, but check the gate first so gated
     // accounts get the upgrade link instead of a generic permission error. Expo admins
@@ -310,6 +343,7 @@ With local egress, actions wait for the connection and require interactive mode.
         graphqlClient,
         projectId
       );
+      timing?.finish('checkAvailability');
       if (!available) {
         throw new EasCommandError(formatSimulatorUnavailableMessage(accountName));
       }
@@ -425,9 +459,15 @@ With local egress, actions wait for the connection and require interactive mode.
       );
     }
 
-    const expoGoSdkVersion = flags['expo-go']
-      ? await resolveExpoGoSdkVersionAsync({ projectDir, sdkVersion: sdkVersionFromFlag })
-      : undefined;
+    timing?.finish('prepareSession');
+    let expoGoSdkVersion: string | undefined;
+    if (flags['expo-go']) {
+      expoGoSdkVersion = await resolveExpoGoSdkVersionAsync({
+        projectDir,
+        sdkVersion: sdkVersionFromFlag,
+      });
+      timing?.finish('resolveExpoGo');
+    }
 
     if (existingDeviceRunSessionId) {
       Log.warn(
@@ -443,8 +483,11 @@ With local egress, actions wait for the connection and require interactive mode.
       StatuspageServiceName.EasSimulator,
       StatuspageServiceName.EasWorkflows,
     ]);
+    timing?.finish('checkOutages');
 
-    const createSpinner = ora('🚀 Creating simulator session').start();
+    const startStepSpinner = (text: string): Ora =>
+      timing ? ora({ text, isEnabled: false }).start() : ora(text).start();
+    const createSpinner = startStepSpinner('🚀 Creating simulator session');
     let deviceRunSessionId: string;
     let deviceRunSessionUrl: string;
     let deviceRunSessionPreviewUrl: string;
@@ -474,6 +517,7 @@ With local egress, actions wait for the connection and require interactive mode.
           : Object.keys(android).length
             ? { android }
             : {};
+      timing?.finish('prepareRequest');
       const session = await withSimulatorRequestAnalyticsAsync(
         analytics,
         requestProperties,
@@ -511,6 +555,7 @@ With local egress, actions wait for the connection and require interactive mode.
         createdSession =>
           stopDeviceRunSessionCreatedAfterCancelAsync(graphqlClient, createdSession.id)
       );
+      timing?.finish('createSession');
       deviceRunSessionId = session.id;
       nullthrows(session.turtleJobRun?.id, 'Expected simulator session to start');
       deviceRunSessionUrl = getDeviceRunSessionUrl(
@@ -550,7 +595,8 @@ With local egress, actions wait for the connection and require interactive mode.
       throw err;
     }
 
-    const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
+    timing?.finish('handleCreatedSession');
+    const pollSpinner = startStepSpinner(`⏳ Waiting for ${flags.type} session to be ready`);
     const initialNow = Date.now();
     let startingSince: number | undefined = initialNow;
     let startupDeadline: number | undefined = initialNow + STARTUP_TIMEOUT_MS;
@@ -592,6 +638,7 @@ With local egress, actions wait for the connection and require interactive mode.
 
         if (session.remoteConfig) {
           remoteConfig = session.remoteConfig;
+          timing?.finish('waitForReady');
           pollSpinner.succeed(`🎉 ${flags.type} session is ready`);
           break;
         }
@@ -769,6 +816,7 @@ With local egress, actions wait for the connection and require interactive mode.
         | { config: string; results: ReturnType<typeof serializeControlConfigResults> }
         | undefined;
       if (imported.config?.actions?.length) {
+        timing?.finish('prepareActions');
         const total = imported.config.actions.length;
         if (!jsonFlag) {
           Log.newLine();
@@ -777,7 +825,7 @@ With local egress, actions wait for the connection and require interactive mode.
           );
         }
         startLocalEgress();
-        const setupSpinner = ora('Importing simulator configuration').start();
+        const setupSpinner = startStepSpinner('Importing simulator configuration');
         try {
           if (egress && !localEgress) {
             throw new Error('The ready session did not provide local egress connection settings.');
@@ -804,6 +852,7 @@ With local egress, actions wait for the connection and require interactive mode.
               throw egressError;
             }
             sessionInterrupt.signal.throwIfAborted();
+            timing?.finish('connectEgress');
           }
           const access = getPreviewApiAccess(remoteConfig);
           if (!access) {
@@ -830,6 +879,7 @@ With local egress, actions wait for the connection and require interactive mode.
                 },
           });
           sessionInterrupt.signal.throwIfAborted();
+          timing?.finish('applyActions');
           setup = { config: imported.config.path, results: serializeControlConfigResults(results) };
           setupSpinner.succeed(
             `Import complete: ${total} action${total === 1 ? '' : 's'} completed`
@@ -926,8 +976,10 @@ With local egress, actions wait for the connection and require interactive mode.
           Log.log(`Saved the session configuration to ${getSimulatorEnvFilePath(projectDir)}`);
         }
       }
-      if (jsonFlag) {
+      if (nonInteractive) {
         sessionInterrupt.dispose();
+      }
+      if (jsonFlag) {
         printJsonOnlyOutput({
           id: deviceRunSessionId,
           name,
@@ -944,11 +996,11 @@ With local egress, actions wait for the connection and require interactive mode.
             { frameAncestors, corsOrigins }
           ),
         });
-        return;
       }
+      timing?.finish('output');
 
       if (nonInteractive) {
-        sessionInterrupt.dispose();
+        this.shouldTimeFinalize = true;
         return;
       }
 
@@ -977,6 +1029,28 @@ With local egress, actions wait for the connection and require interactive mode.
       await egressPromise;
     }
   }
+}
+
+type StartTimingReporter = {
+  finish: (step: string) => void;
+};
+
+function createStartTimingReporter(): StartTimingReporter | undefined {
+  if (process.env.EAS_SIMULATOR_START_TIMING !== '1') {
+    return undefined;
+  }
+  // performance.now() starts at Node process startup, including time spent loading the CLI.
+  let previousMs = 0;
+  return {
+    finish(step: string) {
+      const nowMs = Math.round(performance.now());
+      const durationMs = Math.max(0, nowMs - previousMs);
+      previousMs = nowMs;
+      process.stderr.write(
+        JSON.stringify({ event: 'simulator:start:timing', step, durationMs }) + '\n'
+      );
+    },
+  };
 }
 
 function getStartupPollIntervalMs({
