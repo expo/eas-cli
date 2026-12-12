@@ -1,9 +1,12 @@
 import { RuntimeSettings } from '@expo/build-tools';
 import { Platform, Workflow } from '@expo/eas-build-job';
+import { EAS_CLI_BUNDLE_DIR_ENV, EAS_CLI_CACHE_FILE_ENV } from '@expo/steps';
 import os from 'os';
+import path from 'path';
 import v8 from 'v8';
 
 import config from '../config';
+import { EAS_CLI_BUNDLE_DIR } from '../easCliBundle';
 import { getBuildEnv, getGradleMemoryOptions, getNodeMemoryOptions } from '../env';
 
 describe(getBuildEnv.name, () => {
@@ -359,6 +362,18 @@ describe(getBuildEnv.name, () => {
     expect(env.NODE_OPTIONS).toBe(
       '--max-old-space-size=3072 --max-old-space-size=2048 --enable-source-maps'
     );
+  });
+
+  it('points eas-cli at the bundle and at a cache file in the job working directory', () => {
+    const env = getBuildEnv({
+      job: { type: Workflow.GENERIC, builderEnvironment: { env: {} } } as any,
+      projectId: 'project-id',
+      metadata: {} as any,
+      buildId: 'build-id',
+    });
+
+    expect(env[EAS_CLI_BUNDLE_DIR_ENV]).toBe(EAS_CLI_BUNDLE_DIR);
+    expect(path.dirname(env[EAS_CLI_CACHE_FILE_ENV]!)).toBe(config.workingdir);
   });
 });
 

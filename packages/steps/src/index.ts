@@ -15,6 +15,8 @@ export { BuildStep } from './BuildStep';
 export * as errors from './errors';
 export * from './interpolation';
 export * from './utils/shell/spawn';
+export { EAS_CLI_BUNDLE_DIR_ENV, EAS_CLI_CACHE_FILE_ENV } from './easCli/envVars';
+export { EAS_CLI_SCRIPT_PATH } from './utils/shell/bin';
 export * from './utils/jsepEval';
 export * from './utils/hashFiles';
 export * from './utils/localCompositeFunctions';
