@@ -130,9 +130,15 @@ jobs:
           jq --arg version "$EAS_CLI_VERSION" '.PRODUCTION = $version' \
             cli-versions.json > cli-versions.json.tmp
           mv cli-versions.json.tmp cli-versions.json
+      - name: Bump the worker's eas-cli bundle
+        working-directory: packages/worker/eas-cli-bundle
+        run: |
+          yarn add --mode=update-lockfile \
+            "eas-cli-production@npm:eas-cli@$(jq -r .PRODUCTION ../../../cli-versions.json)" \
+            "eas-cli-staging@npm:eas-cli@$(jq -r .STAGING ../../../cli-versions.json)"
       - name: Commit and push version update
         run: |
-          git add cli-versions.json
+          git add cli-versions.json packages/worker/eas-cli-bundle/package.json packages/worker/eas-cli-bundle/yarn.lock
           if git diff --cached --quiet; then
             echo "cli-versions.json already points at $EAS_CLI_VERSION."
           else

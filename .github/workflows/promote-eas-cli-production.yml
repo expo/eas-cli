@@ -24,6 +24,7 @@ jobs:
         run: |
           git fetch
           git checkout main
+      - uses: ./.github/actions/setup-mise
       - name: Resolve version
         run: |
           version="$INPUT_VERSION"
@@ -45,14 +46,20 @@ jobs:
           jq --arg version "$PRODUCTION_VERSION" '.PRODUCTION = $version' \
             cli-versions.json > cli-versions.json.tmp
           mv cli-versions.json.tmp cli-versions.json
+      - name: Bump the worker's eas-cli bundle
+        working-directory: packages/worker/eas-cli-bundle
+        run: |
+          yarn add --mode=update-lockfile \
+            "eas-cli-production@npm:eas-cli@$(jq -r .PRODUCTION ../../../cli-versions.json)" \
+            "eas-cli-staging@npm:eas-cli@$(jq -r .STAGING ../../../cli-versions.json)"
       - name: Commit and push
         run: |
-          if git diff --quiet cli-versions.json; then
+          if git diff --quiet -- cli-versions.json packages/worker/eas-cli-bundle/package.json packages/worker/eas-cli-bundle/yarn.lock; then
             echo "PRODUCTION is already $PRODUCTION_VERSION; nothing to do."
             exit 0
           fi
           git config --global user.email "support+ci@expo.io"
           git config --global user.name "Expo CI"
-          git add cli-versions.json
+          git add cli-versions.json packages/worker/eas-cli-bundle/package.json packages/worker/eas-cli-bundle/yarn.lock
           git commit -m "bump PRODUCTION to $PRODUCTION_VERSION in cli-versions.json"
           git push
