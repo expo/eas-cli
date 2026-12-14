@@ -7,7 +7,12 @@ import path from 'node:path';
 
 const BASE_REF = 'refs/eas/base';
 const HEAD_REF = 'refs/eas/head';
-const WORKFLOWS_DIRECTORY = '.github/workflows';
+const GITHUB_WORKFLOWS_DIRECTORY = '.github/workflows';
+const EAS_WORKFLOWS_DIRECTORY = '.eas/workflows';
+const GITHUB_WORKFLOWS_PATH_REGEX = /^\.github\/workflows(?:\/|$)/;
+// EAS reads workflow files from the base directory of each project, which can be any directory
+// of the repository.
+const EAS_WORKFLOWS_PATH_REGEX = /(?:^|\/)\.eas\/workflows(?:\/|$)/;
 const OBJECT_ID_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_LISTED_ITEMS = 10;
 
@@ -292,23 +297,35 @@ async function assertBundleHeadCanBePushedAsync({
     );
   }
 
-  const changedWorkflowFiles = await listChangedWorkflowFilesAsync({
-    commitSha,
-    baseCommitHash,
-    git,
-  });
-  if (changedWorkflowFiles.length > 0) {
+  const changedFiles = await listChangedFilesAsync({ commitSha, baseCommitHash, git });
+
+  const changedGitHubWorkflowFiles = changedFiles.filter(file =>
+    GITHUB_WORKFLOWS_PATH_REGEX.test(file)
+  );
+  if (changedGitHubWorkflowFiles.length > 0) {
     throw new UserError(
       'EAS_PUSH_SANDBOX_BRANCH_WORKFLOW_FILES_CHANGED',
-      `The commits in the bundle change files in ${WORKFLOWS_DIRECTORY}: ` +
-        `${describeItems(changedWorkflowFiles)}. GitHub does not let the Expo GitHub App push ` +
-        'changes to GitHub Actions workflow files. Remove those changes from the commits and run ' +
-        'the agent job again.'
+      `The commits in the bundle change files in ${GITHUB_WORKFLOWS_DIRECTORY}: ` +
+        `${describeItems(changedGitHubWorkflowFiles)}. GitHub does not let the Expo GitHub App ` +
+        'push changes to GitHub Actions workflow files. Remove those changes from the commits ' +
+        'and run the agent job again.'
+    );
+  }
+
+  const changedEasWorkflowFiles = changedFiles.filter(file => EAS_WORKFLOWS_PATH_REGEX.test(file));
+  if (changedEasWorkflowFiles.length > 0) {
+    throw new UserError(
+      'EAS_PUSH_SANDBOX_BRANCH_EAS_WORKFLOW_FILES_CHANGED',
+      `The commits in the bundle change files in ${EAS_WORKFLOWS_DIRECTORY}: ` +
+        `${describeItems(changedEasWorkflowFiles)}. This step does not push changes to EAS ` +
+        'workflow files, because a pushed workflow file can start workflow runs with more ' +
+        'permissions than the agent has. Remove those changes from the commits and run the ' +
+        'agent job again.'
     );
   }
 }
 
-async function listChangedWorkflowFilesAsync({
+async function listChangedFilesAsync({
   commitSha,
   baseCommitHash,
   git,
@@ -317,24 +334,21 @@ async function listChangedWorkflowFilesAsync({
   baseCommitHash: string;
   git: GitOptions;
 }): Promise<string[]> {
-  // Every commit counts, not only the difference between the base and the head: GitHub also
-  // rejects a push in which a later commit reverts the workflow change of an earlier one.
+  // Every commit counts, not only the difference between the base and the head: the push
+  // publishes each commit, and GitHub also rejects a push in which a later commit reverts the
+  // workflow change of an earlier one.
   const { stdout } = await runGitOrThrowAsync(
-    [
-      'log',
-      '--full-history',
-      '-m',
-      '--format=',
-      '--name-only',
-      '-z',
-      `${baseCommitHash}..${commitSha}`,
-      '--',
-      WORKFLOWS_DIRECTORY,
-    ],
+    ['log', '-m', '--format=', '--name-only', '-z', `${baseCommitHash}..${commitSha}`],
     git,
     'list the files that the bundle changes'
   );
-  return [...new Set(stdout.split(/[\0\n]/).filter(file => file.length > 0))];
+  // Git 2.49 ends each name with a NUL and prints nothing else. A newline that another version
+  // puts between two commits must not hide a name from the checks on the start of a path.
+  const files = stdout
+    .split('\0')
+    .map(file => file.replace(/^\n+/, ''))
+    .filter(file => file.length > 0);
+  return [...new Set(files)];
 }
 
 async function pushBranchAsync({

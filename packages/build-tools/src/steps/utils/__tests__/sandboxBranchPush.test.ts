@@ -302,6 +302,83 @@ describe(pushSandboxBundleBranchAsync, () => {
     }
   );
 
+  it.each([
+    ['at the root of the repository', '.eas/workflows/deploy.yml'],
+    ['in a project directory', 'apps/mobile/.eas/workflows/deploy.yml'],
+  ])(
+    'rejects a bundle in which a commit adds an EAS workflow file %s, also when a later commit reverts it',
+    async (_, file) => {
+      const { remote, repositoryUrl, sandbox, baseCommitHash } = createFixture();
+      commitFile(sandbox, file, 'name: Deploy\n');
+      git(sandbox, 'revert', '--no-edit', 'HEAD');
+      commitFile(sandbox, 'README.md', 'fixed\n');
+      const bundlePath = createBundle(sandbox, 'fix.bundle', `${baseCommitHash}..fix/crash`);
+
+      const error = await pushSandboxBundleBranchAsync({
+        logger,
+        bundlePath,
+        repositoryUrl,
+        baseCommitHash,
+        branch: 'agent/fix',
+      }).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect((error as UserError).errorCode).toBe(
+        'EAS_PUSH_SANDBOX_BRANCH_EAS_WORKFLOW_FILES_CHANGED'
+      );
+      expect((error as UserError).message).toContain(file);
+      expect(listRemoteBranches(remote)).toEqual({ main: baseCommitHash });
+    }
+  );
+
+  it('rejects a bundle that replaces the EAS workflows directory with a symbolic link', async () => {
+    const { remote, repositoryUrl, sandbox, baseCommitHash } = createFixture();
+    commitFile(sandbox, 'ci/deploy.yml', 'name: Deploy\n');
+    fs.mkdirSync(path.join(sandbox, '.eas'));
+    fs.symlinkSync('../ci', path.join(sandbox, '.eas', 'workflows'));
+    git(sandbox, 'add', '--all');
+    git(sandbox, 'commit', '--quiet', '--message', 'Link the workflows directory');
+    const bundlePath = createBundle(sandbox, 'fix.bundle', `${baseCommitHash}..fix/crash`);
+
+    await expectUserErrorAsync(
+      pushSandboxBundleBranchAsync({
+        logger,
+        bundlePath,
+        repositoryUrl,
+        baseCommitHash,
+        branch: 'agent/fix',
+      }),
+      'EAS_PUSH_SANDBOX_BRANCH_EAS_WORKFLOW_FILES_CHANGED'
+    );
+    expect(listRemoteBranches(remote)).toEqual({ main: baseCommitHash });
+  });
+
+  it('pushes a bundle that changes files with paths similar to workflow directories', async () => {
+    const { remote, repositoryUrl, sandbox, baseCommitHash } = createFixture();
+    commitFile(sandbox, '.eas/build/custom.yml', 'build:\n');
+    commitFile(sandbox, 'docs/.eas/workflows.md', 'docs\n');
+    commitFile(sandbox, 'docs/eas/workflows/deploy.yml', 'name: Example\n');
+    const headCommitHash = commitFile(
+      sandbox,
+      'templates/.github/workflows/ci.yml',
+      'name: Template\n'
+    );
+    const bundlePath = createBundle(sandbox, 'fix.bundle', `${baseCommitHash}..fix/crash`);
+
+    await pushSandboxBundleBranchAsync({
+      logger,
+      bundlePath,
+      repositoryUrl,
+      baseCommitHash,
+      branch: 'agent/fix',
+    });
+
+    expect(listRemoteBranches(remote)).toEqual({
+      'agent/fix': headCommitHash,
+      main: baseCommitHash,
+    });
+  });
+
   it.each(['refs/heads/agent/fix', '-agent', 'agent..fix', 'agent fix', ''])(
     'rejects the branch name %p',
     async branch => {
