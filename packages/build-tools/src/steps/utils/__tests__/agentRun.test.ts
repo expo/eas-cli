@@ -335,7 +335,7 @@ describe(runAgentAsync, () => {
         expect(JSON.parse(agent.readHomeFile('mcp.json').content).mcpServers.linear).toEqual({
           type: 'http',
           url: 'https://mcp.linear.test/mcp',
-          headers: {},
+          headersHelper: `cat '${path.join(agent.env.HOME, 'mcp-headers-linear.json')}'`,
         });
         agent.exit(0);
       },
