@@ -1,5 +1,10 @@
 import { UserError } from '@expo/eas-build-job';
-import { BuildRuntimePlatform, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
+import {
+  type BuildRuntimePlatform,
+  BuildStepInput,
+  BuildStepInputValueTypeName,
+} from '@expo/steps';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 
 /** The inputs that turn on network capture for a simulator session. */
 export function createNetworkCaptureInputProviders(): ReturnType<
@@ -38,7 +43,7 @@ export function parseNetworkCaptureInputs(
     networkCapture,
     networkCaptureFields,
   }: { networkCapture?: unknown; networkCaptureFields?: unknown },
-  { runtimePlatform }: { runtimePlatform: BuildRuntimePlatform }
+  { runtimePlatform, env }: { runtimePlatform: BuildRuntimePlatform; env?: NodeJS.ProcessEnv }
 ): { networkCapture: boolean; networkCaptureFields: string[] } {
   const fields = parseNetworkCaptureFieldsInput(networkCaptureFields);
   if (fields.length > 0 && networkCapture !== true) {
@@ -47,7 +52,7 @@ export function parseNetworkCaptureInputs(
       'Input "network_capture_fields" narrows what a recording keeps, so it needs "network_capture: true". Turn capture on, or drop "network_capture_fields".'
     );
   }
-  if (networkCapture === true && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
+  if (networkCapture === true && getDeviceSessionPlatform(runtimePlatform, env) !== 'ios') {
     throw new UserError(
       'EAS_NETWORK_CAPTURE_INVALID_INPUT',
       `Input "network_capture" records traffic through serve-sim on an iOS simulator, and this session runs on ${runtimePlatform}. Run the session on an iOS simulator, or drop "network_capture".`

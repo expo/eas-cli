@@ -1,8 +1,9 @@
 import { type bunyan } from '@expo/logger';
-import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
+import { type BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 
 import { AndroidEmulatorUtils } from '../../utils/AndroidEmulatorUtils';
 import { IosSimulatorUtils } from '../../utils/IosSimulatorUtils';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 
 /** A wedged device must not hold the job: the session is already stopped. */
 const END_DEVICE_APPS_TIMEOUT_MS = 30_000;
@@ -22,8 +23,8 @@ export async function endDeviceAppsAsync({
   logger: bunyan;
 }): Promise<void> {
   const signal = AbortSignal.timeout(END_DEVICE_APPS_TIMEOUT_MS);
-  switch (runtimePlatform) {
-    case BuildRuntimePlatform.DARWIN: {
+  switch (getDeviceSessionPlatform(runtimePlatform, env)) {
+    case 'ios': {
       const simulators = await IosSimulatorUtils.getAvailableDevicesAsync({
         env,
         filter: 'booted',
@@ -37,7 +38,7 @@ export async function endDeviceAppsAsync({
       );
       return;
     }
-    case BuildRuntimePlatform.LINUX: {
+    case 'android': {
       const emulators = await AndroidEmulatorUtils.getAttachedDevicesAsync({ env, signal });
       await endOnEachDeviceAsync(
         emulators

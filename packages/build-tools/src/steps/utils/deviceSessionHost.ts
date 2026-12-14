@@ -10,6 +10,7 @@ import { z } from 'zod';
 
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   PackageManager,
   resolveConfiguredPackageManager,
@@ -539,7 +540,9 @@ export async function startDeviceSessionHostAsync(
 ): Promise<DeviceSessionHost> {
   const maxAttempts = server ? 1 : COLD_PORT_COLLISION_MAX_ATTEMPTS;
   const serverName =
-    options.runtimePlatform === BuildRuntimePlatform.LINUX ? 'expo-device-hub' : 'serve-sim';
+    getDeviceSessionPlatform(options.runtimePlatform, options.env) === 'android'
+      ? 'expo-device-hub'
+      : 'serve-sim';
 
   const startWithRetryAsync = async (
     effectiveOptions: DeviceSessionHostOptions,
@@ -651,7 +654,7 @@ async function startDeviceSessionHostInternalAsync(
   onCrashRecorderStopped?: () => void
 ): Promise<DeviceSessionHost> {
   signal?.throwIfAborted();
-  const isAndroid = runtimePlatform === BuildRuntimePlatform.LINUX;
+  const isAndroid = getDeviceSessionPlatform(runtimePlatform, env) === 'android';
   const requestedEmulatorCapture = env[EMULATOR_CAPTURE_REQUESTED_ENV];
   if (isAndroid && requestedEmulatorCapture && !emulatorCapture) {
     // Other session types run the latest expo-device-hub, which ignores the capture, so the
@@ -661,10 +664,7 @@ async function startDeviceSessionHostInternalAsync(
       `The experimental emulator capture (expo-emulator-capture@${requestedEmulatorCapture}) works only in web preview sessions for now. Remove experimental_emulator_capture_version from eas/start_android_emulator, or start a web preview session.`
     );
   }
-  if (
-    Object.keys(bootEnv).length > 0 &&
-    (runtimePlatform !== BuildRuntimePlatform.DARWIN || !iosSimulatorUdid)
-  ) {
+  if (Object.keys(bootEnv).length > 0 && (isAndroid || !iosSimulatorUdid)) {
     throw new UserError(
       'EAS_IOS_SIMULATOR_BOOT_INVALID_INPUT',
       'Simulator boot options require an explicit iOS Simulator.'
@@ -1169,8 +1169,7 @@ async function startDeviceSessionHostInternalAsync(
         logger,
       });
     }
-    // Android installed FFmpeg before launching the host. The optional thumbnail must not delay
-    // readiness on macOS, so it starts after its encoder is installed there.
+    // Install the macOS encoder off the readiness path for both Android and iOS guests.
     previewSetupTask = (async () => {
       if (isAndroid) {
         const capture = createServeEmuPreviewCapture({
@@ -1209,6 +1208,8 @@ async function startDeviceSessionHostInternalAsync(
           );
           return;
         }
+      }
+      if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
         await ensureMacosPreviewEncoderInstalledAsync({
           env,
           logger,

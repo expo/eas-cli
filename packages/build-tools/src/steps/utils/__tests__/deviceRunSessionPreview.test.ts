@@ -489,12 +489,19 @@ describe(captureDeviceRunSessionPreviewAsync, () => {
   const webp = Buffer.from('encoded-webp');
   const resized = Buffer.from('resized-png');
   it.each([
-    [BuildRuntimePlatform.DARWIN, 'selected-device'],
-    [BuildRuntimePlatform.LINUX, 'selected-device'],
-    [BuildRuntimePlatform.LINUX, 'no-device-id'],
+    [BuildRuntimePlatform.DARWIN, 'selected-device', {}, 'landscape-right'],
+    [
+      BuildRuntimePlatform.DARWIN,
+      '127.0.0.1:5641',
+      { EAS_AIM_SERIAL: '127.0.0.1:5641' },
+      undefined,
+    ],
+    [BuildRuntimePlatform.LINUX, 'selected-device', {}, undefined],
+    [BuildRuntimePlatform.LINUX, 'no-device-id', {}, undefined],
   ] as const)(
-    'captures the selected device on %s and removes temporary files',
-    async (runtimePlatform, device) => {
+    'captures device %s/%s and uses the host encoder',
+    async (runtimePlatform, device, env, expectedRotation) => {
+      const serial = device === 'no-device-id' ? 'selected-device' : device;
       jest.mocked(spawn).mockImplementation((command, args) => {
         if (command === 'adb' && args[0] === 'devices') {
           return Promise.resolve({
@@ -502,7 +509,7 @@ describe(captureDeviceRunSessionPreviewAsync, () => {
           }) as ReturnType<typeof spawn>;
         }
         if (command === 'adb') {
-          expect(args).toEqual(['-s', 'selected-device', 'exec-out', 'screencap', '-p']);
+          expect(args).toEqual(['-s', serial, 'exec-out', 'screencap', '-p']);
           return Object.assign(Promise.resolve({ stdout: '', stderr: '' }), {
             child: { stdout: Readable.from([png]) },
           }) as ReturnType<typeof spawn>;
@@ -535,15 +542,17 @@ describe(captureDeviceRunSessionPreviewAsync, () => {
             signal.throwIfAborted();
             return { image: png, displayRotation: 'landscape-right' };
           },
-          env: {},
+          env,
           signal: new AbortController().signal,
         })
-      ).toEqual(
-        // adb screencap reports no rotation; serve-sim's capture does.
-        runtimePlatform === BuildRuntimePlatform.DARWIN
-          ? { image: webp, displayRotation: 'landscape-right' }
-          : { image: webp }
-      );
+      ).toEqual({ image: webp, displayRotation: expectedRotation });
+      if (expectedRotation === undefined) {
+        expect(spawn).toHaveBeenCalledWith(
+          'adb',
+          ['-s', serial, 'exec-out', 'screencap', '-p'],
+          expect.anything()
+        );
+      }
       expect(
         (await readdir(os.tmpdir())).filter(name => name.startsWith('session-preview-'))
       ).toEqual([]);
