@@ -3,6 +3,7 @@ import type { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
 import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,12 @@ import { z } from 'zod';
 
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
-import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
+import {
+  AIM_HUB_VERSION,
+  AIM_SERIAL_ENV,
+  AIM_VIDEO_SOCKET_ENV,
+  getDeviceSessionPlatform,
+} from '../../utils/deviceSessionPlatform';
 import {
   PackageManager,
   resolveConfiguredPackageManager,
@@ -260,6 +266,8 @@ export function createExpoDeviceHubArgs({
   corsOriginArgs: corsArgs = [],
   packageVersion,
   recordingDirectory,
+  aim = false,
+  aimVideoSocket,
 }: {
   port: number;
   device?: string;
@@ -269,6 +277,8 @@ export function createExpoDeviceHubArgs({
   corsOriginArgs?: string[];
   packageVersion?: string;
   recordingDirectory?: string;
+  aim?: boolean;
+  aimVideoSocket?: string;
 }): string[] {
   return [
     createExpoDeviceHubPackageSpec(packageVersion),
@@ -284,6 +294,11 @@ export function createExpoDeviceHubArgs({
     'webrtc',
     '--webrtc-codec',
     'h264',
+    ...(aimVideoSocket
+      ? ['--aim-video-socket', aimVideoSocket]
+      : aim
+        ? ['--stream-source', 'scrcpy']
+        : []),
     '--webrtc-ice-policy',
     'all',
     '--max-dimension',
@@ -384,6 +399,54 @@ export async function waitForWebPreviewReadyAsync({
     `Timed out waiting for ${serverName} readiness at ${readyUrl}${
       lastError instanceof Error ? `: ${lastError.message}` : ''
     }. Last output:\n${redactPreviewTokens(previewServer.getOutput()) || '<empty>'}`
+  );
+}
+
+const HubAndroidDevicesSchema = z.object({
+  emulators: z.array(z.object({ id: z.string(), booted: z.boolean(), platform: z.string() })),
+  errors: z.array(z.unknown()),
+});
+
+// Hub's /readyz indicates that the HTTP server is listening, even with no attached devices.
+export async function waitForAimHubDeviceAsync(
+  port: number,
+  token: string,
+  serial: string,
+  parentSignal?: AbortSignal
+): Promise<void> {
+  await withDeviceRunSessionTimeoutAsync(
+    { name: `Expo Device Hub discovery of ${serial}`, timeoutMs: 60_000, signal: parentSignal },
+    async signal => {
+      for (;;) {
+        signal.throwIfAborted();
+        const response = await turtleFetch(
+          `http://${WEB_PREVIEW_HOST}:${port}/api/devices`,
+          'GET',
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            retries: 0,
+            timeout: 10_000,
+            signal,
+            shouldThrowOnNotOk: false,
+          }
+        ).catch(() => undefined);
+        signal.throwIfAborted();
+        if (response?.ok) {
+          const devices = HubAndroidDevicesSchema.parse(await response.json());
+          if (
+            !devices.errors.length &&
+            devices.emulators.some(
+              device => device.platform === 'android' && device.booted && device.id === serial
+            )
+          ) {
+            return;
+          }
+        } else if (response && response.status < 500) {
+          throw new SystemError(`Expo Device Hub discovery returned HTTP ${response.status}.`);
+        }
+        await delay(500, undefined, { signal });
+      }
+    }
   );
 }
 
@@ -693,7 +756,10 @@ async function startDeviceSessionHostInternalAsync(
   const deviceIdPattern = isAndroid ? ANDROID_DEVICE_SERIAL : IOS_SIMULATOR_UDID_PATTERN;
   const validPreviewDevice =
     previewDeviceId && deviceIdPattern.test(previewDeviceId) ? previewDeviceId : undefined;
-  const previewDevice = isAndroid ? validPreviewDevice : (iosSimulatorUdid ?? validPreviewDevice);
+  const aimSerial = env[AIM_SERIAL_ENV];
+  const previewDevice = isAndroid
+    ? (aimSerial ?? validPreviewDevice)
+    : (iosSimulatorUdid ?? validPreviewDevice);
   const recording: AndroidSessionRecording | null = isAndroid
     ? {
         deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
@@ -715,7 +781,13 @@ async function startDeviceSessionHostInternalAsync(
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
-  packageVersion = server.serveSimVersion ?? packageVersion;
+  const isAim = Boolean(aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN);
+  packageVersion = isAim
+    ? (packageVersion ?? AIM_HUB_VERSION)
+    : (server.serveSimVersion ?? packageVersion);
+  // Only the pinned Hub is known to accept the native socket. Explicit older versions use scrcpy.
+  const aimVideoSocket =
+    isAim && packageVersion === AIM_HUB_VERSION ? env[AIM_VIDEO_SOCKET_ENV] : undefined;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid
     ? createExpoDeviceHubPackageSpec(packageVersion)
@@ -870,6 +942,8 @@ async function startDeviceSessionHostInternalAsync(
         ? createExpoDeviceHubArgs({
             port,
             device: previewDevice,
+            aim: isAim,
+            aimVideoSocket,
             turnArgs,
             packageVersion,
             recordingDirectory: recording?.directory,
@@ -1158,6 +1232,9 @@ async function startDeviceSessionHostInternalAsync(
       );
     }
     secrets.push(previewToken);
+    if (aimSerial) {
+      await waitForAimHubDeviceAsync(port, previewToken, aimSerial, startup.signal);
+    }
     if (!isAndroid) {
       IosSimulatorRecordingUtils.useServeSimPackage(packageSpec);
     }

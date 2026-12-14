@@ -12,8 +12,8 @@ export function createCollectAndroidEmulatorLogsBuildFunction(
     namespace: 'eas',
     id: 'collect_android_emulator_logs',
     name: 'Collect Android emulator logs',
+    supportedRuntimePlatforms: [BuildRuntimePlatform.LINUX, BuildRuntimePlatform.DARWIN],
     __metricsId: 'eas/collect_android_emulator_logs',
-    supportedRuntimePlatforms: [BuildRuntimePlatform.LINUX],
     fn: async ({ logger, global }, { env }) => {
       try {
         await collectAndroidEmulatorLogsAsync(ctx, {

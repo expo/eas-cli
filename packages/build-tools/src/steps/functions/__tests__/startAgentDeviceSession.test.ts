@@ -1,10 +1,11 @@
-import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
+import { BuildRuntimePlatform, type BuildStepContext, StepsConfigParser } from '@expo/steps';
 import { UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
+import { startAimAsync } from '../../utils/aim/session';
 import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
@@ -24,12 +25,15 @@ import {
 } from '../startAgentDeviceRemoteSession';
 import { runOnWarmIosSimulatorAsync } from '../../utils/warmDeviceSessionHost';
 import { createStartAgentDeviceSessionBuildFunction } from '../startAgentDeviceSession';
+import { createStartAimBuildFunction } from '../startAim';
 import { startAndroidEmulatorAsync } from '../startAndroidEmulator';
 import { bootIosSimulatorAsync } from '../startIosSimulator';
 
+jest.mock('../../utils/aim/session');
 jest.mock('../../utils/endDeviceApps');
 jest.mock('../../utils/localEgress', () => ({
   stopLocalEgressResourcesAsync: jest.fn().mockResolvedValue(undefined),
+  readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('../../utils/localEgressGuard', () => ({
   resolveLocalEgressServeSimBootEnvironmentAsync: jest.fn(),
@@ -241,6 +245,49 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
     }
   );
+
+  it('reuses the serial from the preceding AIM step for the APK and agent on macOS', async () => {
+    const env = { EAS_AIM_SERIAL: '127.0.0.1:5641', ANDROID_SERIAL: '127.0.0.1:5641' };
+    const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+    global.updateEnv({ DEVICE_RUN_SESSION_ID: sessionEnv.deviceRunSessionId });
+    jest.mocked(startAimAsync).mockImplementationOnce(async context => {
+      context.updateEnv({ ...context.env, ...env });
+    });
+    const config = await new StepsConfigParser(global, {
+      steps: [
+        {
+          uses: 'eas/start_aim',
+          with: {
+            device_identifier: 'medium_phone',
+            lcd_width: 720,
+            lcd_height: 1600,
+            lcd_density: 300,
+            log_sources: ['emulator-output'],
+          },
+        },
+        { uses: 'eas/start_agent_device_session', with: { install_app_path: '/tmp/App.apk' } },
+      ],
+      hooks: undefined,
+      externalFunctions: [
+        createStartAimBuildFunction(ctx),
+        createStartAgentDeviceSessionBuildFunction(ctx),
+      ],
+    }).parseAsync();
+    for (const step of config.getExecutionOrderedSteps()) {
+      await step.executeAsync();
+    }
+    expect(startAimAsync).toHaveBeenCalledTimes(1);
+    expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
+    expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
+    expect(installBuildAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ artifactPath: '/tmp/App.apk', env: expect.objectContaining(env) })
+    );
+    expect(launchApplicationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ env: expect.objectContaining(env) })
+    );
+    expect(sessionDevice()).toHaveProperty('booted');
+  });
+
   it('hands guarded iOS boot to serve-sim and starts reporting before host startup', async () => {
     const bootEnv = {
       SERVE_SIM_ADDITIONAL_DYLIBS: '/w/bin/egress-guard.dylib',

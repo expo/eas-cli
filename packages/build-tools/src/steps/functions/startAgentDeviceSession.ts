@@ -10,7 +10,7 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
-import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
+import { AIM_SERIAL_ENV, getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
@@ -254,7 +254,8 @@ export function createStartAgentDeviceSessionBuildFunction(
             logger.info(`Selected iOS Simulator: ${iosSimulatorUdid}.`);
           }
 
-          booted = iosSimulatorUdid
+          const alreadyBooted = iosSimulatorUdid || env[AIM_SERIAL_ENV];
+          booted = alreadyBooted
             ? Promise.resolve()
             : tasks.run('Android Emulator boot', async taskLogger => {
                 const logcatDirectory = await fs.promises.mkdtemp(

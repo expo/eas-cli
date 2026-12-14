@@ -1,0 +1,332 @@
+import { BuildRuntimePlatform } from '@expo/steps';
+import spawn from '@expo/turtle-spawn';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createGlobalContextMock } from '../../../../__tests__/utils/context';
+import { createMockLogger } from '../../../../__tests__/utils/logger';
+import { AndroidEmulatorLogRing } from '../../../../utils/androidEmulatorLogCapture';
+import { getDeviceSessionPlatform } from '../../../../utils/deviceSessionPlatform';
+import { downloadAimReleaseAsync } from '../artifacts';
+import { readAimDisplayProfileAsync } from '../profile';
+import { prepareAimSdkAsync } from '../sdk';
+import { startAimAsync, stopAimAsync } from '../session';
+
+jest.mock('@expo/turtle-spawn');
+jest.mock('../artifacts');
+jest.mock('../profile');
+jest.mock('../sdk');
+jest.mock('../../remoteDeviceRunSession', () => ({ findAvailablePortAsync: async () => 5641 }));
+
+const serial = '127.0.0.1:5641';
+const logger = createMockLogger();
+const options = {
+  deviceIdentifier: 'medium_phone',
+  display: { width: 720, height: 1600, density: 300 },
+  env: { ANDROID_HOME: '/sdk', PATH: '/usr/bin:/bin' },
+  signal: new AbortController().signal,
+  logger,
+  logCapture: new AndroidEmulatorLogRing({ sources: [] }),
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  // Use real private directories on both macOS and Linux.
+  jest.mocked(prepareAimSdkAsync).mockResolvedValue('/sdk');
+  jest.mocked(downloadAimReleaseAsync).mockImplementation(async work => {
+    const runtimeArchive = path.join(work, 'runtime.tar.gz');
+    const image = path.join(work, 'guest.dmg');
+    await fs.writeFile(runtimeArchive, 'runtime');
+    await fs.writeFile(image, 'image');
+    return { runtimeArchive, image };
+  });
+  const mkdtemp = fs.mkdtemp;
+  jest.spyOn(fs, 'mkdtemp').mockImplementation(() => mkdtemp(path.join(os.tmpdir(), 'aim-test-')));
+  const stat = fs.stat;
+  jest.spyOn(fs, 'stat').mockImplementation(async file => {
+    const value = await stat(file);
+    if (path.basename(String(file)) === 'image') {
+      value.dev += 1;
+    }
+    return value;
+  });
+  jest
+    .mocked(readAimDisplayProfileAsync)
+    .mockResolvedValue({ width: 720, height: 1600, density: 300, xdpi: 420, ydpi: 420 });
+  jest.mocked(spawn).mockImplementation((_command, args) => {
+    let stdout = '';
+    if (args.at(-1)?.includes('get-started-user-state')) {
+      stdout = 'aim\n5641\n1\nRUNNING_UNLOCKED\n';
+    } else if (args.at(-1) === 'wm size; wm density') {
+      stdout = 'Physical size: 720x1600\nPhysical density: 300\n';
+    }
+    return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
+  });
+});
+afterEach(() => jest.restoreAllMocks());
+
+it('boots the pinned guest with its profile and stops only the data and mount it acquired', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  await startAimAsync(global, options);
+  expect(global.env.ANDROID_SERIAL).toBe(serial);
+  expect(getDeviceSessionPlatform(global.runtimePlatform, global.env)).toBe('android');
+  expect(jest.mocked(readAimDisplayProfileAsync)).toHaveBeenCalledWith(
+    'medium_phone',
+    expect.objectContaining({ ANDROID_HOME: '/sdk', ANDROID_SDK_ROOT: '/sdk' }),
+    options.display
+  );
+  const [unpack, mount, start, connect, unlock, geometry] = jest.mocked(spawn).mock.calls;
+  const volume = mount[1][mount[1].indexOf('-mountpoint') + 1];
+  const work = path.dirname(volume);
+  const kit = path.join(work, 'kit');
+  const bin = path.join(kit, 'bin');
+  const controller = path.join(bin, 'aimctl');
+  const ownedArgs = ['--data', path.join(work, 'data')];
+  const adb = '/sdk/platform-tools/adb';
+  try {
+    expect(global.env.EAS_AIM_VIDEO_SOCKET).toBe(path.join(work, 'data.aimctl/display.h264'));
+    expect(global.env.ANDROID_HOME).toBe('/sdk');
+    expect(unpack.slice(0, 2)).toEqual([
+      '/usr/bin/tar',
+      ['-xzf', path.join(work, 'runtime.tar.gz'), '-C', kit],
+    ]);
+    const image = path.join(work, 'guest.dmg');
+    expect(jest.mocked(downloadAimReleaseAsync).mock.calls[0][0]).toBe(work);
+    await expect(fs.stat(path.join(work, 'runtime.tar.gz'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await fs.readFile(image, 'utf8')).toBe('image');
+    expect(mount[1]).toEqual([
+      'attach',
+      '-readonly',
+      '-nobrowse',
+      '-owners',
+      'off',
+      '-mountpoint',
+      volume,
+      image,
+    ]);
+    expect(start[0]).toBe('/bin/sh');
+    expect(start[1]).toEqual([
+      '-c',
+      'umask 022 && exec "$@"',
+      'aim-launch',
+      controller,
+      ...ownedArgs,
+      'start',
+      '--image',
+      path.join(volume, 'derived'),
+      '--host-runtime',
+      bin,
+      '--userdata',
+      volume,
+      '--adb-port',
+      '5641',
+      '--headless',
+      '--refresh-rate',
+      '120',
+    ]);
+    expect(start[2]?.timeout).toBe(90_000);
+    expect(start[2]?.env?.AIM_VIDEO_STREAM).toBe('1');
+    const profile = start[2]?.env?.AIM_PHONE_DISPLAY_PROFILE;
+    expect(await fs.readFile(profile!, 'utf8')).toContain('height=1600\ndensity=300');
+    expect(connect.slice(0, 2)).toEqual([adb, ['connect', serial]]);
+    expect(unlock[1]).toEqual([
+      '-s',
+      serial,
+      'shell',
+      expect.stringContaining('am get-started-user-state 0'),
+    ]);
+    expect(geometry[1]).toEqual(['-s', serial, 'shell', 'wm size; wm density']);
+  } finally {
+    await Promise.all([stopAimAsync(global), stopAimAsync(global)]);
+  }
+  expect(
+    jest
+      .mocked(spawn)
+      .mock.calls.slice(6)
+      .map(([command, args]) => [command, args])
+  ).toEqual([
+    [controller, [...ownedArgs, 'stop']],
+    [adb, ['disconnect', serial]],
+    ['/usr/bin/hdiutil', ['detach', volume]],
+  ]);
+  expect(jest.mocked(spawn).mock.calls.at(-3)?.[2]?.timeout).toBe(210_000);
+  expect(jest.mocked(spawn).mock.calls.at(-1)?.[2]?.timeout).toBe(80_000);
+  await expect(fs.stat(work)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('cleans up the completed file when the other download fails', async () => {
+  const global = createGlobalContextMock();
+  const download = jest.mocked(downloadAimReleaseAsync).mockImplementationOnce(async work => {
+    await fs.writeFile(path.join(work, 'runtime.tar.gz'), 'runtime');
+    throw new Error('missing image');
+  });
+  await expect(startAimAsync(global, options)).rejects.toThrow('missing image');
+  expect(spawn).not.toHaveBeenCalled();
+  await stopAimAsync(global);
+  await expect(fs.stat(download.mock.calls[0][0])).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('cancels stalled downloads and waits for them before deleting the job directory', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  const global = createGlobalContextMock();
+  try {
+    const downloading = new Promise<string>(started => {
+      jest.mocked(downloadAimReleaseAsync).mockImplementationOnce(async (work, _logger, signal) => {
+        started(work);
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()));
+        await fs.writeFile(path.join(work, 'guest.dmg'), 'partial');
+        signal.throwIfAborted();
+        throw new Error('Expected download cancellation');
+      });
+    });
+    const result = expect(startAimAsync(global, options)).rejects.toThrow(
+      'AIM release downloads timed out after 300000ms'
+    );
+    const work = await downloading;
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    await result;
+    expect(spawn).not.toHaveBeenCalled();
+    await stopAimAsync(global);
+    await expect(fs.stat(work)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('allows a 326-second cold start after download', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  const global = createGlobalContextMock();
+  try {
+    const booting = new Promise<void>(started => {
+      jest.mocked(prepareAimSdkAsync).mockImplementationOnce(async () => {
+        started();
+        await new Promise<void>(resolve => setTimeout(resolve, 326_000));
+        return '/sdk';
+      });
+    });
+    const result = startAimAsync(global, options);
+    await booting;
+    await jest.advanceTimersByTimeAsync(326_000);
+    await result;
+    expect(global.env.ANDROID_SERIAL).toBe(serial);
+  } finally {
+    await stopAimAsync(global);
+    jest.useRealTimers();
+  }
+});
+
+it('cancels boot after the mount, controller and unlock budget expires', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  const global = createGlobalContextMock();
+  try {
+    const booting = new Promise<AbortSignal>(started => {
+      jest
+        .mocked(prepareAimSdkAsync)
+        .mockImplementationOnce(async (_work, _env, _logger, signal) => {
+          started(signal);
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()));
+          signal.throwIfAborted();
+          return '/sdk';
+        });
+    });
+    const result = expect(startAimAsync(global, options)).rejects.toThrow(
+      'AIM startup timed out after 840000ms'
+    );
+    const signal = await booting;
+    await jest.advanceTimersByTimeAsync(14 * 60_000 - 1);
+    expect(signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await result;
+    expect(signal.aborted).toBe(true);
+  } finally {
+    await stopAimAsync(global);
+    jest.useRealTimers();
+  }
+});
+
+it('retains the owned mount for cleanup after a partial boot or a failed stop', async () => {
+  const global = createGlobalContextMock();
+  const native = jest.mocked(spawn);
+  native
+    .mockResolvedValueOnce({ stdout: '' } as never)
+    .mockResolvedValueOnce({ stdout: '' } as never)
+    .mockRejectedValueOnce(new Error('boot failed'));
+  await expect(startAimAsync(global, options)).rejects.toThrow('boot failed');
+  expect(global.env.ANDROID_SERIAL).toBeUndefined();
+  native.mockRejectedValueOnce(new Error('still running'));
+  await expect(stopAimAsync(global)).rejects.toThrow('still running');
+  expect(native.mock.calls.some(([, args]) => args.includes('detach'))).toBe(false);
+  await stopAimAsync(global);
+  expect(native.mock.calls.at(-1)?.[1][0]).toBe('detach');
+});
+
+it.each([
+  ['another controller', 'aim\n5642\n1\nRUNNING_UNLOCKED', 'Unexpected Android guest'],
+  ['a different device', 'ranchu\n5641\n1\nRUNNING_UNLOCKED', 'Unexpected Android guest'],
+  ['bucketed DPI', 'aim\n5641\n1\nRUNNING_UNLOCKED', 'Physical density: 300'],
+])('withholds the serial and cleans up for %s', async (_label, status, message) => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  const native = jest.mocked(spawn);
+  native.mockImplementation((_command, args) => {
+    const stdout =
+      args.at(-1) === 'wm size; wm density'
+        ? 'Physical size: 720x1600\nPhysical density: 320'
+        : status;
+    return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
+  });
+  try {
+    await expect(startAimAsync(global, options)).rejects.toThrow(message);
+    expect(global.env.ANDROID_SERIAL).toBeUndefined();
+  } finally {
+    await stopAimAsync(global);
+  }
+  expect(native.mock.calls.at(-1)?.[1][0]).toBe('detach');
+});
+
+it('waits for the transport, completed boot and unlocked user before publishing the serial', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  const probe = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('device offline'))
+    .mockResolvedValueOnce({ stdout: 'aim\n5641\n0\nRUNNING_UNLOCKED' })
+    .mockResolvedValueOnce({ stdout: 'aim\n5641\n1\nRUNNING_LOCKED' })
+    .mockResolvedValueOnce({ stdout: 'aim\n5641\n1\nRUNNING_UNLOCKED' });
+  const native = jest.mocked(spawn);
+  const original = native.getMockImplementation()!;
+  native.mockImplementation((command, args, opts) => {
+    if (args.at(-1)?.includes('get-started-user-state')) {
+      expect(global.env.ANDROID_SERIAL).toBeUndefined();
+      return probe();
+    }
+    return original(command, args, opts);
+  });
+  try {
+    await startAimAsync(global, options);
+    expect(probe).toHaveBeenCalledTimes(4);
+    expect(global.env.ANDROID_SERIAL).toBe(serial);
+  } finally {
+    await stopAimAsync(global);
+  }
+});
+
+it('fails promptly when adb cannot run and cleans up the controller', async () => {
+  const global = createGlobalContextMock();
+  const native = jest.mocked(spawn);
+  const original = native.getMockImplementation()!;
+  native.mockImplementation((command, args, opts) => {
+    if (args[0] === 'connect') {
+      throw Object.assign(new Error('adb is missing'), { code: 'ENOENT' });
+    }
+    return original(command, args, opts);
+  });
+  try {
+    await expect(startAimAsync(global, options)).rejects.toThrow('adb is missing');
+    expect(global.env.ANDROID_SERIAL).toBeUndefined();
+  } finally {
+    await stopAimAsync(global);
+  }
+  expect(native.mock.calls.at(-1)?.[1][0]).toBe('detach');
+});
