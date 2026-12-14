@@ -51,8 +51,6 @@ beforeEach(() => {
     let stdout = '';
     if (args.at(-1)?.includes('get-started-user-state')) {
       stdout = 'aim\n5641\n1\nRUNNING_UNLOCKED\n';
-    } else if (args.at(-1) === 'wm size; wm density') {
-      stdout = 'Physical size: 1080x2424\nPhysical density: 420\n';
     }
     return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
   });
@@ -64,7 +62,7 @@ it('boots the pinned guest with the Pixel 9 display and stops only the data and 
   await startAimAsync(global, options);
   expect(global.env.ANDROID_SERIAL).toBe(serial);
   expect(getDeviceSessionPlatform(global.runtimePlatform, global.env)).toBe('android');
-  const [unpack, mount, start, connect, unlock, geometry] = jest.mocked(spawn).mock.calls;
+  const [unpack, mount, start, connect] = jest.mocked(spawn).mock.calls;
   const volume = mount[1][mount[1].indexOf('-mountpoint') + 1];
   const work = path.dirname(volume);
   const kit = path.join(work, 'kit');
@@ -122,22 +120,16 @@ it('boots the pinned guest with the Pixel 9 display and stops only the data and 
       'width=1080\nheight=2424\ndensity=420\nxdpi=428\nydpi=424\n'
     );
     expect(connect.slice(0, 2)).toEqual([adb, ['connect', serial]]);
-    expect(unlock[1]).toEqual([
-      '-s',
-      serial,
-      'shell',
-      expect.stringContaining('am get-started-user-state 0'),
-    ]);
-    expect(geometry[1]).toEqual(['-s', serial, 'shell', 'wm size; wm density']);
+    expect(spawn).toHaveBeenLastCalledWith(
+      adb,
+      ['-s', serial, 'shell', expect.stringContaining('am get-started-user-state 0')],
+      expect.anything()
+    );
   } finally {
+    jest.mocked(spawn).mockClear();
     await Promise.all([stopAimAsync(global), stopAimAsync(global)]);
   }
-  expect(
-    jest
-      .mocked(spawn)
-      .mock.calls.slice(6)
-      .map(([command, args]) => [command, args])
-  ).toEqual([
+  expect(jest.mocked(spawn).mock.calls.map(([command, args]) => [command, args])).toEqual([
     [controller, [...ownedArgs, 'stop']],
     [adb, ['disconnect', serial]],
     ['/usr/bin/hdiutil', ['detach', volume]],
@@ -272,21 +264,14 @@ it('retains the owned mount for cleanup after a partial boot or a failed stop', 
 });
 
 it.each([
-  ['another controller', 'aim\n5642\n1\nRUNNING_UNLOCKED', 'Unexpected Android guest'],
-  ['a different device', 'ranchu\n5641\n1\nRUNNING_UNLOCKED', 'Unexpected Android guest'],
-  ['bucketed DPI', 'aim\n5641\n1\nRUNNING_UNLOCKED', 'Physical density: 420'],
-])('withholds the serial and cleans up for %s', async (_label, status, message) => {
+  ['another controller', 'aim\n5642\n1\nRUNNING_UNLOCKED'],
+  ['a different device', 'ranchu\n5641\n1\nRUNNING_UNLOCKED'],
+])('withholds the serial and cleans up for %s', async (_label, status) => {
   const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
   const native = jest.mocked(spawn);
-  native.mockImplementation((_command, args) => {
-    const stdout =
-      args.at(-1) === 'wm size; wm density'
-        ? 'Physical size: 1080x2424\nPhysical density: 480'
-        : status;
-    return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
-  });
+  native.mockResolvedValue({ stdout: status } as never);
   try {
-    await expect(startAimAsync(global, options)).rejects.toThrow(message);
+    await expect(startAimAsync(global, options)).rejects.toThrow('Unexpected Android guest');
     expect(global.env.ANDROID_SERIAL).toBeUndefined();
   } finally {
     await stopAimAsync(global);

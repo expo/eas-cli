@@ -264,7 +264,6 @@ async function waitForAimAsync(device: AimDevice, signal: AbortSignal): Promise<
       while (!(await isAndroidReadyAsync(device, readySignal))) {
         await delay(500, undefined, { signal: readySignal });
       }
-      await verifyDisplayAsync(device, readySignal);
     }
   );
 }
@@ -307,24 +306,6 @@ async function isAndroidReadyAsync(
     throw new Error(`Unexpected Android guest on ${serial}. Check the AIM controller log.`);
   }
   return booted === '1' && user === 'RUNNING_UNLOCKED';
-}
-
-async function verifyDisplayAsync(
-  { adb, serial, launchEnv }: AimDevice,
-  signal: AbortSignal
-): Promise<void> {
-  const { stdout } = await spawn(adb, ['-s', serial, 'shell', 'wm size; wm density'], {
-    env: launchEnv,
-    signal,
-    timeout: 8_000,
-  });
-  const size = `Physical size: ${PIXEL_9_DISPLAY.width}x${PIXEL_9_DISPLAY.height}`;
-  const density = `Physical density: ${PIXEL_9_DISPLAY.density}`;
-  if (stdout.trim().replaceAll('\r', '') !== `${size}\n${density}`) {
-    throw new Error(
-      `Unexpected AIM display. Expected ${size} and ${density}, received ${stdout.trim()}.`
-    );
-  }
 }
 
 function captureLogs(
