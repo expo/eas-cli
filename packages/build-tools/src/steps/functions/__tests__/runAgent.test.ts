@@ -279,31 +279,6 @@ describe(createRunAgentBuildFunction, () => {
         },
       },
     ],
-    [
-      'an MCP server URL with environment variable syntax',
-      {
-        env: {
-          ...env,
-          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
-            linear: { url: 'https://a.test/mcp?token=${LINEAR_TOKEN}' },
-          }),
-        },
-      },
-    ],
-    [
-      'an MCP server header value with environment variable syntax',
-      {
-        env: {
-          ...env,
-          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
-            linear: {
-              url: 'https://a.test/mcp',
-              headers: { Authorization: 'Bearer ${CLAUDE_CODE_OAUTH_TOKEN}' },
-            },
-          }),
-        },
-      },
-    ],
     ['MCP servers that are not JSON', { env: { ...env, EAS_AGENT_RUN_MCP_SERVERS: '{linear' } }],
     ['no EXPO_TOKEN', { env: { ...env, EXPO_TOKEN: '' } }],
     ['no agent run worker token', { ctx: { ...ctx, job: { appId } } }],
@@ -355,7 +330,7 @@ describe(createRunAgentBuildFunction, () => {
       })
     ).rejects.toMatchObject({
       message:
-        'The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url" and optional string "headers", with no "${" in any URL or header value.',
+        'The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url" and optional string "headers".',
     });
   });
 });
