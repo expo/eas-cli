@@ -11,6 +11,7 @@ import {
   AppPlatform,
   CreateDeviceRunSessionMutation,
   DeviceRunSessionByIdQuery,
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionEgress,
   DeviceRunSessionRequestOrigin,
   DeviceRunSessionResourceClass,
@@ -555,7 +556,8 @@ describe(Simulator, () => {
       ).rejects.toThrow('native action refused');
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(Log.warn).toHaveBeenCalledWith(
         expect.stringContaining('could not be cleaned up: read-only file')
@@ -583,7 +585,8 @@ describe(Simulator, () => {
         expect(process.exitCode).toBe(1);
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
         expect(fs.writeFile).not.toHaveBeenCalled();
@@ -628,7 +631,8 @@ describe(Simulator, () => {
         ).rejects.toThrow('process.exit(130)');
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.UserStopped
         );
         expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
         expect(printJsonOnlyOutput).not.toHaveBeenCalled();
@@ -689,7 +693,10 @@ describe(Simulator, () => {
           expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
           expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
             graphqlClient,
-            'session-123'
+            'session-123',
+            outcome === 'interruption'
+              ? DeviceRunSessionClientStopReason.UserStopped
+              : DeviceRunSessionClientStopReason.ClientError
           );
           expect(process.listeners('SIGINT')).toEqual(listeners);
         } finally {
@@ -874,7 +881,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(process.listeners('SIGINT')).toEqual(listeners);
     });
@@ -887,7 +895,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
     });
 
@@ -941,13 +950,53 @@ describe(Simulator, () => {
         expect(tunnelClosed).toBe(true);
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
         expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
         expect(printJsonOnlyOutput).not.toHaveBeenCalled();
         expect(process.listeners('SIGINT')).toEqual(listeners);
       }
     );
+
+    it('reports an egress failure during the final dotenv write as a client error', async () => {
+      config({ platform: 'ios', egress: 'local' }, [{ action: 'appearance.get' }]);
+      mockByIdAsync.mockResolvedValue(localEgressSession);
+      const failure = new Error('egress failed during the dotenv write');
+      let rejectTunnel: (error: Error) => void = () => {};
+      jest.mocked(runLocalEgressAsync).mockImplementationOnce(async ({ signal, onConnected }) => {
+        onConnected?.();
+        await new Promise<void>((resolve, reject) => {
+          rejectTunnel = reject;
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      });
+      jest.mocked(fs.writeFile).mockImplementationOnce(async () => {
+        rejectTunnel(failure);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      });
+      const exit = jest.spyOn(process, 'exit').mockImplementation(code => {
+        throw new Error(`process.exit(${code})`);
+      });
+      const listeners = process.listeners('SIGINT');
+      await expect(createCommand(['--import', configPath]).command.runAsync()).rejects.toBe(
+        failure
+      );
+      expect(exit).not.toHaveBeenCalled();
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
+        graphqlClient,
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
+      );
+      expect(process.listeners('SIGINT')).toEqual(listeners);
+    });
 
     it('bounds the wait for local egress and closes the tunnel on timeout', async () => {
       config({ platform: 'ios', egress: 'local' }, [{ action: 'appearance.get' }]);
@@ -976,7 +1025,8 @@ describe(Simulator, () => {
         expect(applyStartConfigAsync).not.toHaveBeenCalled();
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
       } finally {
         jest.useRealTimers();
@@ -1014,7 +1064,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
       expect(process.listeners('SIGINT')).toEqual(listeners);
@@ -1040,7 +1091,8 @@ describe(Simulator, () => {
       expect(exit).toHaveBeenCalledWith(130);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(process.listenerCount('SIGINT')).toBe(listeners);
     });
@@ -1246,7 +1298,8 @@ describe(Simulator, () => {
       expect(exitCallsDuringFlush).toEqual([]);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockLogEvent).toHaveBeenLastCalledWith(
         SimulatorEvent.REQUEST_CANCELLED,
@@ -1290,7 +1343,8 @@ describe(Simulator, () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       const exitCallsDuringStop = [...processExitSpy.mock.calls];
       finishStop();
@@ -2503,7 +2557,8 @@ describe(Simulator, () => {
       expect(elapsedMs).toBe(35 * 60 * 1_000);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientStartupTimeout
       );
     });
 
@@ -2527,9 +2582,11 @@ describe(Simulator, () => {
 
         await expect(command.runAsync()).rejects.toThrow(status.toLowerCase());
 
+        // The job run already ended, so the server keeps its own reason.
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          undefined
         );
       }
     );
@@ -2564,7 +2621,8 @@ describe(Simulator, () => {
 
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
     expect(process.listeners('SIGINT')).toEqual([...existingSigintListeners]);
@@ -2766,7 +2824,8 @@ describe(Simulator, () => {
       await expect(command.runAsync()).rejects.toBe(failure);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
       expect(process.listeners('SIGINT')).toEqual(listeners);
@@ -3235,6 +3294,106 @@ describe(Simulator, () => {
     await command.runAsync();
 
     expect(mockByIdAsync).toHaveBeenCalledTimes(2);
+    expect(promiseUtils.sleepAsync).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
+  });
+
+  it('polls quickly during startup, backs off while queued or slow to start, and keeps 5s live polling', async () => {
+    let now = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const sleepCalls: number[] = [];
+    jest.spyOn(promiseUtils, 'sleepAsync').mockImplementation(async ms => {
+      sleepCalls.push(ms);
+    });
+
+    const polls: Array<{ at: number; session: DeviceRunSessionById }> = [
+      // Queued polls: 0s, 15s (still fast), 30s (mid-ramp), 60s (max backoff).
+      {
+        at: 0,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.New },
+        }),
+      },
+      {
+        at: 15_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        }),
+      },
+      {
+        at: 30_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        }),
+      },
+      {
+        at: 60_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        }),
+      },
+      // Transitions to InProgress at 70s -> resets to fast 1s polling.
+      {
+        at: 70_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Still starting at 130s (60s elapsed starting -> still fast 1s).
+      {
+        at: 130_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Still starting at 160s (90s elapsed starting -> mid-ramp 3s).
+      {
+        at: 160_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Still starting at 190s (120s elapsed starting -> max backoff 5s).
+      {
+        at: 190_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Ready!
+      { at: 195_000, session: makeDeviceRunSession() },
+      // Live session active, then stopped.
+      { at: 195_000, session: makeDeviceRunSession() },
+      { at: 200_000, session: makeDeviceRunSession({ status: DeviceRunSessionStatus.Stopped }) },
+    ];
+    let pollIndex = 0;
+    mockByIdAsync.mockImplementation(async () => {
+      const nextPoll = polls[pollIndex++];
+      now = nextPoll.at;
+      return nextPoll.session;
+    });
+
+    const { command } = createCommand(['--platform', 'ios']);
+    await command.runAsync();
+
+    expect(sleepCalls).toEqual([
+      1_000, // queued 0s
+      1_000, // queued 15s
+      2_333, // queued 30s
+      5_000, // queued 60s
+      1_000, // starting 0s (reset after queue)
+      1_000, // starting 60s
+      3_000, // starting 90s
+      5_000, // starting 120s
+      5_000, // live session steady-state polling
+    ]);
   });
 
   it('stops the session and rethrows when polling for readiness fails', async () => {
@@ -3245,7 +3404,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('poll boom');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.ClientError
     );
   });
 
@@ -3677,7 +3837,8 @@ describe(Simulator, () => {
 
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });
@@ -3697,7 +3858,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
   });
 
@@ -3717,7 +3879,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });

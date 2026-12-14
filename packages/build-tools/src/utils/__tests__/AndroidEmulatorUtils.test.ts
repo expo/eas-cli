@@ -589,12 +589,14 @@ describe('AndroidEmulatorUtils', () => {
       const { child } = mockSuccessfulStart(deviceName);
       const capture = new AndroidEmulatorLogRing({ sources: ['emulator-output'] });
       const logger = createMockLogger();
+      const onUnexpectedExit = jest.fn();
       const { serialId } = await AndroidEmulatorUtils.startAsync({
         deviceName,
         env: {},
         logcatDirectory: outputDir,
         logCapture: capture,
         logger,
+        onUnexpectedExit,
       });
       child.stdout.emit('data', Buffer.from('booted\n'));
       // `adb emu kill` succeeds and the emulator leaves `adb devices`.
@@ -606,6 +608,7 @@ describe('AndroidEmulatorUtils', () => {
       const [log] = await capture.finishAsync();
 
       expect(logger.warn).not.toHaveBeenCalled();
+      expect(onUnexpectedExit).not.toHaveBeenCalled();
       expect(await fs.promises.readFile(log.filePath, 'utf8')).toMatch(
         /^==== \S+ \S+ ====\nbooted\n$/
       );
@@ -618,12 +621,14 @@ describe('AndroidEmulatorUtils', () => {
       const { child } = mockSuccessfulStart(deviceName);
       const capture = new AndroidEmulatorLogRing({ sources: ['emulator-output'] });
       const logger = createMockLogger();
+      const onUnexpectedExit = jest.fn();
       await AndroidEmulatorUtils.startAsync({
         deviceName,
         env: {},
         logcatDirectory: outputDir,
         logCapture: capture,
         logger,
+        onUnexpectedExit,
       });
       child.stdout.emit('data', Buffer.from('booted\n'));
 
@@ -641,6 +646,16 @@ describe('AndroidEmulatorUtils', () => {
       const output = await fs.promises.readFile(log.filePath, 'utf8');
       expect(output).toMatch(/^==== \S+ \S+ ====\nbooted\n/);
       expect(output.endsWith(`booted\n${warning}\n`)).toBe(true);
+      // The session step ends the session with this exit.
+      expect(onUnexpectedExit).toHaveBeenCalledTimes(1);
+      const [exit] = onUnexpectedExit.mock.calls[0];
+      expect(exit).toEqual({
+        emulator: 'emulator-5554',
+        code: null,
+        signal: 'SIGKILL',
+        exitedAt: expect.any(Date),
+      });
+      expect(warning).toContain(` at ${exit.exitedAt.toISOString()} `);
     });
 
     it('fails fast with emulator stderr tail when emulator exits before registering with adb', async () => {

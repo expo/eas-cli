@@ -11,6 +11,7 @@ import {
   PageInfo,
 } from '../graphql/generated';
 import { ObserveQuery } from '../graphql/queries/ObserveQuery';
+import { ObserveAttributeFilter } from './attributeFilters';
 
 export interface FetchSpansOptions {
   limit: number;
@@ -30,6 +31,7 @@ export interface FetchSpansOptions {
   httpStatusCodes?: number[];
   minDurationMs?: number;
   rootOnly?: boolean;
+  attributeFilters?: ObserveAttributeFilter[];
 }
 
 export const NEWEST_SPANS_FIRST: AppObserveSpanListOrderBy = {
@@ -63,6 +65,7 @@ export async function fetchObserveSpansAsync(
     ...(options.httpStatusCodes?.length && { httpStatusCodes: options.httpStatusCodes }),
     ...(options.minDurationMs != null && { minDurationMs: options.minDurationMs }),
     ...(options.rootOnly && { rootOnly: true }),
+    ...(options.attributeFilters?.length && { attributeFilters: options.attributeFilters }),
   };
 
   return await ObserveQuery.spanListAsync(graphqlClient, {

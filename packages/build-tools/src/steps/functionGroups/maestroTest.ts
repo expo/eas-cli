@@ -78,7 +78,9 @@ export function createEasMaestroTestFunctionGroup(
           interpolationContext: globalCtx.getInterpolationContext(),
         });
         steps.push(
-          createStartAndroidEmulatorBuildFunction().createBuildStepFromFunctionCall(
+          createStartAndroidEmulatorBuildFunction(
+            buildToolsContext
+          ).createBuildStepFromFunctionCall(
             globalCtx,
             system_image_package
               ? {

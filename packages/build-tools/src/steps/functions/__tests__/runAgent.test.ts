@@ -1,4 +1,4 @@
-import { SystemError } from '@expo/eas-build-job';
+import { EnvironmentSecretType, SystemError } from '@expo/eas-build-job';
 import turtleSpawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
 import { spawn } from 'node:child_process';
@@ -22,7 +22,20 @@ const installMock = jest.mocked(turtleSpawn);
 const spawnMock = jest.mocked(spawn);
 const leaseMock = jest.mocked(leaseAgentRunProviderCredentialsAsync);
 
+const appId = '5d2f1c9e-7a3b-4e68-9b0c-2f4a6d8e1c35';
 const ctx = {
+  job: {
+    appId,
+    secrets: {
+      environmentSecrets: [
+        {
+          name: 'EAS_AGENT_RUN_WORKER_TOKEN',
+          type: EnvironmentSecretType.STRING,
+          value: 'agent-run-worker-token',
+        },
+      ],
+    },
+  },
   expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
   mcpServerUrl: 'wss://staging-mcp.expo.test',
   runtimeApi: { addBuildLogMask: jest.fn() },
@@ -96,13 +109,12 @@ describe(createRunAgentBuildFunction, () => {
 
     await runAsync();
 
-    expect(leaseMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
-        expoToken: 'expo-token',
-        agentRunId: '0199b0a0-1111-7222-8333-444455556666',
-      })
-    );
+    const [leaseOptions] = leaseMock.mock.calls[0];
+    expect(leaseOptions).toMatchObject({
+      expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
+      agentRunWorkerToken: 'agent-run-worker-token',
+    });
+    expect(Object.values(leaseOptions)).not.toContain('expo-token');
     const npmEnv = installMock.mock.calls[0][2]!.env!;
     const agentEnv = spawnMock.mock.calls[0][2].env!;
     expect(Object.keys(npmEnv).sort()).toEqual(['HOME', 'PATH']);
@@ -118,6 +130,17 @@ describe(createRunAgentBuildFunction, () => {
     expect(agentEnv.HOME).not.toBe('/home/expo');
   });
 
+  it('tells the agent the project ID of its job', async () => {
+    mockSuccessfulRun();
+
+    await runAsync();
+
+    const agentArgs = spawnMock.mock.calls[0][1];
+    expect(agentArgs[agentArgs.indexOf('--append-system-prompt') + 1]).toContain(
+      `the Expo project with ID ${appId}.`
+    );
+  });
+
   it('hands the build log secrets filter to the agent run', async () => {
     const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
     try {
@@ -126,6 +149,36 @@ describe(createRunAgentBuildFunction, () => {
       expect(runAgentSpy).toHaveBeenCalledWith(
         expect.objectContaining({ addBuildLogMask: ctx.runtimeApi.addBuildLogMask })
       );
+    } finally {
+      runAgentSpy.mockRestore();
+    }
+  });
+
+  it('hands the user MCP servers and their allowed tools to the agent run, with no headers when none are given', async () => {
+    const runAgentSpy = jest.spyOn(agentRun, 'runAgentAsync').mockResolvedValue();
+    try {
+      await runAsync({
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
+            linear: {
+              url: 'https://mcp.linear.test/mcp',
+              headers: { Authorization: 'Bearer linear-token' },
+              allowed_tools: ['create_issue', 'get_issue'],
+            },
+            'my-docs': { url: 'https://docs.example.test/mcp' },
+          }),
+        },
+      });
+
+      expect(runAgentSpy.mock.calls[0][0].userMcpServers).toEqual({
+        linear: {
+          url: 'https://mcp.linear.test/mcp',
+          headers: { Authorization: 'Bearer linear-token' },
+          allowedTools: ['create_issue', 'get_issue'],
+        },
+        'my-docs': { url: 'https://docs.example.test/mcp', headers: {} },
+      });
     } finally {
       runAgentSpy.mockRestore();
     }
@@ -210,7 +263,45 @@ describe(createRunAgentBuildFunction, () => {
     ['an empty prompt', { inputs: { ...inputs, prompt: { value: '' } } }],
     ['an empty model', { inputs: { ...inputs, model: { value: '' } } }],
     ['an empty effort level', { inputs: { ...inputs, effort: { value: '' } } }],
+    [
+      'an MCP server named like the Expo one',
+      {
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({ expo: { url: 'https://a.test/mcp' } }),
+        },
+      },
+    ],
+    [
+      'an allowed tool name with a glob',
+      {
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
+            docs: { url: 'https://a.test/mcp', allowed_tools: ['get.*'] },
+          }),
+        },
+      },
+    ],
+    [
+      'an MCP server name with a dot',
+      {
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({ 'my.docs': { url: 'https://a.test/mcp' } }),
+        },
+      },
+    ],
+    ['MCP servers that are not JSON', { env: { ...env, EAS_AGENT_RUN_MCP_SERVERS: '{linear' } }],
     ['no EXPO_TOKEN', { env: { ...env, EXPO_TOKEN: '' } }],
+    ['no agent run worker token', { ctx: { ...ctx, job: { appId } } }],
+    [
+      'an agent run worker token only in the step environment',
+      {
+        ctx: { ...ctx, job: { appId } },
+        env: { ...env, EAS_AGENT_RUN_WORKER_TOKEN: 'agent-run-worker-token' },
+      },
+    ],
     ['no PATH', { env: { ...env, PATH: '' } }],
     ['no Expo API URL', { ctx: { ...ctx, expoApiV2BaseUrl: undefined } }],
     ['no MCP server URL', { ctx: { ...ctx, mcpServerUrl: undefined } }],
@@ -236,5 +327,24 @@ describe(createRunAgentBuildFunction, () => {
       'The "agent_run_id" input must be the UUID of an agent run, but received "not-a-uuid". ' +
         'The "max_duration_seconds" input must be a positive whole number of seconds, but received "0".'
     );
+  });
+
+  it('reports several invalid MCP servers with one message', async () => {
+    await expect(
+      runAsync({
+        env: {
+          ...env,
+          EAS_AGENT_RUN_MCP_SERVERS: JSON.stringify({
+            expo: { url: 'https://a.test/mcp' },
+            linear: { url: 'not a url' },
+            jira: { url: 'https://a.test/mcp', headers: { 'X-N': 1, 'X-M': 2 } },
+            docs: { url: 'https://a.test/mcp', allowed_tools: ['get_word', 1] },
+          }),
+        },
+      })
+    ).rejects.toMatchObject({
+      message:
+        'The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "expo", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names made of letters, digits, dots, underscores and hyphens.',
+    });
   });
 });

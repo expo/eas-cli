@@ -71,7 +71,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -220,6 +219,8 @@ export function createStartAppiumRemoteSessionBuildFunction(
               frameAncestors: parseFrameAncestorsInput(inputs.frame_ancestors?.value),
               corsOrigins: parseCorsOriginsInput(inputs.cors_origins?.value),
               signal: startupSignal,
+              // The host's screenshot copies stop at once on a job cancellation.
+              ...(signal ? { jobSignal: signal } : {}),
               onStartupError: error => startupAbortController.abort(error),
               ...launch,
               networkCapture,
@@ -458,9 +459,6 @@ export function createStartAppiumRemoteSessionBuildFunction(
         }
       };
       try {
-        if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
-          await selectXcodeDeveloperDirectoryAsync({ env, logger });
-        }
         watchSignal.throwIfAborted();
         if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {
           await runOnWarmIosSimulatorAsync(

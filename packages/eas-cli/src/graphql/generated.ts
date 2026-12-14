@@ -2486,6 +2486,8 @@ export type AppObserve = {
    * @deprecated Use errors.groups instead.
    */
   errorGroups: AppObserveErrorGroups;
+  /** Query window for errors and crashes. Other Observe data retains its existing access rules. */
+  errorQueryAccess: AppObserveQueryAccess;
   /**
    * Headline error stats for the overview: crash-free rates and error/affected counts.
    * @deprecated Use errors.stats instead.
@@ -2929,6 +2931,11 @@ export type AppObserveError = AppObserveLog & {
   type?: Maybe<Scalars['String']['output']>;
 };
 
+export type AppObserveErrorAttributeFilter = {
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
 export type AppObserveErrorBreakdownBucket = {
   __typename?: 'AppObserveErrorBreakdownBucket';
   count: Scalars['Int']['output'];
@@ -3070,6 +3077,8 @@ export type AppObserveErrorOccurrencesFilter = {
   appEasBuildId?: InputMaybe<Scalars['String']['input']>;
   appUpdateId?: InputMaybe<Scalars['String']['input']>;
   appVersion?: InputMaybe<Scalars['String']['input']>;
+  /** At most 5, combined with AND. Matches errors whose stored attribute has exactly this value; numbers and booleans match their string form, e.g. 500 or true. These reserved keys are stored in their own fields and never match: session.id, event.name, log.record.uid, exception.type, exception.message, exception.stacktrace, expo.error.source, expo.error.is_fatal, expo.error.code, expo.in_sample_rate. */
+  attributeFilters?: InputMaybe<Array<AppObserveErrorAttributeFilter>>;
   countryCode?: InputMaybe<Scalars['String']['input']>;
   deviceModel?: InputMaybe<Scalars['String']['input']>;
   easClientId?: InputMaybe<Scalars['String']['input']>;
@@ -3937,6 +3946,12 @@ export enum AppObservePropertyType {
   Number = 'NUMBER',
   String = 'STRING'
 }
+
+export type AppObserveQueryAccess = {
+  __typename?: 'AppObserveQueryAccess';
+  earliestAccessibleTime?: Maybe<Scalars['DateTime']['output']>;
+  maxLookbackDays?: Maybe<Scalars['Int']['output']>;
+};
 
 export type AppObserveReleasesInput = {
   endTime: Scalars['DateTime']['input'];
@@ -7523,6 +7538,19 @@ export type DeviceRunSessionArtifactQuery_ByIdArgs = {
 };
 
 /**
+ * Why a client stopped a session, as reported by that client. Recorded for analytics only
+ * and never used for authorization.
+ */
+export enum DeviceRunSessionClientStopReason {
+  /** The client stopped the session after a local failure. */
+  ClientError = 'CLIENT_ERROR',
+  /** The client gave up waiting for the session to be ready. */
+  ClientStartupTimeout = 'CLIENT_STARTUP_TIMEOUT',
+  /** A person or an agent asked for the stop. */
+  UserStopped = 'USER_STOPPED'
+}
+
+/**
  * Where the virtual device's proxied network traffic exits to the internet. When
  * unset, all traffic exits from EAS infrastructure.
  */
@@ -7583,6 +7611,7 @@ export type DeviceRunSessionMutation_DeleteDeviceRunSessionArgs = {
 
 export type DeviceRunSessionMutation_EnsureDeviceRunSessionStoppedArgs = {
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 };
 
 
@@ -11238,14 +11267,21 @@ export type StatuspageService = {
   description?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   /**
-   * List of last inicdents for a service from Expo status page (we always query for 50 latest incidents for all services)
+   * List of last incidents for a service from Expo status page (we always query for 50 latest incidents for all services)
    * sorted by createdAt field in descending order.
+   * Set activeOnly to exclude resolved incidents and completed maintenance.
    */
   incidents: Array<StatuspageIncident>;
   /** Name of a service monitored by Expo status page. */
   name: StatuspageServiceName;
   /** Current status of a service from Expo status page. */
   status: StatuspageServiceStatus;
+};
+
+
+/** Service monitored by Expo status page. */
+export type StatuspageService_IncidentsArgs = {
+  activeOnly?: Scalars['Boolean']['input'];
 };
 
 /** Name of a service monitored by Expo status page. */
@@ -15678,6 +15714,7 @@ export type CreateDeviceRunSessionMutation = { __typename?: 'RootMutation', devi
 
 export type EnsureDeviceRunSessionStoppedMutationVariables = Exact<{
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 }>;
 
 
@@ -16624,6 +16661,13 @@ export type GoogleServiceAccountKeyByIdQueryVariables = Exact<{
 
 
 export type GoogleServiceAccountKeyByIdQuery = { __typename?: 'RootQuery', googleServiceAccountKey: { __typename?: 'GoogleServiceAccountKeyQuery', byId: { __typename?: 'GoogleServiceAccountKey', id: string, keyJson: string } } };
+
+export type ObserveErrorQueryAccessQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+}>;
+
+
+export type ObserveErrorQueryAccessQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, observe: { __typename?: 'AppObserve', errorQueryAccess: { __typename?: 'AppObserveQueryAccess', maxLookbackDays?: number | null, earliestAccessibleTime?: any | null } } } } };
 
 export type AppObserveAppVersionsQueryVariables = Exact<{
   appId: Scalars['String']['input'];

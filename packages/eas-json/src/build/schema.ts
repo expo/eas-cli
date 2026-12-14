@@ -130,6 +130,9 @@ const AndroidBuildProfileSchema = PlatformBuildProfileSchema.concat(
         'any.unknown': 'keystoreName is not allowed when credentialsSource is not remote',
       }),
     }),
+
+    // artifacts
+    uploadDebugSymbols: Joi.boolean(),
   })
 );
 

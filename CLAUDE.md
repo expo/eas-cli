@@ -1,8 +1,15 @@
-# CLAUDE.md
+# EAS CLI repository
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Lerna + Yarn workspaces monorepo for `eas-cli`, its configuration and build libraries, and the private build worker. Scripts and dependencies live in each `package.json`.
 
-## Customer Privacy
+Scoped guides closer to the code:
+
+- `packages/eas-cli/CLAUDE.md`, `packages/eas-json/CLAUDE.md`, `packages/worker/CLAUDE.md`, `packages/eas-build-cache-provider/CLAUDE.md`
+- `packages/eas-cli/src/commands/metadata/CLAUDE.md` — read before editing `packages/eas-cli/src/metadata/apple/config/` or `packages/eas-cli/schema/metadata-0.json` (drift between reader, writer, and schema breaks `metadata:push`; writer tests catch it).
+
+## Customer privacy
+
+<!-- Keep in sync with Customer privacy in AGENTS.md -->
 
 Never name or identify an Expo customer anywhere in this repository or on GitHub. This applies to code, comments, tests and fixtures, docs, changesets, commit messages, branch names, and PR titles, descriptions, and comments.
 
@@ -12,355 +19,35 @@ Never name or identify an Expo customer anywhere in this repository or on GitHub
 - Prefer a minimal reproduction with invented names and IDs over production logs. If you need a log excerpt, include only the lines you need, and check that the remaining details cannot identify the customer together (for example, a rare error message, dates, counts, and an extension name).
 - Before you push, check every commit you push (`git log -p origin/main..HEAD`), not only the final diff. A name that you remove in a later commit stays in the history. Also check the branch name and the PR title, description, comments, and attachments.
 
-## Monorepo Structure
-
-This is a **Lerna-based monorepo** containing the EAS CLI and all supporting build libraries.
-
-### CLI & Configuration Packages
-
-1. **[packages/eas-cli](./packages/eas-cli/CLAUDE.md)** - The main CLI tool (published as `eas-cli`)
-   - 95+ commands organized by domain (build, submit, update, channel, credentials, etc.)
-   - Built on oclif (Open CLI Framework)
-   - Entry point: `packages/eas-cli/bin/run`
-
-2. **[packages/eas-json](./packages/eas-json/CLAUDE.md)** - EAS configuration parser (published as `@expo/eas-json`)
-   - Validates `eas.json` configuration files using Joi schemas
-   - Manages build, submit, and deploy profiles
-   - Supports JSON5 via golden-fleece
-
-3. **[packages/eas-build-cache-provider](./packages/eas-build-cache-provider/CLAUDE.md)** - Build cache plugin (published as `eas-build-cache-provider`)
-   - Optimizes build caching for Expo CLI
-
-### Build Execution Packages
-
-4. **[packages/eas-build-job](./packages/eas-build-job)** - Build job definitions (published as `@expo/eas-build-job`)
-   - Defines all data structures for build operations (Job, BuildPhase, BuildMode, Platform, Workflow)
-   - Provides type definitions and validation schemas (Zod, Joi)
-   - Contains BuildPhase enum that defines the traditional build pipeline stages
-   - Key exports: `Job`, `BuildPhase`, `BuildMode`, `BuildTrigger`, `Workflow`, `ArchiveSource`
-   - **Foundation that all other build packages depend on**
-
-5. **[packages/build-tools](./packages/build-tools)** - Build execution engine (published as `@expo/build-tools`)
-   - Orchestrates all build operations through `BuildContext<T extends Job>`
-   - Contains platform-specific builders: `androidBuilder()`, `iosBuilder()`, `runCustomBuildAsync()`
-   - Manages build phases, artifact uploading, caching, credentials
-   - Provides functions for custom builds
-   - Integrates with GraphQL API
-
-6. **[packages/steps](./packages/steps)** - Custom build workflow engine (published as `@expo/steps`)
-   - Framework for defining and executing custom build steps
-   - Key abstractions:
-     - `BuildWorkflow`: Orchestrates sequential step execution
-     - `BuildStep`: Individual executable unit with inputs/outputs
-     - `BuildStepGlobalContext`: Manages shared state and interpolation
-     - `BuildStepContext`: Per-step execution context
-   - Supports conditional execution with `if` expressions (using jsep)
-   - Template interpolation: `${{ steps.step-id.outputs.outputName }}`
-   - Parses build configs from YAML/JSON
-
-7. **[packages/local-build-plugin](./packages/local-build-plugin)** - Local build execution (published as `eas-cli-local-build-plugin`)
-   - Allows running EAS builds locally on developer machines
-   - Entry point: `packages/local-build-plugin/src/main.ts`
-   - Sets `EAS_BUILD_RUNNER=local-build-plugin` environment variable
-   - Reuses all build-tools logic for consistency with cloud builds
-
-8. **[packages/worker](./packages/worker/CLAUDE.md)** - Turtle Worker service (private, not published)
-   - Runs on EAS build VMs/pods
-   - WebSocket server for communication with Turtle Launcher
-   - Wraps `@expo/build-tools` to execute actual React Native builds
-
-### Supporting Packages
-
-9. **[packages/logger](./packages/logger)** - Bunyan-based structured logging (published as `@expo/logger`)
-   - Used by all build packages
-
-10. **[packages/downloader](./packages/downloader)** - HTTP file downloading with retry logic (published as `@expo/downloader`)
-
-11. **[packages/turtle-spawn](./packages/turtle-spawn)** - Child process spawning with error handling (published as `@expo/turtle-spawn`)
-
-12. **[packages/template-file](./packages/template-file)** - Lodash-based template string interpolation (published as `@expo/template-file`)
-
-13. **[packages/create-eas-build-function](./packages/create-eas-build-function)** - CLI scaffolding tool for custom build functions (published as `create-eas-build-function`)
-
-14. **[packages/expo-cocoapods-proxy](./packages/expo-cocoapods-proxy)** - Ruby gem for CocoaPods proxy (published as `expo-cocoapods-proxy` gem)
-
-> **Note**: Some packages have their own CLAUDE.md with package-specific guidance. Click the links above to view them.
-
-## Common Development Commands
-
-### Setup
-
-```bash
-yarn install        # Install all dependencies
-yarn build          # Build all packages in the monorepo
-```
-
-### Development
-
-```bash
-yarn start          # Watch mode with parallel builds across all packages
-yarn watch          # Alias for start
-
-# Development with relaxed TypeScript rules (allows unused variables)
-yarn start-allow-unused
-```
-
-### Testing
-
-```bash
-yarn run -T lerna run test               # Run all tests across packages
-yarn run -T lerna run test -- --watch    # Watch mode across packages (heavier)
-#
-# If you use `yarn test`, remember to pass args through two separators:
-# yarn test -- -- --watch
-
-# Run tests for a specific package
-cd packages/eas-cli && yarn test
-cd packages/eas-json && yarn test
-cd packages/worker && yarn test
-cd packages/build-tools && yarn test
-cd packages/steps && yarn test
-```
-
-### Type Checking & Linting
-
-```bash
-yarn typecheck      # TypeScript type check all packages
-yarn lint           # Oxlint across all packages
-yarn fmt:check      # Oxfmt format check
-```
-
-### Running EAS CLI Locally
-
-```bash
-# From repository root:
-yarn eas <command>  # Run via root package script
-
-# Or use the binary directly:
-packages/eas-cli/bin/run <command>
-
-# Recommended: Create an alias for development
-alias easd="$(pwd)/packages/eas-cli/bin/run"
-easd build --help
-```
-
-### Local Build Testing
-
-Set up environment variables for testing local builds:
-
-```bash
-export EAS_LOCAL_BUILD_PLUGIN_PATH=$HOME/expo/eas-cli/bin/eas-cli-local-build-plugin
-export EAS_LOCAL_BUILD_WORKINGDIR=$HOME/expo/eas-build-workingdir
-export EAS_LOCAL_BUILD_SKIP_CLEANUP=1
-export EAS_LOCAL_BUILD_ARTIFACTS_DIR=$HOME/expo/eas-build-workingdir/results
-
-# Then run build with --local flag in eas-cli
-eas build --local
-```
-
-## Build System
-
-Each package has independent TypeScript compilation:
-
-- `eas-cli`: `src/` → `build/`
-- `eas-json`: `src/` → `build/`
-- `eas-build-cache-provider`: `src/` → `build/`
-- `worker`: `src/` → `dist/`
-- `build-tools`: `src/` → `dist/`
-- `eas-build-job`: `src/` → `dist/`
-- `steps`: `src/` → `dist/` (CommonJS only)
-- `local-build-plugin`: `src/` → `dist/`
-- Other packages: `src/` → `dist/`
-
-TypeScript configs:
-
-- `tsconfig.json` - Base configuration (extends @tsconfig/node22)
-- `tsconfig.build.json` - Production builds
-- `tsconfig.allowUnused.json` - Development with relaxed rules
-
-## Key Architectural Patterns
-
-### Build Phases
-
-Most traditional build operations are wrapped in phases for tracking:
-
-```typescript
-await ctx.runBuildPhase(BuildPhase.INSTALL_DEPENDENCIES, async () => {
-  // Phase logic here
-});
-```
-
-Phases can be marked as skipped, warning, or failed for granular reporting.
-
-### Context Objects
-
-- **BuildContext** (`build-tools`): For traditional builds, wraps Job, manages phases/artifacts/caching
-- **CustomBuildContext** (`build-tools`): Implements `ExternalBuildContextProvider`, bridges BuildContext to steps framework, used in custom builds and generic jobs
-- **BuildStepGlobalContext** (`steps`): Manages step outputs, interpolation, shared state
-- **BuildStepContext** (`steps`): Per-step context with working directory and logger
-
-### Custom Build Steps
-
-Steps are defined with:
-
-- `id`: Unique identifier
-- `name`: Display name
-- `run`: Command or function reference
-- `if`: Optional condition (`${{ always() }}`, `${{ success() }}`, etc.)
-- `inputs`: Key-value inputs to the step
-- `outputs`: Named outputs accessible to later steps
-
-Built-in step functions are in `packages/build-tools/src/steps/functions/`
-
-### Conditional Execution
-
-Uses jsep for expression evaluation:
-
-```yaml
-if: ${{ steps.previous_step.outputs.success == 'true' && env.ENVIRONMENT == 'production' }}
-```
-
-### Artifact Management
-
-Artifacts tracked as `ArtifactToUpload`:
-
-- Managed artifacts (APK, IPA, AAB) with specific handling
-- Workflow artifacts for any file
-- Upload via `ctx.uploadArtifact()` or `upload-artifact` step
-
-## Package Interdependencies
-
-```
-eas-cli → @expo/eas-json
-       → @expo/build-tools → @expo/eas-build-job
-                           → @expo/steps → @expo/eas-build-job
-                           → @expo/logger
-                           → @expo/turtle-spawn
-                           → @expo/downloader
-                           → @expo/template-file
-
-local-build-plugin → @expo/build-tools → @expo/eas-build-job
-                   → @expo/turtle-spawn
-
-worker → @expo/build-tools
-```
-
-Most packages depend on `@expo/eas-build-job` as the source of truth for types.
-
-## Testing Architecture
-
-- **Framework**: Jest with per-package configuration
-- **Shared base config**: `jest/jest.shared.config.ts`
-- **Test locations**: `__tests__/` directories alongside source files
-- **Mocking**:
-  - File system: `memfs`
-  - HTTP: `nock`
-  - Utilities: `ts-mockito`, `mockdate`
-
-Run a single test file:
-
-```bash
-cd packages/eas-cli && yarn test <path-to-test-file>
-# Example:
-cd packages/eas-cli && yarn test src/project/__tests__/projectUtils-test.ts
-```
-
-## Common Development Scenarios
-
-### Adding a Built-in Step Function
-
-1. Create file in `packages/build-tools/src/steps/functions/yourFunction.ts`
-2. Export `createYourFunctionBuildFunction()` following existing patterns
-3. Add to `getEasFunctions()` in `packages/build-tools/src/steps/functions/easFunctions.ts`
-4. Function receives `BuildStepContext` and input/output maps
-
-### Adding Error Detection
-
-1. Add pattern detection in `packages/build-tools/src/buildErrors/detectError.ts`
-2. Implement resolver for better error messages
-3. Helps users understand and fix build failures
-
-### Working with Platform-Specific Builders
-
-- **Android builder** (`packages/build-tools/src/builders/android.ts`): Gradle-based, handles APK/AAB generation, also see `functionGroups/build.ts`
-- **iOS builder** (`packages/build-tools/src/builders/ios.ts`): Fastlane/Xcode-based, handles IPA generation, also see `functionGroups/build.ts`
-- Both use `runBuilderWithHooksAsync()` which runs build result hooks (on-success, on-error, on-complete) from package.json
-
-### Introducing Breaking Changes to Job API (@expo/eas-build-job)
-
-If you want to introduce breaking changes to the `@expo/eas-build-job` package, contact one of the CODEOWNERS to coordinate changes with EAS build servers and GraphQL API. Describe what changes you want to make and why. After everything is deployed to production, you can introduce a PR that relies on the new implementation.
-
-## Environment Variables
-
-```bash
-# API Configuration
-export EXPO_STAGING=1   # Use staging API (https://staging-api.expo.dev)
-export EXPO_LOCAL=1     # Use local API (http://127.0.0.1:3000)
-
-# Development
-export EAS_NO_VCS=1     # Disable version control checks
-export EXPO_DEBUG=1     # Enable debug logging
-```
-
-## Code Style & Conventions
-
-### Validation
-
-All changes should be validated before committing. At minimum run package-level tests (e.g. `jest-unit`)
-for touched code, then run type checks/linting and format the repo:
-
-```bash
-yarn fmt            # Apply Oxfmt formatting
-yarn typecheck      # Validate TypeScript types
-yarn lint           # Run Oxlint
-yarn fmt:check      # Run Oxfmt format check
-```
-
-### Logging
-
-Use the `Log` module from `@expo/logger`:
-
-```typescript
-import { Log } from '@expo/logger';
-
-Log.log('Info message');
-Log.warn('Warning message');
-Log.error('Error message');
-```
-
-### Pull Request conventions
-
-When creating pull requests, make sure to adhere to [PULL_REQUEST_TEMPLATE](./.github/PULL_REQUEST_TEMPLATE).
-
-### Commit Messages
-
-- When possible, prepend commit messages with `[PACKAGE-BEING-CHANGED]`, e.g. `[steps] Add new step function`
-- Do not use prefixes like `chore:` and `feat:`
-- Commit messages should be concise. Only complex changes should be longer than one line
-- Commit changes in logical groups
-
-## Release Process
-
-1. Add a changeset to every PR that changes a package: `yarn changeset`, then commit the file in `.changeset/`. Never edit `CHANGELOG.md` files; the release generates them. See `.changeset/README.md`
-2. All packages share one version. The highest changeset bump wins:
-   - `major` → MAJOR (🛠 Breaking changes)
-   - `minor` → MINOR (🎉 New features)
-   - `patch` → PATCH (🐛 Bug fixes)
-   - `none` → no bump (🧹 Chores)
-3. The "Manually trigger a release" workflow runs `yarn release`, which versions, tags, and pushes. See `RELEASING.md`
-4. Notifications sent to Slack #eas-cli channel
-
-## Licensing
-
-This repository contains packages under different licenses:
-
-- **MIT License**: `eas-cli`, `@expo/eas-json`, `@expo/eas-build-job`, `eas-build-cache-provider`
-- **BUSL-1.1 (Business Source License)**: `@expo/build-tools`, `@expo/steps`, `@expo/logger`, `@expo/downloader`, `@expo/turtle-spawn`, `@expo/template-file`, `eas-cli-local-build-plugin`
-
-See `LICENSE` (MIT) and `LICENSE-BUSL` (BUSL-1.1) for details.
-
-## Important Notes
-
-- **Node Version**: Requires Node.js (managed via Mise)
-- **Package Manager**: Uses Yarn 4.12.0
-- **Compilation Target**: CommonJS with Node resolution
+## Where work belongs
+
+- `packages/eas-cli`: CLI commands (`EasCommand` + `ContextOptions` in `src/commandUtils/EasCommand.ts`) and API calls. It does not depend on `@expo/build-tools`; it builds and dispatches jobs executed by `local-build-plugin` or `worker`. `packages/eas-cli/src/worker/` is EAS Hosting (`eas deploy`), not the build worker.
+- `packages/eas-json`: `eas.json` JSON5 parsing and strict Joi validation (`allowUnknown: false`). Add new config keys to the schema rather than validating them only in a command. Adding an `eas.json` build option typically spans `eas-json`, `eas-build-job`, `eas-cli`, and `build-tools`.
+- `packages/eas-build-job`: job types shared across the CLI, build tools, worker, and EAS servers.
+- `packages/build-tools`: build execution. Traditional builds run through `BuildContext` and `runBuildPhase`; custom and generic jobs use `CustomBuildContext` (`ExternalBuildContextProvider`) to drive the `packages/steps` workflow engine. Built-in step functions and function groups register in `packages/build-tools/src/steps/easFunctions.ts` and `packages/build-tools/src/steps/easFunctionGroups.ts`; build error detection lives under `packages/build-tools/src/buildErrors/`.
+- `packages/local-build-plugin` runs `build-tools` on developer machines; `packages/worker` runs it on EAS build VMs and pods. `packages/simulator-launcher` and `packages/vm-tools` support macOS simulator and VM startup/cleanup.
+- Build hooks and artifacts: `packages/build-tools/src/utils/hooks.ts` defines the `eas-build-*` npm hooks, and Android/iOS builders (`packages/build-tools/src/builders/`) run `runBuilderWithHooksAsync` for the on-success/error/complete hooks; job `hooks` are a separate steps-based system (`src/common/jobHooks.ts`). Artifacts upload through both `BuildContext.uploadArtifact` and the `eas/upload_artifact` step.
+- Package licenses differ: `eas-cli`, `@expo/eas-json`, `@expo/eas-build-job`, and `eas-build-cache-provider` are MIT; `create-eas-build-function` is BSD-3-Clause; `build-tools`, `steps`, `local-build-plugin`, `simulator-launcher`, `vm-tools`, and the supporting build libraries are BUSL-1.1 (`LICENSE-BUSL`); `worker` is private. Check `license` in each `package.json` before moving or copying code between packages.
+
+## Which code actually runs
+
+- Two CLI entry points: root `bin/run` symlinks to `packages/eas-cli/bin/dev` (oclif dev mode from `src/`), while `yarn eas` and `packages/eas-cli/bin/run` load compiled `packages/eas-cli/build/` (and handle the `simulator:exec` fast path before oclif dispatch). Workspace dependencies always load compiled `build/` or `dist/` (no tsconfig `paths`), so rebuild changed workspace packages (`yarn build`, `yarn start`, or `yarn run -T lerna run build --scope <package-name> --include-dependencies`, e.g. `@expo/build-tools`) before validating or typechecking consumers.
+- Local builds: `eas build --local` invokes the published `eas-cli-local-build-plugin` from npm via `npx` unless `EAS_LOCAL_BUILD_PLUGIN_PATH` points to this checkout's `bin/eas-cli-local-build-plugin` (symlink to `packages/local-build-plugin/bin/run`, which runs compiled `packages/local-build-plugin/dist/main.js`, so build first). To inspect a local build, set `EAS_LOCAL_BUILD_SKIP_CLEANUP=1` and a fresh, empty `EAS_LOCAL_BUILD_WORKINGDIR` (a non-empty directory fails startup); `EAS_LOCAL_BUILD_ARTIFACTS_DIR` changes where outputs are written. See `packages/local-build-plugin/src/config.ts`.
+- `EAS_BUILD_RUNNER`: `worker` sets `eas-build` and `local-build-plugin` sets `local-build-plugin`. `build-tools` treats any value other than `eas-build` (including unset in unit tests) as local (`BuildContext.isLocal`), so local and test runs can take different paths than cloud builds.
+- Worker deployment vs npm releases: a push to `main` matching the paths in `.github/workflows/worker.yml` packages workspace source from that commit (`packages/worker/package.sh`), deploys to staging, runs system tests, and promotes to production (`.github/workflows/build-and-deploy-worker.yml`) — independent of npm releases. On macOS worker VMs with warmup files, `packages/worker/src/warmSimulator.ts` runs `@expo/simulator-launcher@latest stop` (unless `EAS_USE_WARM_SIMULATOR=1`), not local workspace code.
+- Cloud build CLI version: build servers read `cli-versions.json` on `main` to select the installed `eas-cli` version (`RELEASING.md`).
+
+## Local development and testing
+
+- Use the Node version in `mise.toml` and the Yarn version in `package.json` (`packageManager`).
+- `EXPO_STAGING=1` and `EXPO_LOCAL=1` switch both the API URL and the session store (`~/.expo-staging` / `~/.expo-local`; default `~/.expo` is shared with Expo CLI). `EXPO_STAGING` wins if both are set. `EAS_NO_VCS=1` uses `NoVcsClient` for running outside a git repo.
+- GraphQL codegen: in `packages/eas-cli`, `yarn generate-graphql-code` rewrites `src/graphql/generated.ts` and `graphql.schema.json` using `GRAPHQL_SCHEMA_URL` or `/graphql` on the selected Expo API; `yarn verify-graphql-code` regenerates both files and fails if `generated.ts` is stale against an unchanged schema, or builds `eas-cli` and exits 0 if the remote schema changed (leaving updated files in the checkout). In `packages/build-tools`, run `yarn gql` explicitly to regenerate the schema and types (Yarn 4 does not implicitly run custom `prebuild`/`prewatch` hooks); it reads from production unless `API_SERVER_URL` is set.
+- New-project templates: `packages/eas-cli/src/commandUtils/new/templates` is copied to `build/` during build; edit source templates rather than `build/` copies. Exception: `packages/eas-cli/src/commandUtils/new/templates/AGENTS.md` is guidance for generated Expo apps (not this repo) and is overwritten from `expo/llm-configs` during `prepack` (`yarn sync-agent-templates`); edit it upstream.
+- Testing traps: run focused tests inside the package, for example `cd packages/eas-cli && yarn test src/project/__tests__/projectUtils.test.ts`; from the root, forward Jest flags with `yarn run -T lerna run test -- <flags>`. Test matching differs per package and a test file with the wrong pattern is not collected: `steps` matches only `**/__tests__/*-test.ts`, most build packages match `*.test.ts` (`build-tools` unit tests also match `*.test.ios.ts` on macOS), `eas-cli` and `eas-json` match both, `worker` uses `__unit__/*.test.ts` and `__integration__/*.test.ts`, and `build-tools` integration tests live in `__integration-tests__/`. In `build-tools` and `worker`, `yarn test` runs unit tests only (integration and ffmpeg suites have separate scripts).
+- Root checks matching CI: `yarn typecheck` (Lerna), `yarn lint` (`oxlint`), `yarn fmt:check` (`oxfmt`), and `yarn actionlint`. Before committing, format modified files with `yarn exec oxfmt <files>` (or `yarn fmt` repo-wide).
+
+## Compatibility, PRs, and releases
+
+- EAS servers also produce and consume `@expo/eas-build-job` types. Coordinate breaking changes with the EAS Build maintainers and deploy server support before merging code that relies on them.
+- CI fails every PR without a changeset file (including root/doc-only PRs) unless the PR has the `no changelog` label or is from Dependabot. Never edit `CHANGELOG.md`; CI rejects it even with `no changelog`. All JS workspaces are in `.changeset/config.json`'s `fixed` group and share one version (highest changeset bump wins); `packages/expo-cocoapods-proxy` is a Ruby gem versioned separately. See `.changeset/README.md` and `RELEASING.md`.
+- Follow `.github/PULL_REQUEST_TEMPLATE`. Commit subjects start with the affected package in brackets, such as `[steps] Add a build step`; avoid conventional-commit prefixes such as `feat:` or `chore:`.

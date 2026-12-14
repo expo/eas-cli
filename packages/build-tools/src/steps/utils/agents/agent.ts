@@ -8,6 +8,7 @@ export const MCP_SERVER_NAME = 'expo';
 export interface McpServer {
   url: string;
   headers: Record<string, string>;
+  allowedTools?: string[];
 }
 
 export interface AgentInvocation {
@@ -26,6 +27,7 @@ export interface AgentCli {
   packageSpec: string;
   bin: string;
   formatOutputLine(line: string): AgentLogMessage[];
+  findFatalError?(outputLine: string): Error | undefined;
 }
 
 export function parseJsonLine(line: string): unknown {
@@ -52,6 +54,10 @@ export const ContentBlocksSchema = tolerantArray(
 
 export function contentBlocksText(blocks: z.output<typeof ContentBlocksSchema>): string {
   return blocks.map(block => block.text).join('\n');
+}
+
+export function createProjectContextPrompt(appId: string): string {
+  return `This agent run belongs to the Expo project with ID ${appId}. When an Expo MCP tool takes \`appId\` or \`appFullName\`, pass this ID as \`appId\`, unless the task names a different project.`;
 }
 
 // Repeats the task because Codex's `resume --last` starts a new session when none was saved,
