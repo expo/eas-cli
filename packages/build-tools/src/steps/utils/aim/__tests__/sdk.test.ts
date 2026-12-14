@@ -17,11 +17,7 @@ it('uses a prepared SDK, and fills in missing SDK tools on a stock worker', asyn
   const configured = path.join(work, 'installed');
   const logger = createMockLogger();
   const signal = new AbortController().signal;
-  const files = [
-    'platform-tools/adb',
-    'cmdline-tools/latest/bin/avdmanager',
-    'cmdline-tools/latest/lib/sdklib/tools.sdklib.jar',
-  ];
+  const files = ['platform-tools/adb', 'cmdline-tools/latest/bin/avdmanager'];
   try {
     for (const file of files) {
       await fs.mkdir(path.dirname(path.join(configured, file)), { recursive: true });

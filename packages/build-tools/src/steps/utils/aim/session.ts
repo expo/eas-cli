@@ -11,12 +11,18 @@ import { AIM_SERIAL_ENV, AIM_VIDEO_SOCKET_ENV } from '../../../utils/deviceSessi
 import { withDeviceRunSessionTimeoutAsync } from '../deviceRunSessionTimeout';
 import { findAvailablePortAsync } from '../remoteDeviceRunSession';
 import { downloadAimReleaseAsync } from './artifacts';
-import { type AimDisplayOverride, readAimDisplayProfileAsync } from './profile';
 import { prepareAimSdkAsync } from './sdk';
 
+// Android SDK pixel_9 display. Android uses density for layout and xdpi/ydpi for physical units.
+const PIXEL_9_DISPLAY = {
+  width: 1080,
+  height: 2424,
+  density: 420,
+  xdpi: 428,
+  ydpi: 424,
+} as const;
+
 type BootOptions = {
-  deviceIdentifier: string;
-  display?: AimDisplayOverride;
   env: BuildStepEnv;
   signal: AbortSignal;
   logger: bunyan;
@@ -61,7 +67,7 @@ export async function startAimAsync(
     [AIM_SERIAL_ENV]: serial,
   });
   options.logger.info(
-    `AIM is ready on ${serial} (${options.deviceIdentifier}) after ${Date.now() - bootStarted} ms.`
+    `AIM is ready on ${serial} (Pixel 9 display) after ${Date.now() - bootStarted} ms.`
   );
 }
 
@@ -138,7 +144,7 @@ type AimDevice = Awaited<ReturnType<typeof prepareDeviceAsync>>;
 async function prepareDeviceAsync(
   work: string,
   port: number,
-  { deviceIdentifier, display, env, logger, logCapture }: BootOptions,
+  { env, logger, logCapture }: BootOptions,
   signal: AbortSignal
 ) {
   const sdk = await prepareAimSdkAsync(work, env, logger, signal);
@@ -149,13 +155,8 @@ async function prepareDeviceAsync(
       .filter(Boolean)
       .join(path.delimiter),
   };
-  const profile = await readAimDisplayProfileAsync(
-    deviceIdentifier,
-    { ...env, ...sdkEnv },
-    display
-  );
   const profilePath = path.join(work, 'display.properties');
-  const properties = Object.entries(profile)
+  const properties = Object.entries(PIXEL_9_DISPLAY)
     .map(([key, value]) => `${key}=${value}\n`)
     .join('');
   await fs.writeFile(profilePath, properties, { mode: 0o600 });
@@ -172,7 +173,6 @@ async function prepareDeviceAsync(
     adb: path.join(sdk, 'platform-tools/adb'),
     port,
     serial: `127.0.0.1:${port}`,
-    profile,
     logger,
     logCapture,
     sdkEnv,
@@ -310,7 +310,7 @@ async function isAndroidReadyAsync(
 }
 
 async function verifyDisplayAsync(
-  { adb, serial, profile, launchEnv }: AimDevice,
+  { adb, serial, launchEnv }: AimDevice,
   signal: AbortSignal
 ): Promise<void> {
   const { stdout } = await spawn(adb, ['-s', serial, 'shell', 'wm size; wm density'], {
@@ -318,8 +318,8 @@ async function verifyDisplayAsync(
     signal,
     timeout: 8_000,
   });
-  const size = `Physical size: ${profile.width}x${profile.height}`;
-  const density = `Physical density: ${profile.density}`;
+  const size = `Physical size: ${PIXEL_9_DISPLAY.width}x${PIXEL_9_DISPLAY.height}`;
+  const density = `Physical density: ${PIXEL_9_DISPLAY.density}`;
   if (stdout.trim().replaceAll('\r', '') !== `${size}\n${density}`) {
     throw new Error(
       `Unexpected AIM display. Expected ${size} and ${density}, received ${stdout.trim()}.`

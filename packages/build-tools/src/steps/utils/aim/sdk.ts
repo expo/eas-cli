@@ -17,7 +17,7 @@ const COMMAND_LINE_TOOLS = {
   bytes: 148818148,
 };
 
-/** Stock Darwin workers have a JDK and aapt2. Add just adb, the hardware catalog and avdmanager. */
+/** Stock Darwin workers have a JDK and aapt2. Add adb for AIM and avdmanager for Device Hub. */
 export async function prepareAimSdkAsync(
   work: string,
   env: BuildStepEnv,
@@ -28,11 +28,9 @@ export async function prepareAimSdkAsync(
   if (
     installed &&
     (await Promise.all(
-      [
-        'platform-tools/adb',
-        'cmdline-tools/latest/bin/avdmanager',
-        'cmdline-tools/latest/lib/sdklib/tools.sdklib.jar',
-      ].map(file => fs.access(path.join(installed, file)))
+      ['platform-tools/adb', 'cmdline-tools/latest/bin/avdmanager'].map(file =>
+        fs.access(path.join(installed, file))
+      )
     ).then(
       () => true,
       () => false
@@ -58,8 +56,7 @@ export async function prepareAimSdkAsync(
     await spawn('/usr/bin/ditto', ['-x', '-k', archive, destination], { signal, timeout: 90_000 });
     await fs.rm(archive);
   };
-  // The command-line ZIP contains cmdline-tools/ at its root. Normalize it to the SDK layout
-  // expected by avdmanager and the profile reader.
+  // The command-line ZIP contains cmdline-tools/ at its root. Normalize it to the SDK layout.
   await unpack(PLATFORM_TOOLS, sdk);
   await unpack(COMMAND_LINE_TOOLS, work);
   await fs.mkdir(commandLineTools);

@@ -9,21 +9,17 @@ import { createMockLogger } from '../../../../__tests__/utils/logger';
 import { AndroidEmulatorLogRing } from '../../../../utils/androidEmulatorLogCapture';
 import { getDeviceSessionPlatform } from '../../../../utils/deviceSessionPlatform';
 import { downloadAimReleaseAsync } from '../artifacts';
-import { readAimDisplayProfileAsync } from '../profile';
 import { prepareAimSdkAsync } from '../sdk';
 import { startAimAsync, stopAimAsync } from '../session';
 
 jest.mock('@expo/turtle-spawn');
 jest.mock('../artifacts');
-jest.mock('../profile');
 jest.mock('../sdk');
 jest.mock('../../remoteDeviceRunSession', () => ({ findAvailablePortAsync: async () => 5641 }));
 
 const serial = '127.0.0.1:5641';
 const logger = createMockLogger();
 const options = {
-  deviceIdentifier: 'medium_phone',
-  display: { width: 720, height: 1600, density: 300 },
   env: { ANDROID_HOME: '/sdk', PATH: '/usr/bin:/bin' },
   signal: new AbortController().signal,
   logger,
@@ -51,31 +47,23 @@ beforeEach(() => {
     }
     return value;
   });
-  jest
-    .mocked(readAimDisplayProfileAsync)
-    .mockResolvedValue({ width: 720, height: 1600, density: 300, xdpi: 420, ydpi: 420 });
   jest.mocked(spawn).mockImplementation((_command, args) => {
     let stdout = '';
     if (args.at(-1)?.includes('get-started-user-state')) {
       stdout = 'aim\n5641\n1\nRUNNING_UNLOCKED\n';
     } else if (args.at(-1) === 'wm size; wm density') {
-      stdout = 'Physical size: 720x1600\nPhysical density: 300\n';
+      stdout = 'Physical size: 1080x2424\nPhysical density: 420\n';
     }
     return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
   });
 });
 afterEach(() => jest.restoreAllMocks());
 
-it('boots the pinned guest with its profile and stops only the data and mount it acquired', async () => {
+it('boots the pinned guest with the Pixel 9 display and stops only the data and mount it acquired', async () => {
   const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
   await startAimAsync(global, options);
   expect(global.env.ANDROID_SERIAL).toBe(serial);
   expect(getDeviceSessionPlatform(global.runtimePlatform, global.env)).toBe('android');
-  expect(jest.mocked(readAimDisplayProfileAsync)).toHaveBeenCalledWith(
-    'medium_phone',
-    expect.objectContaining({ ANDROID_HOME: '/sdk', ANDROID_SDK_ROOT: '/sdk' }),
-    options.display
-  );
   const [unpack, mount, start, connect, unlock, geometry] = jest.mocked(spawn).mock.calls;
   const volume = mount[1][mount[1].indexOf('-mountpoint') + 1];
   const work = path.dirname(volume);
@@ -130,7 +118,9 @@ it('boots the pinned guest with its profile and stops only the data and mount it
     expect(start[2]?.timeout).toBe(90_000);
     expect(start[2]?.env?.AIM_VIDEO_STREAM).toBe('1');
     const profile = start[2]?.env?.AIM_PHONE_DISPLAY_PROFILE;
-    expect(await fs.readFile(profile!, 'utf8')).toContain('height=1600\ndensity=300');
+    expect(await fs.readFile(profile!, 'utf8')).toBe(
+      'width=1080\nheight=2424\ndensity=420\nxdpi=428\nydpi=424\n'
+    );
     expect(connect.slice(0, 2)).toEqual([adb, ['connect', serial]]);
     expect(unlock[1]).toEqual([
       '-s',
@@ -284,14 +274,14 @@ it('retains the owned mount for cleanup after a partial boot or a failed stop', 
 it.each([
   ['another controller', 'aim\n5642\n1\nRUNNING_UNLOCKED', 'Unexpected Android guest'],
   ['a different device', 'ranchu\n5641\n1\nRUNNING_UNLOCKED', 'Unexpected Android guest'],
-  ['bucketed DPI', 'aim\n5641\n1\nRUNNING_UNLOCKED', 'Physical density: 300'],
+  ['bucketed DPI', 'aim\n5641\n1\nRUNNING_UNLOCKED', 'Physical density: 420'],
 ])('withholds the serial and cleans up for %s', async (_label, status, message) => {
   const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
   const native = jest.mocked(spawn);
   native.mockImplementation((_command, args) => {
     const stdout =
       args.at(-1) === 'wm size; wm density'
-        ? 'Physical size: 720x1600\nPhysical density: 320'
+        ? 'Physical size: 1080x2424\nPhysical density: 480'
         : status;
     return Promise.resolve({ stdout }) as ReturnType<typeof spawn>;
   });

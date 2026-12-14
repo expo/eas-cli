@@ -5,7 +5,6 @@ import {
   BuildStepInput,
   BuildStepInputValueTypeName,
 } from '@expo/steps';
-import { z } from 'zod';
 
 import type { CustomBuildContext } from '../../customBuildContext';
 import { AndroidEmulatorLogSourcesSchema } from '../../utils/androidEmulatorLogSources';
@@ -22,18 +21,6 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
     name: 'Start native Android',
     __metricsId: 'eas/start_aim',
     inputProviders: [
-      BuildStepInput.createProvider({
-        id: 'device_identifier',
-        required: true,
-        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
-      }),
-      ...['lcd_width', 'lcd_height', 'lcd_density'].map(id =>
-        BuildStepInput.createProvider({
-          id,
-          required: true,
-          allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
-        })
-      ),
       BuildStepInput.createProvider({
         id: 'log_sources',
         required: true,
@@ -55,7 +42,6 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
         );
       }
       const sessionId = getDeviceRunSessionIdOrThrow(env);
-      const deviceIdentifier = z.string().min(1).parse(inputs.device_identifier.value);
       const sources = AndroidEmulatorLogSourcesSchema.parse(inputs.log_sources.value);
       const controller = new AbortController();
       const startup = {
@@ -70,12 +56,6 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
       });
       try {
         await startAimAsync(global, {
-          deviceIdentifier,
-          display: {
-            width: inputs.lcd_width.value as number,
-            height: inputs.lcd_height.value as number,
-            density: inputs.lcd_density.value as number,
-          },
           logCapture: getAndroidEmulatorLogCapture(global, env, sources),
           env,
           logger,

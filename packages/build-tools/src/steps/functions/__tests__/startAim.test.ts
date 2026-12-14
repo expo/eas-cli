@@ -16,16 +16,16 @@ jest.mock('../../utils/localEgress', () => ({
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
 }));
 
-function createStep(runtimePlatform: BuildRuntimePlatform) {
+function createStep(
+  runtimePlatform: BuildRuntimePlatform,
+  displayInputs: Record<string, string | number> = {}
+) {
   const logger = createMockLogger();
   const global = createGlobalContextMock({ logger, runtimePlatform });
   const fn = createStartAimBuildFunction(createCustomBuildContextMock());
   return fn.createBuildStepFromFunctionCall(global, {
     callInputs: {
-      device_identifier: 'medium_phone',
-      lcd_width: 720,
-      lcd_height: 1600,
-      lcd_density: 300,
+      ...displayInputs,
       log_sources: ['device-logcat'],
     },
     env: { DEVICE_RUN_SESSION_ID: 'session' },
@@ -42,15 +42,18 @@ beforeEach(() => {
   });
 });
 
-it('passes the session display to the native controller', async () => {
-  await createStep(BuildRuntimePlatform.DARWIN).executeAsync();
-  expect(startAimAsync).toHaveBeenCalledWith(
-    expect.anything(),
-    expect.objectContaining({
-      deviceIdentifier: 'medium_phone',
-      display: { width: 720, height: 1600, density: 300 },
-    })
-  );
+it.each([
+  ['without display inputs', {}],
+  [
+    'with legacy display inputs',
+    { device_identifier: 'medium_phone', lcd_width: 720, lcd_height: 1600, lcd_density: 300 },
+  ],
+] as const)('uses the fixed AIM display %s', async (_label, displayInputs) => {
+  await createStep(BuildRuntimePlatform.DARWIN, displayInputs).executeAsync();
+  expect(startAimAsync).toHaveBeenCalledTimes(1);
+  const [, options] = jest.mocked(startAimAsync).mock.calls[0];
+  expect(options).not.toHaveProperty('display');
+  expect(options).not.toHaveProperty('deviceIdentifier');
 });
 
 it('fails a job scheduled on Linux before requesting the release', async () => {
