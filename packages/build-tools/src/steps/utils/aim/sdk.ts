@@ -13,8 +13,8 @@ const PLATFORM_TOOLS = {
   bytes: 16602139,
 };
 const COMMAND_LINE_TOOLS = {
-  url: 'https://dl.google.com/android/repository/commandlinetools-mac_x86_64-17093898_latest.zip',
-  bytes: 149016571,
+  url: 'https://dl.google.com/android/repository/commandlinetools-mac_arm64-17093898_latest.zip',
+  bytes: 148818148,
 };
 
 /** Stock Darwin workers have a JDK and aapt2. Add just adb, the hardware catalog and avdmanager. */

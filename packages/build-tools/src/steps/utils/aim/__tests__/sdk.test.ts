@@ -36,14 +36,14 @@ it('uses a prepared SDK, and fills in missing SDK tools on a stock worker', asyn
       expect(options).toEqual({ retry: 1, timeout: 60_000 });
       expect(destination).toBe(path.join(work, path.basename(url)));
       await fs.writeFile(destination, '');
-      await fs.truncate(destination, url.includes('platform-tools') ? 16_602_139 : 149_016_571);
+      await fs.truncate(destination, url.includes('platform-tools') ? 16_602_139 : 148_818_148);
     });
     await fs.mkdir(path.join(work, 'cmdline-tools'));
     const sdk = await prepare();
     expect(sdk).toBe(path.join(work, 'sdk'));
     expect(jest.mocked(downloadFile).mock.calls.map(([url]) => path.basename(url))).toEqual([
       expect.stringMatching(/^platform-tools_/),
-      expect.stringMatching(/^commandlinetools-/),
+      expect.stringMatching(/^commandlinetools-mac_arm64-/),
     ]);
     expect(
       jest.mocked(spawn).mock.calls.map(([command, args]) => [command, args[0], args.at(-1)])
