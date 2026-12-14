@@ -1,20 +1,19 @@
+import downloadFile from '@expo/downloader';
 import { type bunyan } from '@expo/logger';
 import type { BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { downloadAimArtifactAsync } from './artifacts';
+import { checkFileSizeAsync } from './artifacts';
 
-// Fixed Google distribution URLs and raw ZIP digests. Both are Darwin archives.
+// Both archives are for Darwin.
 const PLATFORM_TOOLS = {
   url: 'https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.zip',
-  sha256: 'afc79bd65189cd57bbd55ee86cecbf5ceac7df986eb44c089fe20b2797112045',
   bytes: 16602139,
 };
 const COMMAND_LINE_TOOLS = {
   url: 'https://dl.google.com/android/repository/commandlinetools-mac_x86_64-17093898_latest.zip',
-  sha256: '68fff08b9029a454da85def3ecba2063853e59ec68895734ab64bee222d83bda',
   bytes: 149016571,
 };
 
@@ -45,24 +44,24 @@ export async function prepareAimSdkAsync(
   await fs.mkdir(sdk);
   const commandLineTools = path.join(sdk, 'cmdline-tools');
   const unpack = async (
-    kind: 'platform-tools' | 'command-line tools',
-    pin: typeof PLATFORM_TOOLS,
+    { url, bytes }: typeof PLATFORM_TOOLS,
     destination: string
   ): Promise<void> => {
-    const archive = await downloadAimArtifactAsync({
-      kind,
-      pin,
-      destination: path.join(work, path.basename(pin.url)),
-      logger,
-      signal,
-    });
+    const name = path.basename(url);
+    const archive = path.join(work, name);
+    const started = Date.now();
+    signal.throwIfAborted();
+    await downloadFile(url, archive, { retry: 1, timeout: 60_000 });
+    signal.throwIfAborted();
+    await checkFileSizeAsync(archive, bytes);
+    logger.info(`Downloaded ${name} (${bytes} bytes) in ${Date.now() - started} ms.`);
     await spawn('/usr/bin/ditto', ['-x', '-k', archive, destination], { signal, timeout: 90_000 });
     await fs.rm(archive);
   };
   // The command-line ZIP contains cmdline-tools/ at its root. Normalize it to the SDK layout
   // expected by avdmanager and the profile reader.
-  await unpack('platform-tools', PLATFORM_TOOLS, sdk);
-  await unpack('command-line tools', COMMAND_LINE_TOOLS, work);
+  await unpack(PLATFORM_TOOLS, sdk);
+  await unpack(COMMAND_LINE_TOOLS, work);
   await fs.mkdir(commandLineTools);
   await fs.rename(path.join(work, 'cmdline-tools'), path.join(commandLineTools, 'latest'));
   return sdk;

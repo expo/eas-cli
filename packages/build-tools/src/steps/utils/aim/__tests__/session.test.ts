@@ -169,17 +169,17 @@ it('cleans up the completed file when the other download fails', async () => {
   await expect(fs.stat(download.mock.calls[0][0])).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it('cancels stalled downloads and waits for them before deleting the job directory', async () => {
+it('stops startup on timeout and waits for outstanding writes before cleanup', async () => {
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   const global = createGlobalContextMock();
   try {
     const downloading = new Promise<string>(started => {
-      jest.mocked(downloadAimReleaseAsync).mockImplementationOnce(async (work, _logger, signal) => {
+      jest.mocked(downloadAimReleaseAsync).mockImplementationOnce(async work => {
         started(work);
-        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()));
-        await fs.writeFile(path.join(work, 'guest.dmg'), 'partial');
-        signal.throwIfAborted();
-        throw new Error('Expected download cancellation');
+        await new Promise<void>(resolve => setTimeout(resolve, 301_000));
+        const image = path.join(work, 'guest.dmg');
+        await fs.writeFile(image, 'image');
+        return { image, runtimeArchive: path.join(work, 'runtime.tar.gz') };
       });
     });
     const result = expect(startAimAsync(global, options)).rejects.toThrow(
@@ -189,7 +189,12 @@ it('cancels stalled downloads and waits for them before deleting the job directo
     await jest.advanceTimersByTimeAsync(5 * 60_000);
     await result;
     expect(spawn).not.toHaveBeenCalled();
-    await stopAimAsync(global);
+    const cleanup = stopAimAsync(global);
+    await jest.advanceTimersByTimeAsync(500);
+    expect((await fs.stat(work)).isDirectory()).toBe(true);
+    await jest.advanceTimersByTimeAsync(500);
+    await cleanup;
+    expect(prepareAimSdkAsync).not.toHaveBeenCalled();
     await expect(fs.stat(work)).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     jest.useRealTimers();

@@ -1,68 +1,13 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
 import { createMockLogger } from '../../../../__tests__/utils/logger';
-import { AIM_ARTIFACTS, downloadAimArtifactAsync, downloadAimReleaseAsync } from '../artifacts';
+import { AIM_ARTIFACTS, downloadAimReleaseAsync } from '../artifacts';
 
-jest.unmock('node-fetch');
-jest.unmock('node:fs');
+jest.unmock('fs');
 jest.unmock('node:fs/promises');
-
-const bytes = Buffer.from('sealed test fixture');
-const pin = { sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length };
-let dir: string;
-let server: http.Server;
-let requests: string[];
-let baseUrl: string;
-
-beforeEach(async () => {
-  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aim-artifact-test-'));
-  requests = [];
-  server = http.createServer((req, res) => {
-    requests.push(req.url!);
-    if (req.url === '/release') {
-      res.writeHead(302, { Location: '/valid' }).end();
-    } else if (req.url === '/expired') {
-      res.writeHead(403).end();
-    } else if (req.url === '/transient' && requests.length === 1) {
-      res.writeHead(503).end();
-    } else if (req.url === '/gone') {
-      res.writeHead(404).end();
-    } else if (req.url === '/corrupt') {
-      res.end(Buffer.alloc(bytes.length));
-    } else if (req.url === '/oversized') {
-      res.end(Buffer.alloc(bytes.length + 1));
-    } else if (req.url === '/truncated') {
-      res.end(bytes.subarray(0, -1));
-    } else {
-      res.end(bytes);
-    }
-  });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('Expected TCP server');
-  }
-  baseUrl = `http://127.0.0.1:${address.port}`;
-});
-
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  await fs.rm(dir, { recursive: true, force: true });
-});
-
-function downloadArtifact(url: string) {
-  return downloadAimArtifactAsync({
-    kind: 'image',
-    pin: { ...pin, url },
-    destination: path.join(dir, 'guest.dmg'),
-    signal: new AbortController().signal,
-    logger: createMockLogger(),
-  });
-}
 
 it.each(Object.values(AIM_ARTIFACTS))(
   'uses a public release with no credentials or query string',
@@ -74,46 +19,73 @@ it.each(Object.values(AIM_ARTIFACTS))(
   }
 );
 
-it('follows a direct release link when storage redirects to the file', async () => {
-  const file = await downloadArtifact(baseUrl + '/release');
-  expect(await fs.readFile(file)).toEqual(bytes);
-  expect(requests).toEqual(['/release', '/valid']);
-});
-
-it('downloads both release files afresh for each job', async () => {
+describe(downloadAimReleaseAsync, () => {
   const logger = createMockLogger();
-  const signal = new AbortController().signal;
-  jest.replaceProperty(AIM_ARTIFACTS, 'runtime', { ...pin, url: baseUrl + '/runtime' });
-  jest.replaceProperty(AIM_ARTIFACTS, 'image', { ...pin, url: baseUrl + '/image' });
-  try {
+  let dir: string;
+  let server: http.Server;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aim-release-'));
+    server = http.createServer();
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP server');
+    }
+    const base = `http://127.0.0.1:${address.port}`;
+    jest.replaceProperty(AIM_ARTIFACTS, 'runtime', { url: base + '/runtime', bytes: 7 });
+    jest.replaceProperty(AIM_ARTIFACTS, 'image', { url: base + '/image', bytes: 5 });
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('follows release redirects and downloads both files afresh for each job', async () => {
+    const requests: string[] = [];
+    server.on('request', (req, res) => {
+      requests.push(req.url!);
+      if (req.url === '/runtime') {
+        res.writeHead(302, { Location: '/archive' }).end();
+      } else {
+        res.end(req.url === '/archive' ? 'runtime' : 'image');
+      }
+    });
     for (const job of ['first', 'second']) {
       const work = path.join(dir, job);
       await fs.mkdir(work);
-      const release = await downloadAimReleaseAsync(work, logger, signal);
+      const release = await downloadAimReleaseAsync(work, logger);
       expect(release).toEqual({
         runtimeArchive: path.join(work, 'runtime.tar.gz'),
         image: path.join(work, 'guest.dmg'),
       });
-      expect(await fs.readFile(release.runtimeArchive)).toEqual(bytes);
-      expect(await fs.readFile(release.image)).toEqual(bytes);
+      expect(await fs.readFile(release.runtimeArchive, 'utf8')).toBe('runtime');
+      expect(await fs.readFile(release.image, 'utf8')).toBe('image');
     }
-    expect(requests.sort()).toEqual(['/image', '/image', '/runtime', '/runtime']);
-  } finally {
-    jest.restoreAllMocks();
-  }
-});
+    expect(requests.sort()).toEqual([
+      '/archive',
+      '/archive',
+      '/image',
+      '/image',
+      '/runtime',
+      '/runtime',
+    ]);
+  });
 
-it('retries a transient response from the release URL', async () => {
-  const file = await downloadArtifact(baseUrl + '/transient');
-  expect(requests).toEqual(['/transient', '/transient']);
-  expect(await fs.readFile(file)).toEqual(bytes);
+  it('waits for the other download before reporting an incomplete file', async () => {
+    server.on('request', (req, res) => {
+      if (req.url === '/runtime') {
+        setTimeout(() => res.end('runtime'), 50);
+      } else {
+        res.end('bad');
+      }
+    });
+    await expect(downloadAimReleaseAsync(dir, logger)).rejects.toThrow(
+      'Expected 5 bytes for guest.dmg, received 3'
+    );
+    expect(await fs.readFile(path.join(dir, 'runtime.tar.gz'), 'utf8')).toBe('runtime');
+  });
 });
-
-it.each(['/gone', '/expired', '/corrupt', '/truncated', '/oversized'])(
-  'leaves no file after an unsuccessful download (%s)',
-  async route => {
-    await expect(downloadArtifact(baseUrl + route)).rejects.toThrow('Check the release URL');
-    expect(requests).toEqual([route, route]);
-    expect(await fs.readdir(dir)).toEqual([]);
-  }
-);

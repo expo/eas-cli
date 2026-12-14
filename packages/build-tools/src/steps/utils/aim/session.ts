@@ -212,7 +212,7 @@ export async function startAimAsync(
   );
   const { runtimeArchive, image } = await withDeviceRunSessionTimeoutAsync(
     { name: 'AIM release downloads', timeoutMs: AIM_ARTIFACT_TIMEOUT_MS, signal: startupSignal },
-    downloadSignal => track(downloadAimReleaseAsync(work, logger, downloadSignal))
+    () => track(downloadAimReleaseAsync(work, logger))
   );
   const port = await findAvailablePortAsync();
   const serial = `127.0.0.1:${port}`;
