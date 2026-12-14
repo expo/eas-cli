@@ -267,29 +267,14 @@ it.each([
   [true, testedHub, testedHub, true],
   [true, '0.26.2', '0.26.2', false],
 ] as const)(
-  'discovers the AIM device with socket present %s and requested Hub %s',
+  'uses standard Hub readiness for AIM with socket present %s and requested Hub %s',
   async (hasSocket, requested, selected, native) => {
     const serial = '127.0.0.1:5641';
     const socket = '/private/tmp/fixture/data.aimctl/display.h264';
-    let discoveryCalls = 0;
-    jest.mocked(turtleFetch).mockImplementation(async (url, _method, options) => {
-      let json: unknown = { status: 'ready', device: 'no-device-id' };
-      if (url.endsWith('/api/devices')) {
-        expect(options?.headers).toEqual({ Authorization: 'Bearer hub-preview-token' });
-        discoveryCalls++;
-        json = {
-          emulators: [
-            {
-              platform: 'android',
-              booted: true,
-              id: discoveryCalls === 1 ? 'emulator-5554' : serial,
-            },
-          ],
-          errors: [],
-        };
-      }
-      return { ok: true, json: async () => json } as Awaited<ReturnType<typeof turtleFetch>>;
-    });
+    jest.mocked(turtleFetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'ready', device: 'no-device-id' }),
+    } as Awaited<ReturnType<typeof turtleFetch>>);
     const host = await startDeviceSessionHostAsync(ctx, {
       runtimePlatform: BuildRuntimePlatform.DARWIN,
       env: {
@@ -306,7 +291,9 @@ it.each([
       preview: { baseDomain, authtoken },
     });
     try {
-      expect(discoveryCalls).toBe(2);
+      const urls = jest.mocked(turtleFetch).mock.calls.map(([url]) => url);
+      expect(urls).toContainEqual(expect.stringMatching(/\/readyz$/));
+      expect(urls).not.toContainEqual(expect.stringContaining('/api/devices'));
       const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
       for (const [flag, value] of [
         ['--single-device', serial],

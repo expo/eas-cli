@@ -3,7 +3,6 @@ import type { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
 import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import { randomBytes } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -399,54 +398,6 @@ export async function waitForWebPreviewReadyAsync({
     `Timed out waiting for ${serverName} readiness at ${readyUrl}${
       lastError instanceof Error ? `: ${lastError.message}` : ''
     }. Last output:\n${redactPreviewTokens(previewServer.getOutput()) || '<empty>'}`
-  );
-}
-
-const HubAndroidDevicesSchema = z.object({
-  emulators: z.array(z.object({ id: z.string(), booted: z.boolean(), platform: z.string() })),
-  errors: z.array(z.unknown()),
-});
-
-// Hub's /readyz indicates that the HTTP server is listening, even with no attached devices.
-export async function waitForAimHubDeviceAsync(
-  port: number,
-  token: string,
-  serial: string,
-  parentSignal?: AbortSignal
-): Promise<void> {
-  await withDeviceRunSessionTimeoutAsync(
-    { name: `Expo Device Hub discovery of ${serial}`, timeoutMs: 60_000, signal: parentSignal },
-    async signal => {
-      for (;;) {
-        signal.throwIfAborted();
-        const response = await turtleFetch(
-          `http://${WEB_PREVIEW_HOST}:${port}/api/devices`,
-          'GET',
-          {
-            headers: { Authorization: `Bearer ${token}` },
-            retries: 0,
-            timeout: 10_000,
-            signal,
-            shouldThrowOnNotOk: false,
-          }
-        ).catch(() => undefined);
-        signal.throwIfAborted();
-        if (response?.ok) {
-          const devices = HubAndroidDevicesSchema.parse(await response.json());
-          if (
-            !devices.errors.length &&
-            devices.emulators.some(
-              device => device.platform === 'android' && device.booted && device.id === serial
-            )
-          ) {
-            return;
-          }
-        } else if (response && response.status < 500) {
-          throw new SystemError(`Expo Device Hub discovery returned HTTP ${response.status}.`);
-        }
-        await delay(500, undefined, { signal });
-      }
-    }
   );
 }
 
@@ -1232,9 +1183,6 @@ async function startDeviceSessionHostInternalAsync(
       );
     }
     secrets.push(previewToken);
-    if (aimSerial) {
-      await waitForAimHubDeviceAsync(port, previewToken, aimSerial, startup.signal);
-    }
     if (!isAndroid) {
       IosSimulatorRecordingUtils.useServeSimPackage(packageSpec);
     }
