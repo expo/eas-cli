@@ -3,6 +3,7 @@ import { BuildMode, BuildPhase, Ios, ManagedArtifactType, Workflow } from '@expo
 import plist from '@expo/plist';
 import fs from 'fs-extra';
 import nullthrows from 'nullthrows';
+import path from 'path';
 
 import { runBuilderWithHooksAsync } from './common';
 import { runCustomBuildAsync } from './custom';
@@ -17,6 +18,7 @@ import { runFastlaneGym, runFastlaneResign } from '../ios/fastlane';
 import { installPods } from '../ios/pod';
 import { downloadApplicationArchiveAsync } from '../ios/resign';
 import { resolveArtifactPath, resolveBuildConfiguration, resolveScheme } from '../ios/resolve';
+import { getSwiftPMMarkerPath } from '../ios/swiftPM';
 import { Sentry } from '../sentry';
 import { parseAndReportXcactivitylog } from '../steps/utils/ios/xcactivitylog';
 import {
@@ -131,6 +133,14 @@ async function buildInnerAsync(
     });
 
     await ctx.runBuildPhase(BuildPhase.INSTALL_PODS, async () => {
+      const swiftPMMarkerPath = getSwiftPMMarkerPath(path.join(workingDirectory, 'ios'));
+      if (swiftPMMarkerPath) {
+        ctx.markBuildPhaseSkipped();
+        ctx.logger.info(
+          `The iOS project uses Swift Package Manager (${path.relative(workingDirectory, swiftPMMarkerPath)} exists). Skipping "pod install".`
+        );
+        return;
+      }
       await runInstallPodsAsync(ctx);
     });
 
