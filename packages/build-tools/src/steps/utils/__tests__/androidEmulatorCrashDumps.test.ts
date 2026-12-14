@@ -4,7 +4,10 @@ import path from 'node:path';
 
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { type CustomBuildContext } from '../../../customBuildContext';
-import { uploadAndroidEmulatorCrashDumpsAsync } from '../androidEmulatorCrashDumps';
+import {
+  getAndroidEmulatorCrashDatabaseRoot,
+  uploadAndroidEmulatorCrashDumpsAsync,
+} from '../androidEmulatorCrashDumps';
 import { uploadDeviceRunSessionArtifactAsync } from '../deviceRunSessionArtifacts';
 
 jest.mock('../deviceRunSessionArtifacts');
@@ -16,7 +19,6 @@ jest.unmock('node:fs/promises');
 const ctx = {} as CustomBuildContext;
 const upload = jest.mocked(uploadDeviceRunSessionArtifactAsync);
 const since = new Date('2026-12-13T09:00:00Z');
-let directory: string;
 let crashRoot: string;
 let logger: ReturnType<typeof createMockLogger>;
 let uploadedContents: Map<string, string>;
@@ -24,9 +26,7 @@ let uploadedContents: Map<string, string>;
 beforeEach(async () => {
   logger = createMockLogger();
   uploadedContents = new Map();
-  directory = await mkdtemp(path.join(os.tmpdir(), 'android-crash-dumps-'));
-  jest.spyOn(os, 'tmpdir').mockReturnValue(directory);
-  crashRoot = path.join(directory, `android-${os.userInfo().username}`);
+  crashRoot = await mkdtemp(path.join(os.tmpdir(), 'android-crash-dumps-'));
   upload.mockReset().mockImplementation(async (_ctx, { filename, openStream }) => {
     const chunks: Buffer[] = [];
     for await (const chunk of openStream()) {
@@ -38,7 +38,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   jest.restoreAllMocks();
-  await rm(directory, { recursive: true, force: true });
+  await rm(crashRoot, { recursive: true, force: true });
 });
 
 async function writeDump(
@@ -59,10 +59,18 @@ function minutesAfterSince(minutes: number): Date {
 function uploadDumps(): Promise<void> {
   return uploadAndroidEmulatorCrashDumpsAsync(ctx, {
     deviceRunSessionId: 'session',
+    androidTmp: crashRoot,
     since,
     logger,
   });
 }
+
+it('finds the crash databases where the emulator writes them', () => {
+  const defaultRoot = path.join('/tmp', `android-${os.userInfo().username}`);
+  expect(getAndroidEmulatorCrashDatabaseRoot(undefined)).toBe(defaultRoot);
+  expect(getAndroidEmulatorCrashDatabaseRoot('')).toBe(defaultRoot);
+  expect(getAndroidEmulatorCrashDatabaseRoot('/data/emulator-tmp')).toBe('/data/emulator-tmp');
+});
 
 it('uploads the newest three dumps written since the first launch, from every report state', async () => {
   await writeDump('emu-crash-37.2.13.db/pending/a.dmp', minutesAfterSince(1));
@@ -109,7 +117,7 @@ it('uploads nothing when the emulator wrote no crash database', async () => {
   expect(logger.warn).not.toHaveBeenCalled();
 });
 
-it('skips a dump over the size limit and continues after a failed upload', async () => {
+it('skips a dump over the size limit without using one of the three uploads, and continues after a failed upload', async () => {
   await writeDump('emu-crash-37.2.13.db/pending/large.dmp', minutesAfterSince(3));
   await truncate(path.join(crashRoot, 'emu-crash-37.2.13.db/pending/large.dmp'), 65 * 1024 * 1024);
   await utimes(
@@ -119,11 +127,16 @@ it('skips a dump over the size limit and continues after a failed upload', async
   );
   await writeDump('emu-crash-37.2.13.db/pending/failing.dmp', minutesAfterSince(2));
   await writeDump('emu-crash-37.2.13.db/pending/small.dmp', minutesAfterSince(1));
+  await writeDump('emu-crash-37.2.13.db/pending/oldest.dmp', minutesAfterSince(0));
   upload.mockRejectedValueOnce(new Error('storage unavailable'));
 
   await uploadDumps();
 
-  expect(upload.mock.calls.map(([, call]) => call.filename)).toEqual(['failing.dmp', 'small.dmp']);
+  expect(upload.mock.calls.map(([, call]) => call.filename)).toEqual([
+    'failing.dmp',
+    'small.dmp',
+    'oldest.dmp',
+  ]);
   expect(uploadedContents.get('small.dmp')).toBe('emu-crash-37.2.13.db/pending/small.dmp');
   expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Skipping'));
   expect(logger.warn).toHaveBeenCalledWith(

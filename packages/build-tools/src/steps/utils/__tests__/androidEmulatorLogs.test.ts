@@ -279,12 +279,13 @@ it('uploads the tail of a truncated log with the retained size and omission meta
 });
 
 it('uploads emulator crash dumps written after the first launch, after the logs', async () => {
-  jest.spyOn(os, 'tmpdir').mockReturnValue(directory);
-  const crashDatabase = path.join(
-    directory,
-    `android-${os.userInfo().username}`,
-    'emu-crash-37.2.13.db'
+  // The first call fixes the collection, so the launch below reuses this ANDROID_TMP.
+  getAndroidEmulatorLogCapture(
+    global,
+    { ...sessionEnv, ANDROID_TMP: directory },
+    ALL_ANDROID_EMULATOR_LOG_SOURCES
   );
+  const crashDatabase = path.join(directory, 'emu-crash-37.2.13.db');
   await mkdir(path.join(crashDatabase, 'pending'), { recursive: true });
   const stale = path.join(crashDatabase, 'pending', 'stale.dmp');
   await writeFile(stale, 'from the VM image');

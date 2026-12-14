@@ -25,34 +25,50 @@ type AndroidEmulatorCrashDump = {
 };
 
 /**
+ * The directory of the emulator's Crashpad databases: `$ANDROID_TMP` when the emulator's
+ * environment sets it, otherwise `/tmp/android-<user>`. The emulator ignores `TMPDIR`, so this is
+ * not `os.tmpdir()`.
+ */
+export function getAndroidEmulatorCrashDatabaseRoot(androidTmp: string | undefined): string {
+  return androidTmp || path.join('/tmp', `android-${os.userInfo().username}`);
+}
+
+/**
  * Uploads the minidumps that the Android Emulator wrote after `since`. The emulator stores them in
- * its Crashpad database, `<tmp>/android-<user>/emu-crash-<version>.db/<state>/<uuid>.dmp`, which
- * is lost when the worker VM stops. A dump has the native stack of a crash, which the emulator
- * output does not show.
+ * its Crashpad database, `<root>/emu-crash-<version>.db/<state>/<uuid>.dmp`, which is lost when
+ * the worker VM stops. A dump has the native stack of a crash, which the emulator output does not
+ * show.
  */
 export async function uploadAndroidEmulatorCrashDumpsAsync(
   ctx: CustomBuildContext,
   {
     deviceRunSessionId,
+    androidTmp,
     since,
     logger,
   }: {
     deviceRunSessionId: string;
+    /** `ANDROID_TMP` from the environment the emulator was launched with. */
+    androidTmp: string | undefined;
     since: Date;
     logger: bunyan;
   }
 ): Promise<void> {
-  const dumps = (await findCrashDumpsAsync(since))
+  const root = getAndroidEmulatorCrashDatabaseRoot(androidTmp);
+  const dumps = (await findCrashDumpsAsync(root, since))
     .sort((a, b) => b.modifiedAtMs - a.modifiedAtMs)
+    .filter(dump => {
+      if (dump.size <= MAX_CRASH_DUMP_BYTES) {
+        return true;
+      }
+      logger.warn(
+        `Skipping Android Emulator crash dump ${path.basename(dump.filePath)} (${formatBytes(dump.size)}); it is larger than ${formatBytes(MAX_CRASH_DUMP_BYTES)}.`
+      );
+      return false;
+    })
     .slice(0, MAX_CRASH_DUMPS);
   for (const dump of dumps) {
     const filename = path.basename(dump.filePath);
-    if (dump.size > MAX_CRASH_DUMP_BYTES) {
-      logger.warn(
-        `Skipping Android Emulator crash dump ${filename} (${formatBytes(dump.size)}); it is larger than ${formatBytes(MAX_CRASH_DUMP_BYTES)}.`
-      );
-      continue;
-    }
     try {
       const uploaded = await uploadDeviceRunSessionFileAsync(ctx, {
         filePath: dump.filePath,
@@ -88,8 +104,7 @@ export async function uploadAndroidEmulatorCrashDumpsAsync(
   }
 }
 
-async function findCrashDumpsAsync(since: Date): Promise<AndroidEmulatorCrashDump[]> {
-  const root = path.join(os.tmpdir(), `android-${os.userInfo().username}`);
+async function findCrashDumpsAsync(root: string, since: Date): Promise<AndroidEmulatorCrashDump[]> {
   const dumps: AndroidEmulatorCrashDump[] = [];
   for (const database of await readDirectoriesAsync(root)) {
     if (!CRASH_DATABASE_PATTERN.test(database)) {
