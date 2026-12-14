@@ -138,6 +138,7 @@ function createOptions(
     appId,
     prompt: 'Fix the failing test.',
     expoToken: 'expo-token',
+    agentRunWorkerToken: 'agent-run-worker-token',
     expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
     mcpUrl: 'https://staging-mcp.expo.test/mcp',
     pathEnv: '/usr/local/bin:/usr/bin',

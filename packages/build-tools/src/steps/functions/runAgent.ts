@@ -8,7 +8,9 @@ import {
 import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
+import { getStringEnvironmentSecretValue } from '../../utils/environmentSecrets';
 import { AGENT_KINDS, runAgentAsync } from '../utils/agentRun';
+import { AGENT_RUN_WORKER_TOKEN_ENV } from '../utils/agentRunLease';
 
 export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
@@ -114,6 +116,19 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         PATH: pathEnv,
         EAS_BUILD_NPM_CACHE_URL: npmCacheUrl,
       } = parsedEnv.data;
+      // Unlike `EXPO_TOKEN`, this token is not in `env`. `BuildContext` leaves it out of the env
+      // of the job, so it is read from the job secrets.
+      const agentRunWorkerToken = getStringEnvironmentSecretValue(
+        ctx.job.secrets?.environmentSecrets,
+        AGENT_RUN_WORKER_TOKEN_ENV
+      );
+      if (!agentRunWorkerToken) {
+        throw new SystemError(
+          `This agent job has no ${AGENT_RUN_WORKER_TOKEN_ENV} secret. ` +
+            'www gives one to every agent job, and the worker needs it to lease provider credentials. ' +
+            'Start a new agent run, and contact support if it happens again.'
+        );
+      }
       if (!ctx.expoApiV2BaseUrl) {
         throw new SystemError('Expo API URL is required to run an agent.');
       }
@@ -145,6 +160,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
           model,
           effort,
           expoToken,
+          agentRunWorkerToken,
           expoApiV2BaseUrl: ctx.expoApiV2BaseUrl,
           mcpUrl: mcpUrl.toString(),
           pathEnv,
