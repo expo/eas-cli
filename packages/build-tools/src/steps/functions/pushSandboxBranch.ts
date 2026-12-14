@@ -8,6 +8,7 @@ import {
 } from '@expo/steps';
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 
 import { fetchProjectArchiveSourceAsync } from '../../common/projectSources';
 import { CustomBuildContext } from '../../customBuildContext';
@@ -16,6 +17,12 @@ import {
   parseSandboxArtifactSource,
 } from '../utils/sandboxArtifactDownload';
 import { pushSandboxBundleBranchAsync } from '../utils/sandboxBranchPush';
+
+// A pattern becomes an argument of git, and an argument cannot contain a NUL.
+const AllowedPathsSchema = z
+  .array(z.string().regex(/^[^\0]+$/))
+  .min(1)
+  .optional();
 
 export function createPushSandboxBranchFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
@@ -49,6 +56,11 @@ export function createPushSandboxBranchFunction(ctx: CustomBuildContext): BuildF
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      BuildStepInput.createProvider({
+        id: 'allowed_paths',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.JSON,
+      }),
     ],
     outputProviders: [
       BuildStepOutput.createProvider({
@@ -68,6 +80,16 @@ export function createPushSandboxBranchFunction(ctx: CustomBuildContext): BuildF
       });
       const ref = (inputs.ref.value as string | undefined) || undefined;
       const requestedBranch = (inputs.branch.value as string | undefined) || undefined;
+      const allowedPathsResult = AllowedPathsSchema.safeParse(inputs.allowed_paths.value);
+      if (!allowedPathsResult.success) {
+        throw new UserError(
+          'EAS_PUSH_SANDBOX_BRANCH_INVALID_ALLOWED_PATHS',
+          '`allowed_paths` must be a list of one or more patterns, such as ["src/**", "*.md"]. ' +
+            'Set it to the patterns of the files that the commits may change, or remove it to ' +
+            'allow all files.',
+          { cause: allowedPathsResult.error }
+        );
+      }
 
       const projectArchiveResult = await asyncResult(fetchProjectArchiveSourceAsync(ctx));
       if (!projectArchiveResult.ok) {
@@ -100,6 +122,7 @@ export function createPushSandboxBranchFunction(ctx: CustomBuildContext): BuildF
           baseCommitHash: projectArchive.gitCommitHash,
           ref,
           branch,
+          allowedPaths: allowedPathsResult.data,
           signal,
         });
         outputs.branch.set(branch);
