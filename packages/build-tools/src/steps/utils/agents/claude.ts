@@ -53,14 +53,19 @@ export async function prepareClaudeCodeAsync({
     throw createProviderMismatchError('Claude Code', credentials);
   }
   const mcpServers = { [MCP_SERVER_NAME]: mcpServer, ...userMcpServers };
+  const mcpConfigServers = await Promise.all(
+    Object.entries(mcpServers).map(async ([name, { url, headers }]) => {
+      // Claude Code replaces `${VAR}` in `headers` with its environment variables, but passes the
+      // output of `headersHelper` as written.
+      const headersPath = path.join(homeDirectory, `mcp-headers-${name}.json`);
+      await fs.writeFile(headersPath, JSON.stringify(headers), { mode: 0o600 });
+      return [name, { type: 'http', url, headersHelper: `cat ${quoteForShell(headersPath)}` }];
+    })
+  );
   const mcpConfigPath = path.join(homeDirectory, 'mcp.json');
   await fs.writeFile(
     mcpConfigPath,
-    JSON.stringify({
-      mcpServers: Object.fromEntries(
-        Object.entries(mcpServers).map(([name, server]) => [name, { type: 'http', ...server }])
-      ),
-    }),
+    JSON.stringify({ mcpServers: Object.fromEntries(mcpConfigServers) }),
     { mode: 0o600 }
   );
   return {
@@ -90,6 +95,10 @@ export async function prepareClaudeCodeAsync({
     stdin: isResuming ? createContinuationPrompt(prompt) : prompt,
     secrets: [credentials.accessToken],
   };
+}
+
+function quoteForShell(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 function findUnconnectedMcpServersError(outputLine: string): Error | undefined {

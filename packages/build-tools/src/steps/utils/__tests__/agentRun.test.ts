@@ -185,14 +185,17 @@ describe(runAgentAsync, () => {
             expo: {
               type: 'http',
               url: 'https://staging-mcp.expo.test/mcp',
-              headers: {
-                Authorization: 'Bearer expo-token',
-                'X-Expo-Agent-Run-Id': agentRunId,
-              },
+              headersHelper: `cat '${path.join(agent.env.HOME, 'mcp-headers-expo.json')}'`,
             },
           },
         });
         expect(mcpConfig.mode).toBe(0o600);
+        const headers = agent.readHomeFile('mcp-headers-expo.json');
+        expect(JSON.parse(headers.content)).toEqual({
+          Authorization: 'Bearer expo-token',
+          'X-Expo-Agent-Run-Id': agentRunId,
+        });
+        expect(headers.mode).toBe(0o600);
         agent.exit(0);
       },
     });
@@ -281,15 +284,25 @@ describe(runAgentAsync, () => {
     leaseMock.mockResolvedValue(anthropicLease);
     const invocations = mockSpawn({
       onAgent: agent => {
-        expect(JSON.parse(agent.readHomeFile('mcp.json').content).mcpServers).toEqual({
+        const mcpConfig = agent.readHomeFile('mcp.json').content;
+        expect(JSON.parse(mcpConfig).mcpServers).toEqual({
           expo: expect.objectContaining({ type: 'http', url: 'https://staging-mcp.expo.test/mcp' }),
           linear: {
             type: 'http',
             url: 'https://mcp.linear.test/mcp',
-            headers: { Authorization: 'Bearer linear-token' },
+            headersHelper: `cat '${path.join(agent.env.HOME, 'mcp-headers-linear.json')}'`,
           },
-          my__docs: { type: 'http', url: 'https://docs.example.test/mcp', headers: {} },
+          my__docs: {
+            type: 'http',
+            url: 'https://docs.example.test/mcp',
+            headersHelper: `cat '${path.join(agent.env.HOME, 'mcp-headers-my__docs.json')}'`,
+          },
         });
+        expect(mcpConfig).not.toContain('LINEAR_TOKEN');
+        expect(JSON.parse(agent.readHomeFile('mcp-headers-linear.json').content)).toEqual({
+          Authorization: 'Bearer ${LINEAR_TOKEN}',
+        });
+        expect(JSON.parse(agent.readHomeFile('mcp-headers-my__docs.json').content)).toEqual({});
         agent.exit(0);
       },
     });
@@ -299,7 +312,7 @@ describe(runAgentAsync, () => {
         userMcpServers: {
           linear: {
             url: 'https://mcp.linear.test/mcp',
-            headers: { Authorization: 'Bearer linear-token' },
+            headers: { Authorization: 'Bearer ${LINEAR_TOKEN}' },
           },
           my__docs: { url: 'https://docs.example.test/mcp', headers: {} },
         },
