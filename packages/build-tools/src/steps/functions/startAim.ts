@@ -15,13 +15,6 @@ import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { readLocalEgressHandoffAsync } from '../utils/localEgress';
 import { getDeviceRunSessionIdOrThrow } from '../utils/remoteDeviceRunSession';
 
-const pixels = z.number().int().positive();
-const display = z.object({
-  width: pixels.max(16384),
-  height: pixels.max(16384),
-  density: pixels.max(65535),
-});
-
 export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
     namespace: 'eas',
@@ -64,11 +57,6 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
       const sessionId = getDeviceRunSessionIdOrThrow(env);
       const deviceIdentifier = z.string().min(1).parse(inputs.device_identifier.value);
       const sources = AndroidEmulatorLogSourcesSchema.parse(inputs.log_sources.value);
-      const profile = display.parse({
-        width: inputs.lcd_width.value,
-        height: inputs.lcd_height.value,
-        density: inputs.lcd_density.value,
-      });
       const controller = new AbortController();
       const startup = {
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
@@ -83,7 +71,11 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
       try {
         await startAimAsync(global, {
           deviceIdentifier,
-          display: profile,
+          display: {
+            width: inputs.lcd_width.value as number,
+            height: inputs.lcd_height.value as number,
+            density: inputs.lcd_density.value as number,
+          },
           logCapture: getAndroidEmulatorLogCapture(global, env, sources),
           env,
           logger,

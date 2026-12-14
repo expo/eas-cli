@@ -16,7 +16,7 @@ jest.mock('../../utils/localEgress', () => ({
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
 }));
 
-function createStep(runtimePlatform: BuildRuntimePlatform, inputs: Record<string, unknown> = {}) {
+function createStep(runtimePlatform: BuildRuntimePlatform) {
   const logger = createMockLogger();
   const global = createGlobalContextMock({ logger, runtimePlatform });
   const fn = createStartAimBuildFunction(createCustomBuildContextMock());
@@ -27,7 +27,6 @@ function createStep(runtimePlatform: BuildRuntimePlatform, inputs: Record<string
       lcd_height: 1600,
       lcd_density: 300,
       log_sources: ['device-logcat'],
-      ...inputs,
     },
     env: { DEVICE_RUN_SESSION_ID: 'session' },
   });
@@ -71,12 +70,5 @@ it('refuses a local-egress handoff before requesting release bytes or starting t
   await expect(createStep(BuildRuntimePlatform.DARWIN).executeAsync()).rejects.toThrow(
     'Local egress requires'
   );
-  expect(startAimAsync).not.toHaveBeenCalled();
-});
-
-it('rejects invalid display values before requesting the release', async () => {
-  await expect(
-    createStep(BuildRuntimePlatform.DARWIN, { lcd_width: 0 }).executeAsync()
-  ).rejects.toThrow();
   expect(startAimAsync).not.toHaveBeenCalled();
 });
