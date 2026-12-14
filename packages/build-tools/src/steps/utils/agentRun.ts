@@ -112,7 +112,7 @@ export async function runAgentAsync({
       headers: { Authorization: `Bearer ${expoToken}`, 'X-Expo-Agent-Run-Id': agentRunId },
     };
     for (const { url, headers } of Object.values(userMcpServers)) {
-      for (const secret of [url, ...Object.values(headers)]) {
+      for (const secret of new Set([url, new URL(url).href, ...Object.values(headers)])) {
         addBuildLogMask(secret);
       }
     }
