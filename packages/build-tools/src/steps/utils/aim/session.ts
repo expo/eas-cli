@@ -11,7 +11,7 @@ import { AIM_SERIAL_ENV, AIM_VIDEO_SOCKET_ENV } from '../../../utils/deviceSessi
 import { withDeviceRunSessionTimeoutAsync } from '../deviceRunSessionTimeout';
 import { findAvailablePortAsync } from '../remoteDeviceRunSession';
 import { downloadAimReleaseAsync } from './artifacts';
-import { prepareAimSdkAsync } from './sdk';
+import { prepareAndroidToolsDarwin } from './sdk';
 
 // Android SDK pixel_9 display. Android uses density for layout and xdpi/ydpi for physical units.
 const PIXEL_9_DISPLAY = {
@@ -147,7 +147,7 @@ async function prepareDeviceAsync(
   { env, logger, logCapture }: BootOptions,
   signal: AbortSignal
 ) {
-  const sdk = await prepareAimSdkAsync(work, env, logger, signal);
+  const sdk = await prepareAndroidToolsDarwin(work, env, logger, signal);
   const sdkEnv = {
     ANDROID_HOME: sdk,
     ANDROID_SDK_ROOT: sdk,

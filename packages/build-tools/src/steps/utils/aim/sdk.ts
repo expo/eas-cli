@@ -2,64 +2,64 @@ import downloadFile from '@expo/downloader';
 import { type bunyan } from '@expo/logger';
 import type { BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
-import fs from 'node:fs/promises';
+import fs from 'fs-extra';
 import path from 'node:path';
 
 import { checkFileSizeAsync } from './artifacts';
 
-// Both archives are for Darwin.
-const PLATFORM_TOOLS = {
+type ToolArchive = { url: string; bytes: number };
+
+const PLATFORM_TOOLS: ToolArchive = {
   url: 'https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.zip',
-  bytes: 16602139,
+  bytes: 16_602_139,
 };
-const COMMAND_LINE_TOOLS = {
+const COMMAND_LINE_TOOLS: ToolArchive = {
   url: 'https://dl.google.com/android/repository/commandlinetools-mac_arm64-17093898_latest.zip',
-  bytes: 148818148,
+  bytes: 148_818_148,
 };
 
 /** Stock Darwin workers have a JDK and aapt2. Add adb for AIM and avdmanager for Device Hub. */
-export async function prepareAimSdkAsync(
+export async function prepareAndroidToolsDarwin(
   work: string,
   env: BuildStepEnv,
   logger: bunyan,
   signal: AbortSignal
 ): Promise<string> {
-  const installed = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
+  const installedSdk = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
   if (
-    installed &&
-    (await Promise.all(
-      ['platform-tools/adb', 'cmdline-tools/latest/bin/avdmanager'].map(file =>
-        fs.access(path.join(installed, file))
-      )
-    ).then(
-      () => true,
-      () => false
-    ))
+    installedSdk &&
+    (await fs.pathExists(path.join(installedSdk, 'platform-tools/adb'))) &&
+    (await fs.pathExists(path.join(installedSdk, 'cmdline-tools/latest/bin/avdmanager')))
   ) {
-    return installed;
+    return installedSdk;
   }
+
   const sdk = path.join(work, 'sdk');
   await fs.mkdir(sdk);
+  await downloadAndUnpackAsync(PLATFORM_TOOLS, sdk);
+  await downloadAndUnpackAsync(COMMAND_LINE_TOOLS, work);
+
+  // The ZIP contains cmdline-tools/ but the SDK expects cmdline-tools/latest/.
   const commandLineTools = path.join(sdk, 'cmdline-tools');
-  const unpack = async (
-    { url, bytes }: typeof PLATFORM_TOOLS,
+  await fs.mkdir(commandLineTools);
+  await fs.rename(path.join(work, 'cmdline-tools'), path.join(commandLineTools, 'latest'));
+  return sdk;
+
+  async function downloadAndUnpackAsync(
+    { url, bytes }: ToolArchive,
     destination: string
-  ): Promise<void> => {
+  ): Promise<void> {
     const name = path.basename(url);
     const archive = path.join(work, name);
     const started = Date.now();
+
     signal.throwIfAborted();
     await downloadFile(url, archive, { retry: 1, timeout: 60_000 });
     signal.throwIfAborted();
     await checkFileSizeAsync(archive, bytes);
     logger.info(`Downloaded ${name} (${bytes} bytes) in ${Date.now() - started} ms.`);
+
     await spawn('/usr/bin/ditto', ['-x', '-k', archive, destination], { signal, timeout: 90_000 });
     await fs.rm(archive);
-  };
-  // The command-line ZIP contains cmdline-tools/ at its root. Normalize it to the SDK layout.
-  await unpack(PLATFORM_TOOLS, sdk);
-  await unpack(COMMAND_LINE_TOOLS, work);
-  await fs.mkdir(commandLineTools);
-  await fs.rename(path.join(work, 'cmdline-tools'), path.join(commandLineTools, 'latest'));
-  return sdk;
+  }
 }

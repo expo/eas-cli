@@ -9,7 +9,7 @@ import { createMockLogger } from '../../../../__tests__/utils/logger';
 import { AndroidEmulatorLogRing } from '../../../../utils/androidEmulatorLogCapture';
 import { getDeviceSessionPlatform } from '../../../../utils/deviceSessionPlatform';
 import { downloadAimReleaseAsync } from '../artifacts';
-import { prepareAimSdkAsync } from '../sdk';
+import { prepareAndroidToolsDarwin } from '../sdk';
 import { startAimAsync, stopAimAsync } from '../session';
 
 jest.mock('@expo/turtle-spawn');
@@ -29,7 +29,7 @@ const options = {
 beforeEach(() => {
   jest.clearAllMocks();
   // Use real private directories on both macOS and Linux.
-  jest.mocked(prepareAimSdkAsync).mockResolvedValue('/sdk');
+  jest.mocked(prepareAndroidToolsDarwin).mockResolvedValue('/sdk');
   jest.mocked(downloadAimReleaseAsync).mockImplementation(async work => {
     const runtimeArchive = path.join(work, 'runtime.tar.gz');
     const image = path.join(work, 'guest.dmg');
@@ -189,7 +189,7 @@ it('stops startup on timeout and waits for outstanding writes before cleanup', a
     expect((await fs.stat(work)).isDirectory()).toBe(true);
     await jest.advanceTimersByTimeAsync(500);
     await cleanup;
-    expect(prepareAimSdkAsync).not.toHaveBeenCalled();
+    expect(prepareAndroidToolsDarwin).not.toHaveBeenCalled();
     await expect(fs.stat(work)).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     jest.useRealTimers();
@@ -201,7 +201,7 @@ it('allows a 326-second cold start after download', async () => {
   const global = createGlobalContextMock();
   try {
     const booting = new Promise<void>(started => {
-      jest.mocked(prepareAimSdkAsync).mockImplementationOnce(async () => {
+      jest.mocked(prepareAndroidToolsDarwin).mockImplementationOnce(async () => {
         started();
         await new Promise<void>(resolve => setTimeout(resolve, 326_000));
         return '/sdk';
@@ -224,7 +224,7 @@ it('cancels boot after the mount, controller and unlock budget expires', async (
   try {
     const booting = new Promise<AbortSignal>(started => {
       jest
-        .mocked(prepareAimSdkAsync)
+        .mocked(prepareAndroidToolsDarwin)
         .mockImplementationOnce(async (_work, _env, _logger, signal) => {
           started(signal);
           await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()));
