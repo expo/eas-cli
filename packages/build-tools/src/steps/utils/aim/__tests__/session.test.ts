@@ -157,6 +157,19 @@ it('boots the pinned guest with its profile and stops only the data and mount it
   await expect(fs.stat(work)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('honors a stop while the workspace is being created and releases the job for reuse', async () => {
+  const global = createGlobalContextMock();
+  const startup = startAimAsync(global, options);
+  const stopped = stopAimAsync(global);
+  await expect(startup).rejects.toMatchObject({ name: 'AbortError' });
+  await stopped;
+  expect(downloadAimReleaseAsync).not.toHaveBeenCalled();
+
+  await startAimAsync(global, options);
+  await stopAimAsync(global);
+  expect(downloadAimReleaseAsync).toHaveBeenCalledTimes(1);
+});
+
 it('cleans up the completed file when the other download fails', async () => {
   const global = createGlobalContextMock();
   const download = jest.mocked(downloadAimReleaseAsync).mockImplementationOnce(async work => {

@@ -1,7 +1,7 @@
 import { type bunyan } from '@expo/logger';
 import type { BuildStepEnv, BuildStepGlobalContext } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
-import { spawn as spawnProcess } from 'node:child_process';
+import { type ChildProcess, spawn as spawnProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -23,204 +23,36 @@ type BootOptions = {
   logCapture: AndroidEmulatorLogCapture;
 };
 
-const AIM_ARTIFACT_TIMEOUT_MS = 5 * 60_000;
+const DOWNLOAD_PHASE = { name: 'AIM release downloads', timeoutMs: 5 * 60_000 };
 // Covers preflight, mount (2 min), controller start (90 s) and Android readiness (8 min).
-const AIM_BOOT_STEP_TIMEOUT_MS = 14 * 60_000;
+const BOOT_PHASE = { name: 'AIM startup', timeoutMs: 14 * 60_000 };
 const SERVICE_READY_TIMEOUT_MS = 8 * 60_000;
 
-const sessions = new WeakMap<BuildStepGlobalContext, () => Promise<void>>();
-
-export async function stopAimAsync(global: BuildStepGlobalContext): Promise<void> {
-  const stop = sessions.get(global);
-  if (stop) {
-    await stop();
-    sessions.delete(global);
-  }
-}
+const sessions = new WeakMap<BuildStepGlobalContext, AimSession>();
 
 export async function startAimAsync(
   global: BuildStepGlobalContext,
-  { deviceIdentifier, display, env, signal, logger, logCapture }: BootOptions
+  options: BootOptions
 ): Promise<void> {
-  if (sessions.has(global)) {
-    throw new Error('This job already owns an AIM session.');
-  }
-  signal.throwIfAborted();
-
-  // Darwin UNIX socket paths are limited to 104 bytes. The controller keeps DATA and
-  // its sibling state under this job-owned directory, independent of the worker TMPDIR.
-  const work = await fs.mkdtemp('/private/tmp/eas-aim-');
-  if (signal.aborted || sessions.has(global)) {
-    await fs.rm(work, { recursive: true, force: true });
-    signal.throwIfAborted();
-    throw new Error('This job already owns an AIM session.');
-  }
-  const data = path.join(work, 'data');
-  const mount = path.join(work, 'image');
-  const kit = path.join(work, 'kit');
-  const bin = path.join(kit, 'bin');
-  const aimctl = path.join(bin, 'aimctl');
-  const profilePath = path.join(work, 'display.properties');
-  const launchEnv: NodeJS.ProcessEnv = {
-    PATH: env.PATH,
-    HOME: env.HOME,
-    TMPDIR: env.TMPDIR,
-    ANDROID_USER_HOME: env.ANDROID_USER_HOME,
-    AIM_PHONE_DISPLAY_PROFILE: profilePath,
-    AIM_VIDEO_STREAM: '1',
-  };
-  const args = ['--data', data];
-  let adb: string;
-  let sdkEnv: BuildStepEnv = {};
-  const readers: { kill(): boolean }[] = [];
-  let mountCreated = false;
-  let startAttempted = false;
-  let stopped: Promise<void> | undefined;
-  const lifetime = new AbortController();
-  const startupSignal = AbortSignal.any([signal, lifetime.signal]);
-  let inFlight: Promise<unknown> | undefined;
-
-  function track<T>(operation: Promise<T>): Promise<T> {
-    inFlight = operation;
-    return operation;
-  }
-
-  function capture(
-    command: string,
-    commandArgs: string[],
-    source: 'device-logcat' | 'emulator-output'
-  ): void {
-    if (!logCapture.sources.includes(source)) {
-      return;
-    }
-    const reader = spawnProcess(command, commandArgs, {
-      env: launchEnv,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    reader.on('error', error => logger.warn({ err: error }, `Could not capture AIM ${source}.`));
-    readers.push(reader);
-    logCapture.attach(reader.stdout, path.join(work, `${source}.log`), source);
-  }
-
-  async function bootAsync(bootSignal: AbortSignal): Promise<void> {
-    const bootStarted = Date.now();
-    const sdk = await prepareAimSdkAsync(work, env, logger, bootSignal);
-    sdkEnv = {
-      ANDROID_HOME: sdk,
-      ANDROID_SDK_ROOT: sdk,
-      PATH: [path.join(sdk, 'platform-tools'), path.join(sdk, 'cmdline-tools/latest/bin'), env.PATH]
-        .filter(Boolean)
-        .join(path.delimiter),
-    };
-    Object.assign(launchEnv, sdkEnv);
-    adb = path.join(sdk, 'platform-tools/adb');
-    const profile = await readAimDisplayProfileAsync(
-      deviceIdentifier,
-      { ...env, ...sdkEnv },
-      display
-    );
-    await fs.mkdir(kit);
-    await spawn('/usr/bin/tar', ['-xzf', runtimeArchive, '-C', kit], {
-      env: launchEnv,
-      signal: bootSignal,
-      timeout: 60_000,
-    });
-    await fs.rm(runtimeArchive);
-    const properties = Object.entries(profile)
-      .map(([key, value]) => `${key}=${value}\n`)
-      .join('');
-    await fs.writeFile(profilePath, properties, { mode: 0o600 });
-    await fs.mkdir(mount);
-    mountCreated = true;
-    bootSignal.throwIfAborted();
-    // Allow attach and controller startup to settle before stop/detach. Killing the parent
-    // mid-command can leave an hdiutil mount or a newly daemonized controller behind.
-    await spawn(
-      '/usr/bin/hdiutil',
-      ['attach', '-readonly', '-nobrowse', '-owners', 'off', '-mountpoint', mount, image],
-      { env: launchEnv, timeout: 120_000 }
-    );
-    bootSignal.throwIfAborted();
-    capture('/usr/bin/tail', ['-n', '+1', '-F', `${data}.aimctl/log`], 'emulator-output');
-    startAttempted = true;
-    // Keep guest files accessible to Android services even when the worker process has a
-    // restrictive umask. The shell changes only this child's mask and preserves the worker UID.
-    await spawn(
-      '/bin/sh',
-      [
-        '-c',
-        'umask 022 && exec "$@"',
-        'aim-launch',
-        aimctl,
-        ...args,
-        'start',
-        '--image',
-        path.join(mount, 'derived'),
-        '--host-runtime',
-        bin,
-        '--userdata',
-        mount,
-        '--adb-port',
-        String(port),
-        '--headless',
-        '--refresh-rate',
-        '120',
-      ],
-      { env: launchEnv, timeout: 90_000 }
-    );
-    await withDeviceRunSessionTimeoutAsync(
-      { name: 'AIM readiness', signal: bootSignal, timeoutMs: SERVICE_READY_TIMEOUT_MS },
-      signal => waitForAimAsync(adb, port, profile, launchEnv, signal)
-    );
-    capture(adb, ['-s', serial, 'logcat', '-v', 'threadtime'], 'device-logcat');
-    logger.info(
-      `AIM is ready on ${serial} (${deviceIdentifier}) after ${Date.now() - bootStarted} ms.`
-    );
-  }
-
-  async function cleanupAsync(): Promise<void> {
-    lifetime.abort();
-    // Timeouts reject before the underlying transfer or native command has settled.
-    await inFlight?.catch(() => {});
-    for (const reader of readers) {
-      reader.kill();
-    }
-    if (startAttempted) {
-      // aimctl verifies the resident's cleanup receipt and userdata detach before returning.
-      await spawn(aimctl, [...args, 'stop'], { env: launchEnv, timeout: 210_000 });
-      await spawn(adb, ['disconnect', serial], { env: launchEnv, timeout: 8_000 }).catch(() =>
-        logger.warn(`Could not disconnect the stopped AIM transport ${serial}.`)
-      );
-      startAttempted = false;
-    }
-    if (mountCreated && (await fs.stat(mount)).dev !== (await fs.stat(work)).dev) {
-      await spawn('/usr/bin/hdiutil', ['detach', mount], {
-        env: launchEnv,
-        timeout: 80_000,
-      });
-    }
-    await fs.rm(work, { recursive: true, force: true });
-  }
-
-  sessions.set(
-    global,
-    () =>
-      (stopped ??= cleanupAsync().catch(error => {
-        stopped = undefined; // Keep ownership if a stop/detach needs retrying.
-        throw error;
-      }))
+  const { session, work } = await reserveSessionAsync(global, options.signal);
+  const { runtimeArchive, image } = await runStartupPhaseAsync(session, DOWNLOAD_PHASE, () =>
+    downloadAimReleaseAsync(work, options.logger)
   );
-  const { runtimeArchive, image } = await withDeviceRunSessionTimeoutAsync(
-    { name: 'AIM release downloads', timeoutMs: AIM_ARTIFACT_TIMEOUT_MS, signal: startupSignal },
-    () => track(downloadAimReleaseAsync(work, logger))
-  );
+
   const port = await findAvailablePortAsync();
-  const serial = `127.0.0.1:${port}`;
-  await withDeviceRunSessionTimeoutAsync(
-    { name: 'AIM startup', timeoutMs: AIM_BOOT_STEP_TIMEOUT_MS, signal: startupSignal },
-    bootSignal => track(bootAsync(bootSignal))
-  );
-  startupSignal.throwIfAborted();
+  const bootStarted = Date.now();
+  const readyDevice = await runStartupPhaseAsync(session, BOOT_PHASE, async signal => {
+    const device = await prepareDeviceAsync(work, port, options, signal);
+    await unpackRuntimeAsync(device, runtimeArchive, signal);
+    await mountImageAsync(session, device, image, signal);
+    await startControllerAsync(session, device, signal);
+    await waitForAimAsync(device, signal);
+    return device;
+  });
+
+  session.signal.throwIfAborted();
+  captureLogs(session, readyDevice, 'device-logcat');
+  const { sdkEnv, data, serial } = readyDevice;
   global.updateEnv({
     ...global.env,
     ...sdkEnv,
@@ -228,56 +60,264 @@ export async function startAimAsync(
     ANDROID_SERIAL: serial,
     [AIM_SERIAL_ENV]: serial,
   });
+  options.logger.info(
+    `AIM is ready on ${serial} (${options.deviceIdentifier}) after ${Date.now() - bootStarted} ms.`
+  );
 }
 
-async function waitForAimAsync(
-  adb: string,
+export async function stopAimAsync(global: BuildStepGlobalContext): Promise<void> {
+  const session = sessions.get(global);
+  if (!session) {
+    return;
+  }
+  // Concurrent stops share one cleanup. A failed stop or detach can be retried.
+  session.cleanup ??= cleanupSessionAsync(session).catch(error => {
+    session.cleanup = undefined;
+    throw error;
+  });
+  await session.cleanup;
+  sessions.delete(global);
+}
+
+type AimSession = {
+  workspace: Promise<string>;
+  lifetime: AbortController;
+  signal: AbortSignal;
+  inFlight?: Promise<unknown>;
+  readers: ChildProcess[];
+  mount?: { path: string; env: NodeJS.ProcessEnv };
+  controller?: AimDevice;
+  cleanup?: Promise<void>;
+};
+
+async function reserveSessionAsync(
+  global: BuildStepGlobalContext,
+  signal: AbortSignal
+): Promise<{ session: AimSession; work: string }> {
+  if (sessions.has(global)) {
+    throw new Error('This job already owns an AIM session.');
+  }
+  signal.throwIfAborted();
+
+  // Register before the first await so an immediate stop can cancel startup.
+  const lifetime = new AbortController();
+  const session: AimSession = {
+    // Darwin UNIX socket paths are limited to 104 bytes, including the controller's suffixes.
+    workspace: fs.mkdtemp('/private/tmp/eas-aim-'),
+    lifetime,
+    signal: AbortSignal.any([signal, lifetime.signal]),
+    readers: [],
+  };
+  sessions.set(global, session);
+  try {
+    const work = await session.workspace;
+    session.signal.throwIfAborted();
+    return { session, work };
+  } catch (error) {
+    await stopAimAsync(global);
+    throw error;
+  }
+}
+
+function runStartupPhaseAsync<T>(
+  session: AimSession,
+  phase: { name: string; timeoutMs: number },
+  run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  // A timeout rejects before a download or native command settles. Keep the underlying
+  // promise so cleanup can wait before detaching the image or deleting the directory.
+  return withDeviceRunSessionTimeoutAsync({ ...phase, signal: session.signal }, signal => {
+    const operation = run(signal);
+    session.inFlight = operation;
+    return operation;
+  });
+}
+
+type AimDevice = Awaited<ReturnType<typeof prepareDeviceAsync>>;
+
+async function prepareDeviceAsync(
+  work: string,
   port: number,
-  profile: AimDisplayOverride,
-  env: NodeJS.ProcessEnv,
+  { deviceIdentifier, display, env, logger, logCapture }: BootOptions,
+  signal: AbortSignal
+) {
+  const sdk = await prepareAimSdkAsync(work, env, logger, signal);
+  const sdkEnv = {
+    ANDROID_HOME: sdk,
+    ANDROID_SDK_ROOT: sdk,
+    PATH: [path.join(sdk, 'platform-tools'), path.join(sdk, 'cmdline-tools/latest/bin'), env.PATH]
+      .filter(Boolean)
+      .join(path.delimiter),
+  };
+  const profile = await readAimDisplayProfileAsync(
+    deviceIdentifier,
+    { ...env, ...sdkEnv },
+    display
+  );
+  const profilePath = path.join(work, 'display.properties');
+  const properties = Object.entries(profile)
+    .map(([key, value]) => `${key}=${value}\n`)
+    .join('');
+  await fs.writeFile(profilePath, properties, { mode: 0o600 });
+
+  const kit = path.join(work, 'kit');
+  const bin = path.join(kit, 'bin');
+  return {
+    work,
+    kit,
+    bin,
+    aimctl: path.join(bin, 'aimctl'),
+    data: path.join(work, 'data'),
+    mount: path.join(work, 'image'),
+    adb: path.join(sdk, 'platform-tools/adb'),
+    port,
+    serial: `127.0.0.1:${port}`,
+    profile,
+    logger,
+    logCapture,
+    sdkEnv,
+    launchEnv: {
+      ...sdkEnv,
+      HOME: env.HOME,
+      TMPDIR: env.TMPDIR,
+      ANDROID_USER_HOME: env.ANDROID_USER_HOME,
+      AIM_PHONE_DISPLAY_PROFILE: profilePath,
+      AIM_VIDEO_STREAM: '1',
+    },
+  };
+}
+
+async function unpackRuntimeAsync(
+  { kit, launchEnv }: AimDevice,
+  runtimeArchive: string,
   signal: AbortSignal
 ): Promise<void> {
-  const serial = `127.0.0.1:${port}`;
-  const options = { env, signal, timeout: 8_000 };
+  await fs.mkdir(kit);
+  await spawn('/usr/bin/tar', ['-xzf', runtimeArchive, '-C', kit], {
+    env: launchEnv,
+    signal,
+    timeout: 60_000,
+  });
+  await fs.rm(runtimeArchive);
+}
+
+async function mountImageAsync(
+  session: AimSession,
+  { mount, launchEnv }: AimDevice,
+  image: string,
+  signal: AbortSignal
+): Promise<void> {
+  await fs.mkdir(mount);
+  session.mount = { path: mount, env: launchEnv };
+  // Let attach and start settle before cleanup. Killing either command mid-flight
+  // can leave a mounted volume or a background controller behind.
+  signal.throwIfAborted();
+  await spawn(
+    '/usr/bin/hdiutil',
+    ['attach', '-readonly', '-nobrowse', '-owners', 'off', '-mountpoint', mount, image],
+    { env: launchEnv, timeout: 120_000 }
+  );
+}
+
+async function startControllerAsync(
+  session: AimSession,
+  device: AimDevice,
+  signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted();
+  const { aimctl, data, mount, bin, port, launchEnv } = device;
+  captureLogs(session, device, 'emulator-output');
+  // The resident can outlive a failed start command.
+  session.controller = device;
+  // Android services need to traverse the directories created by guest-init.
+  // Set the mask only for aimctl and its children.
+  await spawn(
+    '/bin/sh',
+    [
+      '-c',
+      'umask 022 && exec "$@"',
+      'aim-launch',
+      aimctl,
+      '--data',
+      data,
+      'start',
+      '--image',
+      path.join(mount, 'derived'),
+      '--host-runtime',
+      bin,
+      '--userdata',
+      mount,
+      '--adb-port',
+      String(port),
+      '--headless',
+      '--refresh-rate',
+      '120',
+    ],
+    { env: launchEnv, timeout: 90_000 }
+  );
+}
+
+async function waitForAimAsync(device: AimDevice, signal: AbortSignal): Promise<void> {
+  await withDeviceRunSessionTimeoutAsync(
+    { name: 'AIM readiness', signal, timeoutMs: SERVICE_READY_TIMEOUT_MS },
+    async readySignal => {
+      while (!(await isAndroidReadyAsync(device, readySignal))) {
+        await delay(500, undefined, { signal: readySignal });
+      }
+      await verifyDisplayAsync(device, readySignal);
+    }
+  );
+}
+
+async function isAndroidReadyAsync(
+  { adb, port, serial, launchEnv }: AimDevice,
+  signal: AbortSignal
+): Promise<boolean> {
+  signal.throwIfAborted();
+  const options = { env: launchEnv, signal, timeout: 8_000 };
   const query = [
     'getprop ro.hardware',
     'getprop ro.boot.aim.adb.port',
     'getprop sys.boot_completed',
     'am get-started-user-state 0',
   ].join('; ');
-  for (;;) {
+  // adbd accepts connections before ActivityManager is available.
+  let output: string;
+  try {
+    await spawn(adb, ['connect', serial], options);
+    const probe = await spawn(adb, ['-s', serial, 'shell', query], options);
+    output = probe.stdout;
+  } catch (error) {
     signal.throwIfAborted();
-    // adbd accepts connections before ActivityManager is available. The port
-    // property identifies the guest started by this controller.
-    let output: string;
-    try {
-      await spawn(adb, ['connect', serial], options);
-      const probe = await spawn(adb, ['-s', serial, 'shell', query], options);
-      output = probe.stdout;
-    } catch (error) {
-      signal.throwIfAborted();
-      if (
-        error instanceof Error &&
-        'code' in error &&
-        (error.code === 'ENOENT' || error.code === 'EACCES')
-      ) {
-        throw error;
-      }
-      await delay(500, undefined, { signal });
-      continue;
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'EACCES')
+    ) {
+      throw error;
     }
-    const [hardware, adbPort, booted, user] = output.trimEnd().split(/\r?\n/);
-    if (hardware && adbPort) {
-      if (hardware !== 'aim' || adbPort !== String(port)) {
-        throw new Error(`Unexpected Android guest on ${serial}. Check the AIM controller log.`);
-      }
-      if (booted === '1' && user === 'RUNNING_UNLOCKED') {
-        break;
-      }
-    }
-    await delay(500, undefined, { signal });
+    return false;
   }
-  const { stdout } = await spawn(adb, ['-s', serial, 'shell', 'wm size; wm density'], options);
+
+  const [hardware, adbPort, booted, user] = output.trimEnd().split(/\r?\n/);
+  if (!hardware || !adbPort) {
+    return false;
+  }
+  if (hardware !== 'aim' || adbPort !== String(port)) {
+    throw new Error(`Unexpected Android guest on ${serial}. Check the AIM controller log.`);
+  }
+  return booted === '1' && user === 'RUNNING_UNLOCKED';
+}
+
+async function verifyDisplayAsync(
+  { adb, serial, profile, launchEnv }: AimDevice,
+  signal: AbortSignal
+): Promise<void> {
+  const { stdout } = await spawn(adb, ['-s', serial, 'shell', 'wm size; wm density'], {
+    env: launchEnv,
+    signal,
+    timeout: 8_000,
+  });
   const size = `Physical size: ${profile.width}x${profile.height}`;
   const density = `Physical density: ${profile.density}`;
   if (stdout.trim().replaceAll('\r', '') !== `${size}\n${density}`) {
@@ -285,4 +325,56 @@ async function waitForAimAsync(
       `Unexpected AIM display. Expected ${size} and ${density}, received ${stdout.trim()}.`
     );
   }
+}
+
+function captureLogs(
+  session: AimSession,
+  { logCapture, logger, launchEnv, adb, serial, data, work }: AimDevice,
+  source: 'device-logcat' | 'emulator-output'
+): void {
+  if (!logCapture.sources.includes(source)) {
+    return;
+  }
+  const [command, ...args] =
+    source === 'device-logcat'
+      ? [adb, '-s', serial, 'logcat', '-v', 'threadtime']
+      : ['/usr/bin/tail', '-n', '+1', '-F', `${data}.aimctl/log`];
+  const reader = spawnProcess(command, args, {
+    env: launchEnv,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  reader.on('error', error => logger.warn({ err: error }, `Could not capture AIM ${source}.`));
+  session.readers.push(reader);
+  logCapture.attach(reader.stdout, path.join(work, `${source}.log`), source);
+}
+
+async function cleanupSessionAsync(session: AimSession): Promise<void> {
+  session.lifetime.abort();
+  // Startup reports a failed mkdtemp. In that case there are no resources to release.
+  const work = await session.workspace.catch(() => undefined);
+  if (!work) {
+    return;
+  }
+  await session.inFlight?.catch(() => {});
+  for (const reader of session.readers) {
+    reader.kill();
+  }
+  session.readers.length = 0;
+  if (session.controller) {
+    const { aimctl, data, adb, serial, launchEnv, logger } = session.controller;
+    // aimctl verifies the resident's cleanup receipt and userdata detach before returning.
+    await spawn(aimctl, ['--data', data, 'stop'], { env: launchEnv, timeout: 210_000 });
+    await spawn(adb, ['disconnect', serial], { env: launchEnv, timeout: 8_000 }).catch(() =>
+      logger.warn(`Could not disconnect the stopped AIM transport ${serial}.`)
+    );
+    session.controller = undefined;
+  }
+  if (session.mount) {
+    const { path: mount, env } = session.mount;
+    if ((await fs.stat(mount)).dev !== (await fs.stat(work)).dev) {
+      await spawn('/usr/bin/hdiutil', ['detach', mount], { env, timeout: 80_000 });
+    }
+    session.mount = undefined;
+  }
+  await fs.rm(work, { recursive: true, force: true });
 }
