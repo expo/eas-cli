@@ -1,6 +1,5 @@
 import { type BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
-import npa from 'npm-package-arg';
 import semver from 'semver';
 import { z } from 'zod';
 
@@ -10,6 +9,12 @@ const PackageNames = {
   argent: '@swmansion/argent',
   appium: 'appium',
 };
+
+const KNOWN_NON_REGISTRY_SCHEME =
+  /^(?:https?:\/\/|file:|npm:|git(?:\+(?:https?|ssh|file|rsync|ftp))?:|github:|gitlab:|bitbucket:|gist:)/i;
+const LOCAL_PATH_PREFIX = /^(?:\.|\/|~\/|[a-zA-Z]:[/\\])/;
+const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const ARCHIVE_EXTENSION = /\.(?:tgz|tar\.gz|tar)$/i;
 
 /** Resolve an explicit request once, so comparison and installation use the same version. */
 export async function resolveSimulatorPackageVersionAsync(
@@ -23,10 +28,9 @@ export async function resolveSimulatorPackageVersionAsync(
     return exact.version + (exact.build.length ? `+${exact.build.join('.')}` : '');
   }
   // A tarball URL, file, directory, git, or alias spec has no registry version, and `npm view`
-  // rejects it. Pass it through: it never matches a warm tool's version, so the session starts
-  // cold and installs it as given. Classify the spec the way npm does, so a bare `serve-sim.tgz`
-  // counts as a file.
-  if (!isRegistrySpec(`${PackageNames[engine]}@${requested}`)) {
+  // rejects it. Pass it through: warm session claiming skips non-semver specs and starts cold,
+  // where the installer handles the spec as given.
+  if (isNonRegistrySpec(requested)) {
     return requested;
   }
   // Use npm's configured registry and revalidate metadata instead of trusting a cached dist-tag.
@@ -55,13 +59,18 @@ export async function resolveSimulatorPackageVersionAsync(
   return resolved;
 }
 
-/** True for an exact version, range, or dist-tag. False for an alias, file, URL, or git spec. */
-function isRegistrySpec(packageSpec: string): boolean {
-  try {
-    const { type } = npa(packageSpec);
-    return type === 'version' || type === 'range' || type === 'tag';
-  } catch {
-    // Keep a spec npm cannot parse on the `npm view` path, which reports the error.
+/**
+ * True for specs with no registry version (tarball URLs, files, directories, git specs, and `npm:`
+ * aliases). False for semver ranges, dist-tags, and unrecognized/malformed specs so `npm view`
+ * resolves or reports an error for them.
+ */
+function isNonRegistrySpec(requested: string): boolean {
+  const trimmed = requested.trim();
+  if (KNOWN_NON_REGISTRY_SCHEME.test(trimmed) || LOCAL_PATH_PREFIX.test(trimmed)) {
     return true;
   }
+  if (ANY_SCHEME.test(trimmed)) {
+    return false;
+  }
+  return ARCHIVE_EXTENSION.test(trimmed) || trimmed.includes('/');
 }

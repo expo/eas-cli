@@ -22,6 +22,8 @@ it.each([
   'file:../serve-sim.tgz',
   'serve-sim.tgz',
   './serve-sim.tgz',
+  '../serve-sim',
+  'example/serve-sim',
   'github:example/serve-sim#main',
   'git+https://github.com/example/serve-sim.git',
   'npm:@example/serve-sim@1.2.3',
@@ -32,6 +34,36 @@ it.each([
       resolveSimulatorPackageVersionAsync('serve-sim', requested, { env: {} })
     ).resolves.toBe(requested);
     expect(spawn).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  ['serve-sim', '@expo/serve-sim', 'not a valid spec'],
+  ['serve-sim', '@expo/serve-sim', 'workspace:*'],
+  ['serve-sim', '@expo/serve-sim', 'ftp://artifacts.example.com/serve-sim.tgz'],
+  ['agent-device', 'agent-device', '1.2.3:invalid'],
+] as const)(
+  'keeps malformed or unsupported specs on the registry lookup path (%s: %s)',
+  async (engine, name, requested) => {
+    const error = new Error('invalid spec');
+    jest.mocked(spawn).mockRejectedValue(error);
+    await expect(resolveSimulatorPackageVersionAsync(engine, requested, { env: {} })).rejects.toBe(
+      error
+    );
+    expect(spawn).toHaveBeenCalledWith(
+      'npm',
+      [
+        'view',
+        `${name}@${requested}`,
+        'version',
+        '--json',
+        '--prefer-online',
+        '--prefer-offline=false',
+        '--offline=false',
+        '--fetch-retries=0',
+      ],
+      { env: {}, signal: undefined, stdio: 'pipe', timeout: 30_000 }
+    );
   }
 );
 
