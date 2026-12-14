@@ -59,7 +59,14 @@ export async function prepareClaudeCodeAsync({
       // output of `headersHelper` as written.
       const headersPath = path.join(homeDirectory, `mcp-headers-${name}.json`);
       await fs.writeFile(headersPath, JSON.stringify(headers), { mode: 0o600 });
-      return [name, { type: 'http', url, headersHelper: `cat ${quoteForShell(headersPath)}` }];
+      return [
+        name,
+        {
+          type: 'http',
+          url: encodeUrlForClaudeCode(url),
+          headersHelper: `cat ${quoteForShell(headersPath)}`,
+        },
+      ];
     })
   );
   const mcpConfigPath = path.join(homeDirectory, 'mcp.json');
@@ -95,6 +102,12 @@ export async function prepareClaudeCodeAsync({
     stdin: isResuming ? createContinuationPrompt(prompt) : prompt,
     secrets: [credentials.accessToken],
   };
+}
+
+export function encodeUrlForClaudeCode(url: string): string {
+  // Percent-encode `{` and `}` to prevent Claude Code from expanding `${VAR}` with its environment
+  // variables.
+  return new URL(url).href.replaceAll('{', '%7B').replaceAll('}', '%7D');
 }
 
 function quoteForShell(value: string): string {

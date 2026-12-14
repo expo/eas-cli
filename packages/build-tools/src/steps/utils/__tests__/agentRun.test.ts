@@ -289,7 +289,7 @@ describe(runAgentAsync, () => {
           expo: expect.objectContaining({ type: 'http', url: 'https://staging-mcp.expo.test/mcp' }),
           linear: {
             type: 'http',
-            url: 'https://mcp.linear.test/mcp',
+            url: 'https://mcp.linear.test/mcp?team=$%7BLINEAR_TEAM%7D',
             headersHelper: `cat '${path.join(agent.env.HOME, 'mcp-headers-linear.json')}'`,
           },
           my__docs: {
@@ -298,7 +298,7 @@ describe(runAgentAsync, () => {
             headersHelper: `cat '${path.join(agent.env.HOME, 'mcp-headers-my__docs.json')}'`,
           },
         });
-        expect(mcpConfig).not.toContain('LINEAR_TOKEN');
+        expect(mcpConfig).not.toContain('${');
         expect(JSON.parse(agent.readHomeFile('mcp-headers-linear.json').content)).toEqual({
           Authorization: 'Bearer ${LINEAR_TOKEN}',
         });
@@ -311,7 +311,7 @@ describe(runAgentAsync, () => {
       createOptions({
         userMcpServers: {
           linear: {
-            url: 'https://mcp.linear.test/mcp',
+            url: 'https://mcp.linear.test/mcp?team=${LINEAR_TEAM}',
             headers: { Authorization: 'Bearer ${LINEAR_TOKEN}' },
           },
           my__docs: { url: 'https://docs.example.test/mcp', headers: {} },
@@ -427,7 +427,7 @@ describe(runAgentAsync, () => {
     }
   );
 
-  it('registers the URLs, their normalized forms and header values of the user MCP servers with the build log secrets filter before starting the agent', async () => {
+  it('registers the URLs, their normalized and percent-encoded forms and header values of the user MCP servers with the build log secrets filter before starting the agent', async () => {
     leaseMock.mockResolvedValue(anthropicLease);
     const addBuildLogMask = jest.fn();
     const invocations = mockSpawn({
@@ -437,7 +437,8 @@ describe(runAgentAsync, () => {
           ['https://mcp.linear.test/?token=url-token'],
           ['Bearer linear-token'],
           ['linear-team'],
-          ['https://docs.example.test/mcp'],
+          ['https://docs.example.test/mcp?space={docs}'],
+          ['https://docs.example.test/mcp?space=%7Bdocs%7D'],
           ['anthropic-access-token'],
         ]);
         agent.exit(0);
@@ -452,7 +453,7 @@ describe(runAgentAsync, () => {
             url: 'https://mcp.linear.test?token=url-token',
             headers: { Authorization: 'Bearer linear-token', 'X-Team': 'linear-team' },
           },
-          docs: { url: 'https://docs.example.test/mcp', headers: {} },
+          docs: { url: 'https://docs.example.test/mcp?space={docs}', headers: {} },
         },
       })
     );

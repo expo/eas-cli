@@ -15,7 +15,7 @@ import {
   type McpServer,
   createProjectContextPrompt,
 } from './agents/agent';
-import { CLAUDE_CODE_CLI, prepareClaudeCodeAsync } from './agents/claude';
+import { CLAUDE_CODE_CLI, encodeUrlForClaudeCode, prepareClaudeCodeAsync } from './agents/claude';
 import { CODEX_CLI, prepareCodexAsync } from './agents/codex';
 import { Sentry } from '../../sentry';
 import { installIsolatedNpmPackageAsync } from '../../utils/installIsolatedNpmPackageAsync';
@@ -112,7 +112,12 @@ export async function runAgentAsync({
       headers: { Authorization: `Bearer ${expoToken}`, 'X-Expo-Agent-Run-Id': agentRunId },
     };
     for (const { url, headers } of Object.values(userMcpServers)) {
-      for (const secret of new Set([url, new URL(url).href, ...Object.values(headers)])) {
+      for (const secret of new Set([
+        url,
+        new URL(url).href,
+        encodeUrlForClaudeCode(url),
+        ...Object.values(headers),
+      ])) {
         addBuildLogMask(secret);
       }
     }
