@@ -1,4 +1,4 @@
-import { SystemError } from '@expo/eas-build-job';
+import { EnvironmentSecretType, SystemError } from '@expo/eas-build-job';
 import turtleSpawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
 import { spawn } from 'node:child_process';
@@ -22,7 +22,20 @@ const installMock = jest.mocked(turtleSpawn);
 const spawnMock = jest.mocked(spawn);
 const leaseMock = jest.mocked(leaseAgentRunProviderCredentialsAsync);
 
+const appId = '5d2f1c9e-7a3b-4e68-9b0c-2f4a6d8e1c35';
 const ctx = {
+  job: {
+    appId,
+    secrets: {
+      environmentSecrets: [
+        {
+          name: 'EAS_AGENT_RUN_WORKER_TOKEN',
+          type: EnvironmentSecretType.STRING,
+          value: 'agent-run-worker-token',
+        },
+      ],
+    },
+  },
   expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
   mcpServerUrl: 'wss://staging-mcp.expo.test',
   runtimeApi: { addBuildLogMask: jest.fn() },
@@ -96,13 +109,12 @@ describe(createRunAgentBuildFunction, () => {
 
     await runAsync();
 
-    expect(leaseMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
-        expoToken: 'expo-token',
-        agentRunId: '0199b0a0-1111-7222-8333-444455556666',
-      })
-    );
+    const [leaseOptions] = leaseMock.mock.calls[0];
+    expect(leaseOptions).toMatchObject({
+      expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
+      agentRunWorkerToken: 'agent-run-worker-token',
+    });
+    expect(Object.values(leaseOptions)).not.toContain('expo-token');
     const npmEnv = installMock.mock.calls[0][2]!.env!;
     const agentEnv = spawnMock.mock.calls[0][2].env!;
     expect(Object.keys(npmEnv).sort()).toEqual(['HOME', 'PATH']);
@@ -116,6 +128,17 @@ describe(createRunAgentBuildFunction, () => {
     ]);
     expect(agentEnv.PATH).toBe('/usr/local/bin:/usr/bin');
     expect(agentEnv.HOME).not.toBe('/home/expo');
+  });
+
+  it('tells the agent the project ID of its job', async () => {
+    mockSuccessfulRun();
+
+    await runAsync();
+
+    const agentArgs = spawnMock.mock.calls[0][1];
+    expect(agentArgs[agentArgs.indexOf('--append-system-prompt') + 1]).toContain(
+      `the Expo project with ID ${appId}.`
+    );
   });
 
   it('hands the build log secrets filter to the agent run', async () => {
@@ -211,6 +234,14 @@ describe(createRunAgentBuildFunction, () => {
     ['an empty model', { inputs: { ...inputs, model: { value: '' } } }],
     ['an empty effort level', { inputs: { ...inputs, effort: { value: '' } } }],
     ['no EXPO_TOKEN', { env: { ...env, EXPO_TOKEN: '' } }],
+    ['no agent run worker token', { ctx: { ...ctx, job: { appId } } }],
+    [
+      'an agent run worker token only in the step environment',
+      {
+        ctx: { ...ctx, job: { appId } },
+        env: { ...env, EAS_AGENT_RUN_WORKER_TOKEN: 'agent-run-worker-token' },
+      },
+    ],
     ['no PATH', { env: { ...env, PATH: '' } }],
     ['no Expo API URL', { ctx: { ...ctx, expoApiV2BaseUrl: undefined } }],
     ['no MCP server URL', { ctx: { ...ctx, mcpServerUrl: undefined } }],

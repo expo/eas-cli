@@ -8,7 +8,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 import { leaseAgentRunProviderCredentialsAsync } from './agentRunLease';
-import { type AgentCli, type AgentInvocation, type AgentLogMessage } from './agents/agent';
+import {
+  type AgentCli,
+  type AgentInvocation,
+  type AgentLogMessage,
+  createProjectContextPrompt,
+} from './agents/agent';
 import { CLAUDE_CODE_CLI, prepareClaudeCodeAsync } from './agents/claude';
 import { CODEX_CLI, prepareCodexAsync } from './agents/codex';
 import { Sentry } from '../../sentry';
@@ -28,10 +33,12 @@ const OUTPUT_CLOSE_GRACE_PERIOD_MS = 5_000;
 export async function runAgentAsync({
   agentKind,
   agentRunId,
+  appId,
   prompt,
   model,
   effort,
   expoToken,
+  agentRunWorkerToken,
   expoApiV2BaseUrl,
   mcpUrl,
   pathEnv,
@@ -42,10 +49,12 @@ export async function runAgentAsync({
 }: {
   agentKind: AgentKind;
   agentRunId: string;
+  appId: string;
   prompt: string;
   model?: string;
   effort?: string;
   expoToken: string;
+  agentRunWorkerToken: string;
   expoApiV2BaseUrl: string;
   /** The Expo MCP server's streamable HTTP endpoint. */
   mcpUrl: string;
@@ -55,7 +64,7 @@ export async function runAgentAsync({
   addBuildLogMask: (secret: string) => void;
   signal: AbortSignal;
 }): Promise<void> {
-  const leaseOptions = { expoApiV2BaseUrl, expoToken, agentRunId, signal };
+  const leaseOptions = { expoApiV2BaseUrl, agentRunWorkerToken, signal };
   let credentials = await leaseAgentRunProviderCredentialsAsync(leaseOptions);
 
   const runDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-agent-run-'));
@@ -99,6 +108,7 @@ export async function runAgentAsync({
       url: mcpUrl,
       headers: { Authorization: `Bearer ${expoToken}`, 'X-Expo-Agent-Run-Id': agentRunId },
     };
+    const systemPrompt = createProjectContextPrompt(appId);
     logger.info('Starting the agent.');
     for (let isResuming = false; ; isResuming = true) {
       signal.throwIfAborted();
@@ -109,6 +119,7 @@ export async function runAgentAsync({
             homeDirectory,
             minimalEnv,
             mcpServer,
+            systemPrompt,
             prompt,
             model,
             effort,
@@ -121,6 +132,7 @@ export async function runAgentAsync({
             homeDirectory,
             minimalEnv,
             mcpServer,
+            systemPrompt,
             prompt,
             model,
             effort,

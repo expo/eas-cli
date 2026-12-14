@@ -112,6 +112,9 @@ export interface AndroidBuildProfile extends PlatformBuildProfile {
   autoIncrement?: AndroidVersionAutoIncrement;
 
   keystoreName?: string;
+
+  // artifacts
+  uploadDebugSymbols?: boolean;
 }
 
 export interface IosBuildProfile extends PlatformBuildProfile {
@@ -131,6 +134,9 @@ export interface IosBuildProfile extends PlatformBuildProfile {
 
   // versions
   autoIncrement?: IosVersionAutoIncrement;
+
+  // artifacts
+  uploadDebugSymbols?: boolean;
 }
 
 export type BuildProfile<TPlatform extends Platform = Platform> = TPlatform extends Platform.ANDROID

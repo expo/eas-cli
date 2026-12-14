@@ -28,6 +28,7 @@ export async function prepareClaudeCodeAsync({
   homeDirectory,
   minimalEnv,
   mcpServer,
+  systemPrompt,
   prompt,
   model,
   effort,
@@ -37,6 +38,7 @@ export async function prepareClaudeCodeAsync({
   homeDirectory: string;
   minimalEnv: Record<string, string>;
   mcpServer: McpServer;
+  systemPrompt: string;
   prompt: string;
   model: string | undefined;
   effort: string | undefined;
@@ -62,6 +64,7 @@ export async function prepareClaudeCodeAsync({
       // gets one.
       ...['--tools', '', '--allowedTools', `mcp__${MCP_SERVER_NAME}`],
       ...['--mcp-config', mcpConfigPath, '--strict-mcp-config'],
+      ...['--append-system-prompt', systemPrompt],
       ...(model ? [`--model=${model}`] : []),
       ...(effort ? [`--effort=${effort}`] : []),
     ],

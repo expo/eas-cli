@@ -1,5 +1,29 @@
 # @expo/eas-json
 
+## 28.3.1
+
+No changes in this release.
+
+## 28.3.0
+
+### Minor Changes
+
+- Add `android.uploadDebugSymbols` to build profiles, which uploads the R8 mapping file of an Android build to Expo Observe so Java and Kotlin crashes are deobfuscated. ([#5052](https://github.com/expo/eas-cli/pull/5052) by [@kadikraman](https://github.com/kadikraman))
+
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+No changes in this release.
+
+## 28.1.0
+
+### Minor Changes
+
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+
 ## 28.0.0
 
 No changes in this release.

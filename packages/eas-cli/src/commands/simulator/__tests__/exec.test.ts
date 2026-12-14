@@ -1,14 +1,14 @@
-import { loadEnvFiles, loadProjectEnv } from '@expo/env';
 import spawnAsync from '@expo/spawn-async';
 import { Config } from '@oclif/core';
 
+import { loadSimulatorExecEnvAsync } from '../../../simulator/env';
 import SimulatorExec from '../exec';
 
-jest.mock('@expo/env', () => ({
-  loadEnvFiles: jest.fn(),
-  loadProjectEnv: jest.fn(),
-}));
 jest.mock('@expo/spawn-async');
+jest.mock('../../../simulator/env', () => ({
+  ...jest.requireActual('../../../simulator/env'),
+  loadSimulatorExecEnvAsync: jest.fn(),
+}));
 
 function getMockOclifConfig(): Config {
   const config = new Config({ root: __dirname });
@@ -25,6 +25,7 @@ describe(SimulatorExec, () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(loadSimulatorExecEnvAsync).mockResolvedValue();
     jest.mocked(spawnAsync).mockResolvedValue({} as never);
   });
 
@@ -40,7 +41,7 @@ describe(SimulatorExec, () => {
     return { command, getContextAsync };
   }
 
-  it('loads local env files and spawns the supplied command with inherited stdio', async () => {
+  it('loads the session env and spawns the supplied command with inherited stdio', async () => {
     const { command, getContextAsync } = createCommand(['agent-device', 'touch', '@e2']);
 
     await command.runAsync();
@@ -48,10 +49,7 @@ describe(SimulatorExec, () => {
     expect(getContextAsync).toHaveBeenCalledWith(SimulatorExec, {
       nonInteractive: true,
     });
-    expect(loadProjectEnv).toHaveBeenCalledWith(projectDir, { silent: true });
-    expect(loadEnvFiles).toHaveBeenCalledWith([`${projectDir}/.env.eas-simulator`], {
-      force: true,
-    });
+    expect(loadSimulatorExecEnvAsync).toHaveBeenCalledWith(projectDir);
     expect(spawnAsync).toHaveBeenCalledWith(
       'agent-device',
       ['touch', '@e2'],
@@ -118,8 +116,21 @@ describe(SimulatorExec, () => {
       'No command provided. Run `eas simulator:exec <command> [args...]`.'
     );
     expect(getContextAsync).not.toHaveBeenCalled();
-    expect(loadProjectEnv).not.toHaveBeenCalled();
-    expect(loadEnvFiles).not.toHaveBeenCalled();
+    expect(loadSimulatorExecEnvAsync).not.toHaveBeenCalled();
+    expect(spawnAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not spawn the command when there is no ready session', async () => {
+    jest
+      .mocked(loadSimulatorExecEnvAsync)
+      .mockRejectedValue(
+        new Error('No simulator session found in /test/project/.env.eas-simulator.')
+      );
+    const { command } = createCommand(['npx', 'agent-device', 'apps']);
+
+    await expect(command.runAsync()).rejects.toThrow(
+      'No simulator session found in /test/project/.env.eas-simulator.'
+    );
     expect(spawnAsync).not.toHaveBeenCalled();
   });
 
@@ -139,19 +150,6 @@ describe(SimulatorExec, () => {
         stdio: 'inherit',
         env: process.env,
       })
-    );
-  });
-
-  it('loads simulator-specific env after regular env files', async () => {
-    const { command } = createCommand(['agent-device', 'touch', '@e2']);
-    await command.runAsync();
-
-    expect(loadProjectEnv).toHaveBeenCalledWith(projectDir, { silent: true });
-    expect(loadEnvFiles).toHaveBeenCalledWith([`${projectDir}/.env.eas-simulator`], {
-      force: true,
-    });
-    expect(jest.mocked(loadProjectEnv).mock.invocationCallOrder[0]).toBeLessThan(
-      jest.mocked(loadEnvFiles).mock.invocationCallOrder[0]
     );
   });
 });

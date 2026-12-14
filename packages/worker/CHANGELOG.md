@@ -1,5 +1,32 @@
 # @expo/worker
 
+## 28.3.1
+
+No changes in this release.
+
+## 28.3.0
+
+### Patch Changes
+
+- Copy the shared type declarations into the directory where the worker tarball is built, so build-tools compiles there. ([#5047](https://github.com/expo/eas-cli/pull/5047) by [@hSATAC](https://github.com/hSATAC))
+- Skip the project dependencies report for build jobs that carry `builder`. ([#4933](https://github.com/expo/eas-cli/pull/4933) by [@hSATAC](https://github.com/hSATAC))
+
+## 28.2.0
+
+No changes in this release.
+
+## 28.1.1
+
+### Patch Changes
+
+- Skip unused package-manager version checks during worker startup. ([#5030](https://github.com/expo/eas-cli/pull/5030) by [@gwdp](https://github.com/gwdp))
+
+## 28.1.0
+
+### Minor Changes
+
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+
 ## 28.0.0
 
 ### Patch Changes

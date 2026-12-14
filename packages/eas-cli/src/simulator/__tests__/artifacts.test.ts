@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import fetch, { Response } from '../../fetch';
+import { Response } from '../../fetch';
+import { fetchSimulatorResponseAsync } from '../http';
 import { DeviceRunSessionStatus } from '../../graphql/generated';
 import Log from '../../log';
 import { promptAsync, selectAsync } from '../../prompts';
@@ -17,7 +18,7 @@ import {
 } from '../artifacts';
 import { downloadSimulatorFileAsync } from '../download';
 
-jest.mock('../../fetch');
+jest.mock('../http');
 jest.mock('../../log');
 jest.mock('../../ora', () => ({
   ora: () => ({ start: () => ({ succeed: jest.fn(), fail: jest.fn() }) }),
@@ -162,20 +163,21 @@ it('requires output without prompting in noninteractive mode', async () => {
 
 it('downloads from storage without a preview bearer or redirect restrictions', async () => {
   const response = new Response(Readable.from(['logs']));
-  jest.mocked(fetch).mockResolvedValue(response);
+  jest.mocked(fetchSimulatorResponseAsync).mockResolvedValue(response);
   jest.mocked(downloadSimulatorFileAsync).mockImplementation(async (_output, getResponse) => {
     await expect(getResponse(new AbortController().signal)).resolves.toBe(response);
     return '/logs.ndjson';
   });
   await downloadSimulatorArtifactAsync(session(), 'simulator-log', options);
-  expect(fetch).toHaveBeenCalledWith(first.downloadUrl, {
+  expect(fetchSimulatorResponseAsync).toHaveBeenCalledWith(first.downloadUrl, {
     signal: expect.any(AbortSignal),
     timeout: 30_000,
+    redirect: 'follow',
   });
 });
 
 it('redacts signed URLs from storage failures', async () => {
-  jest.mocked(fetch).mockRejectedValue(new Error(first.downloadUrl));
+  jest.mocked(fetchSimulatorResponseAsync).mockRejectedValue(new Error(first.downloadUrl));
   jest.mocked(downloadSimulatorFileAsync).mockImplementation(async (_output, getResponse) => {
     await getResponse(new AbortController().signal);
     return '/logs.ndjson';
@@ -186,9 +188,10 @@ it('redacts signed URLs from storage failures', async () => {
 });
 
 it('closes an unfinished HTTP error response without exposing storage credentials', async () => {
-  const actualFetch = jest.requireActual<typeof import('../../fetch')>('../../fetch').default;
+  const actualFetch =
+    jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync;
   const actualDownload = jest.requireActual<typeof import('../download')>('../download');
-  jest.mocked(fetch).mockImplementation(actualFetch);
+  jest.mocked(fetchSimulatorResponseAsync).mockImplementation(actualFetch);
   jest
     .mocked(downloadSimulatorFileAsync)
     .mockImplementation(actualDownload.downloadSimulatorFileAsync);
@@ -224,6 +227,62 @@ it('closes an unfinished HTTP error response without exposing storage credential
     expect(await fs.readdir(directory)).toEqual([]);
   } finally {
     clearTimeout(deadline);
+    server.closeAllConnections();
+    await new Promise<void>(resolve =>
+      server.close(() => {
+        resolve();
+      })
+    );
+    await fs.remove(directory);
+  }
+});
+
+it('selects individual IPS artifacts and saves their original native contents', async () => {
+  const actualFetch =
+    jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync;
+  const actualDownload = jest.requireActual<typeof import('../download')>('../download');
+  jest.mocked(fetchSimulatorResponseAsync).mockImplementation(actualFetch);
+  jest
+    .mocked(downloadSimulatorFileAsync)
+    .mockImplementation(actualDownload.downloadSimulatorFileAsync);
+  const reports = [
+    '{"app_name":"Fixture 서울 🌲","incident_id":"first"}\n{"incident":"first"}\n',
+    '{"app_name":"Fixture 서울 🌲","incident_id":"second"}\n{"incident":"second"}\n',
+  ];
+  const requested: string[] = [];
+  const server = createServer((request, response) => {
+    requested.push(request.url ?? '');
+    response.end(reports[request.url === '/second.ips' ? 1 : 0]);
+  });
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sim-artifact-ips-'));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const crashes = ['first', 'second'].map(id => ({
+    ...artifact(id, 'simulator-crash'),
+    name: 'Crash report (SIM-A)',
+    filename: `${id}.ips`,
+    downloadUrl: `${baseUrl}/${id}.ips`,
+    metadata: { __eas_type: 'simulator-crash', udid: 'SIM-A' },
+  }));
+  try {
+    await expect(
+      downloadSimulatorArtifactAsync(session([...crashes, first]), 'simulator-crash', options)
+    ).rejects.toThrow('Choose an artifact with --artifact');
+    expect(requested).toEqual([]);
+    for (const [index, crash] of crashes.entries()) {
+      const output = path.join(directory, crash.filename);
+      await downloadSimulatorArtifactAsync(session([...crashes, first]), 'simulator-crash', {
+        output,
+        artifact: index + 1,
+        nonInteractive: true,
+        json: true,
+      });
+      expect(await fs.readFile(output, 'utf8')).toBe(reports[index]);
+      expect((await fs.stat(output)).mode & 0o777).toBe(0o600);
+    }
+    expect(requested).toEqual(['/first.ips', '/second.ips']);
+    expect((await fs.readdir(directory)).sort()).toEqual(['first.ips', 'second.ips']);
+  } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve =>
       server.close(() => {

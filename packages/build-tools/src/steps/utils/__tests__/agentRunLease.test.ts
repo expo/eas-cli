@@ -11,11 +11,9 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-const agentRunId = '0199b0a0-1111-7222-8333-444455556666';
 const options = {
   expoApiV2BaseUrl: 'https://staging-api.expo.test/v2/',
-  expoToken: 'expo-token',
-  agentRunId,
+  agentRunWorkerToken: 'agent-run-worker-token',
 };
 
 function createResponse(status: number, body: unknown): Response {
@@ -32,7 +30,7 @@ function createResponse(status: number, body: unknown): Response {
 }
 
 describe(leaseAgentRunProviderCredentialsAsync, () => {
-  it('leases Anthropic credentials with the job token', async () => {
+  it('leases Anthropic credentials with only the agent run worker token', async () => {
     const lease = { provider: 'anthropic', accessToken: 'access-token' };
     fetchMock.mockResolvedValue(
       createResponse(200, { data: { ...lease, expiresAt: '2026-10-06T12:00:00.000Z' } })
@@ -42,11 +40,9 @@ describe(leaseAgentRunProviderCredentialsAsync, () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(`https://staging-api.expo.test/v2/agent-runs/${agentRunId}/auth-lease`);
-    expect(init).toMatchObject({
-      method: 'POST',
-      headers: { Authorization: 'Bearer expo-token' },
-    });
+    expect(url).toBe('https://staging-api.expo.test/v2/agent-run-worker/auth-lease');
+    expect(init).toMatchObject({ method: 'POST' });
+    expect(init?.headers).toEqual({ 'expo-agent-run-worker-token': 'agent-run-worker-token' });
   });
 
   it('leases OpenAI credentials', async () => {

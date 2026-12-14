@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 
-import fetch, { Headers, RequestError, Response } from '../../fetch';
+import { Headers, RequestError, Response } from '../../fetch';
+import { fetchSimulatorResponseAsync } from '../http';
 import { DeviceRunSessionByIdQuery, DeviceRunSessionStatus } from '../../graphql/generated';
 import {
   fetchSimulatorPreviewAsync,
@@ -11,11 +12,7 @@ import {
   streamSimulatorPreviewAsync,
 } from '../preview';
 
-jest.mock('../../fetch', () => ({
-  __esModule: true,
-  ...jest.requireActual('../../fetch'),
-  default: jest.fn(),
-}));
+jest.mock('../http');
 
 const preview = {
   deviceRunSessionId: 'session-id',
@@ -36,7 +33,7 @@ function session(
 
 function rejectWithStatus(status: number): void {
   jest
-    .mocked(fetch)
+    .mocked(fetchSimulatorResponseAsync)
     .mockRejectedValue(
       new RequestError('not found', new Response(Readable.from(['']), { status }))
     );
@@ -106,11 +103,14 @@ describe(resolveSimulatorPreviewAsync, () => {
 
 describe(fetchSimulatorPreviewAsync, () => {
   it('requests the route on the preview API origin with header authentication', async () => {
-    jest.mocked(fetch).mockResolvedValue(new Response('{}'));
+    jest.mocked(fetchSimulatorResponseAsync).mockResolvedValue(new Response('{}'));
     await fetchSimulatorPreviewAsync(preview, '/logs', { query: { snapshot: '1' } });
-    expect(fetch).toHaveBeenCalledWith('https://preview.test/logs?snapshot=1', expect.anything());
-    expect(jest.mocked(fetch).mock.calls[0][1]?.redirect).toBe('error');
-    const headers = new Headers(jest.mocked(fetch).mock.calls[0][1]?.headers);
+    expect(fetchSimulatorResponseAsync).toHaveBeenCalledWith(
+      'https://preview.test/logs?snapshot=1',
+      expect.anything()
+    );
+    expect(jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.redirect).toBe('error');
+    const headers = new Headers(jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.headers);
     expect(headers.get('authorization')).toBe('Bearer secret-token');
   });
 
@@ -129,9 +129,9 @@ describe(fetchSimulatorPreviewAsync, () => {
     });
     await new Promise<void>(resolve => source.listen(0, '127.0.0.1', resolve));
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockImplementationOnce(
-        jest.requireActual<typeof import('../../fetch')>('../../fetch').default
+        jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync
       );
     try {
       await expect(
@@ -163,7 +163,7 @@ describe(fetchSimulatorPreviewAsync, () => {
   });
 
   it('reports an offline preview tunnel before interpreting the route failure', async () => {
-    jest.mocked(fetch).mockRejectedValue(
+    jest.mocked(fetchSimulatorResponseAsync).mockRejectedValue(
       new RequestError(
         'https://preview.test/?token=secret-token',
         new Response(Readable.from(['secret response']), {
@@ -186,7 +186,7 @@ describe(fetchSimulatorPreviewAsync, () => {
     [500, 'HTTP 500'],
   ])('reports HTTP %s without exposing response bodies or credentials', async (status, message) => {
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockRejectedValue(
         new RequestError(
           'https://preview.test/?token=secret-token',
@@ -208,9 +208,9 @@ describe(fetchSimulatorPreviewAsync, () => {
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockImplementationOnce(
-        jest.requireActual<typeof import('../../fetch')>('../../fetch').default
+        jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync
       );
     let timeout: NodeJS.Timeout | undefined;
     try {
@@ -253,7 +253,9 @@ describe(fetchSimulatorPreviewAsync, () => {
   });
 
   it('does not expose URLs in connection errors', async () => {
-    jest.mocked(fetch).mockRejectedValueOnce(new Error('https://preview.test/?token=secret-token'));
+    jest
+      .mocked(fetchSimulatorResponseAsync)
+      .mockRejectedValueOnce(new Error('https://preview.test/?token=secret-token'));
     await expect(fetchSimulatorPreviewAsync(preview, '/logs')).rejects.toThrow(
       'Could not connect to the simulator preview API.'
     );
@@ -262,13 +264,16 @@ describe(fetchSimulatorPreviewAsync, () => {
 
 describe(fetchSimulatorPreviewJsonAsync, () => {
   it('requests JSON and returns the parsed response', async () => {
-    jest.mocked(fetch).mockResolvedValue(new Response('{"lines":[]}'));
+    jest.mocked(fetchSimulatorResponseAsync).mockResolvedValue(new Response('{"lines":[]}'));
     await expect(
       fetchSimulatorPreviewJsonAsync(preview, '/logs', { query: { snapshot: '1' } })
     ).resolves.toEqual({ lines: [] });
-    expect(fetch).toHaveBeenCalledWith('https://preview.test/logs?snapshot=1', expect.anything());
-    expect(jest.mocked(fetch).mock.calls[0][1]?.redirect).toBe('error');
-    const headers = new Headers(jest.mocked(fetch).mock.calls[0][1]?.headers);
+    expect(fetchSimulatorResponseAsync).toHaveBeenCalledWith(
+      'https://preview.test/logs?snapshot=1',
+      expect.anything()
+    );
+    expect(jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.redirect).toBe('error');
+    const headers = new Headers(jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.headers);
     expect(headers.get('accept')).toBe('application/json');
   });
 
@@ -282,7 +287,9 @@ describe(fetchSimulatorPreviewJsonAsync, () => {
   });
 
   it('does not expose response data in invalid JSON errors', async () => {
-    jest.mocked(fetch).mockResolvedValueOnce(new Response('secret-token invalid json'));
+    jest
+      .mocked(fetchSimulatorResponseAsync)
+      .mockResolvedValueOnce(new Response('secret-token invalid json'));
     const error = fetchSimulatorPreviewJsonAsync(preview, '/logs');
     await expect(error).rejects.toThrow('Could not read the simulator preview API response.');
     await expect(error).rejects.not.toThrow('secret-token');
@@ -293,7 +300,7 @@ describe(streamSimulatorPreviewAsync, () => {
   const signal = new AbortController().signal;
 
   function getRequestSignal(): AbortSignal | undefined {
-    return jest.mocked(fetch).mock.calls[0][1]?.signal ?? undefined;
+    return jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.signal ?? undefined;
   }
 
   it('parses SSE across chunk boundaries and reports the server closing the stream', async () => {
@@ -302,7 +309,7 @@ describe(streamSimulatorPreviewAsync, () => {
       'st\r\ndata: second\r\n\r\ndata: last\n\n',
     ]);
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
     const onData = jest.fn();
     await expect(streamSimulatorPreviewAsync(preview, '/logs', onData, { signal })).rejects.toThrow(
@@ -310,8 +317,8 @@ describe(streamSimulatorPreviewAsync, () => {
     );
     expect(onData.mock.calls).toEqual([['first\nsecond'], ['last']]);
     expect(getRequestSignal()?.aborted).toBe(true);
-    expect(jest.mocked(fetch).mock.calls[0][1]?.redirect).toBe('error');
-    const headers = new Headers(jest.mocked(fetch).mock.calls[0][1]?.headers);
+    expect(jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.redirect).toBe('error');
+    const headers = new Headers(jest.mocked(fetchSimulatorResponseAsync).mock.calls[0][1]?.headers);
     expect(headers.get('accept')).toBe('text/event-stream');
   });
 
@@ -324,7 +331,7 @@ describe(streamSimulatorPreviewAsync, () => {
 
   it('stops when the signal aborts and releases the response', async () => {
     const body = new PassThrough();
-    jest.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+    jest.mocked(fetchSimulatorResponseAsync).mockImplementationOnce(async (_url, init) => {
       init?.signal?.addEventListener('abort', () => body.destroy(new Error('aborted')));
       return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
     });
@@ -343,7 +350,7 @@ describe(streamSimulatorPreviewAsync, () => {
 
   it('stops when the signal aborts while waiting for response headers', async () => {
     const abortController = new AbortController();
-    jest.mocked(fetch).mockImplementationOnce(
+    jest.mocked(fetchSimulatorResponseAsync).mockImplementationOnce(
       async (_url, init) =>
         await new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => {
@@ -364,7 +371,7 @@ describe(streamSimulatorPreviewAsync, () => {
   it('reports a stream that fails while reading without echoing its data', async () => {
     const body = new PassThrough();
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockResolvedValueOnce(
         new Response(body, { headers: { 'content-type': 'text/event-stream' } })
       );
@@ -375,7 +382,7 @@ describe(streamSimulatorPreviewAsync, () => {
   });
 
   it('rethrows handler errors unchanged and closes the connection', async () => {
-    jest.mocked(fetch).mockResolvedValueOnce(
+    jest.mocked(fetchSimulatorResponseAsync).mockResolvedValueOnce(
       new Response(Readable.from(['data: frame\n\n']), {
         headers: { 'content-type': 'text/event-stream' },
       })
@@ -404,9 +411,9 @@ describe(streamSimulatorPreviewAsync, () => {
       baseUrl: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`),
     };
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockImplementationOnce(
-        jest.requireActual<typeof import('../../fetch')>('../../fetch').default
+        jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync
       );
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     try {
@@ -443,9 +450,9 @@ describe(streamSimulatorPreviewAsync, () => {
       baseUrl: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`),
     };
     jest
-      .mocked(fetch)
+      .mocked(fetchSimulatorResponseAsync)
       .mockImplementationOnce(
-        jest.requireActual<typeof import('../../fetch')>('../../fetch').default
+        jest.requireActual<typeof import('../http')>('../http').fetchSimulatorResponseAsync
       );
     let timeout: NodeJS.Timeout | undefined;
     try {

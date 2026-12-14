@@ -61,6 +61,41 @@ test('source map uploads can be enabled for both platforms', async () => {
   expect(iosProfile.uploadSourceMaps).toBe(true);
 });
 
+test('debug symbols uploads can be enabled for each platform', async () => {
+  await fs.writeJson('/project/eas.json', {
+    build: {
+      production: {
+        android: { uploadDebugSymbols: true },
+        ios: { uploadDebugSymbols: true },
+      },
+    },
+  });
+
+  const accessor = EasJsonAccessor.fromProjectPath('/project');
+  const androidProfile = await EasJsonUtils.getBuildProfileAsync(
+    accessor,
+    Platform.ANDROID,
+    'production'
+  );
+  const iosProfile = await EasJsonUtils.getBuildProfileAsync(accessor, Platform.IOS, 'production');
+
+  expect(androidProfile.uploadDebugSymbols).toBe(true);
+  expect(iosProfile.uploadDebugSymbols).toBe(true);
+});
+
+test('debug symbols uploads cannot be enabled in the profile root', async () => {
+  await fs.writeJson('/project/eas.json', {
+    build: {
+      production: { uploadDebugSymbols: true },
+    },
+  });
+
+  const accessor = EasJsonAccessor.fromProjectPath('/project');
+  await expect(
+    EasJsonUtils.getBuildProfileAsync(accessor, Platform.IOS, 'production')
+  ).rejects.toThrow('"build.production.uploadDebugSymbols" is not allowed');
+});
+
 test('minimal valid eas.json for both platforms when reading eas.json from string', async () => {
   const accessor = EasJsonAccessor.fromRawString(
     JSON.stringify({

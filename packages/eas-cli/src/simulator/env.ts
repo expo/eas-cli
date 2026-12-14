@@ -7,6 +7,11 @@ import Log from '../log';
 
 export const SIMULATOR_DOTENV_FILE_NAME = '.env.eas-simulator';
 export const EAS_SIMULATOR_SESSION_ID = 'EAS_SIMULATOR_SESSION_ID';
+// "starting" until the session is ready. `eas simulator:exec` refuses to run while it is set,
+// because the file does not hold the session's connection variables yet. Write it before
+// EAS_SIMULATOR_SESSION_ID so that a reader which sees the session ID also sees the status.
+export const EAS_SIMULATOR_SESSION_STATUS = 'EAS_SIMULATOR_SESSION_STATUS';
+export const EAS_SIMULATOR_SESSION_STATUS_STARTING = 'starting';
 // Written for sessions started with `--egress local`; read by `eas simulator:egress`.
 export const EAS_SIMULATOR_EGRESS_URL = 'EAS_SIMULATOR_EGRESS_URL';
 export const EAS_SIMULATOR_EGRESS_TOKEN = 'EAS_SIMULATOR_EGRESS_TOKEN';
@@ -23,44 +28,122 @@ export function getSimulatorEnvFilePath(projectDir: string): string {
   return path.join(projectDir, SIMULATOR_DOTENV_FILE_NAME);
 }
 
+/**
+ * @returns the variables in the simulator dotenv file, or null when the file does not exist.
+ */
+async function readSimulatorEnvAsync(projectDir: string): Promise<Record<string, string> | null> {
+  try {
+    return parseDotenv(await fs.readFile(getSimulatorEnvFilePath(projectDir), 'utf8'));
+  } catch (err) {
+    if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export async function loadSimulatorEnvAsync(projectDir: string): Promise<void> {
-  const simulatorDotenvFilePath = getSimulatorEnvFilePath(projectDir);
+  loadProjectEnv(projectDir, { silent: true });
+  applySimulatorEnv(await readSimulatorEnvAsync(projectDir));
+  loadEnvFiles([getSimulatorEnvFilePath(projectDir)], { force: true });
+}
+
+/**
+ * Loads the environment for `eas simulator:exec`: the project env files, then the session from
+ * the simulator dotenv file. Throws when the file has no ready session. Without the session's
+ * connection variables, tools such as agent-device fall back to devices on this machine, so the
+ * command must not run.
+ */
+export async function loadSimulatorExecEnvAsync(projectDir: string): Promise<void> {
+  // Read the file once and use this snapshot for both the checks and the environment, so that a
+  // concurrent `eas simulator:stop` or `eas simulator:start` cannot change it between the two.
+  const simulatorEnv = await readSimulatorEnvAsync(projectDir);
+  const sessionId = simulatorEnv?.[EAS_SIMULATOR_SESSION_ID];
+  if (!simulatorEnv || !sessionId) {
+    throw new Error(await getNoSessionErrorMessageAsync(projectDir));
+  }
+  if (simulatorEnv[EAS_SIMULATOR_SESSION_STATUS] === EAS_SIMULATOR_SESSION_STATUS_STARTING) {
+    throw new Error(
+      `Simulator session ${sessionId} in ${getSimulatorEnvFilePath(projectDir)} is still starting. ` +
+        'Wait until `eas simulator:start` reports that the session is ready, then run this command again. ' +
+        'If `eas simulator:start` is no longer running, run `eas simulator:stop` to stop this session, then start a new session with `eas simulator:start`.'
+    );
+  }
 
   loadProjectEnv(projectDir, { silent: true });
-  try {
-    const simulatorEnv = parseDotenv(await fs.readFile(simulatorDotenvFilePath, 'utf8'));
-    if (simulatorEnv[EAS_SIMULATOR_SESSION_ID] || simulatorEnv[EAS_SIMULATOR_EGRESS_URL]) {
-      // loadEnvFiles never replaces existing variables, even with force: true.
-      // Keep this session's credentials and destination policy together rather
-      // than combining them with values exported for an older session.
-      for (const key of [
-        EAS_SIMULATOR_SESSION_ID,
-        'AGENT_DEVICE_DAEMON_BASE_URL',
-        'AGENT_DEVICE_DAEMON_AUTH_TOKEN',
-        'ARGENT_TOOLS_URL',
-        'ARGENT_AUTH_TOKEN',
-        'APPIUM_URL',
-        'APPIUM_CAPS',
-        EAS_SIMULATOR_EGRESS_URL,
-        EAS_SIMULATOR_EGRESS_TOKEN,
-        EAS_SIMULATOR_EGRESS_FINGERPRINT,
-        EAS_SIMULATOR_EGRESS_PORT,
-        EAS_SIMULATOR_EGRESS_PLATFORM,
-      ]) {
-        if (simulatorEnv[key] === undefined) {
-          delete process.env[key];
-        } else {
-          process.env[key] = simulatorEnv[key];
-        }
+  applySimulatorEnv(simulatorEnv);
+  for (const [key, value] of Object.entries(simulatorEnv)) {
+    // Like loadEnvFiles: keep values that are already set, without reading the file again.
+    process.env[key] ??= value;
+  }
+}
+
+async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string> {
+  const lines = [
+    `No simulator session found in ${getSimulatorEnvFilePath(projectDir)}. ` +
+      `eas simulator:exec reads ${SIMULATOR_DOTENV_FILE_NAME} from the project directory, which is the nearest directory with a package.json.`,
+  ];
+  const parentSessionDir = await findParentDirWithSessionAsync(projectDir);
+  if (parentSessionDir) {
+    lines.push(
+      `${getSimulatorEnvFilePath(parentSessionDir)} has a simulator session. To use it, run this command from ${parentSessionDir}.`
+    );
+  }
+  lines.push(
+    'To start a session for this project, run `eas simulator:start` from this directory.',
+    `A session started with \`--out-config-type env\` does not write ${SIMULATOR_DOTENV_FILE_NAME}. For that session, export the variables that \`eas simulator:start\` printed, then run the command without eas simulator:exec.`
+  );
+  return lines.join('\n');
+}
+
+async function findParentDirWithSessionAsync(projectDir: string): Promise<string | null> {
+  let dir = projectDir;
+  while (dir !== path.dirname(dir)) {
+    dir = path.dirname(dir);
+    try {
+      if ((await readSimulatorEnvAsync(dir))?.[EAS_SIMULATOR_SESSION_ID]) {
+        return dir;
       }
-      process.env[EAS_SIMULATOR_EGRESS_ALLOW] = simulatorEnv[EAS_SIMULATOR_EGRESS_ALLOW] ?? '';
-    }
-  } catch (err) {
-    if (!(typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT')) {
-      throw err;
+    } catch {
+      // The hint is optional. An unreadable file in a parent directory must not hide the error.
     }
   }
-  loadEnvFiles([simulatorDotenvFilePath], { force: true });
+  return null;
+}
+
+/**
+ * Sets the session variables from the simulator dotenv file in process.env, and removes the
+ * session variables that the file does not have.
+ */
+function applySimulatorEnv(simulatorEnv: Record<string, string> | null): void {
+  if (!simulatorEnv?.[EAS_SIMULATOR_SESSION_ID] && !simulatorEnv?.[EAS_SIMULATOR_EGRESS_URL]) {
+    return;
+  }
+  // loadEnvFiles never replaces existing variables, even with force: true.
+  // Keep this session's credentials and destination policy together rather
+  // than combining them with values exported for an older session.
+  for (const key of [
+    EAS_SIMULATOR_SESSION_ID,
+    EAS_SIMULATOR_SESSION_STATUS,
+    'AGENT_DEVICE_DAEMON_BASE_URL',
+    'AGENT_DEVICE_DAEMON_AUTH_TOKEN',
+    'ARGENT_TOOLS_URL',
+    'ARGENT_AUTH_TOKEN',
+    'APPIUM_URL',
+    'APPIUM_CAPS',
+    EAS_SIMULATOR_EGRESS_URL,
+    EAS_SIMULATOR_EGRESS_TOKEN,
+    EAS_SIMULATOR_EGRESS_FINGERPRINT,
+    EAS_SIMULATOR_EGRESS_PORT,
+    EAS_SIMULATOR_EGRESS_PLATFORM,
+  ]) {
+    if (simulatorEnv[key] === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = simulatorEnv[key];
+    }
+  }
+  process.env[EAS_SIMULATOR_EGRESS_ALLOW] = simulatorEnv[EAS_SIMULATOR_EGRESS_ALLOW] ?? '';
 }
 
 export async function writeSimulatorEnvAsync(

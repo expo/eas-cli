@@ -70,6 +70,7 @@ cp "$ROOT_DIR/yarn.lock" $target_root_dir
 cp "$ROOT_DIR/.yarnrc.yml" $target_root_dir
 cp "$ROOT_DIR/package.json" $target_root_dir
 cp "$ROOT_DIR/lerna.json" $target_root_dir
+cp -r "$ROOT_DIR/ts-declarations" $target_root_dir
 
 for package_dir in "$ROOT_DIR"/packages/*; do
   if [[ -f "$package_dir/package.json" ]]; then

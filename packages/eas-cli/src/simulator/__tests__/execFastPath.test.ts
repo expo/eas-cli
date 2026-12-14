@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 
 import Log from '../../log';
-import { loadSimulatorEnvAsync } from '../env';
+import { loadSimulatorExecEnvAsync } from '../env';
 import {
   isSimulatorExecFastPathArgv,
   parseSimulatorExecArgv,
@@ -14,7 +14,7 @@ import {
 
 jest.mock('@expo/spawn-async');
 jest.mock('../env', () => ({
-  loadSimulatorEnvAsync: jest.fn(),
+  loadSimulatorExecEnvAsync: jest.fn(),
 }));
 jest.mock('../../log', () => ({
   __esModule: true,
@@ -51,7 +51,7 @@ describe('execFastPath', () => {
     await fs.ensureDir(projectDir);
     await fs.writeJson(path.join(projectDir, 'package.json'), { name: 'test-app' });
 
-    jest.mocked(loadSimulatorEnvAsync).mockResolvedValue();
+    jest.mocked(loadSimulatorExecEnvAsync).mockResolvedValue();
     jest.mocked(spawnAsync).mockResolvedValue({} as never);
   });
 
@@ -250,7 +250,7 @@ describe('execFastPath', () => {
 
       await runSimulatorExecFastPathAsync(['agent-device', 'touch', '@e2'], { cwd: projectDir });
 
-      expect(loadSimulatorEnvAsync).toHaveBeenCalledWith(projectDir);
+      expect(loadSimulatorExecEnvAsync).toHaveBeenCalledWith(projectDir);
       expect(observedParentCommand).toBe('eas simulator:exec');
       expect(process.env.__EXPO_PARENT_COMMAND).toBe('expo run:ios');
       expect(spawnAsync).toHaveBeenCalledWith(
@@ -285,7 +285,21 @@ describe('execFastPath', () => {
         'No command provided. Run `eas simulator:exec <command> [args...]`.'
       );
       expect(process.exitCode).toBe(1);
-      expect(loadSimulatorEnvAsync).not.toHaveBeenCalled();
+      expect(loadSimulatorExecEnvAsync).not.toHaveBeenCalled();
+      expect(spawnAsync).not.toHaveBeenCalled();
+    });
+
+    it('prints an error, sets exitCode 1, and does not spawn when there is no ready session', async () => {
+      jest
+        .mocked(loadSimulatorExecEnvAsync)
+        .mockRejectedValue(new Error('No simulator session found in /app/.env.eas-simulator.'));
+
+      await runSimulatorExecFastPathAsync(['npx', 'agent-device', 'apps'], { cwd: projectDir });
+
+      expect(Log.errorToStderr).toHaveBeenCalledWith(
+        'No simulator session found in /app/.env.eas-simulator.'
+      );
+      expect(process.exitCode).toBe(1);
       expect(spawnAsync).not.toHaveBeenCalled();
     });
 
@@ -299,7 +313,7 @@ describe('execFastPath', () => {
         expect.stringContaining('package.json is outside of the current git repository')
       );
       expect(process.exitCode).toBe(1);
-      expect(loadSimulatorEnvAsync).not.toHaveBeenCalled();
+      expect(loadSimulatorExecEnvAsync).not.toHaveBeenCalled();
       expect(spawnAsync).not.toHaveBeenCalled();
     });
 
@@ -314,7 +328,7 @@ describe('execFastPath', () => {
         expect.stringContaining('does not satisfy the CLI version constraint')
       );
       expect(process.exitCode).toBe(1);
-      expect(loadSimulatorEnvAsync).not.toHaveBeenCalled();
+      expect(loadSimulatorExecEnvAsync).not.toHaveBeenCalled();
       expect(spawnAsync).not.toHaveBeenCalled();
     });
 
