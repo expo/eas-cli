@@ -9,16 +9,17 @@ import { type Job } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 
-// The launcher waits 30 seconds before force-stopping. Allow time for the package manager and PID checks.
-const STOP_COMMAND_TIMEOUT_MS = 45_000;
+// Keep the existing 150s outer cap so older launcher versions (up to 140s) finish undisturbed during rollout
+// and `bun x @latest` has download headroom. Normal stops and 30s force-stops exit without hitting this timer.
+const STOP_COMMAND_TIMEOUT_MS = 150_000;
 
-/** Request warmup shutdown unless this job opts into warm Simulator adoption. */
-export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
+/** Request warmup shutdown unless this job opts into warm Simulator adoption. Returns true if stop ran. */
+export async function maybeStopWarmSimulatorAsync(job: Job): Promise<boolean> {
   if (
     process.platform !== 'darwin' ||
     job.builderEnvironment?.env?.EAS_USE_WARM_SIMULATOR === '1'
   ) {
-    return;
+    return false;
   }
   const warmupFiles = await Promise.all(
     ['/usr/local/share/vm-tools/startup.sh', '/tmp/expo-simulator-startup.json'].map(file =>
@@ -34,7 +35,7 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
     )
   );
   if (!warmupFiles.some(Boolean)) {
-    return;
+    return false;
   }
   const env = getWarmSimulatorStopEnvironment({ ...process.env, ...job.builderEnvironment?.env });
   const { command, args } = resolvePackageExec(
@@ -48,6 +49,7 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<void> {
   );
   try {
     await stop;
+    return true;
   } finally {
     clearTimeout(timeout);
   }

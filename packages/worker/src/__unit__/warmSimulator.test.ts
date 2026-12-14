@@ -19,16 +19,7 @@ beforeEach(() => {
   delete process.env.EAS_OVERRIDE_PACKAGE_MANAGER;
   delete process.env.EAS_FALLBACK_PACKAGE_MANAGER;
   jest.mocked(fs.access).mockReset().mockResolvedValue();
-  jest
-    .mocked(fs.readFile)
-    .mockReset()
-    .mockResolvedValue(
-      JSON.stringify({
-        bootUuid: 'current-boot',
-        status: 'disabled',
-        launcherVersion: '25.3.0',
-      })
-    );
+  jest.mocked(fs.readFile).mockReset();
   jest
     .mocked(spawn)
     .mockReset()
@@ -41,7 +32,7 @@ afterEach(() => {
 });
 
 it('delegates state and boot handling to one launcher stop command', async () => {
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(true);
   expect(fs.readFile).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenCalledTimes(1);
   expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@latest', 'stop'], {
@@ -87,7 +78,7 @@ it('stops only the package command group when the command never finishes', async
   jest.mocked(killProcessGroup).mockImplementationOnce(() => rejectSpawn(error));
   try {
     const stopping = expect(maybeStopWarmSimulatorAsync(baseJob)).rejects.toBe(error);
-    await jest.advanceTimersByTimeAsync(44_999);
+    await jest.advanceTimersByTimeAsync(149_999);
     expect(killProcessGroup).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     expect(killProcessGroup).toHaveBeenCalledWith(child, 'SIGKILL');
@@ -109,19 +100,21 @@ it.each(['cleanup failed', "Could not find an existing 'simulator-launcher' bina
 
 it('does nothing on non-Darwin', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(false);
   expect(fs.access).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
 });
 it('keeps warmup only for the job opt-in, independently of the host flag', async () => {
-  await maybeStopWarmSimulatorAsync({
-    ...baseJob,
-    builderEnvironment: { image: 'test-image', env: { EAS_USE_WARM_SIMULATOR: '1' } },
-  });
+  await expect(
+    maybeStopWarmSimulatorAsync({
+      ...baseJob,
+      builderEnvironment: { image: 'test-image', env: { EAS_USE_WARM_SIMULATOR: '1' } },
+    })
+  ).resolves.toBe(false);
   expect(fs.access).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
   process.env.EAS_USE_WARM_SIMULATOR = '1';
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(true);
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 it.each([startup, state])('stops when the image has only %s', async present => {
@@ -130,12 +123,12 @@ it.each([startup, state])('stops when the image has only %s', async present => {
       throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     }
   });
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(true);
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 it('makes no package-manager call on an image with neither warmup file', async () => {
   jest.mocked(fs.access).mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(false);
   expect(spawn).not.toHaveBeenCalled();
 });
 it.each([startup, state])('fails closed if checking %s fails', async inaccessible => {

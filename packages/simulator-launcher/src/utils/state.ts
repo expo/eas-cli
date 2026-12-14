@@ -106,7 +106,10 @@ export async function updateLauncherStateAsync(
           'Simulator state is locked by another command; cleanup cannot be confirmed.'
         );
       }
-      await sleepAsync(50, undefined, { signal });
+      await sleepAsync(50, undefined, { signal }).catch(error => {
+        signal?.throwIfAborted();
+        throw error;
+      });
     }
   }
   const temporaryPath = `${LAUNCHER_STATE_FILE}.${randomUUID()}.tmp`;

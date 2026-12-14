@@ -118,6 +118,25 @@ describe('IosSimulatorUtils', () => {
       );
       expect(mockedSpawn).not.toHaveBeenCalledWith('plutil', expect.anything(), expect.anything());
     });
+
+    it('proceeds when warm cleanup finishes unconfirmed and blocks if wait fails', async () => {
+      mockedSpawn.mockResolvedValue({
+        stdout: 'Monitoring boot status for iPhone 15 (test-udid).\n',
+        stderr: '',
+      } as any);
+      jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValueOnce('unconfirmed');
+      await expect(
+        IosSimulatorUtils.startAsync({ deviceIdentifier: 'test-udid' as any, env: process.env })
+      ).resolves.toEqual({ udid: 'test-udid' });
+
+      jest
+        .mocked(waitForWarmSimulatorCleanupAsync)
+        .mockRejectedValueOnce(new SystemError('blocked'));
+      await expect(
+        IosSimulatorUtils.startAsync({ deviceIdentifier: 'test-udid' as any, env: process.env })
+      ).rejects.toThrow('blocked');
+      expect(mockedSpawn).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe(IosSimulatorUtils.enableAccessibilitySettingsAsync, () => {
@@ -633,6 +652,34 @@ describe('IosSimulatorUtils', () => {
     });
   });
 
+  describe(IosSimulatorUtils.cloneAsync, () => {
+    it('waits for warm cleanup before cloning and allows unconfirmed cleanup', async () => {
+      jest
+        .mocked(waitForWarmSimulatorCleanupAsync)
+        .mockRejectedValueOnce(new SystemError('blocked'));
+      await expect(
+        IosSimulatorUtils.cloneAsync({
+          sourceDeviceIdentifier: 'iPhone 15' as any,
+          destinationDeviceName: 'eas-simulator-1' as any,
+          env: process.env,
+        })
+      ).rejects.toThrow('blocked');
+      expect(mockedSpawn).not.toHaveBeenCalled();
+
+      jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValueOnce('unconfirmed');
+      await IosSimulatorUtils.cloneAsync({
+        sourceDeviceIdentifier: 'iPhone 15' as any,
+        destinationDeviceName: 'eas-simulator-1' as any,
+        env: process.env,
+      });
+      expect(mockedSpawn).toHaveBeenCalledWith(
+        'xcrun',
+        ['simctl', 'clone', 'iPhone 15', 'eas-simulator-1'],
+        { env: process.env }
+      );
+    });
+  });
+
   describe(IosSimulatorUtils.bootAsync, () => {
     it('boots without waiting and tolerates an already booted device', async () => {
       await IosSimulatorUtils.bootAsync({ deviceIdentifier: 'AAAA' as any, env: process.env });
@@ -673,6 +720,25 @@ describe('IosSimulatorUtils', () => {
           SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: '/w/guard.dylib',
           SIMCTL_CHILD_https_proxy: 'http://127.0.0.1:8899',
         },
+        stdio: 'pipe',
+      });
+    });
+
+    it('waits for warm cleanup before booting and proceeds when cleanup is unconfirmed', async () => {
+      jest
+        .mocked(waitForWarmSimulatorCleanupAsync)
+        .mockRejectedValueOnce(new SystemError('blocked'));
+      await expect(
+        IosSimulatorUtils.bootAsync({ deviceIdentifier: 'AAAA' as any, env: process.env })
+      ).rejects.toThrow('blocked');
+      expect(mockedSpawn).not.toHaveBeenCalled();
+
+      jest.mocked(waitForWarmSimulatorCleanupAsync).mockResolvedValueOnce('unconfirmed');
+      await expect(
+        IosSimulatorUtils.bootAsync({ deviceIdentifier: 'AAAA' as any, env: process.env })
+      ).resolves.toBeUndefined();
+      expect(mockedSpawn).toHaveBeenCalledWith('xcrun', ['simctl', 'boot', 'AAAA'], {
+        env: process.env,
         stdio: 'pipe',
       });
     });

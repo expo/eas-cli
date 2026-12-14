@@ -24,11 +24,14 @@ export async function stopAsync(bootUuid: string): Promise<number> {
   }
   // Claim records the engine before adoption. Preserve the recording finalization window.
   if (state.engine !== undefined) {
-    await waitForLauncherStateAsync(
+    const claimedTerminal = await waitForLauncherStateAsync(
       bootUuid,
-      current => current?.status === 'disabled',
+      current => current?.status === 'disabled' || isCleanupFailure(current),
       CLAIMED_STOP_WAIT_MS
     );
+    if (isCleanupFailure(claimedTerminal)) {
+      throw new Error(CLEANUP_ERROR);
+    }
     return 0;
   }
 
@@ -49,7 +52,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
     return 0;
   }
   if (terminal?.forcedStopAttempted) {
-    throw cleanupUnconfirmed(CLEANUP_ERROR);
+    throw cleanupUnconfirmed(terminal.error ?? CLEANUP_ERROR);
   }
 
   const timedOut = terminal === undefined;
@@ -57,7 +60,13 @@ export async function stopAsync(bootUuid: string): Promise<number> {
     ? 'Graceful warm Simulator cleanup timed out after 30 seconds.'
     : CLEANUP_ERROR;
   const lockWait = new AbortController();
-  const lockTimer = setTimeout(() => lockWait.abort(), 3_000);
+  const lockTimer = setTimeout(
+    () =>
+      lockWait.abort(
+        new Error('Timed out waiting for the Simulator state lock before force-stopping.')
+      ),
+    3_000
+  );
   const result = await updateLauncherStateAsync(
     bootUuid,
     latest => {
@@ -74,7 +83,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
         latest.controllerPid !== state.controllerPid ||
         latest.controllerStartTime !== state.controllerStartTime
       ) {
-        throw cleanupUnconfirmed(warning);
+        throw new Error('Warm Simulator state changed before force-stop could run.');
       }
 
       // Keep the controller from taking the state lock while verifying and signaling the PIDs.
@@ -101,7 +110,7 @@ export async function stopAsync(bootUuid: string): Promise<number> {
     lockWait.signal
   ).finally(() => clearTimeout(lockTimer));
   if (result.status !== 'disabled') {
-    throw cleanupUnconfirmed(warning);
+    throw cleanupUnconfirmed(result.error ?? warning);
   }
   return 0;
 }
