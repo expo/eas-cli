@@ -2,6 +2,13 @@
 
 This is the log of notable changes to EAS CLI and related packages.
 
+## [28.4.1](https://github.com/expo/eas-cli/releases/tag/v28.4.1) - 2026-12-15
+
+### 🐛 Bug fixes
+
+- [build-tools] Bump `@expo/repack-app` to `0.11.0`, which adds the `appVersion` and `appBuildVersion` options and the Apple TV and Android TV icon and iOS signing fixes from 0.10.x. ([#5107](https://github.com/expo/eas-cli/pull/5107) by [@douglowder](https://github.com/douglowder))
+- [build-tools] Pass the build number and app version that EAS assigned to the job to `@expo/repack-app` in `eas/repack`, so that a repacked app can carry the build number that EAS records. ([#4797](https://github.com/expo/eas-cli/pull/4797) by [@benjaminkomen](https://github.com/benjaminkomen))
+
 ## [28.4.0](https://github.com/expo/eas-cli/releases/tag/v28.4.0) - 2026-12-15
 
 ### 🎉 New features

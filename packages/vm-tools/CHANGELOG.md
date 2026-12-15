@@ -1,5 +1,9 @@
 # @expo/vm-tools
 
+## 28.4.1
+
+No changes in this release.
+
 ## 28.4.0
 
 No changes in this release.
