@@ -89,4 +89,18 @@ describe(get, () => {
   it('reads properties of primitives encountered mid-path', () => {
     expect(get({ a: 'text' }, 'a.length')).toBe(4);
   });
+
+  it('returns undefined for built-in method names', () => {
+    expect(get({ a: {} }, 'a.toString')).toBe(undefined);
+    expect(get({ a: { b: 1 } }, 'a.hasOwnProperty')).toBe(undefined);
+    expect(get({ a: [1] }, 'a.map')).toBe(undefined);
+    expect(get({ a: 'text' }, 'a.trim')).toBe(undefined);
+    expect(get({}, 'valueOf')).toBe(undefined);
+  });
+
+  it('reads characters and items of strings and arrays', () => {
+    expect(get({ a: 'text' }, 'a[0]')).toBe('t');
+    expect(get({ a: [1, 2] }, 'a.length')).toBe(2);
+    expect(get({ a: [1, 2] }, 'a[1]')).toBe(2);
+  });
 });

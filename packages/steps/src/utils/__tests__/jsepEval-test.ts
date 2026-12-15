@@ -38,4 +38,15 @@ describe(jsepEval, () => {
       expect(jsepEval(expr, context)).toBe(expectation);
     }
   });
+
+  it('rejects a root name that is not in the context', () => {
+    expect(() => jsepEval('toString', { eas: {} })).toThrow('Invalid identifier "toString"');
+    expect(() => jsepEval('valueOf()', { eas: {} })).toThrow('Invalid identifier "valueOf"');
+  });
+
+  it('returns undefined for built-in method names on context values', () => {
+    expect(jsepEval('eas.toString', { eas: {} })).toBe(undefined);
+    expect(jsepEval('inputs.items.map', { inputs: { items: [] } })).toBe(undefined);
+    expect(jsepEval('inputs.name.length', { inputs: { name: 'ab' } })).toBe(2);
+  });
 });

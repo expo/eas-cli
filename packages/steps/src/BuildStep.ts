@@ -419,7 +419,7 @@ export class BuildStep extends BuildStepOutputAccessor {
   protected logStepSkipped(): void {
     this.ctx.logger.info(
       { marker: BuildStepLogMarker.START_STEP },
-      'Executing build step "${this.displayName}"'
+      `Executing build step "${this.displayName}"`
     );
     this.ctx.logger.info(`Skipped build step "${this.displayName}"`);
     this.ctx.logger.info(

@@ -242,6 +242,21 @@ it('preserves exact build metadata through job resolution and warm claim', async
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
 });
 
+it('stops warmup without claiming and runs cold with the raw spec for a tarball URL', async () => {
+  const tarballUrl = 'https://artifacts.example.com/serve-sim.tgz?X-Amz-Signature=abc';
+  const run = jest.fn(async () => 'cold');
+  await expect(
+    runOnWarmIosSimulatorAsync(
+      { engine: 'serve-sim', packageVersion: tarballUrl, env, logger },
+      run
+    )
+  ).resolves.toBe('cold');
+  expect(runSimulatorLauncherAsync).not.toHaveBeenCalled();
+  expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledWith(undefined, tarballUrl);
+});
+
 it('forwards only new warm server output and stops the reader when warm cleanup fails', async () => {
   const stopReader = jest.fn().mockResolvedValue(undefined);
   jest.mocked(followWarmLog).mockReturnValue({
