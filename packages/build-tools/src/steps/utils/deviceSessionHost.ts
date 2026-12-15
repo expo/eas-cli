@@ -12,6 +12,7 @@ import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import {
   AIM_HUB_VERSION,
+  AIM_REFRESH_RATE_HZ,
   AIM_SERIAL_ENV,
   AIM_VIDEO_SOCKET_ENV,
   getDeviceSessionPlatform,
@@ -305,7 +306,7 @@ export function createExpoDeviceHubArgs({
     '--video-bitrate',
     EXPO_DEVICE_HUB_VIDEO_BITRATE,
     '--video-fps',
-    EXPO_DEVICE_HUB_VIDEO_FPS,
+    aim ? AIM_REFRESH_RATE_HZ : EXPO_DEVICE_HUB_VIDEO_FPS,
     '--hide-sidebar',
     '--hide-boot-device',
     ...(recordingDirectory ? ['--android-recording-directory', recordingDirectory] : []),

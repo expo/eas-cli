@@ -7,7 +7,11 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { AndroidEmulatorLogCapture } from '../../../utils/androidEmulatorLogCapture';
-import { AIM_SERIAL_ENV, AIM_VIDEO_SOCKET_ENV } from '../../../utils/deviceSessionPlatform';
+import {
+  AIM_REFRESH_RATE_HZ,
+  AIM_SERIAL_ENV,
+  AIM_VIDEO_SOCKET_ENV,
+} from '../../../utils/deviceSessionPlatform';
 import { withDeviceRunSessionTimeoutAsync } from '../deviceRunSessionTimeout';
 import { findAvailablePortAsync } from '../remoteDeviceRunSession';
 import { type AimArtifacts, downloadAimReleaseAsync } from './artifacts';
@@ -95,7 +99,7 @@ export async function startAimAsync(
       String(port),
       '--headless',
       '--refresh-rate',
-      '120',
+      AIM_REFRESH_RATE_HZ,
     ];
     // Set the mask only for aimctl and its children so Android services can
     // traverse the directories created by guest-init.

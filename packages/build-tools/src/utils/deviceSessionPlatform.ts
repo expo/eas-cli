@@ -5,6 +5,7 @@ import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 export const AIM_SERIAL_ENV = 'EAS_AIM_SERIAL';
 export const AIM_VIDEO_SOCKET_ENV = 'EAS_AIM_VIDEO_SOCKET';
 export const AIM_HUB_VERSION = '0.27.1-canary-20261210-97ac024';
+export const AIM_REFRESH_RATE_HZ = '120';
 
 export function getDeviceSessionPlatform(
   host: BuildRuntimePlatform,

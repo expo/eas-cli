@@ -302,6 +302,7 @@ it.each([
         hasSocket ? ['--aim-video-socket', socket] : ['--stream-source', 'scrcpy'],
         ['--transport', 'webrtc'],
         ['--webrtc-codec', 'h264'],
+        ['--video-fps', '120'],
       ]) {
         expect(args[args.indexOf(flag) + 1]).toBe(value);
       }
