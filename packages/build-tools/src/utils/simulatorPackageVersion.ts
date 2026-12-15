@@ -11,7 +11,7 @@ const PackageNames = {
 };
 
 const KNOWN_NON_REGISTRY_SCHEME =
-  /^(?:https?:\/\/|file:|npm:|git(?:\+(?:https?|ssh|file|rsync|ftp))?:|github:|gitlab:|bitbucket:|gist:)/i;
+  /^(?:https?:\/\/|ssh:\/\/|file:|npm:|git(?:\+(?:https?|ssh|file|rsync|ftp))?:|github:|gitlab:|bitbucket:|gist:|sourcehut:)/i;
 const LOCAL_PATH_PREFIX = /^(?:\.|\/|~\/|[a-zA-Z]:[/\\])/;
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const ARCHIVE_EXTENSION = /\.(?:tgz|tar\.gz|tar)$/i;

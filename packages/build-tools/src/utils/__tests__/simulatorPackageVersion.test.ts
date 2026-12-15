@@ -25,7 +25,9 @@ it.each([
   '../serve-sim',
   'example/serve-sim',
   'github:example/serve-sim#main',
+  'sourcehut:~example/serve-sim#main',
   'git+https://github.com/example/serve-sim.git',
+  'ssh://git@github.com/example/serve-sim.git#preview-fix',
   'npm:@example/serve-sim@1.2.3',
 ])(
   'passes a spec with no registry version through without a registry call (%s)',
@@ -43,7 +45,7 @@ it.each([
   ['serve-sim', '@expo/serve-sim', 'ftp://artifacts.example.com/serve-sim.tgz'],
   ['agent-device', 'agent-device', '1.2.3:invalid'],
 ] as const)(
-  'keeps malformed or unsupported specs on the registry lookup path (%s: %s)',
+  'keeps malformed or unsupported specs on the registry lookup path (%s, %s@%s)',
   async (engine, name, requested) => {
     const error = new Error('invalid spec');
     jest.mocked(spawn).mockRejectedValue(error);
