@@ -81,11 +81,13 @@ export async function prepareClaudeCodeAsync({
       ...(isResuming ? ['--continue'] : []),
       // Print mode requires `--verbose` for `stream-json`.
       ...['--output-format', 'stream-json', '--verbose'],
-      // No built-in tools. Print mode denies any tool without an allow rule, so every MCP tool
-      // the agent may call gets one.
+      // No built-in tools. `dontAsk` denies any tool without an allow rule, so every MCP tool the
+      // agent may call gets one.
       ...[
         '--tools',
         '',
+        '--permission-mode',
+        'dontAsk',
         '--allowedTools',
         ...Object.entries(mcpServers).flatMap(([name, { allowedTools }]) =>
           allowedTools === undefined
