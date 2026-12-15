@@ -2527,7 +2527,7 @@ __metadata:
     "@expo/logger": "npm:28.4.0"
     "@expo/package-manager": "npm:1.9.10"
     "@expo/plist": "npm:^0.3.5"
-    "@expo/repack-app": "npm:~0.9.0"
+    "@expo/repack-app": "npm:~0.11.0"
     "@expo/results": "npm:^1.0.0"
     "@expo/spawn-async": "npm:1.7.2"
     "@expo/steps": "npm:28.4.0"
@@ -3065,16 +3065,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@expo/repack-app@npm:~0.9.0":
-  version: 0.9.0
-  resolution: "@expo/repack-app@npm:0.9.0"
+"@expo/repack-app@npm:~0.11.0":
+  version: 0.11.0
+  resolution: "@expo/repack-app@npm:0.11.0"
   dependencies:
     commander: "npm:^14.0.2"
     picocolors: "npm:^1.1.1"
-    zsign-wasm: "npm:^0.0.2"
+    zsign-wasm: "npm:^0.0.4"
   bin:
     repack-app: bin/cli.js
-  checksum: 10c0/0a493d97b80b98a1a90172baf81d7efee6b65399bf15171aae9c6505be3eedd4e59d05a8a33b3a6b6b720a2a96b7c2c5043c8ec92e390a5f917e2dd139d88aab
+  checksum: 10c0/2de5aeecb78bcf88cd72e2eb3b166a156ba3a3857874434ceff880205dabb12293b0b9b38e8b27431adc957c3f0e2738feaef6f3c0c94470685f98a586feabe0
   languageName: node
   linkType: hard
 
@@ -20546,11 +20546,11 @@ __metadata:
   languageName: node
   linkType: hard
 
-"zsign-wasm@npm:^0.0.2":
-  version: 0.0.2
-  resolution: "zsign-wasm@npm:0.0.2"
+"zsign-wasm@npm:^0.0.4":
+  version: 0.0.4
+  resolution: "zsign-wasm@npm:0.0.4"
   dependencies:
     jszip: "npm:^3.10.1"
-  checksum: 10c0/f8919b66031c93970987fa9ac0e742cc7975e4c4c6fbf60fa477e1154109a50a4bf907b75dff8afe72b457df49ce5d060e3a3b93ba3c92b8c453d85206058f22
+  checksum: 10c0/9947c48632705fc5b784c40e10248b81cc121faa9417c5266ffd542854bc0637e54eee2cd857883d5c3fa2dcf333e9a288e94ea38b633453311454ac1b7ea82a
   languageName: node
   linkType: hard
