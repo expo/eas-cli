@@ -9,8 +9,8 @@ import { createMockLogger } from '../../../../__tests__/utils/logger';
 import { AndroidEmulatorLogRing } from '../../../../utils/androidEmulatorLogCapture';
 import { getDeviceSessionPlatform } from '../../../../utils/deviceSessionPlatform';
 import { downloadAimReleaseAsync } from '../artifacts';
-import { prepareAndroidToolsDarwin } from '../sdk';
-import { startAimAsync, stopAimAsync } from '../session';
+import { prepareAndroidToolsDarwin, resolveAndroidSdkDarwinAsync } from '../sdk';
+import { reserveAimAsync, startAimAsync, stopAimAsync } from '../session';
 
 jest.mock('@expo/turtle-spawn');
 jest.mock('../artifacts');
@@ -29,7 +29,7 @@ const options = {
 beforeEach(() => {
   jest.clearAllMocks();
   // Use real private directories on both macOS and Linux.
-  jest.mocked(prepareAndroidToolsDarwin).mockResolvedValue('/sdk');
+  jest.mocked(resolveAndroidSdkDarwinAsync).mockResolvedValue({ root: '/sdk', installed: true });
   jest.mocked(downloadAimReleaseAsync).mockImplementation(async work => {
     const runtimeArchive = path.join(work, 'runtime.tar.gz');
     const image = path.join(work, 'guest.dmg');
@@ -56,6 +56,29 @@ beforeEach(() => {
   });
 });
 afterEach(() => jest.restoreAllMocks());
+
+it('reserves the daemon environment before downloads and publishes only the verified target', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  const reservation = await reserveAimAsync(global, { ...options.env, PRIVATE_VALUE: 'secret' });
+  try {
+    expect(reservation.env).toEqual({
+      ANDROID_HOME: '/sdk',
+      ANDROID_SDK_ROOT: '/sdk',
+      PATH: '/sdk/platform-tools:/sdk/cmdline-tools/latest/bin:/usr/bin:/bin',
+      ANDROID_SERIAL: serial,
+      EAS_AIM_SERIAL: serial,
+      EAS_AIM_VIDEO_SOCKET: path.join(reservation.work, 'data.aimctl/display.h264'),
+    });
+    expect(global.env.EAS_AIM_SERIAL).toBeUndefined();
+    expect(downloadAimReleaseAsync).not.toHaveBeenCalled();
+    expect(prepareAndroidToolsDarwin).not.toHaveBeenCalled();
+    await startAimAsync(global, { ...options, reservation });
+    expect(global.env).toMatchObject(reservation.env);
+    expect(global.env.PRIVATE_VALUE).toBeUndefined();
+  } finally {
+    await stopAimAsync(global);
+  }
+});
 
 it('boots the pinned guest with the Pixel 9 display and stops only the data and mount it acquired', async () => {
   const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
@@ -204,7 +227,6 @@ it('starts the Android readiness timer only after setup and controller launch', 
       jest.mocked(prepareAndroidToolsDarwin).mockImplementationOnce(async () => {
         started();
         await new Promise<void>(resolve => setTimeout(resolve, 120_000));
-        return '/sdk';
       });
     });
     const result = startAimAsync(global, options);
@@ -229,7 +251,6 @@ it('cancels boot after the mount, controller and unlock budget expires', async (
           started(signal);
           await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()));
           signal.throwIfAborted();
-          return '/sdk';
         });
     });
     const result = expect(startAimAsync(global, options)).rejects.toThrow(

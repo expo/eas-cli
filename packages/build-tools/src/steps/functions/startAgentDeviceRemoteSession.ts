@@ -155,6 +155,9 @@ export async function runAgentDeviceRemoteSessionAsync(
   const daemonSecrets = [ngrokAuthtoken];
   const hostBootedDevice = 'iosSimulatorUdid' in device ? device : undefined;
   const externallyBootedDevice = 'booted' in device ? device : undefined;
+  // An AIM serial is reserved before startup. Do not send device commands to it
+  // during failure cleanup unless boot verified the guest.
+  let canEndDeviceApps = !externallyBootedDevice || runtimePlatform === BuildRuntimePlatform.LINUX;
   // One copy queue for the manual and agent-device screenshots. It is closed after both drains.
   const thumbnails = createScreenshotThumbnails(ctx, {
     runtimePlatform,
@@ -168,6 +171,7 @@ export async function runAgentDeviceRemoteSessionAsync(
   const sessionHostStartup = tasks.run('session host', async taskLogger => {
     if (externallyBootedDevice) {
       await tasks.untilAborted(externallyBootedDevice.booted);
+      canEndDeviceApps = true;
     }
     tasks.signal.throwIfAborted();
     sessionHost = await startDeviceSessionHostAsync(
@@ -372,7 +376,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     })();
     await finishRemoteSessionAsync({
       logger,
-      device: { runtimePlatform, env },
+      device: canEndDeviceApps ? { runtimePlatform, env } : null,
       sessionFailed,
       teardown: [
         ...startupResults.flatMap((result): [string, Promise<unknown>][] =>

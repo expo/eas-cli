@@ -5,11 +5,14 @@ import spawn from '@expo/turtle-spawn';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
-import { startAimAsync } from '../../utils/aim/session';
+import { reserveAimAsync, startAimAsync } from '../../utils/aim/session';
 import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
-import { stopLocalEgressResourcesAsync } from '../../utils/localEgress';
+import {
+  readLocalEgressHandoffAsync,
+  stopLocalEgressResourcesAsync,
+} from '../../utils/localEgress';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
@@ -277,6 +280,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       await step.executeAsync();
     }
     expect(startAimAsync).toHaveBeenCalledTimes(1);
+    expect(reserveAimAsync).not.toHaveBeenCalled();
     expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
     expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
     expect(installBuildAsync).toHaveBeenCalledWith(
@@ -286,6 +290,29 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       expect.objectContaining({ env: expect.objectContaining(env) })
     );
     expect(sessionDevice()).toHaveProperty('booted');
+  });
+
+  it('rejects AIM on Linux, in warm sessions and with local egress before starting any work', async () => {
+    const inputs = { use_aim: true, build_id: 'build-id' };
+    await expect(runStep(BuildRuntimePlatform.LINUX, inputs)).rejects.toThrow(
+      'Apple Silicon macOS worker'
+    );
+    await expect(
+      runStep(BuildRuntimePlatform.DARWIN, inputs, undefined, ctx, true)
+    ).rejects.toThrow('Warm sessions require');
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({
+      url: 'https://example.test',
+      token: 'fixture',
+      fingerprint: 'fixture',
+      port: 1234,
+    });
+    await expect(runStep(BuildRuntimePlatform.DARWIN, inputs)).rejects.toThrow(
+      'Local egress requires'
+    );
+    expect(reserveAimAsync).not.toHaveBeenCalled();
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
+    expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
+    expect(downloadBuildAsync).not.toHaveBeenCalled();
   });
 
   it('hands guarded iOS boot to serve-sim and starts reporting before host startup', async () => {
@@ -468,6 +495,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   it('passes the selected Simulator to the host even when there is no app', async () => {
     await runStep(BuildRuntimePlatform.DARWIN);
 
+    expect(reserveAimAsync).not.toHaveBeenCalled();
+    expect(startAimAsync).not.toHaveBeenCalled();
     expect(installBuildAsync).not.toHaveBeenCalled();
     expect(launchApplicationAsync).not.toHaveBeenCalled();
     expect(getAndroidEmulatorLogCapture).not.toHaveBeenCalled();
@@ -486,6 +515,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       env: { DEVICE_RUN_SESSION_ID: 'session' },
     });
     await step.executeAsync();
+    expect(reserveAimAsync).not.toHaveBeenCalled();
+    expect(startAimAsync).not.toHaveBeenCalled();
     expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         logCapture: expect.objectContaining({ sources: ['emulator-output'] }),
@@ -742,6 +773,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       buildFunction.inputProviders?.map(provider => provider(globalCtx, 'Test step').id)
     ).toEqual([
       'log_sources',
+      'use_aim',
       'device_identifier',
       'system_image_package',
       'lcd_width',

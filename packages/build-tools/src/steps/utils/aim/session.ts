@@ -11,7 +11,7 @@ import { AIM_SERIAL_ENV, AIM_VIDEO_SOCKET_ENV } from '../../../utils/deviceSessi
 import { withDeviceRunSessionTimeoutAsync } from '../deviceRunSessionTimeout';
 import { findAvailablePortAsync } from '../remoteDeviceRunSession';
 import { downloadAimReleaseAsync } from './artifacts';
-import { prepareAndroidToolsDarwin } from './sdk';
+import { prepareAndroidToolsDarwin, resolveAndroidSdkDarwinAsync } from './sdk';
 
 // Android SDK pixel_9 display. Android uses density for layout and xdpi/ydpi for physical units.
 const PIXEL_9_DISPLAY = {
@@ -27,6 +27,7 @@ type BootOptions = {
   signal: AbortSignal;
   logger: bunyan;
   logCapture: AndroidEmulatorLogCapture;
+  reservation?: AimReservation;
 };
 
 const DOWNLOAD_PHASE = { name: 'AIM release downloads', timeoutMs: 2 * 60_000 };
@@ -39,15 +40,20 @@ export async function startAimAsync(
   global: BuildStepGlobalContext,
   options: BootOptions
 ): Promise<void> {
-  const { session, work } = await reserveSessionAsync(global, options.signal);
-  const { runtimeArchive, image } = await runStartupPhaseAsync(session, DOWNLOAD_PHASE, () =>
-    downloadAimReleaseAsync(work, options.logger)
+  options.signal.throwIfAborted();
+  const reservation = options.reservation ?? (await reserveAimAsync(global, options.env));
+  const { session, work, port } = reservation;
+  const startupSignal = AbortSignal.any([options.signal, session.lifetime.signal]);
+  const { runtimeArchive, image } = await runPhaseAsync(
+    session,
+    startupSignal,
+    DOWNLOAD_PHASE,
+    () => downloadAimReleaseAsync(work, options.logger)
   );
 
-  const port = await findAvailablePortAsync();
   const bootStarted = Date.now();
-  const readyDevice = await runStartupPhaseAsync(session, BOOT_PHASE, async signal => {
-    const device = await prepareDeviceAsync(work, port, options, signal);
+  const readyDevice = await runPhaseAsync(session, startupSignal, BOOT_PHASE, async signal => {
+    const device = await prepareDeviceAsync(reservation, options, signal);
     const { kit, bin, mount, aimctl, data, launchEnv } = device;
 
     await fs.mkdir(kit);
@@ -108,18 +114,11 @@ export async function startAimAsync(
     return device;
   });
 
-  session.signal.throwIfAborted();
+  startupSignal.throwIfAborted();
   captureLogs(session, readyDevice, 'device-logcat');
-  const { sdkEnv, data, serial } = readyDevice;
-  global.updateEnv({
-    ...global.env,
-    ...sdkEnv,
-    [AIM_VIDEO_SOCKET_ENV]: `${data}.aimctl/display.h264`,
-    ANDROID_SERIAL: serial,
-    [AIM_SERIAL_ENV]: serial,
-  });
+  global.updateEnv({ ...global.env, ...reservation.env });
   options.logger.info(
-    `AIM is ready on ${serial} (Pixel 9 display) after ${Date.now() - bootStarted} ms.`
+    `AIM is ready on ${readyDevice.serial} (Pixel 9 display) after ${Date.now() - bootStarted} ms.`
   );
 }
 
@@ -140,7 +139,6 @@ export async function stopAimAsync(global: BuildStepGlobalContext): Promise<void
 type AimSession = {
   workspace: Promise<string>;
   lifetime: AbortController;
-  signal: AbortSignal;
   inFlight?: Promise<unknown>;
   readers: ChildProcess[];
   mount?: { path: string; env: NodeJS.ProcessEnv };
@@ -148,43 +146,75 @@ type AimSession = {
   cleanup?: Promise<void>;
 };
 
-async function reserveSessionAsync(
-  global: BuildStepGlobalContext,
-  signal: AbortSignal
-): Promise<{ session: AimSession; work: string }> {
+type AimReservation = Awaited<ReturnType<typeof reserveAimAsync>>;
+
+/**
+ * Give the daemon the final SDK paths and target before the downloads and boot.
+ * The workflow only receives these variables after startAimAsync verifies the guest.
+ */
+export async function reserveAimAsync(global: BuildStepGlobalContext, env: BuildStepEnv) {
   if (sessions.has(global)) {
     throw new Error('This job already owns an AIM session.');
   }
-  signal.throwIfAborted();
-
   // Register before the first await so an immediate stop can cancel startup.
   const lifetime = new AbortController();
   const session: AimSession = {
     // Darwin UNIX socket paths are limited to 104 bytes, including the controller's suffixes.
     workspace: fs.mkdtemp('/private/tmp/eas-aim-'),
     lifetime,
-    signal: AbortSignal.any([signal, lifetime.signal]),
     readers: [],
   };
   sessions.set(global, session);
   try {
     const work = await session.workspace;
-    session.signal.throwIfAborted();
-    return { session, work };
+    lifetime.signal.throwIfAborted();
+    const [sdk, port] = await Promise.all([
+      resolveAndroidSdkDarwinAsync(work, env),
+      findAvailablePortAsync(),
+    ]);
+    lifetime.signal.throwIfAborted();
+    const data = path.join(work, 'data');
+    const serial = `127.0.0.1:${port}`;
+    const sdkEnv = {
+      ANDROID_HOME: sdk.root,
+      ANDROID_SDK_ROOT: sdk.root,
+      PATH: [
+        path.join(sdk.root, 'platform-tools'),
+        path.join(sdk.root, 'cmdline-tools/latest/bin'),
+        env.PATH,
+      ]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
+    return {
+      session,
+      work,
+      sdk,
+      port,
+      data,
+      sdkEnv,
+      env: {
+        ...sdkEnv,
+        [AIM_VIDEO_SOCKET_ENV]: `${data}.aimctl/display.h264`,
+        ANDROID_SERIAL: serial,
+        [AIM_SERIAL_ENV]: serial,
+      },
+    };
   } catch (error) {
     await stopAimAsync(global);
     throw error;
   }
 }
 
-function runStartupPhaseAsync<T>(
+function runPhaseAsync<T>(
   session: AimSession,
+  signal: AbortSignal,
   phase: { name: string; timeoutMs: number },
   run: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
   // A timeout rejects before a download or native command settles. Keep the underlying
   // promise so cleanup can wait before detaching the image or deleting the directory.
-  return withDeviceRunSessionTimeoutAsync({ ...phase, signal: session.signal }, signal => {
+  return withDeviceRunSessionTimeoutAsync({ ...phase, signal }, signal => {
     const operation = run(signal);
     session.inFlight = operation;
     return operation;
@@ -194,19 +224,11 @@ function runStartupPhaseAsync<T>(
 type AimDevice = Awaited<ReturnType<typeof prepareDeviceAsync>>;
 
 async function prepareDeviceAsync(
-  work: string,
-  port: number,
+  { work, port, sdk, sdkEnv, data, env: deviceEnv }: AimReservation,
   { env, logger, logCapture }: BootOptions,
   signal: AbortSignal
 ) {
-  const sdk = await prepareAndroidToolsDarwin(work, env, logger, signal);
-  const sdkEnv = {
-    ANDROID_HOME: sdk,
-    ANDROID_SDK_ROOT: sdk,
-    PATH: [path.join(sdk, 'platform-tools'), path.join(sdk, 'cmdline-tools/latest/bin'), env.PATH]
-      .filter(Boolean)
-      .join(path.delimiter),
-  };
+  await prepareAndroidToolsDarwin(work, sdk, logger, signal);
   const profilePath = path.join(work, 'display.properties');
   const properties = Object.entries(PIXEL_9_DISPLAY)
     .map(([key, value]) => `${key}=${value}\n`)
@@ -220,14 +242,13 @@ async function prepareDeviceAsync(
     kit,
     bin,
     aimctl: path.join(bin, 'aimctl'),
-    data: path.join(work, 'data'),
+    data,
     mount: path.join(work, 'image'),
-    adb: path.join(sdk, 'platform-tools/adb'),
+    adb: path.join(sdk.root, 'platform-tools/adb'),
     port,
-    serial: `127.0.0.1:${port}`,
+    serial: deviceEnv.ANDROID_SERIAL,
     logger,
     logCapture,
-    sdkEnv,
     launchEnv: {
       ...sdkEnv,
       HOME: env.HOME,

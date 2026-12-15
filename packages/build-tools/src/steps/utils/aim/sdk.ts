@@ -8,6 +8,7 @@ import path from 'node:path';
 import { checkFileSizeAsync } from './artifacts';
 
 type ToolArchive = { url: string; bytes: number };
+type AndroidSdk = { root: string; installed: boolean };
 
 const PLATFORM_TOOLS: ToolArchive = {
   url: 'https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.zip',
@@ -18,23 +19,32 @@ const COMMAND_LINE_TOOLS: ToolArchive = {
   bytes: 148_818_148,
 };
 
-/** Stock Darwin workers have a JDK and aapt2. Add adb for AIM and avdmanager for Device Hub. */
-export async function prepareAndroidToolsDarwin(
+/** Pick the SDK directory before launching any long-lived processes that inherit PATH. */
+export async function resolveAndroidSdkDarwinAsync(
   work: string,
-  env: BuildStepEnv,
-  logger: bunyan,
-  signal: AbortSignal
-): Promise<string> {
+  env: BuildStepEnv
+): Promise<AndroidSdk> {
   const installedSdk = env.ANDROID_HOME ?? env.ANDROID_SDK_ROOT;
   if (
     installedSdk &&
     (await fs.pathExists(path.join(installedSdk, 'platform-tools/adb'))) &&
     (await fs.pathExists(path.join(installedSdk, 'cmdline-tools/latest/bin/avdmanager')))
   ) {
-    return installedSdk;
+    return { root: installedSdk, installed: true };
   }
+  return { root: path.join(work, 'sdk'), installed: false };
+}
 
-  const sdk = path.join(work, 'sdk');
+/** Stock Darwin workers have a JDK and aapt2. Add adb for AIM and avdmanager for Device Hub. */
+export async function prepareAndroidToolsDarwin(
+  work: string,
+  { root: sdk, installed }: AndroidSdk,
+  logger: bunyan,
+  signal: AbortSignal
+): Promise<void> {
+  if (installed) {
+    return;
+  }
   await fs.mkdir(sdk);
   await downloadAndUnpackAsync(PLATFORM_TOOLS, sdk);
   await downloadAndUnpackAsync(COMMAND_LINE_TOOLS, work);
@@ -43,7 +53,6 @@ export async function prepareAndroidToolsDarwin(
   const commandLineTools = path.join(sdk, 'cmdline-tools');
   await fs.mkdir(commandLineTools);
   await fs.rename(path.join(work, 'cmdline-tools'), path.join(commandLineTools, 'latest'));
-  return sdk;
 
   async function downloadAndUnpackAsync(
     { url, bytes }: ToolArchive,

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createMockLogger } from '../../../../__tests__/utils/logger';
-import { prepareAndroidToolsDarwin } from '../sdk';
+import { prepareAndroidToolsDarwin, resolveAndroidSdkDarwinAsync } from '../sdk';
 
 jest.mock('@expo/downloader');
 jest.mock('@expo/turtle-spawn');
@@ -23,8 +23,11 @@ it('uses a prepared SDK, and fills in missing SDK tools on a stock worker', asyn
       await fs.mkdir(path.dirname(path.join(configured, file)), { recursive: true });
       await fs.writeFile(path.join(configured, file), '');
     }
-    const prepare = () =>
-      prepareAndroidToolsDarwin(work, { ANDROID_HOME: configured }, logger, signal);
+    const prepare = async () => {
+      const sdk = await resolveAndroidSdkDarwinAsync(work, { ANDROID_HOME: configured });
+      await prepareAndroidToolsDarwin(work, sdk, logger, signal);
+      return sdk.root;
+    };
     expect(await prepare()).toBe(configured);
     expect(downloadFile).not.toHaveBeenCalled();
     await fs.unlink(path.join(configured, files[0]));
@@ -62,8 +65,9 @@ it('does not unpack a download that finishes after the session is cancelled', as
     jest
       .mocked(downloadFile)
       .mockImplementationOnce(async () => controller.abort(new Error('Stopped')));
+    const sdk = await resolveAndroidSdkDarwinAsync(work, {});
     await expect(
-      prepareAndroidToolsDarwin(work, {}, createMockLogger(), controller.signal)
+      prepareAndroidToolsDarwin(work, sdk, createMockLogger(), controller.signal)
     ).rejects.toThrow('Stopped');
     expect(downloadFile).toHaveBeenCalledTimes(1);
     expect(spawn).not.toHaveBeenCalled();

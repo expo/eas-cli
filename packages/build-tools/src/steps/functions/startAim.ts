@@ -14,6 +14,22 @@ import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { readLocalEgressHandoffAsync } from '../utils/localEgress';
 import { getDeviceRunSessionIdOrThrow } from '../utils/remoteDeviceRunSession';
 
+export async function validateAimWorkerAsync(runtimePlatform: BuildRuntimePlatform): Promise<void> {
+  // Platform-restricted steps are skipped on the wrong host. Fail the job here so a
+  // scheduling mistake cannot run subsequent session steps against a different device.
+  if (runtimePlatform !== BuildRuntimePlatform.DARWIN) {
+    throw new Error(
+      'AIM requires an Apple Silicon macOS worker. Check the session worker image and resource class.'
+    );
+  }
+  if (await readLocalEgressHandoffAsync()) {
+    throw new UserError(
+      'EAS_AIM_LOCAL_EGRESS',
+      'Local egress requires the standard Android emulator. Omit local egress for a native Android session.'
+    );
+  }
+}
+
 export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
     namespace: 'eas',
@@ -28,19 +44,7 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
       }),
     ],
     fn: async ({ global, logger }, { inputs, env, signal }) => {
-      // Platform-restricted steps are skipped on the wrong host. Fail the job here so a
-      // scheduling mistake cannot run subsequent session steps against a different device.
-      if (global.runtimePlatform !== BuildRuntimePlatform.DARWIN) {
-        throw new Error(
-          'AIM requires an Apple Silicon macOS worker. Check the session worker image and resource class.'
-        );
-      }
-      if (await readLocalEgressHandoffAsync()) {
-        throw new UserError(
-          'EAS_AIM_LOCAL_EGRESS',
-          'Local egress requires the standard Android emulator. Omit local egress for a native Android session.'
-        );
-      }
+      await validateAimWorkerAsync(global.runtimePlatform);
       const sessionId = getDeviceRunSessionIdOrThrow(env);
       const sources = AndroidEmulatorLogSourcesSchema.parse(inputs.log_sources.value);
       const controller = new AbortController();
