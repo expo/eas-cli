@@ -42,3 +42,19 @@ describe('select credentials', () => {
     expect(loggedSoFar).toMatchSnapshot();
   });
 });
+
+describe(formatDistributionCertificate, () => {
+  it('marks a certificate that Apple revoked instead of calling it valid', async () => {
+    const graphqlClient = instance(mock<ExpoGraphqlClient>());
+    const [certificate] = await AppleDistributionCertificateQuery.getAllForAccountAsync(
+      graphqlClient,
+      'quinAccount'
+    );
+    const formatted = formatDistributionCertificate(
+      { ...certificate, revokedAt: '2021-04-01T00:00:00.000Z', revocationReason: 'superseded' },
+      [certificate.serialNumber]
+    );
+    expect(formatted).toContain('red(\n    ❌ Revoked by Apple on');
+    expect(formatted).not.toContain('Currently valid');
+  });
+});
