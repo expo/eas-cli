@@ -25,6 +25,7 @@ import {
 import { EAS_SIMULATOR_SESSION_ID, loadSimulatorEnvAsync } from '../../../simulator/env';
 import {
   HostActionCatalog,
+  HostActionRequestOptions,
   HostActionResult,
   connectHostActionsAsync,
   fetchHostActionDeviceAsync,
@@ -131,7 +132,11 @@ describe(SimulatorControl, () => {
   let tmpDir: string;
   let connectionController: AbortController;
   const requestAsync = jest.fn(
-    async (action: string, params: Record<string, unknown> = {}): Promise<HostActionResult> => {
+    async (
+      action: string,
+      params: Record<string, unknown> = {},
+      _options?: HostActionRequestOptions
+    ): Promise<HostActionResult> => {
       switch (action) {
         case 'actions.describe':
           return ok(JSON.stringify(served));
@@ -205,7 +210,7 @@ describe(SimulatorControl, () => {
       },
       catalog: actionCatalog,
       info: {
-        version: 3,
+        version: 4,
         pid: 123,
         idleTimeoutMs: 120_000,
         idleDeadline: null,
@@ -1098,6 +1103,73 @@ describe(SimulatorControl, () => {
     expect(await fs.readFile(outputPath, 'utf8')).toBe('png bytes');
     expect(jest.mocked(Log.log)).toHaveBeenCalledWith(`Saved ${outputPath}`);
   });
+
+  it.each([false, true])(
+    'captures a binary JPEG screenshot with options and reports metadata (reused: %s)',
+    async reused => {
+      const binaryCatalog: HostActionCatalog = {
+        ...catalog,
+        'screenshot.capture': {
+          type: 'object',
+          output: 'path',
+          properties: {
+            udid: { type: 'string' },
+            fileName: { type: 'string' },
+            display: { type: 'integer' },
+            output: {
+              type: 'string',
+              enum: ['path', 'binary'],
+              default: 'path',
+              binaryMetadataFrame: true,
+            },
+            maxWidth: { type: 'integer', minimum: 1, maximum: 8192 },
+            format: { type: 'string', enum: ['png', 'jpeg'] },
+            quality: { type: 'integer', minimum: 1, maximum: 100 },
+            automation: { type: 'boolean', default: false },
+          },
+          required: ['udid'],
+        },
+      };
+      served = binaryCatalog;
+      if (reused) {
+        reuseConnection(binaryCatalog);
+      }
+      const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+      const metadata = { width: 402, height: 874, displayRotation: 'portrait' };
+      actionResult = { stdout: '', stderr: '', exitCode: 0, binary: jpg, metadata };
+      const outputPath = path.join(tmpDir, 'shot.jpg');
+
+      await createCommand([
+        'screenshot.capture',
+        'maxWidth=402',
+        'format=jpeg',
+        'quality=80',
+        '--output',
+        outputPath,
+        '--id',
+        'session-123',
+        '--json',
+      ]).runAsync();
+
+      expect(await fs.readFile(outputPath)).toEqual(jpg);
+      expect(actionRequests()).toEqual([
+        [
+          'screenshot.capture',
+          { maxWidth: 402, format: 'jpeg', quality: 80, output: 'binary' },
+          { expectBinary: true, waitForMetadata: true },
+        ],
+      ]);
+      expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'session-123',
+          action: 'screenshot.capture',
+          output: '',
+          file: outputPath,
+          metadata,
+        })
+      );
+    }
+  );
 
   it('refuses an action that the session does not list', async () => {
     await expect(createCommand(['server.kill', '--id', 'session-123']).runAsync()).rejects.toThrow(

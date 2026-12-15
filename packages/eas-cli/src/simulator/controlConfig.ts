@@ -215,8 +215,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function serializeControlConfigResults(
-  results: readonly ControlConfigResult[]
-): { action: string; output: unknown; file: string | null }[] {
+export function serializeControlConfigResults(results: readonly ControlConfigResult[]): {
+  action: string;
+  output: unknown;
+  file: string | null;
+  metadata?: Record<string, unknown>;
+}[] {
   return results.map(result => ({ ...result, output: parseControlActionOutput(result.output) }));
 }
