@@ -2196,7 +2196,7 @@ describe(Simulator, () => {
     );
   });
 
-  it('sends --experimental-emulator-capture-version with --device and --system-image in one android object', async () => {
+  it('combines emulator capture, device, system image and log sources in the Android options', async () => {
     const { command } = createCommand([
       '--platform',
       'android',
@@ -2207,6 +2207,10 @@ describe(Simulator, () => {
       'system-images;android-36;google_apis;x86_64',
       '--experimental-emulator-capture-version',
       'canary',
+      '--log-source',
+      'emulator-output',
+      '--log-source',
+      'device-logcat',
     ]);
     await command.runAsync();
 
@@ -2217,6 +2221,7 @@ describe(Simulator, () => {
           deviceIdentifier: 'pixel_9',
           systemImagePackage: 'system-images;android-36;google_apis;x86_64',
           experimentalEmulatorCaptureVersion: 'canary',
+          logSources: ['emulator-output', 'device-logcat'],
         },
       })
     );
