@@ -130,6 +130,9 @@ const AndroidBuildProfileSchema = PlatformBuildProfileSchema.concat(
         'any.unknown': 'keystoreName is not allowed when credentialsSource is not remote',
       }),
     }),
+
+    // artifacts
+    uploadDebugSymbols: Joi.boolean(),
   })
 );
 
@@ -156,6 +159,9 @@ const IosBuildProfileSchema = PlatformBuildProfileSchema.concat(
       Joi.boolean(),
       Joi.string().valid('version', 'buildNumber')
     ),
+
+    // artifacts
+    uploadDebugSymbols: Joi.boolean(),
   })
 );
 

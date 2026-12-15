@@ -1,10 +1,11 @@
-import { UserError } from '@expo/eas-build-job';
+import { SystemError, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
 import os from 'node:os';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
+import { type CustomBuildContext } from '../../../customBuildContext';
 import {
   AndroidEmulatorExitedError,
   AndroidEmulatorUtils,
@@ -13,6 +14,7 @@ import {
 import { retryAsync } from '../../../utils/retry';
 import { resolveAndroidEmulatorLocalEgressAsync } from '../../utils/androidLocalEgress';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
+import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
 import { installEmulatorCaptureAsync } from '../../utils/emulatorCapture';
 import {
@@ -53,6 +55,7 @@ jest.mock('../../../utils/AndroidEmulatorUtils', () => ({
     disableWindowAndTransitionAnimationsAsync: jest.fn(),
     deleteAsync: jest.fn(),
     findFreeConsolePortAsync: jest.fn(),
+    expectExit: jest.fn(),
   },
 }));
 
@@ -64,13 +67,15 @@ const mockedMkdtemp = jest.spyOn(fs.promises, 'mkdtemp');
 const mockedArch = jest.spyOn(os, 'arch');
 function createStep(callInputs?: Record<string, unknown>, envOverrides?: NodeJS.ProcessEnv) {
   const logger = createMockLogger();
-  const fn = createStartAndroidEmulatorBuildFunction();
+  // A new job for each step, so an exit that one test records does not reach another.
+  const jobCtx = {} as CustomBuildContext;
+  const fn = createStartAndroidEmulatorBuildFunction(jobCtx);
   const globalCtx = createGlobalContextMock({ logger });
   globalCtx.updateEnv({ HOME: '/home/expo', ANDROID_HOME: '/android/home', ...envOverrides });
   const step = fn.createBuildStepFromFunctionCall(globalCtx, {
     callInputs,
   });
-  return Object.assign(step, { logger, globalCtx });
+  return Object.assign(step, { logger, globalCtx, jobCtx });
 }
 
 /** The logger that the step function gets: a child of the base logger. */
@@ -171,6 +176,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         env: expect.any(Object),
         logcatDirectory: '/tmp/logcat-directory',
         logCapture: expect.objectContaining({ sources: ['emulator-output', 'device-logcat'] }),
+        logger: expect.anything(),
+        onUnexpectedExit: expect.any(Function),
       });
       expect(mockedAndroidUtils.waitForReadyAsync).toHaveBeenCalledWith({
         env: expect.any(Object),
@@ -303,6 +310,39 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     );
   });
 
+  it('ends the session for an exit of the started emulator, not of a failed attempt', async () => {
+    mockedAndroidUtils.startAsync
+      .mockResolvedValueOnce(createStartResult('emulator-1111'))
+      .mockResolvedValueOnce(createStartResult('emulator-2222'));
+    mockedAndroidUtils.waitForReadyAsync
+      .mockRejectedValueOnce(new Error('network unavailable'))
+      .mockResolvedValueOnce(undefined);
+    const step = createStep();
+    await step.executeAsync();
+    const sessionErrors: SystemError[] = [];
+    watchUnexpectedAndroidEmulatorExit(step.jobCtx, error => sessionErrors.push(error));
+    const [failedAttempt, startedEmulator] = mockedAndroidUtils.startAsync.mock.calls.map(
+      ([options]) => options.onUnexpectedExit!
+    );
+
+    // The failed attempt is deleted and retried, so its exit does not end the session.
+    failedAttempt({ emulator: 'emulator-1111', code: 1, signal: null, exitedAt: new Date() });
+    expect(sessionErrors).toEqual([]);
+
+    startedEmulator({
+      emulator: 'emulator-2222',
+      code: null,
+      signal: 'SIGKILL',
+      exitedAt: new Date(),
+    });
+    expect(sessionErrors).toHaveLength(1);
+    expect(sessionErrors[0]).toBeInstanceOf(SystemError);
+    expect(sessionErrors[0].trackingCode).toBe('EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY');
+    expect(sessionErrors[0].message).toBe(
+      'Android Emulator emulator-2222 exited unexpectedly (exit code: none, signal: SIGKILL). The session cannot continue without it.'
+    );
+  });
+
   it('retries clone startup independently and cleans up failed clone attempts', async () => {
     mockedAndroidUtils.startAsync
       .mockResolvedValueOnce(createStartResult('emulator-base'))
@@ -318,6 +358,12 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
 
     await createStep({ count: 2 }).executeAsync();
 
+    // The power-off before cloning is the worker's own stop, so it is not logged as a crash.
+    const powerOff = mockedSpawn.mock.calls.findIndex(([, args]) => args?.includes('reboot'));
+    expect(mockedAndroidUtils.expectExit).toHaveBeenCalledWith({ serialId: 'emulator-base' });
+    expect(mockedAndroidUtils.expectExit.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedSpawn.mock.invocationCallOrder[powerOff]
+    );
     expect(mockedAndroidUtils.waitForReadyAsync).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
@@ -508,6 +554,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         env: expect.any(Object),
         logcatDirectory: '/tmp/logcat-directory',
         logCapture: expect.objectContaining({ sources: ['emulator-output', 'device-logcat'] }),
+        logger: expect.anything(),
+        onUnexpectedExit: expect.any(Function),
         consolePort: port,
         extraEnv: {
           LD_PRELOAD: LIBRARY,
@@ -627,6 +675,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         env: expect.any(Object),
         logcatDirectory: '/tmp/logcat-directory',
         logCapture: expect.objectContaining({ sources: ['emulator-output', 'device-logcat'] }),
+        logger: expect.anything(),
+        onUnexpectedExit: expect.any(Function),
       });
       expect(mockedAndroidUtils.findFreeConsolePortAsync).not.toHaveBeenCalled();
       expect(step.globalCtx.env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE).toBeUndefined();

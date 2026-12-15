@@ -18,6 +18,7 @@ import {
 } from '../../commandUtils/flags';
 import {
   AppPlatform,
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionEgress,
   DeviceRunSessionRequestOrigin,
   DeviceRunSessionStatus,
@@ -47,8 +48,12 @@ import { parseEgressAllowList, runLocalEgressAsync } from '../../simulator/egres
 import { parseCorsOriginList, parseFrameAncestorList } from '../../simulator/frameAncestors';
 import { parseNetworkCaptureFields } from '../../simulator/networkCapture';
 import {
+  EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_SESSION_ID,
+  EAS_SIMULATOR_SESSION_STATUS,
+  EAS_SIMULATOR_SESSION_STATUS_STARTING,
   SIMULATOR_DOTENV_FILE_NAME,
+  getSimulatorEnvFilePath,
   loadSimulatorEnvAsync,
   resetSimulatorEnvAsync,
   writeSimulatorEnvAsync,
@@ -86,6 +91,11 @@ import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 // Allow the cold-cache client download (up to 60s) and a further minute to connect.
 const EGRESS_SETUP_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 5_000; // 5 seconds
+const STARTUP_POLL_INTERVAL_MS = 1_000; // 1 second
+const QUEUED_FAST_POLL_DURATION_MS = 15_000; // 15 seconds
+const QUEUED_BACKOFF_DURATION_MS = 45_000; // smoothly reach POLL_INTERVAL_MS at 60s queued
+const STARTING_FAST_POLL_DURATION_MS = 60_000; // 1 minute
+const STARTING_BACKOFF_DURATION_MS = 60_000; // smoothly reach POLL_INTERVAL_MS at 2m starting
 const STARTUP_TIMEOUT_MS = 15 * 60 * 1_000; // 15 minutes, excluding time in the queue
 const OUT_CONFIG_TYPE_VALUES = {
   Env: 'env',
@@ -519,12 +529,14 @@ With local egress, actions wait for the connection and require interactive mode.
         !imported.config?.actions?.length &&
         flags['out-config-type'] === OUT_CONFIG_TYPE_VALUES.Dotenv
           ? await writeSimulatorEnvSafelyAsync(projectDir, {
+              // Before the session ID; see EAS_SIMULATOR_SESSION_STATUS.
+              [EAS_SIMULATOR_SESSION_STATUS]: EAS_SIMULATOR_SESSION_STATUS_STARTING,
               [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
             })
           : false;
       createSpinner.succeed(
         `Simulator session created (id: ${deviceRunSessionId}${
-          simulatorEnvWritten ? `, saved to ${SIMULATOR_DOTENV_FILE_NAME}` : ''
+          simulatorEnvWritten ? `, saved to ${getSimulatorEnvFilePath(projectDir)}` : ''
         }) ${link(deviceRunSessionUrl)}`
       );
       if (flags['network-capture']) {
@@ -539,8 +551,12 @@ With local egress, actions wait for the connection and require interactive mode.
     }
 
     const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
-    let startupDeadline: number | undefined = Date.now() + STARTUP_TIMEOUT_MS;
+    const initialNow = Date.now();
+    let startingSince: number | undefined = initialNow;
+    let startupDeadline: number | undefined = initialNow + STARTUP_TIMEOUT_MS;
+    let queuedSince: number | undefined;
     let remoteConfig: DeviceRunSessionRemoteConfig | undefined;
+    let jobRunEnded = false;
 
     try {
       while (!sessionInterrupt.signal.aborted) {
@@ -568,6 +584,7 @@ With local egress, actions wait for the connection and require interactive mode.
           jobRunStatus === JobRunStatus.Canceled ||
           jobRunStatus === JobRunStatus.Finished
         ) {
+          jobRunEnded = true;
           throw new Error(
             `Turtle job run for simulator session ${deviceRunSessionId} ${jobRunStatus.toLowerCase()} before the ${flags.type} session was ready. ${link(deviceRunSessionUrl)}${await formatJobRunErrorsAsync(graphqlClient, deviceRunSessionId, sessionInterrupt.signal)}`
           );
@@ -579,22 +596,45 @@ With local egress, actions wait for the connection and require interactive mode.
           break;
         }
 
+        const now = Date.now();
+        let pollIntervalMs: number;
         if (jobRunStatus === JobRunStatus.New || jobRunStatus === JobRunStatus.InQueue) {
+          startingSince = undefined;
           startupDeadline = undefined;
+          queuedSince ??= now;
           pollSpinner.text = '⏳ Simulator session queued or waiting for available concurrency';
+          pollIntervalMs = getStartupPollIntervalMs({
+            isQueued: true,
+            elapsedMs: Math.max(0, now - queuedSince),
+          });
         } else {
-          startupDeadline ??= Date.now() + STARTUP_TIMEOUT_MS;
+          queuedSince = undefined;
+          startingSince ??= now;
+          startupDeadline ??= now + STARTUP_TIMEOUT_MS;
           pollSpinner.text = `⏳ Waiting for ${flags.type} session to start`;
-          if (Date.now() >= startupDeadline) {
+          if (now >= startupDeadline) {
             break;
           }
+          pollIntervalMs = getStartupPollIntervalMs({
+            isQueued: false,
+            elapsedMs: Math.max(0, now - startingSince),
+          });
         }
 
-        await sleepAsync(POLL_INTERVAL_MS, sessionInterrupt.signal);
+        await sleepAsync(pollIntervalMs, sessionInterrupt.signal);
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
-      await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+      if (
+        await ensureDeviceRunSessionStoppedSafelyAsync(
+          graphqlClient,
+          deviceRunSessionId,
+          // When the job run already ended, send no reason, so the server keeps its own reason.
+          jobRunEnded ? undefined : DeviceRunSessionClientStopReason.ClientError
+        )
+      ) {
+        await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
+      }
       sessionInterrupt.dispose();
       throw err;
     }
@@ -612,7 +652,15 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (!remoteConfig) {
       pollSpinner.fail(`Timed out waiting for ${flags.type} session to start`);
-      await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+      if (
+        await ensureDeviceRunSessionStoppedSafelyAsync(
+          graphqlClient,
+          deviceRunSessionId,
+          DeviceRunSessionClientStopReason.ClientStartupTimeout
+        )
+      ) {
+        await resetUnreadySimulatorEnvAsync(projectDir, deviceRunSessionId);
+      }
       sessionInterrupt.dispose();
       throw new Error(
         `Timed out after ${Math.round(STARTUP_TIMEOUT_MS / 1000)}s waiting for ${flags.type} session to start (excluding time in the queue). ${link(deviceRunSessionUrl)}`
@@ -654,17 +702,33 @@ With local egress, actions wait for the connection and require interactive mode.
         });
       }
     };
-    const writeReadySimulatorEnvAsync = async (): Promise<void> => {
-      if (flags['out-config-type'] === OUT_CONFIG_TYPE_VALUES.Dotenv) {
-        await writeSimulatorEnvSafelyAsync(projectDir, {
-          ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
-          [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
-        });
+    const writeReadySimulatorEnvAsync = async (): Promise<boolean> => {
+      if (flags['out-config-type'] !== OUT_CONFIG_TYPE_VALUES.Dotenv) {
+        return false;
       }
+      const written = await writeSimulatorEnvSafelyAsync(projectDir, {
+        ...getRemoteSessionEnvironmentVariables(remoteConfig, { egressAllow, platform }),
+        [EAS_SIMULATOR_SESSION_ID]: deviceRunSessionId,
+      });
+      if (!written) {
+        // Do not print the connection variables here: they hold the session's credentials, and
+        // the user did not ask for them in the output.
+        Log.warn(
+          `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${getSimulatorEnvFilePath(projectDir)}. ` +
+            `To see how to connect to this session, run \`eas simulator:get --id ${deviceRunSessionId}\`.` +
+            // The destinations come from this command's flags. The server does not have them.
+            (nonInteractive && localEgress?.allow.length
+              ? ` That command does not know the \`--egress-allow\` destinations. Before you run the egress client, also set ${EAS_SIMULATOR_EGRESS_ALLOW}='${localEgress.allow.join(',')}'.`
+              : '')
+        );
+      }
+      return written;
     };
     try {
+      // With imported actions, the session is saved after the import.
+      let sessionFileWritten = true;
       if (!jsonFlag && !imported.config?.actions?.length) {
-        await writeReadySimulatorEnvAsync();
+        sessionFileWritten = await writeReadySimulatorEnvAsync();
       }
 
       if (sessionInterrupt.signal.aborted && !egressError) {
@@ -690,6 +754,7 @@ With local egress, actions wait for the connection and require interactive mode.
             frameAncestors,
             corsOrigins,
             platform,
+            sessionFileWritten,
           })
         );
         Log.newLine();
@@ -799,7 +864,8 @@ With local egress, actions wait for the connection and require interactive mode.
           }
           const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
             graphqlClient,
-            deviceRunSessionId
+            deviceRunSessionId,
+            DeviceRunSessionClientStopReason.ClientError
           );
           if (stopped) {
             if (!jsonFlag) {
@@ -842,10 +908,11 @@ With local egress, actions wait for the connection and require interactive mode.
         }
       }
 
+      let simulatorEnvWritten = false;
       if (jsonFlag || imported.config?.actions?.length) {
         // Keep the previous session's saved credentials until setup succeeds.
-        await writeReadySimulatorEnvAsync();
-        if (sessionInterrupt.signal.aborted) {
+        simulatorEnvWritten = await writeReadySimulatorEnvAsync();
+        if (sessionInterrupt.signal.aborted && !egressError) {
           await stopDeviceRunSessionAfterInterruptAsync({
             graphqlClient,
             deviceRunSessionId,
@@ -855,6 +922,9 @@ With local egress, actions wait for the connection and require interactive mode.
           });
           return;
         }
+        if (simulatorEnvWritten && !jsonFlag) {
+          Log.log(`Saved the session configuration to ${getSimulatorEnvFilePath(projectDir)}`);
+        }
       }
       if (jsonFlag) {
         sessionInterrupt.dispose();
@@ -863,6 +933,9 @@ With local egress, actions wait for the connection and require interactive mode.
           name,
           type: flags.type,
           deviceRunSessionUrl,
+          ...(simulatorEnvWritten
+            ? { simulatorEnvFilePath: getSimulatorEnvFilePath(projectDir) }
+            : {}),
           ...(setup ? { setup } : {}),
           remoteConfig: sanitizeRemoteConfigForJson(
             remoteConfig,
@@ -889,6 +962,11 @@ With local egress, actions wait for the connection and require interactive mode.
         deviceRunSessionUrl,
         projectDir,
         sessionInterrupt,
+        // A local egress failure stops the session through the same interrupt as Ctrl+C.
+        getStopReason: () =>
+          egressError
+            ? DeviceRunSessionClientStopReason.ClientError
+            : DeviceRunSessionClientStopReason.UserStopped,
       });
       if (egressError) {
         throw egressError;
@@ -899,6 +977,24 @@ With local egress, actions wait for the connection and require interactive mode.
       await egressPromise;
     }
   }
+}
+
+function getStartupPollIntervalMs({
+  isQueued,
+  elapsedMs,
+}: {
+  isQueued: boolean;
+  elapsedMs: number;
+}): number {
+  const fastDurationMs = isQueued ? QUEUED_FAST_POLL_DURATION_MS : STARTING_FAST_POLL_DURATION_MS;
+  const backoffDurationMs = isQueued ? QUEUED_BACKOFF_DURATION_MS : STARTING_BACKOFF_DURATION_MS;
+  if (elapsedMs <= fastDurationMs) {
+    return STARTUP_POLL_INTERVAL_MS;
+  }
+  const progress = Math.min(1, (elapsedMs - fastDurationMs) / backoffDurationMs);
+  return Math.round(
+    STARTUP_POLL_INTERVAL_MS + (POLL_INTERVAL_MS - STARTUP_POLL_INTERVAL_MS) * progress
+  );
 }
 
 // Returns the reasons the session's job run failed, one per line, or an empty string when none are available.
@@ -946,7 +1042,7 @@ async function writeSimulatorEnvSafelyAsync(
     return true;
   } catch (err) {
     Log.warn(
-      `Failed to write simulator environment variables to ${SIMULATOR_DOTENV_FILE_NAME}: ${
+      `Failed to write simulator environment variables to ${getSimulatorEnvFilePath(projectDir)}: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
@@ -960,12 +1056,14 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl,
   projectDir,
   sessionInterrupt,
+  getStopReason,
 }: {
   graphqlClient: ExpoGraphqlClient;
   deviceRunSessionId: string;
   deviceRunSessionUrl: string;
   projectDir: string;
   sessionInterrupt: SessionInterrupt;
+  getStopReason: () => DeviceRunSessionClientStopReason;
 }): Promise<void> {
   Log.log(
     `To stop the session from another shell, run: eas simulator:stop --id ${deviceRunSessionId}`
@@ -1014,7 +1112,8 @@ async function waitForSessionEndOrInterruptAsync({
     spinner.text = 'Stopping simulator session...';
     const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      getStopReason()
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
@@ -1089,7 +1188,8 @@ async function stopDeviceRunSessionAfterInterruptAsync({
     spinner.text = 'Stopping simulator session...';
     const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      DeviceRunSessionClientStopReason.UserStopped
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
@@ -1112,12 +1212,36 @@ async function stopDeviceRunSessionCreatedAfterCancelAsync(
   const spinner = ora(
     `Stopping simulator session ${deviceRunSessionId}, which the request created after Ctrl+C`
   ).start();
-  const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(graphqlClient, deviceRunSessionId);
+  const stopped = await ensureDeviceRunSessionStoppedSafelyAsync(
+    graphqlClient,
+    deviceRunSessionId,
+    DeviceRunSessionClientStopReason.UserStopped
+  );
   if (stopped) {
     spinner.succeed(`Simulator session ${deviceRunSessionId} stopped`);
   } else {
     spinner.fail(
       `Could not confirm the simulator session was stopped. Run \`eas simulator:stop --id ${deviceRunSessionId}\` to terminate it and avoid unexpected charges.`
+    );
+  }
+}
+
+/**
+ * Clears the dotenv file of a session that stopped before it was ready, so that
+ * `eas simulator:exec` does not report the session as still starting. A failure only warns, so
+ * that the caller can still throw the error that stopped the session.
+ */
+async function resetUnreadySimulatorEnvAsync(
+  projectDir: string,
+  deviceRunSessionId: string
+): Promise<void> {
+  try {
+    await resetSimulatorEnvAsync(projectDir, deviceRunSessionId);
+  } catch (error) {
+    Log.warn(
+      `The session stopped, but ${getSimulatorEnvFilePath(projectDir)} could not be cleaned up: ${
+        error instanceof Error ? error.message : String(error)
+      }`
     );
   }
 }
@@ -1136,12 +1260,14 @@ async function resetSimulatorEnvVerboseAsync(
 
 async function ensureDeviceRunSessionStoppedSafelyAsync(
   graphqlClient: ExpoGraphqlClient,
-  deviceRunSessionId: string
+  deviceRunSessionId: string,
+  reason: DeviceRunSessionClientStopReason | undefined
 ): Promise<boolean> {
   try {
     await DeviceRunSessionMutation.ensureDeviceRunSessionStoppedAsync(
       graphqlClient,
-      deviceRunSessionId
+      deviceRunSessionId,
+      reason
     );
     return true;
   } catch (err) {

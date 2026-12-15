@@ -121,6 +121,12 @@ export class StepsConfigParser extends AbstractConfigParser {
           ? buildFunctionGroupById[stepConfig.uses]
           : undefined;
       if (maybeFunctionGroup !== undefined) {
+        // The field is not applied to function group inputs, and ignoring it would interpolate them.
+        if (isStepFunctionStep(stepConfig) && stepConfig.__interpolable_inputs !== undefined) {
+          throw new BuildConfigError(
+            `"__interpolable_inputs" is not supported on a step that calls function group "${stepConfig.uses}".`
+          );
+        }
         // The group expands FIRST (its internal steps get their ids), then the
         // anchors found among expanded steps get their hook steps constructed.
         // TODO: allow to set id, name, working_directory, shell, env and if
@@ -355,6 +361,7 @@ export class StepsConfigParser extends AbstractConfigParser {
         id: step.id,
         name: step.name,
         callInputs: step.with,
+        interpolableInputIds: step.__interpolable_inputs,
         workingDirectory: step.working_directory,
         shell: step.shell,
         env: step.env,

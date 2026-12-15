@@ -84,6 +84,7 @@ export class CompositeFunctionExpander {
     syntheticStepId: string
   ): CompositeBuildStep {
     this.rejectCompositeFunctionCallWorkingDirectory(step);
+    this.rejectCompositeFunctionCallInterpolableInputs(step);
     return this.expand(
       {
         compositeFunctionPath,
@@ -101,6 +102,15 @@ export class CompositeFunctionExpander {
   private rejectCompositeFunctionCallWorkingDirectory(step: FunctionStep): void {
     if (step.working_directory !== undefined) {
       throw new BuildConfigError(getLocalCompositeFunctionCallWorkingDirectoryError(step.uses));
+    }
+  }
+
+  // The field is not applied to composite function inputs, and ignoring it would interpolate them.
+  private rejectCompositeFunctionCallInterpolableInputs(step: FunctionStep): void {
+    if (step.__interpolable_inputs !== undefined) {
+      throw new BuildConfigError(
+        `"__interpolable_inputs" is not supported on a step that calls composite function "${step.uses}".`
+      );
     }
   }
 
@@ -212,6 +222,7 @@ export class CompositeFunctionExpander {
     if (isStepFunctionStep(innerStep)) {
       if (isLocalCompositeFunctionPath(innerStep.uses)) {
         this.rejectCompositeFunctionCallWorkingDirectory(innerStep);
+        this.rejectCompositeFunctionCallInterpolableInputs(innerStep);
         return this.expandNestedCompositeFunctionCall(innerStep, {
           compositeFunctionPath: parseLocalCompositeFunctionPath(innerStep.uses),
           newId,
@@ -339,6 +350,7 @@ export class CompositeFunctionExpander {
       id: newId,
       name: step.name,
       callInputs,
+      interpolableInputIds: step.__interpolable_inputs,
       workingDirectory: overrides.workingDirectory,
       shell: step.shell,
       env: overrides.env,

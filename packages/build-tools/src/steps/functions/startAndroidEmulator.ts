@@ -14,15 +14,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { type CustomBuildContext } from '../../customBuildContext';
 import {
   AndroidDeviceName,
   AndroidDeviceSerialId,
   AndroidEmulatorExitedError,
+  type AndroidEmulatorUnexpectedExit,
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
 import { type AndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogCapture';
 import { retryAsync } from '../../utils/retry';
+import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { resolveAndroidEmulatorLocalEgressAsync } from '../utils/androidLocalEgress';
 import { ALL_ANDROID_EMULATOR_LOG_SOURCES } from '../../utils/androidEmulatorLogSources';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
@@ -221,7 +224,7 @@ async function installAndroidSystemImageAsync({
   );
 }
 
-export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
+export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
     namespace: 'eas',
     id: 'start_android_emulator',
@@ -335,6 +338,8 @@ export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
           env,
           logger,
           emulatorCaptureLibrary,
+          // When this job runs a session, the session then ends with an error.
+          onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
         });
       if (emulatorCaptureLibrary && emulatorCaptureSocketPath) {
         // The session step starts expo-device-hub with the job env. A Hub version without the
@@ -351,6 +356,7 @@ export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
 
       if (count > 1) {
         logger.info(`Requested ${count} emulators, shutting down ${deviceName} for cloning.`);
+        AndroidEmulatorUtils.expectExit({ serialId });
         await spawn('adb', ['-s', serialId, 'shell', 'reboot', '-p'], {
           logger,
           env,
@@ -383,6 +389,7 @@ export function createStartAndroidEmulatorBuildFunction(): BuildFunction {
                   env,
                   logcatDirectory,
                   logCapture,
+                  logger,
                 });
                 cloneSerialId = startResult.serialId;
 
@@ -464,6 +471,7 @@ export async function startAndroidEmulatorAsync({
   env,
   logger,
   emulatorCaptureLibrary,
+  onUnexpectedExit,
 }: {
   deviceName: AndroidVirtualDeviceName;
   systemImagePackage: string;
@@ -477,6 +485,8 @@ export async function startAndroidEmulatorAsync({
   logger: bunyan;
   /** The expo-emulator-capture agent library that the emulator preloads (experimental). */
   emulatorCaptureLibrary?: string;
+  /** Called when the returned emulator exits and the worker did not stop it. */
+  onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
 }): Promise<{
   serialId: AndroidDeviceSerialId;
   emulatorPromise: Promise<unknown>;
@@ -534,6 +544,9 @@ export async function startAndroidEmulatorAsync({
       const maxAttempts = ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS.length;
       const attemptSuffix = attempt > 1 ? ` (attempt ${attempt}/${maxAttempts})` : '';
       let attemptSerialId = null;
+      // An exit during a start attempt fails that attempt, which is cleaned up and retried, so
+      // only the emulator that this function returns reports its exit.
+      let attemptSucceeded = false;
 
       try {
         logger.info(`Creating emulator device${attemptSuffix}.`);
@@ -566,6 +579,12 @@ export async function startAndroidEmulatorAsync({
           env,
           logcatDirectory,
           logCapture,
+          logger,
+          onUnexpectedExit: exit => {
+            if (attemptSucceeded) {
+              onUnexpectedExit?.(exit);
+            }
+          },
           ...(localEgress ? { launchGate: localEgress.launchGate } : {}),
           ...(emulatorCaptureLibrary && launch
             ? {
@@ -601,6 +620,7 @@ export async function startAndroidEmulatorAsync({
         serialId = attemptSerialId;
         emulatorPromise = startResult.emulatorPromise;
         captureLaunch = launch;
+        attemptSucceeded = true;
       } catch (err) {
         logger.warn({ err }, `${deviceName} failed to start on attempt ${attempt}/${maxAttempts}.`);
         try {

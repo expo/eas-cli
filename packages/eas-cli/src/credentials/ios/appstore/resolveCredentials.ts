@@ -207,18 +207,23 @@ export async function resolveAppleTeamAsync(
 function getAppleIdFromEnvironmentOrOptions({
   username,
   password,
+  appSpecificPassword,
   ...userCredentials
 }: Partial<Auth.UserCredentials>): Partial<Auth.UserCredentials> {
   const passedAppleId = username || process.env.EXPO_APPLE_ID;
-  // Only resolve the password if the username was provided.
+  // Only resolve the passwords if the username was provided.
   const passedAppleIdPassword = passedAppleId
     ? password || process.env.EXPO_APPLE_PASSWORD
+    : undefined;
+  const passedAppSpecificPassword = passedAppleId
+    ? appSpecificPassword || process.env.EXPO_APPLE_APP_SPECIFIC_PASSWORD
     : undefined;
 
   return {
     ...userCredentials,
     username: passedAppleId,
     password: passedAppleIdPassword,
+    appSpecificPassword: passedAppSpecificPassword,
   };
 }
 

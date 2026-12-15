@@ -4,6 +4,7 @@ describe('HOOK_ANCHORS', () => {
   it('contains the registered anchors', () => {
     expect([...HOOK_ANCHORS].sort()).toEqual([
       'checkout',
+      'deploy',
       'install_node_modules',
       'maestro_cloud',
       'maestro_tests',

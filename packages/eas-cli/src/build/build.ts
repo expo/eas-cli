@@ -54,6 +54,7 @@ import { ExpoGraphqlClient } from '../commandUtils/context/contextUtils/createGr
 import { EasCommandError } from '../commandUtils/errors';
 import { LogsState } from '../commandUtils/logs/state';
 import { LogsWatcher } from '../commandUtils/logs/watcher';
+import { RequestError } from '../fetch';
 import { createFingerprintAsync } from '../fingerprint/cli';
 import {
   AppPlatform,
@@ -469,18 +470,28 @@ async function uploadProjectAsync<TPlatform extends Platform>(
       }
     );
   } catch (err: any) {
-    let errMessage = 'Failed to upload the project tarball to EAS Build';
-
-    if (err.message) {
-      errMessage += `\n\nReason: ${err.message}`;
-    }
-
-    throw new EasBuildProjectArchiveUploadError(errMessage);
+    throw new EasBuildProjectArchiveUploadError(formatProjectArchiveUploadErrorMessage(err));
   } finally {
     if (projectTarballPath) {
       await fs.remove(projectTarballPath);
     }
   }
+}
+
+export function formatProjectArchiveUploadErrorMessage(err: any): string {
+  let errMessage = 'Failed to upload the project tarball to EAS Build';
+
+  if (err?.message) {
+    errMessage += `\n\nReason: ${err.message}`;
+  }
+
+  if (err instanceof RequestError) {
+    errMessage += `\n\nRun with EXPO_DEBUG=1 for more details. ${learnMore(
+      'https://docs.expo.dev/build-reference/project-upload/#troubleshooting-upload-errors'
+    )}`;
+  }
+
+  return errMessage;
 }
 
 async function uploadMetadataFileAsync<TPlatform extends Platform>(

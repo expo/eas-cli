@@ -103,8 +103,12 @@ async function loginAsync(
   }
 
   // Resolve the user credentials, optimizing for password-less login.
-  const { username, password } = await resolveUserCredentialsAsync(userCredentials);
+  const { username, password, appSpecificPassword } =
+    await resolveUserCredentialsAsync(userCredentials);
   assert(username);
+  // An Apple ID password takes precedence, so that an app-specific password set for
+  // `eas submit` does not change how a password sign-in works.
+  const useAppSpecificPassword = !!appSpecificPassword && !password;
 
   // Clear data
   Auth.resetInMemoryData();
@@ -124,6 +128,18 @@ async function loginAsync(
       return { password, ...restoredSession };
     }
 
+    if (useAppSpecificPassword) {
+      return await loginWithAppSpecificPasswordAsync(
+        {
+          username,
+          appSpecificPassword,
+          providerId: userCredentials.providerId,
+          teamId: userCredentials.teamId,
+        },
+        options
+      );
+    }
+
     return await loginWithUserCredentialsAsync({
       username,
       password,
@@ -131,7 +147,8 @@ async function loginAsync(
       teamId: userCredentials.teamId,
     });
   } catch (error) {
-    if (error instanceof InvalidUserCredentialsError) {
+    // The app-specific password comes from the environment, so a retry uses the same one.
+    if (error instanceof InvalidUserCredentialsError && !useAppSpecificPassword) {
       Log.error(error.message);
       // Remove the invalid password so it isn't automatically used...
       await deletePasswordAsync({ username });
@@ -151,6 +168,20 @@ async function loginAsync(
     }
     throw error;
   }
+}
+
+async function loginWithAppSpecificPasswordAsync(
+  credentials: {
+    username: string;
+    appSpecificPassword: string;
+    teamId?: string;
+    providerId?: number;
+  },
+  options: Auth.LoginOptions
+): Promise<Session.AuthState> {
+  const newSession = await Auth.loginWithAppSpecificPasswordAsync(credentials, options);
+  assert(newSession, 'An unexpected error occurred while completing authentication');
+  return newSession;
 }
 
 async function loginWithUserCredentialsAsync({

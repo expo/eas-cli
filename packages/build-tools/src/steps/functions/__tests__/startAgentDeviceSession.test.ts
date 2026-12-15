@@ -5,6 +5,7 @@ import spawn from '@expo/turtle-spawn';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
+import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import { stopLocalEgressResourcesAsync } from '../../utils/localEgress';
@@ -12,10 +13,7 @@ import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
 } from '../../utils/localEgressGuard';
-import {
-  selectXcodeDeveloperDirectoryAsync,
-  waitForDeviceRunSessionStoppedAsync,
-} from '../../utils/remoteDeviceRunSession';
+import { waitForDeviceRunSessionStoppedAsync } from '../../utils/remoteDeviceRunSession';
 import { downloadBuildAsync } from '../downloadBuild';
 import { installBuildAsync } from '../installBuild';
 import { readIosApplicationIdentifierAsync } from '../../utils/iosAppArtifact';
@@ -42,7 +40,6 @@ jest.mock('../../utils/androidEmulatorLogs');
 jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   waitForDeviceRunSessionStoppedAsync: jest.fn(),
 }));
 jest.mock('../startIosSimulator', () => ({
@@ -256,11 +253,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       launch_args: ['-flag'],
       open_url: 'exp://example.test',
     });
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(
-      jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mock.invocationCallOrder[0]
-    );
     expect(startLocalEgressGuardRelayAsync).toHaveBeenCalledTimes(1);
     expect(jest.mocked(startLocalEgressGuardRelayAsync).mock.invocationCallOrder[0]).toBeLessThan(
       jest.mocked(runAgentDeviceRemoteSessionAsync).mock.invocationCallOrder[0]
@@ -465,6 +457,28 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     );
   });
 
+  it('ends the session when the Android Emulator that it booted exits unexpectedly', async () => {
+    // A new job, so the recorded exit does not reach other tests.
+    const jobCtx = { graphqlClient } as unknown as CustomBuildContext;
+    const sessionErrors: Error[] = [];
+    watchUnexpectedAndroidEmulatorExit(jobCtx, error => sessionErrors.push(error));
+    await runStep(BuildRuntimePlatform.LINUX, {}, undefined, jobCtx, false, {
+      DEVICE_RUN_SESSION_ID: 'session',
+    });
+    const [{ onUnexpectedExit }] = jest.mocked(startAndroidEmulatorAsync).mock.calls[0];
+
+    onUnexpectedExit!({
+      emulator: 'emulator-5554',
+      code: null,
+      signal: 'SIGKILL',
+      exitedAt: new Date(),
+    });
+
+    expect(sessionErrors).toEqual([
+      expect.objectContaining({ trackingCode: 'EAS_ANDROID_EMULATOR_EXITED_UNEXPECTEDLY' }),
+    ]);
+  });
+
   it('rejects invalid Android log sources before boot or downloading', async () => {
     await expect(
       runStep(BuildRuntimePlatform.LINUX, {
@@ -504,7 +518,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       install_app_path: '/tmp/App.app',
     });
 
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
     expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         deviceIdentifier: 'pixel_7',
@@ -547,7 +560,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     await expect(
       runStep(BuildRuntimePlatform.DARWIN, { install_app_path: '/tmp/App.app' }, controller.signal)
     ).rejects.toThrow('cancelled');
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
 
     expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
@@ -659,21 +671,16 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(installBuildAsync).not.toHaveBeenCalled();
   });
 
-  it('does not start device or app work after cancellation during Xcode selection', async () => {
+  it('does not start device or app work after cancellation before startup', async () => {
     const controller = new AbortController();
-    const selected = deferred();
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockReturnValue(selected.promise);
+    controller.abort(new Error('cancelled'));
     const step = runStep(
       BuildRuntimePlatform.DARWIN,
       { install_app_path: '/tmp/App.app' },
       controller.signal
     );
-    const failure = expect(step).rejects.toThrow('cancelled');
-    await flushAsync();
-    controller.abort(new Error('cancelled'));
-    selected.resolve();
 
-    await failure;
+    await expect(step).rejects.toThrow('cancelled');
     expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
     expect(bootIosSimulatorAsync).not.toHaveBeenCalled();
 
@@ -761,7 +768,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       ...inputs,
     });
     await expect(step).rejects.toBeInstanceOf(UserError);
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
     expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
     expect(bootIosSimulatorAsync).not.toHaveBeenCalled();
 
@@ -771,6 +777,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   it.each([
     ['NUL argument', { launch_args: ['a\u0000b'] }],
     ['command length', { launch_args: ['--es', 'quotes', "'".repeat(20_000)] }],
+    ['invalid am start option', { launch_args: ['-EXDevMenuIsOnboardingFinished', 'YES'] }],
     ['NUL URL', { open_url: 'example:\u0000screen' }],
   ])('rejects Android launch %s before startup work', async (_name, inputs) => {
     const step = runStep(BuildRuntimePlatform.LINUX, {
@@ -784,13 +791,43 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   });
 
   it('keeps Android launch inputs on its existing direct path', async () => {
-    const launchArgs = ['a'.repeat(9000)];
+    const launchArgs = ['--es', 'payload', 'a'.repeat(9000)];
     await runStep(BuildRuntimePlatform.LINUX, {
       install_app_path: '/tmp/App.app',
       launch_args: launchArgs,
     });
     expect(launchApplicationAsync).toHaveBeenCalledWith(
       expect.objectContaining({ runtimePlatform: BuildRuntimePlatform.LINUX, launchArgs })
+    );
+  });
+
+  it('resolves the Android launcher for the --user from launch_args and launches it as a launcher activity', async () => {
+    const launchArgs = [
+      '--task-display-area-feature-id',
+      '1',
+      '--user',
+      '10',
+      '--es',
+      'env',
+      'work',
+    ];
+    await runStep(BuildRuntimePlatform.LINUX, {
+      install_app_path: '/tmp/App.apk',
+      launch_args: launchArgs,
+    });
+    expect(installBuildAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifactPath: '/tmp/App.apk',
+        androidUser: '10',
+      })
+    );
+    expect(launchApplicationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        applicationIdentifier: 'dev.example.app',
+        activityName: '.Main',
+        isLauncherActivity: true,
+        launchArgs,
+      })
     );
   });
 
@@ -819,7 +856,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     await expect(
       runStep(BuildRuntimePlatform.DARWIN, { open_url: 'fixture://route' })
     ).rejects.toThrow('pass install_app_path or launch_app_identifier');
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
     expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
 

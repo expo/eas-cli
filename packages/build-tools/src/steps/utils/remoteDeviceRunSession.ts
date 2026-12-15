@@ -6,7 +6,6 @@ import {
   BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
-  spawnAsync,
 } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { z } from 'zod';
@@ -26,6 +25,7 @@ import {
 import { Sentry } from '../../sentry';
 import { isProcessGroupRunning, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
+import { watchUnexpectedAndroidEmulatorExit } from './androidEmulatorExits';
 import { createProcessOutput } from './processOutput';
 import {
   DeviceRunSessionTimeoutError,
@@ -38,8 +38,6 @@ import {
   requireDeviceRunSessionWorkerApi,
 } from './deviceRunSessionWorkerApi';
 import { WorkerApiError } from './workerApi';
-
-const XCODE_DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
 
 const DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS = 5_000;
 // A request to the device run session worker API that hangs counts as a failed poll or stop.
@@ -102,26 +100,6 @@ const TurnIceServersSchema = z.array(
 
 export type TurnIceServers = z.infer<typeof TurnIceServersSchema>;
 
-export async function selectXcodeDeveloperDirectoryAsync({
-  env,
-  logger,
-}: {
-  env: BuildStepEnv;
-  logger: bunyan;
-}): Promise<void> {
-  if (process.env.ENVIRONMENT === 'development') {
-    logger.info('Job running outside of EAS, not selecting Xcode developer directory.');
-    return;
-  }
-
-  logger.info(`Selecting Xcode developer directory: ${XCODE_DEVELOPER_DIR}.`);
-  await spawnAsync('sudo', ['xcode-select', '-s', XCODE_DEVELOPER_DIR], {
-    env,
-    logger,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-}
-
 export type DeviceRunSessionIdleTimeout = {
   /** Stop the session after this many minutes without observed activity. */
   maxIdleTimeMinutes: number;
@@ -153,14 +131,21 @@ export async function waitForDeviceRunSessionStoppedAsync({
   idleTimeout?: DeviceRunSessionIdleTimeout;
 }): Promise<void> {
   const durationAbortController = new AbortController();
-  const signal = cancelSignal
-    ? AbortSignal.any([cancelSignal, durationAbortController.signal])
-    : durationAbortController.signal;
+  // Aborted with the session error when an Android Emulator of this job exits unexpectedly.
+  const emulatorExitAbortController = new AbortController();
+  const signal = AbortSignal.any([
+    ...(cancelSignal ? [cancelSignal] : []),
+    durationAbortController.signal,
+    emulatorExitAbortController.signal,
+  ]);
   // Nothing to wait for if the step was already aborted before we started;
   // return before logging so we don't claim to be polling a session we never poll.
   if (signal.aborted) {
     return;
   }
+  const stopWatchingEmulatorExit = watchUnexpectedAndroidEmulatorExit(ctx, error =>
+    emulatorExitAbortController.abort(error)
+  );
   const durationTimeout =
     maxDurationSeconds === undefined
       ? undefined
@@ -238,6 +223,8 @@ export async function waitForDeviceRunSessionStoppedAsync({
       }
       await sleepUntilAbortedAsync(DEVICE_RUN_SESSION_STATUS_POLL_INTERVAL_MS, signal);
     }
+    // The job fails with this error, so www ends the session as errored instead of stopped.
+    emulatorExitAbortController.signal.throwIfAborted();
     // Stop through the worker route so www records the reason; a canceled step is not a max-duration end.
     if (durationAbortController.signal.aborted && !cancelSignal?.aborted) {
       await ensureDeviceRunSessionStoppedSafelyAsync({
@@ -248,6 +235,7 @@ export async function waitForDeviceRunSessionStoppedAsync({
       });
     }
   } finally {
+    stopWatchingEmulatorExit();
     if (durationTimeout !== undefined) {
       clearTimeout(durationTimeout);
     }

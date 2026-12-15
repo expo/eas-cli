@@ -2486,6 +2486,8 @@ export type AppObserve = {
    * @deprecated Use errors.groups instead.
    */
   errorGroups: AppObserveErrorGroups;
+  /** Query window for errors and crashes. Other Observe data retains its existing access rules. */
+  errorQueryAccess: AppObserveQueryAccess;
   /**
    * Headline error stats for the overview: crash-free rates and error/affected counts.
    * @deprecated Use errors.stats instead.
@@ -2929,6 +2931,11 @@ export type AppObserveError = AppObserveLog & {
   type?: Maybe<Scalars['String']['output']>;
 };
 
+export type AppObserveErrorAttributeFilter = {
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
 export type AppObserveErrorBreakdownBucket = {
   __typename?: 'AppObserveErrorBreakdownBucket';
   count: Scalars['Int']['output'];
@@ -3070,6 +3077,8 @@ export type AppObserveErrorOccurrencesFilter = {
   appEasBuildId?: InputMaybe<Scalars['String']['input']>;
   appUpdateId?: InputMaybe<Scalars['String']['input']>;
   appVersion?: InputMaybe<Scalars['String']['input']>;
+  /** At most 5, combined with AND. Matches errors whose stored attribute has exactly this value; numbers and booleans match their string form, e.g. 500 or true. These reserved keys are stored in their own fields and never match: session.id, event.name, log.record.uid, exception.type, exception.message, exception.stacktrace, expo.error.source, expo.error.is_fatal, expo.error.code, expo.in_sample_rate. */
+  attributeFilters?: InputMaybe<Array<AppObserveErrorAttributeFilter>>;
   countryCode?: InputMaybe<Scalars['String']['input']>;
   deviceModel?: InputMaybe<Scalars['String']['input']>;
   easClientId?: InputMaybe<Scalars['String']['input']>;
@@ -3937,6 +3946,12 @@ export enum AppObservePropertyType {
   Number = 'NUMBER',
   String = 'STRING'
 }
+
+export type AppObserveQueryAccess = {
+  __typename?: 'AppObserveQueryAccess';
+  earliestAccessibleTime?: Maybe<Scalars['DateTime']['output']>;
+  maxLookbackDays?: Maybe<Scalars['Int']['output']>;
+};
 
 export type AppObserveReleasesInput = {
   endTime: Scalars['DateTime']['input'];
@@ -7523,6 +7538,19 @@ export type DeviceRunSessionArtifactQuery_ByIdArgs = {
 };
 
 /**
+ * Why a client stopped a session, as reported by that client. Recorded for analytics only
+ * and never used for authorization.
+ */
+export enum DeviceRunSessionClientStopReason {
+  /** The client stopped the session after a local failure. */
+  ClientError = 'CLIENT_ERROR',
+  /** The client gave up waiting for the session to be ready. */
+  ClientStartupTimeout = 'CLIENT_STARTUP_TIMEOUT',
+  /** A person or an agent asked for the stop. */
+  UserStopped = 'USER_STOPPED'
+}
+
+/**
  * Where the virtual device's proxied network traffic exits to the internet. When
  * unset, all traffic exits from EAS infrastructure.
  */
@@ -7583,6 +7611,7 @@ export type DeviceRunSessionMutation_DeleteDeviceRunSessionArgs = {
 
 export type DeviceRunSessionMutation_EnsureDeviceRunSessionStoppedArgs = {
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 };
 
 
@@ -11238,14 +11267,21 @@ export type StatuspageService = {
   description?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   /**
-   * List of last inicdents for a service from Expo status page (we always query for 50 latest incidents for all services)
+   * List of last incidents for a service from Expo status page (we always query for 50 latest incidents for all services)
    * sorted by createdAt field in descending order.
+   * Set activeOnly to exclude resolved incidents and completed maintenance.
    */
   incidents: Array<StatuspageIncident>;
   /** Name of a service monitored by Expo status page. */
   name: StatuspageServiceName;
   /** Current status of a service from Expo status page. */
   status: StatuspageServiceStatus;
+};
+
+
+/** Service monitored by Expo status page. */
+export type StatuspageService_IncidentsArgs = {
+  activeOnly?: Scalars['Boolean']['input'];
 };
 
 /** Name of a service monitored by Expo status page. */
@@ -15678,6 +15714,7 @@ export type CreateDeviceRunSessionMutation = { __typename?: 'RootMutation', devi
 
 export type EnsureDeviceRunSessionStoppedMutationVariables = Exact<{
   deviceRunSessionId: Scalars['ID']['input'];
+  reason?: InputMaybe<DeviceRunSessionClientStopReason>;
 }>;
 
 
@@ -15774,6 +15811,28 @@ export type CreateFingeprintMutationVariables = Exact<{
 
 
 export type CreateFingeprintMutation = { __typename?: 'RootMutation', fingerprint: { __typename?: 'FingerprintMutation', createOrGetExistingFingerprint: { __typename?: 'Fingerprint', id: string, hash: string, debugInfoUrl?: string | null, builds: { __typename?: 'AppBuildsConnection', edges: Array<{ __typename?: 'AppBuildEdge', node: { __typename?: 'Build', platform: AppPlatform, id: string } }> }, updates: { __typename?: 'AppUpdatesConnection', edges: Array<{ __typename?: 'AppUpdateEdge', node: { __typename?: 'Update', id: string, platform: string } }> } } } };
+
+export type CreateGitHubRepositoryMutationVariables = Exact<{
+  githubRepositoryData: CreateGitHubRepositoryInput;
+}>;
+
+
+export type CreateGitHubRepositoryMutation = { __typename?: 'RootMutation', githubRepository: { __typename?: 'GitHubRepositoryMutation', createGitHubRepository: { __typename?: 'GitHubRepository', id: string } } };
+
+export type CreateGitHubRepositorySettingsMutationVariables = Exact<{
+  githubRepositorySettingsData: CreateGitHubRepositorySettingsInput;
+}>;
+
+
+export type CreateGitHubRepositorySettingsMutation = { __typename?: 'RootMutation', githubRepositorySettings: { __typename?: 'GitHubRepositorySettingsMutation', createGitHubRepositorySettings: { __typename?: 'GitHubRepositorySettings', id: string } } };
+
+export type UpdateGitHubRepositorySettingsMutationVariables = Exact<{
+  githubRepositorySettingsId: Scalars['ID']['input'];
+  githubRepositorySettingsData: UpdateGitHubRepositorySettingsInput;
+}>;
+
+
+export type UpdateGitHubRepositorySettingsMutation = { __typename?: 'RootMutation', githubRepositorySettings: { __typename?: 'GitHubRepositorySettingsMutation', updateGitHubRepositorySettings: { __typename?: 'GitHubRepositorySettings', id: string } } };
 
 export type CreateKeystoreGenerationUrlMutationVariables = Exact<{ [key: string]: never; }>;
 
@@ -16573,12 +16632,42 @@ export type FingerprintsByAppIdQueryVariables = Exact<{
 
 export type FingerprintsByAppIdQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, fingerprintsPaginated: { __typename?: 'AppFingerprintsConnection', edges: Array<{ __typename?: 'AppFingerprintEdge', node: { __typename?: 'Fingerprint', id: string, hash: string, debugInfoUrl?: string | null, builds: { __typename?: 'AppBuildsConnection', edges: Array<{ __typename?: 'AppBuildEdge', node: { __typename?: 'Build', platform: AppPlatform, id: string } }> }, updates: { __typename?: 'AppUpdatesConnection', edges: Array<{ __typename?: 'AppUpdateEdge', node: { __typename?: 'Update', id: string, platform: string } }> } } }>, pageInfo: { __typename?: 'PageInfo', hasNextPage: boolean, hasPreviousPage: boolean, startCursor?: string | null, endCursor?: string | null } } } } };
 
+export type GitHubRepositoryAppQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+}>;
+
+
+export type GitHubRepositoryAppQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, fullName: string, slug: string, ownerAccount: { __typename?: 'Account', id: string, name: string }, githubRepository?: { __typename?: 'GitHubRepository', id: string, githubRepositoryIdentifier: number, metadata: { __typename?: 'GitHubRepositoryMetadata', id: string, githubRepoOwnerName: string, githubRepoName: string, githubRepoUrl: string } } | null, githubRepositorySettings?: { __typename?: 'GitHubRepositorySettings', id: string, baseDirectory: string } | null } } };
+
+export type GitHubRepositoryInstallationsQueryVariables = Exact<{
+  accountName: Scalars['String']['input'];
+}>;
+
+
+export type GitHubRepositoryInstallationsQuery = { __typename?: 'RootQuery', account: { __typename?: 'AccountQuery', byName: { __typename?: 'Account', id: string, githubAppInstallations: Array<{ __typename?: 'GitHubAppInstallation', id: string, installationIdentifier: number, metadata: { __typename?: 'GitHubAppInstallationMetadata', githubAccountName?: string | null, githubAccountType?: GitHubAppInstallationAccountType | null, installationStatus: GitHubAppInstallationStatus }, registration?: { __typename?: 'GitHubAppRegistration', id: string, origin: string } | null }> } } };
+
+export type GitHubRepositoryPageQueryVariables = Exact<{
+  registrationId: Scalars['ID']['input'];
+  installationIdentifier: Scalars['Int']['input'];
+  after?: InputMaybe<Scalars['String']['input']>;
+}>;
+
+
+export type GitHubRepositoryPageQuery = { __typename?: 'RootQuery', githubAppRegistrations: { __typename?: 'GitHubAppRegistrationQuery', byId: { __typename?: 'GitHubAppRegistration', id: string, repositoriesForViewer: { __typename?: 'GitHubAppRegistrationRepositoriesConnection', edges: Array<{ __typename?: 'GitHubAppRegistrationRepositoryEdge', node: { __typename?: 'AccessibleGitHubRepository', id: number, nodeId: string, name: string, owner: { __typename?: 'AccessibleGitHubRepositoryOwner', login: string } } }>, pageInfo: { __typename?: 'PageInfo', hasNextPage: boolean, endCursor?: string | null } } } } };
+
 export type GoogleServiceAccountKeyByIdQueryVariables = Exact<{
   ascApiKeyId: Scalars['ID']['input'];
 }>;
 
 
 export type GoogleServiceAccountKeyByIdQuery = { __typename?: 'RootQuery', googleServiceAccountKey: { __typename?: 'GoogleServiceAccountKeyQuery', byId: { __typename?: 'GoogleServiceAccountKey', id: string, keyJson: string } } };
+
+export type ObserveErrorQueryAccessQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+}>;
+
+
+export type ObserveErrorQueryAccessQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, observe: { __typename?: 'AppObserve', errorQueryAccess: { __typename?: 'AppObserveQueryAccess', maxLookbackDays?: number | null, earliestAccessibleTime?: any | null } } } } };
 
 export type AppObserveAppVersionsQueryVariables = Exact<{
   appId: Scalars['String']['input'];

@@ -61,6 +61,7 @@ export async function resolveIosSessionStartupAsync({
   env,
   logger,
   signal,
+  resolveBootLibrariesAsync,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -72,6 +73,14 @@ export async function resolveIosSessionStartupAsync({
   env: BuildStepEnv;
   logger: bunyan;
   signal?: AbortSignal;
+  /**
+   * Libraries to insert at boot after the libraries that the boot already
+   * inserts. Called only when this startup boots a Simulator with an insert
+   * list, which today only a local egress session has. launchd keeps the boot
+   * value of `DYLD_INSERT_LIBRARIES`, so a later `launchctl setenv` of it does
+   * not reach new processes: a library that must load into apps goes here.
+   */
+  resolveBootLibrariesAsync?: () => Promise<string[]>;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if ((bootSimulator || installAppPath) && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
@@ -114,8 +123,16 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
-  const bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
+  let bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
   signal?.throwIfAborted();
+  if (bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS && resolveBootLibrariesAsync) {
+    const libraries = await resolveBootLibrariesAsync();
+    signal?.throwIfAborted();
+    bootEnv = {
+      ...bootEnv,
+      SERVE_SIM_ADDITIONAL_DYLIBS: [bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries].join(':'),
+    };
+  }
   if (bootEnv) {
     const device = await IosSimulatorUtils.getDeviceAsync({ udid: iosSimulatorUdid, env });
     signal?.throwIfAborted();

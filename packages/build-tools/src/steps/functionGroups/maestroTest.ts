@@ -80,7 +80,9 @@ export function createEasMaestroTestFunctionGroup(
         // The emulator step interpolates its own inputs, so it gets the raw value.
         const system_image_package = inputs.android_emulator_system_image_package.rawValue;
         steps.push(
-          createStartAndroidEmulatorBuildFunction().createBuildStepFromFunctionCall(
+          createStartAndroidEmulatorBuildFunction(
+            buildToolsContext
+          ).createBuildStepFromFunctionCall(
             globalCtx,
             system_image_package
               ? {

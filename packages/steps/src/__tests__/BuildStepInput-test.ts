@@ -1139,6 +1139,131 @@ describe(BuildStepInput, () => {
       ).toBe('bar linux ${ steps.build.id }');
     });
   });
+
+  describe('literal values', () => {
+    function createContext(): BuildStepGlobalContext {
+      const ctx = createGlobalContextMock({
+        staticContextContent: {
+          foo: 'bar',
+          job: { secrets: { robotAccessToken: 'secret-token' } },
+        } as unknown as JobInterpolationContext,
+      });
+      ctx.updateEnv({ EXPO_TOKEN: 'secret-token' });
+      return ctx;
+    }
+
+    function getInterpolationContext(ctx: BuildStepGlobalContext): JobInterpolationContext {
+      return { ...ctx.getInterpolationContext(), env: ctx.env };
+    }
+
+    it('does not interpolate any placeholder syntax in a string', () => {
+      const ctx = createContext();
+      const value =
+        '${{ env.EXPO_TOKEN }} ${ eas.job.secrets.robotAccessToken } ${ steps.build.id }';
+      const i = new BuildStepInput(ctx, {
+        id: 'foo',
+        stepDisplayName: 'test1',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }).set(value, { literal: true });
+      expect(i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toBe(value);
+    });
+
+    it('does not evaluate a whole-value ${{ }} string', () => {
+      const ctx = createContext();
+      const i = new BuildStepInput(ctx, {
+        id: 'foo',
+        stepDisplayName: 'test1',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }).set('${{ env.EXPO_TOKEN }}', { literal: true });
+      expect(i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toBe(
+        '${{ env.EXPO_TOKEN }}'
+      );
+    });
+
+    it('does not interpolate strings nested in arrays and objects', () => {
+      const ctx = createContext();
+      const value = {
+        flows: ['${{ env.EXPO_TOKEN }}', '${ eas.job.secrets.robotAccessToken }'],
+        nested: { tag: '${ steps.build.id }' },
+      };
+      const i = new BuildStepInput(ctx, {
+        id: 'foo',
+        stepDisplayName: 'test1',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.JSON,
+      }).set(value, { literal: true });
+      expect(i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toEqual(value);
+    });
+
+    it('interpolates the same value when it is not literal', () => {
+      const ctx = createContext();
+      const i = new BuildStepInput(ctx, {
+        id: 'foo',
+        stepDisplayName: 'test1',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }).set('${{ env.EXPO_TOKEN }}');
+      expect(i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toBe(
+        'secret-token'
+      );
+    });
+
+    it('interpolates the default value when the literal value is not set', () => {
+      const ctx = createContext();
+      for (const value of [undefined, null]) {
+        const i = new BuildStepInput(ctx, {
+          id: 'foo',
+          stepDisplayName: 'test1',
+          required: false,
+          defaultValue: '${{ foo }}/tests',
+          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+        }).set(value, { literal: true });
+        expect(i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toBe(
+          'bar/tests'
+        );
+      }
+    });
+
+    it('parses a literal value to the allowed type', () => {
+      const ctx = createContext();
+      const i = new BuildStepInput(ctx, {
+        id: 'foo',
+        stepDisplayName: 'test1',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
+      }).set('42', { literal: true });
+      expect(i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toBe(42);
+    });
+
+    it('enforces the allowed type of a literal value', () => {
+      const ctx = createContext();
+      const i = new BuildStepInput(ctx, {
+        id: 'foo',
+        stepDisplayName: 'test1',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
+      }).set('${{ 42 }}', { literal: true });
+      expect(() => i.getValue({ interpolationContext: getInterpolationContext(ctx) })).toThrow(
+        'Input parameter "foo" for step "test1" must be of type "number".'
+      );
+    });
+
+    it('does not treat a literal value as a step or context reference', () => {
+      const ctx = createContext();
+      for (const value of ['${{ env.EXPO_TOKEN }}', '${ steps.build.id }']) {
+        const i = new BuildStepInput(ctx, {
+          id: 'foo',
+          stepDisplayName: 'test1',
+          required: true,
+          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+        });
+        expect(i.set(value).isRawValueStepOrContextReference()).toBe(true);
+        expect(i.set(value, { literal: true }).isRawValueStepOrContextReference()).toBe(false);
+      }
+    });
+  });
 });
 
 describe(makeBuildStepInputByIdMap, () => {
