@@ -3,6 +3,7 @@ import { anything, instance, mock, when } from 'ts-mockito';
 
 import { getPrivateExpoConfigAsync, getPublicExpoConfigAsync } from '../../../project/expoConfig';
 import SessionManager from '../../../user/SessionManager';
+import { recordAgentSetupTipProject } from '../../agentSetupTip';
 import { ContextOptions } from '../ContextField';
 import {
   DynamicPrivateProjectConfigContextField,
@@ -22,6 +23,7 @@ jest.mock('../contextUtils/getProjectIdAsync', () => ({
 }));
 jest.mock('../contextUtils/loadServerSideEnvironmentVariablesAsync');
 jest.mock('../contextUtils/createGraphqlClient');
+jest.mock('../../agentSetupTip');
 
 const projectId = 'test-project-id';
 const linkedExp = { name: 'a', slug: 'a', extra: { eas: { projectId } } } as ExpoConfig;
@@ -119,6 +121,25 @@ describe.each(fields)('%s', (_name, loadConfigAsync, getExpoConfigAsync) => {
     expect(getExpoConfigAsync).toHaveBeenCalledTimes(2);
   });
 });
+
+describe.each(fields.filter(([name]) => name !== OptionalPrivateProjectConfigContextField.name))(
+  '%s',
+  (_name, loadConfigAsync, getExpoConfigAsync) => {
+    beforeEach(() => {
+      jest.resetAllMocks();
+      jest.mocked(findProjectDirAndVerifyProjectSetupAsync).mockResolvedValue('/app');
+      jest.mocked(getProjectIdAsync).mockResolvedValue(projectId);
+    });
+
+    it('records the project for the agent setup tip', async () => {
+      jest.mocked(getExpoConfigAsync).mockResolvedValue(linkedExp);
+
+      await loadConfigAsync(createContextOptions(null));
+
+      expect(recordAgentSetupTipProject).toHaveBeenCalledWith({ projectDir: '/app', projectId });
+    });
+  }
+);
 
 describe(DynamicPrivateProjectConfigContextField, () => {
   beforeEach(() => {

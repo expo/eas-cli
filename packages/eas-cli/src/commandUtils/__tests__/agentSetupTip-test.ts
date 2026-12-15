@@ -44,10 +44,14 @@ const PREFERENCE_KEY = 'agent-setup-tip/project-id';
 const USER = { __typename: 'User', id: 'user-id' } as Actor;
 const DAY_1 = new Date('2026-12-07T10:00:00Z');
 const DAY_2 = new Date('2026-12-08T10:00:00Z');
+const CLAUDE_CONFIG_DIR = '/claude-config';
 
 let preferences: Record<string, unknown>;
 
-function createExperimentation(variant: AgentSetupTipVariant): {
+function createExperimentation(
+  variant: AgentSetupTipVariant,
+  onLoad?: () => void
+): {
   experimentation: LazyExperimentationClient;
   getAccountNamespace: jest.Mock;
   getParam: jest.Mock;
@@ -55,7 +59,10 @@ function createExperimentation(variant: AgentSetupTipVariant): {
   const getParam = jest.fn(() => variant);
   const getAccountNamespace = jest.fn(() => ({ getParam }));
   const experimentation = {
-    getClientAsync: async () => ({ getAccountNamespace }),
+    getClientAsync: async () => {
+      onLoad?.();
+      return { getAccountNamespace };
+    },
   } as unknown as LazyExperimentationClient;
   return { experimentation, getAccountNamespace, getParam };
 }
@@ -65,19 +72,26 @@ async function runAsync({
   now = DAY_1,
   commandFailed = false,
   actor = USER,
+  deadline,
+  onExperimentationLoad,
 }: {
   variant?: AgentSetupTipVariant;
   now?: Date;
   commandFailed?: boolean;
   /** null means no actor. */
   actor?: Actor | null;
+  deadline?: AbortSignal;
+  onExperimentationLoad?: () => void;
 } = {}): Promise<{
   analytics: ReturnType<typeof createMockAnalytics>;
   getAccountNamespace: jest.Mock;
   getParam: jest.Mock;
 }> {
   const analytics = createMockAnalytics();
-  const { experimentation, getAccountNamespace, getParam } = createExperimentation(variant);
+  const { experimentation, getAccountNamespace, getParam } = createExperimentation(
+    variant,
+    onExperimentationLoad
+  );
   await maybeShowAgentSetupTipAsync({
     command: 'eas build',
     commandFailed,
@@ -85,6 +99,7 @@ async function runAsync({
     getActorAsync: async () => actor ?? undefined,
     getGraphqlClient: () => ({}) as ExpoGraphqlClient,
     getExperimentationAsync: async () => experimentation,
+    deadline,
     now,
   });
   return { analytics, getAccountNamespace, getParam };
@@ -93,6 +108,7 @@ async function runAsync({
 describe('agentSetupTip', () => {
   const originalCI = process.env.CI;
   const originalEasBuild = process.env.EAS_BUILD;
+  const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
   let logSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -101,6 +117,7 @@ describe('agentSetupTip', () => {
     vol.fromJSON({ [path.join(PROJECT_DIR, 'package.json')]: '{}' });
     delete process.env.CI;
     delete process.env.EAS_BUILD;
+    process.env.CLAUDE_CONFIG_DIR = CLAUDE_CONFIG_DIR;
     preferences = {};
     jest
       .mocked(UserPreferenceQuery.getValueAsync)
@@ -124,6 +141,11 @@ describe('agentSetupTip', () => {
     jest.restoreAllMocks();
     process.env.CI = originalCI;
     process.env.EAS_BUILD = originalEasBuild;
+    if (originalClaudeConfigDir === undefined) {
+      delete process.env.CLAUDE_CONFIG_DIR;
+    } else {
+      process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
+    }
   });
 
   describe(formatAgentSetupTip, () => {
@@ -212,6 +234,52 @@ describe('agentSetupTip', () => {
 
     it('is none without any setup files', async () => {
       expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'codex')).toBe('none');
+    });
+
+    describe('with the Claude Code Expo plugin', () => {
+      function writeInstalledPlugins(contents: string): void {
+        vol.mkdirSync(path.join(CLAUDE_CONFIG_DIR, 'plugins'), { recursive: true });
+        vol.writeFileSync(path.join(CLAUDE_CONFIG_DIR, 'plugins/installed_plugins.json'), contents);
+      }
+
+      function installs(entries: object[]): string {
+        return JSON.stringify({
+          version: 2,
+          plugins: { 'expo@claude-plugins-official': entries },
+        });
+      }
+
+      it.each([
+        ['for the user', [{ scope: 'user' }]],
+        ['for this project', [{ scope: 'project', projectPath: PROJECT_DIR }]],
+        ['for a parent folder of this project', [{ scope: 'local', projectPath: '/' }]],
+      ])('finds the plugin installed %s', async (_name, entries) => {
+        writeInstalledPlugins(installs(entries));
+
+        expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'claude-code')).toBe('claude_plugin');
+      });
+
+      it('ignores the plugin installed for another project', async () => {
+        writeInstalledPlugins(installs([{ scope: 'project', projectPath: '/other-app' }]));
+
+        expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'claude-code')).toBe('none');
+      });
+
+      it('ignores the plugin for other agents', async () => {
+        writeInstalledPlugins(installs([{ scope: 'user' }]));
+
+        expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'codex')).toBe('none');
+      });
+
+      it.each([
+        ['is not JSON', 'not json'],
+        ['has no Expo plugin', JSON.stringify({ version: 2, plugins: {} })],
+        ['has a project install without a path', installs([{ scope: 'project' }])],
+      ])('is none when the installed plugins file %s', async (_name, contents) => {
+        writeInstalledPlugins(contents);
+
+        expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'claude-code')).toBe('none');
+      });
     });
 
     it('is none when the skills folder cannot be read', async () => {
@@ -321,6 +389,29 @@ describe('agentSetupTip', () => {
         agents_md_block: true,
       });
       expect(logSpy).toHaveBeenCalledWith(formatAgentSetupTip('claude-code'));
+    });
+
+    it('stops before the variant read once the deadline has passed', async () => {
+      const { analytics, getParam } = await runAsync({ deadline: AbortSignal.abort() });
+
+      expect(analytics.logEvent).toHaveBeenCalledWith(AgentSetupEvent.STATE, expect.anything());
+      expect(getParam).not.toHaveBeenCalled();
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(preferences[PREFERENCE_KEY]).toMatchObject({ tipCheckedOn: '2026-12-07' });
+    });
+
+    it('stops before the variant read when the deadline passes during the config fetch', async () => {
+      const controller = new AbortController();
+
+      const { getParam } = await runAsync({
+        deadline: controller.signal,
+        onExperimentationLoad: () => {
+          controller.abort();
+        },
+      });
+
+      expect(getParam).not.toHaveBeenCalled();
+      expect(logSpy).not.toHaveBeenCalled();
     });
 
     it('does nothing when the command loaded no project', async () => {

@@ -538,7 +538,7 @@ describe('EasCommand', () => {
       );
     });
 
-    it('passes an actor lookup and a GraphQL client with a short timeout, and a non-interactive experimentation client', async () => {
+    it('passes an actor lookup with a short timeout, a GraphQL client with the deadline, and a non-interactive experimentation client', async () => {
       const { maybeShowAgentSetupTipAsync } = jest.requireMock('../agentSetupTip');
       const TestEasCommand = createTestEasCommand();
       TestEasCommand.showsAgentSetupTip = true;
@@ -554,7 +554,7 @@ describe('EasCommand', () => {
 
       try {
         await TestEasCommand.run([], mockConfig);
-        const { getActorAsync, getGraphqlClient, getExperimentationAsync } =
+        const { getActorAsync, getGraphqlClient, getExperimentationAsync, deadline } =
           maybeShowAgentSetupTipAsync.mock.calls[0][0];
 
         const SessionManager = jest.requireMock('../../user/SessionManager').default;
@@ -566,8 +566,9 @@ describe('EasCommand', () => {
         expect(getUserAsyncSpy).toHaveBeenCalledWith({ requestTimeoutMs: 3000 });
 
         expect(getGraphqlClient()).toBe(graphqlClient);
+        expect(deadline).toBeInstanceOf(AbortSignal);
         expect(createGraphqlClientSpy).toHaveBeenCalledWith(expect.anything(), {
-          requestTimeoutMs: 3000,
+          signal: deadline,
         });
         expect(await getExperimentationAsync()).toBe(experimentation);
         expect(getValueAsyncSpy).toHaveBeenCalledWith(

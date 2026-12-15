@@ -39,6 +39,8 @@ import { Client } from '../vcs/vcs';
 
 /** Keeps a stalled request from delaying the exit. */
 const AGENT_SETUP_TIP_REQUEST_TIMEOUT_MS = 3000;
+/** One deadline for all requests of the tip check, retries included. */
+const AGENT_SETUP_TIP_DEADLINE_MS = 5000;
 
 export type ContextInput<
   T extends {
@@ -307,6 +309,7 @@ export default abstract class EasCommand extends Command {
     if (!sessionManager || !analytics || analytics.getDeviceId() === null) {
       return;
     }
+    const deadline = AbortSignal.timeout(AGENT_SETUP_TIP_DEADLINE_MS);
     await maybeShowAgentSetupTipAsync({
       command: `eas ${this.id}`,
       commandFailed: !!err,
@@ -319,7 +322,7 @@ export default abstract class EasCommand extends Command {
             accessToken: sessionManager.getAccessToken(),
             sessionSecret: sessionManager.getSessionSecret(),
           },
-          { requestTimeoutMs: AGENT_SETUP_TIP_REQUEST_TIMEOUT_MS }
+          { signal: deadline }
         ),
       getExperimentationAsync: async () =>
         await EasCommand.ContextOptions.Experimentation.experimentation.getValueAsync({
@@ -327,6 +330,7 @@ export default abstract class EasCommand extends Command {
           sessionManager,
           analytics,
         }),
+      deadline,
     });
   }
 

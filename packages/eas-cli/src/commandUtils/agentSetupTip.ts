@@ -66,7 +66,7 @@ export function formatAgentSetupTip(setupAgent: string): string {
   ].join('\n');
 }
 
-/** Claude Code has no project skills folder. */
+/** Claude Code gets the Expo skills from its plugin, not from a project skills folder. */
 const PROJECT_SKILLS_DIR_BY_SETUP_AGENT: Record<string, string> = {
   codex: '.agents/skills',
   cursor: '.agents/skills',
@@ -81,7 +81,9 @@ const EXPO_ENTRY_SKILL = 'expo-overview';
 /** `.expo` is usually not committed. */
 const AGENT_SKILL_LINKS_PATH = path.join('.expo', 'agent-skill-links.json');
 
-export type AgentSetupSource = 'skills' | 'skill_links' | 'none';
+const CLAUDE_CODE_EXPO_PLUGIN = 'expo@claude-plugins-official';
+
+export type AgentSetupSource = 'skills' | 'claude_plugin' | 'skill_links' | 'none';
 
 export async function hasAgentsMdBlockAsync(projectDir: string): Promise<boolean> {
   try {
@@ -116,6 +118,36 @@ async function hasSkillLinksForAgentAsync(
   }
 }
 
+/**
+ * Whether Claude Code installed the Expo plugin for the user or for this project. The file is not a
+ * public format, so a missing or changed file counts as not installed.
+ */
+async function hasClaudeCodeExpoPluginAsync(projectDir: string): Promise<boolean> {
+  try {
+    const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    const installed = await fs.readJson(path.join(configDir, 'plugins', 'installed_plugins.json'));
+    const installs: unknown = installed?.plugins?.[CLAUDE_CODE_EXPO_PLUGIN];
+    if (!Array.isArray(installs)) {
+      return false;
+    }
+    return installs.some(install => {
+      if (install?.scope === 'user') {
+        return true;
+      }
+      if (typeof install?.projectPath !== 'string') {
+        return false;
+      }
+      const relativePath = path.relative(
+        path.resolve(install.projectPath),
+        path.resolve(projectDir)
+      );
+      return !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** The app template can ship the AGENTS.md block, so only files that `agents:setup` writes count. */
 export async function getAgentSetupSourceAsync(
   projectDir: string,
@@ -123,6 +155,9 @@ export async function getAgentSetupSourceAsync(
 ): Promise<AgentSetupSource> {
   if (await hasExpoSkillsAsync(projectDir, setupAgent)) {
     return 'skills';
+  }
+  if (setupAgent === 'claude-code' && (await hasClaudeCodeExpoPluginAsync(projectDir))) {
+    return 'claude_plugin';
   }
   if (await hasSkillLinksForAgentAsync(projectDir, setupAgent)) {
     return 'skill_links';
@@ -177,6 +212,8 @@ export type MaybeShowAgentSetupTipOptions = {
   getActorAsync: () => Promise<Actor | undefined>;
   getGraphqlClient: () => ExpoGraphqlClient;
   getExperimentationAsync: () => Promise<LazyExperimentationClient>;
+  /** Once it fires, the check stops before the variant read, in either arm. */
+  deadline?: AbortSignal;
   now?: Date;
 };
 
@@ -191,6 +228,7 @@ export async function maybeShowAgentSetupTipAsync({
   getActorAsync,
   getGraphqlClient,
   getExperimentationAsync,
+  deadline,
   now = new Date(),
 }: MaybeShowAgentSetupTipOptions): Promise<void> {
   try {
@@ -255,8 +293,14 @@ export async function maybeShowAgentSetupTipAsync({
       return;
     }
 
-    // Reading the variant logs the exposure.
+    // Reading the variant logs the exposure, so a passed deadline stops the check before it.
+    if (deadline?.aborted) {
+      return;
+    }
     const client = await (await getExperimentationAsync()).getClientAsync();
+    if (deadline?.aborted) {
+      return;
+    }
     const variant = client
       .getAccountNamespace(AGENT_SETUP_TIP_EXPERIMENT_NAMESPACE, { accountId: account.id })
       .getParam<AgentSetupTipVariant>('variant', 'control');
