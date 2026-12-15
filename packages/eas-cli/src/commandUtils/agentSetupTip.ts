@@ -81,9 +81,9 @@ const EXPO_ENTRY_SKILL = 'expo-overview';
 /** `.expo` is usually not committed. */
 const AGENT_SKILL_LINKS_PATH = path.join('.expo', 'agent-skill-links.json');
 
-export type AgentSetupSource = 'agents_md' | 'skills' | 'skill_links' | 'none';
+export type AgentSetupSource = 'skills' | 'skill_links' | 'none';
 
-async function hasAgentsMdBlockAsync(projectDir: string): Promise<boolean> {
+export async function hasAgentsMdBlockAsync(projectDir: string): Promise<boolean> {
   try {
     const agentsMd = await fs.readFile(path.join(projectDir, 'AGENTS.md'), 'utf8');
     return agentsMd.includes(AGENT_CLI_MANAGED_BLOCK_START);
@@ -116,14 +116,11 @@ async function hasSkillLinksForAgentAsync(
   }
 }
 
-/** `--no-agents-md` skips the AGENTS.md block, so skills and skill links also count. */
+/** The app template can ship the AGENTS.md block, so only files that `agents:setup` writes count. */
 export async function getAgentSetupSourceAsync(
   projectDir: string,
   setupAgent: string
 ): Promise<AgentSetupSource> {
-  if (await hasAgentsMdBlockAsync(projectDir)) {
-    return 'agents_md';
-  }
   if (await hasExpoSkillsAsync(projectDir, setupAgent)) {
     return 'skills';
   }
@@ -251,6 +248,7 @@ export async function maybeShowAgentSetupTipAsync({
         project_id: project.projectId,
         set_up: isSetUp,
         setup_source: setupSource,
+        agents_md_block: await hasAgentsMdBlockAsync(project.projectDir),
       });
     }
     if (!account) {

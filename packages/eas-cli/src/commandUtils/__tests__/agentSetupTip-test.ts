@@ -22,6 +22,7 @@ import {
   getAgentSetupSourceAsync,
   getAgentSetupTipPreferenceKey,
   getSetupAgent,
+  hasAgentsMdBlockAsync,
   maybeShowAgentSetupTipAsync,
   recordAgentSetupTipProject,
 } from '../agentSetupTip';
@@ -166,11 +167,11 @@ describe('agentSetupTip', () => {
       vol.writeFileSync(filePath, contents);
     }
 
-    it('finds the agent-cli block in AGENTS.md first', async () => {
+    it('ignores the agent-cli block in AGENTS.md', async () => {
       writeProjectFile('AGENTS.md', `# Notes\n\n${AGENT_CLI_MANAGED_BLOCK_START}\n...\n`);
-      writeProjectFile('.expo/agent-skill-links.json', '{"agents":["codex"]}');
 
-      expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'codex')).toBe('agents_md');
+      expect(await hasAgentsMdBlockAsync(PROJECT_DIR)).toBe(true);
+      expect(await getAgentSetupSourceAsync(PROJECT_DIR, 'codex')).toBe('none');
     });
 
     it.each([
@@ -232,6 +233,7 @@ describe('agentSetupTip', () => {
         project_id: PROJECT_ID,
         set_up: false,
         setup_source: 'none',
+        agents_md_block: false,
       });
       expect(analytics.logEvent).toHaveBeenCalledWith(
         AgentSetupEvent.TIP_SHOWN,
@@ -286,28 +288,40 @@ describe('agentSetupTip', () => {
       expect(logSpy).toHaveBeenCalledWith(formatAgentSetupTip('claude-code'));
     });
 
-    it.each([
-      ['agents_md', 'AGENTS.md', AGENT_CLI_MANAGED_BLOCK_START],
-      ['skill_links', '.expo/agent-skill-links.json', '{"agents":["claude-code"]}'],
-    ])(
-      'logs the setup state but no exposure when the project is set up (%s)',
-      async (setupSource, relativePath, contents) => {
-        vol.mkdirSync(path.dirname(path.join(PROJECT_DIR, relativePath)), { recursive: true });
-        vol.writeFileSync(path.join(PROJECT_DIR, relativePath), contents);
+    it('logs the setup state but no exposure when the project is set up', async () => {
+      vol.mkdirSync(path.join(PROJECT_DIR, '.expo'), { recursive: true });
+      vol.writeFileSync(
+        path.join(PROJECT_DIR, '.expo/agent-skill-links.json'),
+        '{"agents":["claude-code"]}'
+      );
 
-        const { analytics, getParam } = await runAsync();
+      const { analytics, getParam } = await runAsync();
 
-        expect(analytics.logEvent).toHaveBeenCalledWith(AgentSetupEvent.STATE, {
-          project_id: PROJECT_ID,
-          set_up: true,
-          setup_source: setupSource,
-        });
-        expect(getParam).not.toHaveBeenCalled();
-        expect(getOwnerAccountForProjectIdAsync).not.toHaveBeenCalled();
-        expect(logSpy).not.toHaveBeenCalled();
-        expect(preferences).toEqual({ [PREFERENCE_KEY]: { stateLoggedOn: '2026-12-07' } });
-      }
-    );
+      expect(analytics.logEvent).toHaveBeenCalledWith(AgentSetupEvent.STATE, {
+        project_id: PROJECT_ID,
+        set_up: true,
+        setup_source: 'skill_links',
+        agents_md_block: false,
+      });
+      expect(getParam).not.toHaveBeenCalled();
+      expect(getOwnerAccountForProjectIdAsync).not.toHaveBeenCalled();
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(preferences).toEqual({ [PREFERENCE_KEY]: { stateLoggedOn: '2026-12-07' } });
+    });
+
+    it('shows the tip when AGENTS.md has only the template block', async () => {
+      vol.writeFileSync(path.join(PROJECT_DIR, 'AGENTS.md'), AGENT_CLI_MANAGED_BLOCK_START);
+
+      const { analytics } = await runAsync();
+
+      expect(analytics.logEvent).toHaveBeenCalledWith(AgentSetupEvent.STATE, {
+        project_id: PROJECT_ID,
+        set_up: false,
+        setup_source: 'none',
+        agents_md_block: true,
+      });
+      expect(logSpy).toHaveBeenCalledWith(formatAgentSetupTip('claude-code'));
+    });
 
     it('does nothing when the command loaded no project', async () => {
       clearAgentSetupTipProject();
@@ -417,6 +431,7 @@ describe('agentSetupTip', () => {
         project_id: PROJECT_ID,
         set_up: false,
         setup_source: 'none',
+        agents_md_block: false,
       });
       expect(getParam).not.toHaveBeenCalled();
       expect(logSpy).not.toHaveBeenCalled();
