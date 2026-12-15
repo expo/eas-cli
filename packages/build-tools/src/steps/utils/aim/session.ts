@@ -10,7 +10,7 @@ import type { AndroidEmulatorLogCapture } from '../../../utils/androidEmulatorLo
 import { AIM_SERIAL_ENV, AIM_VIDEO_SOCKET_ENV } from '../../../utils/deviceSessionPlatform';
 import { withDeviceRunSessionTimeoutAsync } from '../deviceRunSessionTimeout';
 import { findAvailablePortAsync } from '../remoteDeviceRunSession';
-import { downloadAimReleaseAsync } from './artifacts';
+import { type AimArtifacts, downloadAimReleaseAsync } from './artifacts';
 import { prepareAndroidToolsDarwin, resolveAndroidSdkDarwinAsync } from './sdk';
 
 // Android SDK pixel_9 display. Android uses density for layout and xdpi/ydpi for physical units.
@@ -23,6 +23,7 @@ const PIXEL_9_DISPLAY = {
 } as const;
 
 type BootOptions = {
+  artifacts: AimArtifacts;
   env: BuildStepEnv;
   signal: AbortSignal;
   logger: bunyan;
@@ -48,7 +49,7 @@ export async function startAimAsync(
     session,
     startupSignal,
     DOWNLOAD_PHASE,
-    () => downloadAimReleaseAsync(work, options.logger)
+    () => downloadAimReleaseAsync(work, options.artifacts, options.logger)
   );
 
   const bootStarted = Date.now();

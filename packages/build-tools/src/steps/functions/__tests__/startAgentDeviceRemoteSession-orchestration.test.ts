@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
+import { testAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../../utils/agentDeviceArtifacts';
@@ -769,6 +770,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
         {
           callInputs: {
             use_aim: true,
+            aim_artifacts: testAimArtifacts,
             log_sources: ['device-logcat'],
             ...(withApp ? { application_archive_url: 'https://example.test/app.apk' } : {}),
           },

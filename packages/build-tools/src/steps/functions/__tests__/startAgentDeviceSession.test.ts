@@ -2,6 +2,7 @@ import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
 import { UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
+import { testAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
@@ -256,7 +257,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     jest.mocked(startAimAsync).mockReturnValueOnce(boot.promise);
     const step = runStep(
       BuildRuntimePlatform.DARWIN,
-      { use_aim: true, install_app_path: '/tmp/App.apk' },
+      { use_aim: true, aim_artifacts: testAimArtifacts, install_app_path: '/tmp/App.apk' },
       undefined,
       ctx,
       false,
@@ -265,7 +266,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     await flushAsync();
     expect(startAimAsync).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ reservation })
+      expect.objectContaining({ reservation, artifacts: testAimArtifacts })
     );
     expect(installBuildAsync).not.toHaveBeenCalled();
     expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
@@ -275,6 +276,14 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(installBuildAsync).toHaveBeenCalledWith(
       expect.objectContaining({ artifactPath: '/tmp/App.apk', env: expect.objectContaining(env) })
     );
+  });
+
+  it('requires the AIM downloads before reserving a device or starting the daemon', async () => {
+    await expect(runStep(BuildRuntimePlatform.DARWIN, { use_aim: true })).rejects.toThrow(
+      'aim_artifacts'
+    );
+    expect(reserveAimAsync).not.toHaveBeenCalled();
+    expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
   });
 
   it('rejects AIM on Linux, in warm sessions and with local egress before starting any work', async () => {
@@ -759,6 +768,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     ).toEqual([
       'log_sources',
       'use_aim',
+      'aim_artifacts',
       'device_identifier',
       'system_image_package',
       'lcd_width',

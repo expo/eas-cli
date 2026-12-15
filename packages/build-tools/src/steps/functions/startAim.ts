@@ -8,6 +8,7 @@ import {
 
 import type { CustomBuildContext } from '../../customBuildContext';
 import { AndroidEmulatorLogSourcesSchema } from '../../utils/androidEmulatorLogSources';
+import { AimArtifactsSchema } from '../utils/aim/artifacts';
 import { startAimAsync } from '../utils/aim/session';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
@@ -38,6 +39,11 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
     __metricsId: 'eas/start_aim',
     inputProviders: [
       BuildStepInput.createProvider({
+        id: 'aim_artifacts',
+        required: true,
+        allowedValueTypeName: BuildStepInputValueTypeName.JSON,
+      }),
+      BuildStepInput.createProvider({
         id: 'log_sources',
         required: true,
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
@@ -46,6 +52,7 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
     fn: async ({ global, logger }, { inputs, env, signal }) => {
       await validateAimWorkerAsync(global.runtimePlatform);
       const sessionId = getDeviceRunSessionIdOrThrow(env);
+      const artifacts = AimArtifactsSchema.parse(inputs.aim_artifacts.value);
       const sources = AndroidEmulatorLogSourcesSchema.parse(inputs.log_sources.value);
       const controller = new AbortController();
       const startup = {
@@ -60,6 +67,7 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
       });
       try {
         await startAimAsync(global, {
+          artifacts,
           logCapture: getAndroidEmulatorLogCapture(global, env, sources),
           env,
           logger,

@@ -11,6 +11,7 @@ import {
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
 import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
+import { AimArtifactsSchema } from '../utils/aim/artifacts';
 import { reserveAimAsync, startAimAsync } from '../utils/aim/session';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
@@ -85,6 +86,11 @@ export function createStartAgentDeviceSessionBuildFunction(
         id: 'use_aim',
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+      }),
+      BuildStepInput.createProvider({
+        id: 'aim_artifacts',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
       // Device. On iOS a Simulator name, on Android an AVD hardware profile.
       BuildStepInput.createProvider({
@@ -171,9 +177,14 @@ export function createStartAgentDeviceSessionBuildFunction(
         await validateAimWorkerAsync(runtimePlatform);
         signal?.throwIfAborted();
       }
-      const aim = useAim ? await reserveAimAsync(global, childEnv) : undefined;
-      const env = { ...childEnv, ...aim?.env };
-      const isIos = getDeviceSessionPlatform(runtimePlatform, aim?.env) === 'ios';
+      const aim = useAim
+        ? {
+            artifacts: AimArtifactsSchema.parse(inputs.aim_artifacts.value),
+            reservation: await reserveAimAsync(global, childEnv),
+          }
+        : undefined;
+      const env = { ...childEnv, ...aim?.reservation.env };
+      const isIos = getDeviceSessionPlatform(runtimePlatform, aim?.reservation.env) === 'ios';
       const installAppPath = inputs.install_app_path.value as string | undefined;
       const buildId = inputs.build_id.value as string | undefined;
       const applicationArchiveUrl = inputs.application_archive_url.value as string | undefined;
@@ -277,7 +288,7 @@ export function createStartAgentDeviceSessionBuildFunction(
           if (aim) {
             booted = tasks.run('AIM boot', async taskLogger =>
               startAimAsync(global, {
-                reservation: aim,
+                ...aim,
                 logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
                 env,
                 logger: taskLogger,

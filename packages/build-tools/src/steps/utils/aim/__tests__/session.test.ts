@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { testAimArtifacts } from '../../../../__tests__/utils/aimArtifacts';
 import { createGlobalContextMock } from '../../../../__tests__/utils/context';
 import { createMockLogger } from '../../../../__tests__/utils/logger';
 import { AndroidEmulatorLogRing } from '../../../../utils/androidEmulatorLogCapture';
@@ -20,6 +21,7 @@ jest.mock('../../remoteDeviceRunSession', () => ({ findAvailablePortAsync: async
 const serial = '127.0.0.1:5641';
 const logger = createMockLogger();
 const options = {
+  artifacts: testAimArtifacts,
   env: { ANDROID_HOME: '/sdk', PATH: '/usr/bin:/bin' },
   signal: new AbortController().signal,
   logger,
@@ -101,7 +103,7 @@ it('boots the pinned guest with the Pixel 9 display and stops only the data and 
       ['-xzf', path.join(work, 'runtime.tar.gz'), '-C', kit],
     ]);
     const image = path.join(work, 'guest.dmg');
-    expect(jest.mocked(downloadAimReleaseAsync).mock.calls[0][0]).toBe(work);
+    expect(downloadAimReleaseAsync).toHaveBeenCalledWith(work, testAimArtifacts, logger);
     await expect(fs.stat(path.join(work, 'runtime.tar.gz'))).rejects.toMatchObject({
       code: 'ENOENT',
     });

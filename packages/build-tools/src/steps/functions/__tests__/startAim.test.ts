@@ -1,5 +1,6 @@
 import { BuildRuntimePlatform } from '@expo/steps';
 
+import { testAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
 import {
   createCustomBuildContextMock,
   createGlobalContextMock,
@@ -25,6 +26,7 @@ function createStep(
   const fn = createStartAimBuildFunction(createCustomBuildContextMock());
   return fn.createBuildStepFromFunctionCall(global, {
     callInputs: {
+      aim_artifacts: testAimArtifacts,
       ...displayInputs,
       log_sources: ['device-logcat'],
     },
@@ -52,6 +54,7 @@ it.each([
   await createStep(BuildRuntimePlatform.DARWIN, displayInputs).executeAsync();
   expect(startAimAsync).toHaveBeenCalledTimes(1);
   const [, options] = jest.mocked(startAimAsync).mock.calls[0];
+  expect(options.artifacts).toEqual(testAimArtifacts);
   expect(options).not.toHaveProperty('display');
   expect(options).not.toHaveProperty('deviceIdentifier');
 });

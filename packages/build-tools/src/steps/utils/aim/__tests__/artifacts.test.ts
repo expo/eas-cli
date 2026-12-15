@@ -3,24 +3,24 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
+import { testAimArtifacts } from '../../../../__tests__/utils/aimArtifacts';
 import { createMockLogger } from '../../../../__tests__/utils/logger';
-import { AIM_ARTIFACTS, downloadAimReleaseAsync } from '../artifacts';
+import { type AimArtifacts, AimArtifactsSchema, downloadAimReleaseAsync } from '../artifacts';
 
 jest.unmock('fs');
 jest.unmock('node:fs/promises');
 
-it.each(Object.values(AIM_ARTIFACTS))(
-  'uses a public release with no credentials or query string',
-  ({ url }) => {
-    const link = new URL(url);
-    expect(link.origin).toBe('https://github.com');
-    expect(link.pathname).toContain('/releases/download/');
-    expect(link.href).toBe(link.origin + link.pathname);
-  }
-);
+it.each([
+  { url: 'http://example.test/image.dmg', bytes: 5 },
+  { url: 'https://example.test/image.dmg', bytes: 0 },
+  undefined,
+])('rejects invalid image input %j', image => {
+  expect(AimArtifactsSchema.safeParse({ ...testAimArtifacts, image }).success).toBe(false);
+});
 
 describe(downloadAimReleaseAsync, () => {
   const logger = createMockLogger();
+  let artifacts: AimArtifacts;
   let dir: string;
   let server: http.Server;
 
@@ -33,12 +33,13 @@ describe(downloadAimReleaseAsync, () => {
       throw new Error('Expected TCP server');
     }
     const base = `http://127.0.0.1:${address.port}`;
-    jest.replaceProperty(AIM_ARTIFACTS, 'runtime', { url: base + '/runtime', bytes: 7 });
-    jest.replaceProperty(AIM_ARTIFACTS, 'image', { url: base + '/image', bytes: 5 });
+    artifacts = {
+      runtime: { url: base + '/runtime', bytes: 7 },
+      image: { url: base + '/image', bytes: 5 },
+    };
   });
 
   afterEach(async () => {
-    jest.restoreAllMocks();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.rm(dir, { recursive: true, force: true });
@@ -57,7 +58,7 @@ describe(downloadAimReleaseAsync, () => {
     for (const job of ['first', 'second']) {
       const work = path.join(dir, job);
       await fs.mkdir(work);
-      const release = await downloadAimReleaseAsync(work, logger);
+      const release = await downloadAimReleaseAsync(work, artifacts, logger);
       expect(release).toEqual({
         runtimeArchive: path.join(work, 'runtime.tar.gz'),
         image: path.join(work, 'guest.dmg'),
@@ -83,7 +84,7 @@ describe(downloadAimReleaseAsync, () => {
         res.end('bad');
       }
     });
-    await expect(downloadAimReleaseAsync(dir, logger)).rejects.toThrow(
+    await expect(downloadAimReleaseAsync(dir, artifacts, logger)).rejects.toThrow(
       'Expected 5 bytes for guest.dmg, received 3'
     );
     expect(await fs.readFile(path.join(dir, 'runtime.tar.gz'), 'utf8')).toBe('runtime');
