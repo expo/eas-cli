@@ -43,14 +43,15 @@ import {
   startNgrokTunnelAsync,
 } from '../remoteDeviceRunSession';
 import {
+  type ServeSimActionResult,
   runServeSimActionAsync,
   runServeSimActionWithResultAsync,
   stageServeSimAppAsync,
 } from '../serveSimActions';
 import { startPreviewActivityPolling } from '../previewActivity';
+import { createServeEmuPreviewCapture } from '../serveEmuPreviewCapture';
 import { readServeSimServersAsync } from '../serveSimMetricsRecorder';
 import { ServeSimCrashesRecorder } from '../serveSimCrashesRecorder';
-import * as previewCapture from '../serveSimPreviewCapture';
 
 jest.mock('@ngrok/ngrok');
 jest.mock('../serveSimCrashesRecorder');
@@ -64,6 +65,7 @@ jest.mock('../iosAppArtifact', () => ({
   readIosApplicationIdentifierAsync: jest.fn(),
 }));
 jest.mock('../previewActivity');
+jest.mock('../serveEmuPreviewCapture');
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
@@ -190,9 +192,20 @@ beforeEach(() => {
   jest
     .mocked(runServeSimActionWithResultAsync)
     .mockReset()
-    .mockResolvedValue(
-      JSON.stringify({ 'screenshot.capture': { properties: { automation: { type: 'boolean' } } } })
-    );
+    .mockResolvedValue({
+      stdout: JSON.stringify({
+        'screenshot.capture': {
+          properties: {
+            automation: { type: 'boolean' },
+            output: { enum: ['path', 'binary'], binaryMetadataFrame: true },
+          },
+        },
+      }),
+    });
+  jest.mocked(createServeEmuPreviewCapture).mockImplementation(() => ({
+    isSupportedAsync: jest.fn().mockResolvedValue(false),
+    captureAsync: jest.fn(),
+  }));
   stopSessionPreview.mockResolvedValue(undefined);
   jest.mocked(startDeviceRunSessionPreview).mockReturnValue({ stopAsync: stopSessionPreview });
   jest.mocked(ensureFfmpegInstalledOnceAsync).mockResolvedValue(undefined);
@@ -294,6 +307,85 @@ it('uses the supplied Android serial for Hub and thumbnails without selecting an
   } finally {
     await host.finishAsync();
   }
+});
+
+describe('Android session preview capture', () => {
+  async function startAndroidPreviewAsync(
+    isSupportedAsync: jest.Mock<Promise<boolean>, [AbortSignal]>
+  ) {
+    const captureAsync = jest.fn();
+    jest
+      .mocked(createServeEmuPreviewCapture)
+      .mockReturnValueOnce({ isSupportedAsync, captureAsync });
+    const host = await startDeviceSessionHostAsync(ctx, {
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      timeoutMs: 10_000,
+      preview: { baseDomain, authtoken },
+      previewDeviceId: 'emulator-5556',
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const previewSignal = new AbortController().signal;
+    await jest.mocked(startDeviceRunSessionPreview).mock.calls[0][0].captureAsync(previewSignal);
+    return { host, captureAsync, previewSignal };
+  }
+
+  it('captures through serve-emu when expo-device-hub supports automated screenshots', async () => {
+    const isSupportedAsync = jest.fn().mockResolvedValue(true);
+    const { host, captureAsync, previewSignal } = await startAndroidPreviewAsync(isSupportedAsync);
+    try {
+      const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
+      expect(createServeEmuPreviewCapture).toHaveBeenCalledWith({
+        port: Number(args[args.indexOf('--port') + 1]),
+        token: 'hub-preview-token',
+      });
+      expect(isSupportedAsync).toHaveBeenCalledWith(expect.any(AbortSignal));
+      expect(captureDeviceRunSessionPreviewAsync).toHaveBeenCalledWith({
+        captureIosScreenshotAsync: undefined,
+        captureAndroidScreenshotAsync: captureAsync,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        device: 'emulator-5556',
+        env,
+        signal: previewSignal,
+        logger,
+      });
+    } finally {
+      await host.finishAsync();
+    }
+  });
+
+  it('keeps capturing with adb when expo-device-hub has no automated screenshots', async () => {
+    const { host } = await startAndroidPreviewAsync(jest.fn().mockResolvedValue(false));
+    try {
+      expect(captureDeviceRunSessionPreviewAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ captureAndroidScreenshotAsync: undefined })
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'does not support automated screenshots; capturing session previews with adb'
+        )
+      );
+    } finally {
+      await host.finishAsync();
+    }
+  });
+
+  it('keeps capturing with adb when the probe fails', async () => {
+    const err = new Error('socket hang up');
+    const { host } = await startAndroidPreviewAsync(jest.fn().mockRejectedValue(err));
+    try {
+      expect(captureDeviceRunSessionPreviewAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ captureAndroidScreenshotAsync: undefined })
+      );
+      expect(logger.warn).toHaveBeenCalledWith(
+        { err },
+        expect.stringContaining('capturing session previews with adb')
+      );
+    } finally {
+      await host.finishAsync();
+    }
+  });
 });
 
 it('pins an already-booted iOS preview without taking over boot or setup', async () => {
@@ -1663,7 +1755,7 @@ it.each([BuildRuntimePlatform.LINUX, BuildRuntimePlatform.DARWIN])(
   }
 );
 
-it.each(['missing automation', 'invalid catalog', 'unavailable catalog'])(
+it.each(['missing automation', 'missing binary output', 'invalid catalog', 'unavailable catalog'])(
   'skips automated thumbnails with %s without stopping the iOS session',
   async failure => {
     if (failure === 'unavailable catalog') {
@@ -1671,13 +1763,19 @@ it.each(['missing automation', 'invalid catalog', 'unavailable catalog'])(
         .mocked(runServeSimActionWithResultAsync)
         .mockRejectedValueOnce(new Error('unknown action'));
     } else {
-      jest
-        .mocked(runServeSimActionWithResultAsync)
-        .mockResolvedValueOnce(
+      jest.mocked(runServeSimActionWithResultAsync).mockResolvedValueOnce({
+        stdout:
           failure === 'invalid catalog'
             ? 'invalid JSON'
-            : JSON.stringify({ 'screenshot.capture': { properties: {} } })
-        );
+            : JSON.stringify({
+                'screenshot.capture': {
+                  properties:
+                    failure === 'missing binary output'
+                      ? { automation: { type: 'boolean' }, output: { enum: ['path'] } }
+                      : {},
+                },
+              }),
+      });
     }
     const host = await startDeviceSessionHostAsync(ctx, {
       runtimePlatform: BuildRuntimePlatform.DARWIN,
@@ -1699,7 +1797,7 @@ it('cancels catalog inspection during shutdown without sending a thumbnail captu
   let inspectionSignal: AbortSignal | undefined;
   jest.mocked(runServeSimActionWithResultAsync).mockImplementationOnce(async ({ signal }) => {
     inspectionSignal = signal;
-    return await new Promise<string>((_resolve, reject) => {
+    return await new Promise<ServeSimActionResult>((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
   });
@@ -1716,42 +1814,6 @@ it('cancels catalog inspection during shutdown without sending a thumbnail captu
   expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
   expect(ensureMacosPreviewEncoderInstalledAsync).not.toHaveBeenCalled();
   expect(stopServer).toHaveBeenCalledTimes(1);
-});
-
-it('finishes manual screenshots even when thumbnail cleanup fails', async () => {
-  const finishScreenshots = jest.fn().mockResolvedValue(undefined);
-  const collector = jest
-    .spyOn(screenshotCollector, 'startDeviceRunSessionScreenshotsAsync')
-    .mockResolvedValueOnce({
-      directory: '/tmp/manual-screenshots',
-      finishAsync: finishScreenshots,
-    });
-  const cleanup = jest.fn().mockRejectedValue(new Error('unlink refused'));
-  const factory = jest.spyOn(previewCapture, 'createServeSimPreviewCapture').mockReturnValueOnce({
-    isSupportedAsync: jest.fn().mockResolvedValue(true),
-    captureAsync: jest.fn(),
-    cleanupAfterHostStoppedAsync: cleanup,
-  });
-  try {
-    const host = await startDeviceSessionHostAsync(ctx, {
-      runtimePlatform: BuildRuntimePlatform.DARWIN,
-      env,
-      logger,
-      timeoutMs: 10_000,
-      preview: { baseDomain, authtoken },
-    });
-    await new Promise(resolve => setImmediate(resolve));
-    await host.finishAsync();
-    expect(cleanup).toHaveBeenCalledTimes(1);
-    expect(finishScreenshots).toHaveBeenCalledWith(true);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ err: expect.any(Error) }),
-      'Could not remove session preview capture files.'
-    );
-  } finally {
-    factory.mockRestore();
-    collector.mockRestore();
-  }
 });
 
 it('drains thumbnail capture before stopping the iOS host', async () => {

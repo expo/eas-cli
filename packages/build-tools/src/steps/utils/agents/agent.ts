@@ -8,6 +8,7 @@ export const MCP_SERVER_NAME = 'expo';
 export interface McpServer {
   url: string;
   headers: Record<string, string>;
+  allowedTools?: string[];
 }
 
 export interface AgentInvocation {
@@ -26,6 +27,7 @@ export interface AgentCli {
   packageSpec: string;
   bin: string;
   formatOutputLine(line: string): AgentLogMessage[];
+  findFatalError?(outputLine: string): Error | undefined;
 }
 
 export function parseJsonLine(line: string): unknown {

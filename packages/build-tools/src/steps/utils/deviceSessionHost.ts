@@ -23,6 +23,7 @@ import {
   uploadDeviceRunSessionScreenRecordingsAsync,
 } from './deviceRunSessionScreenRecordings';
 import {
+  PREVIEW_MAX_DIMENSION,
   captureDeviceRunSessionPreviewAsync,
   ensureMacosPreviewEncoderInstalledAsync,
   startDeviceRunSessionPreview,
@@ -60,6 +61,7 @@ import {
   isPreinstalledExpoGoAsync,
   readIosApplicationIdentifierAsync,
 } from './iosAppArtifact';
+import { createServeEmuPreviewCapture } from './serveEmuPreviewCapture';
 import { createServeSimPreviewCapture } from './serveSimPreviewCapture';
 import { type PreviewActivityPolling, startPreviewActivityPolling } from './previewActivity';
 import { verifyLocalEgressGuardAsync } from './localEgressGuard';
@@ -739,6 +741,7 @@ async function startDeviceSessionHostInternalAsync(
   let finishTask: Promise<void> | null = null;
   let hostReady = false;
   let iosPreviewCapture: ReturnType<typeof createServeSimPreviewCapture> | undefined;
+  let androidPreviewCapture: ReturnType<typeof createServeEmuPreviewCapture> | undefined;
   let sessionPreview: ReturnType<typeof startDeviceRunSessionPreview> | null = null;
   const previewSetupController = new AbortController();
   let previewSetupTask: Promise<void> | undefined;
@@ -992,7 +995,6 @@ async function startDeviceSessionHostInternalAsync(
             await sessionPreview?.stopAsync();
             await previewActivity?.stopAsync();
           },
-          cleanupPreviewCaptureAsync: async () => iosPreviewCapture?.cleanupAfterHostStoppedAsync(),
           previewServer,
           screenshots,
           serverName,
@@ -1170,12 +1172,36 @@ async function startDeviceSessionHostInternalAsync(
     // Android installed FFmpeg before launching the host. The optional thumbnail must not delay
     // readiness on macOS, so it starts after its encoder is installed there.
     previewSetupTask = (async () => {
-      if (!isAndroid) {
+      if (isAndroid) {
+        const capture = createServeEmuPreviewCapture({
+          port,
+          token: previewToken!,
+        });
+        // adb screencap worked before serve-emu's capture, so any probe failure keeps using it.
+        const supported = await capture
+          .isSupportedAsync(previewSetupController.signal)
+          .catch(err => {
+            previewSetupController.signal.throwIfAborted();
+            logger.warn(
+              { err },
+              'Could not check expo-device-hub for automated screenshots; capturing session previews with adb.'
+            );
+            return null;
+          });
+        if (supported) {
+          androidPreviewCapture = capture;
+        } else if (supported === false) {
+          logger.info(
+            'This expo-device-hub version does not support automated screenshots; capturing ' +
+              'session previews with adb, without the display rotation.'
+          );
+        }
+      } else {
         iosPreviewCapture = createServeSimPreviewCapture({
           port,
           token: previewToken!,
           device,
-          tmpdir: serveSimTmpdir,
+          maxWidth: PREVIEW_MAX_DIMENSION,
         });
         if (!(await iosPreviewCapture.isSupportedAsync(previewSetupController.signal))) {
           logger.warn(
@@ -1197,10 +1223,12 @@ async function startDeviceSessionHostInternalAsync(
           captureAsync: signal =>
             captureDeviceRunSessionPreviewAsync({
               captureIosScreenshotAsync: iosPreviewCapture?.captureAsync,
+              captureAndroidScreenshotAsync: androidPreviewCapture?.captureAsync,
               runtimePlatform,
               device: previewDevice ?? device,
               env,
               signal,
+              logger,
             }),
         });
       }
@@ -1317,7 +1345,6 @@ async function finishDeviceSessionHostAsync(
   {
     previewRetirement,
     stopSessionPreviewAsync,
-    cleanupPreviewCaptureAsync,
     previewServer,
     screenshots,
     serverName,
@@ -1330,7 +1357,6 @@ async function finishDeviceSessionHostAsync(
   }: {
     previewRetirement: Promise<boolean>;
     stopSessionPreviewAsync: () => Promise<void>;
-    cleanupPreviewCaptureAsync: () => Promise<void>;
     previewServer: DetachedProcessHandle;
     screenshots: { finishAsync(hostStopped: boolean): Promise<void> };
     serverName: string;
@@ -1368,13 +1394,6 @@ async function finishDeviceSessionHostAsync(
     hostStopped = true;
   } catch (err) {
     logger.warn({ err }, `Could not stop the ${serverName} session host.`);
-  }
-  if (hostStopped) {
-    try {
-      await cleanupPreviewCaptureAsync();
-    } catch (err) {
-      logger.warn({ err }, 'Could not remove session preview capture files.');
-    }
   }
   const previewRetired = await previewRetirement;
   onStopped(hostStopped && !hostExited && previewRetired);
