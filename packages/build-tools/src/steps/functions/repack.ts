@@ -3,6 +3,7 @@ import { type bunyan } from '@expo/logger';
 import {
   type AndroidSigningOptions,
   type IosSigningOptions,
+  type Options,
   type SpawnProcessAsync,
   type SpawnProcessOptions,
   type SpawnProcessPromise,
@@ -141,6 +142,7 @@ export function createRepackBuildFunction(): BuildFunction {
             workingDirectory,
             exportEmbedOptions,
             jsBundleOnly,
+            ...resolveIosVersionOptions(stepsCtx.global.staticContext.job),
             iosSigningOptions: await resolveIosSigningOptionsAsync({
               job: stepsCtx.global.staticContext.job,
               logger: stepsCtx.logger,
@@ -178,6 +180,7 @@ export function createRepackBuildFunction(): BuildFunction {
                 workingDirectory,
                 exportEmbedOptions,
                 jsBundleOnly,
+                ...resolveAndroidVersionOptions(stepsCtx.global.staticContext.job),
                 androidSigningOptions,
                 logger: stepsCtx.logger,
                 spawnAsync: repackSpawnAsync,
@@ -274,6 +277,29 @@ function createSpawnAsyncStepAdapter({
     wrappedPromise.child = child;
     return wrappedPromise;
   };
+}
+
+/**
+ * The version to write to the repacked app instead of the version in the app config.
+ */
+type RepackVersionOptions = Pick<Options, 'appVersion' | 'appBuildVersion'>;
+
+/**
+ * Resolves the iOS version that EAS assigned to the job, the same version that
+ * `eas/configure_ios_version` applies in a build.
+ */
+function resolveIosVersionOptions(job: Job): RepackVersionOptions {
+  const { version } = job as Ios.Job;
+  return version ? { appVersion: version.appVersion, appBuildVersion: version.buildNumber } : {};
+}
+
+/**
+ * Resolves the Android version that EAS assigned to the job, the same version that
+ * `eas/configure_android_version` applies in a build.
+ */
+function resolveAndroidVersionOptions(job: Job): RepackVersionOptions {
+  const { version } = job as Android.Job;
+  return version ? { appVersion: version.versionName, appBuildVersion: version.versionCode } : {};
 }
 
 /**
