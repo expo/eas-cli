@@ -540,6 +540,82 @@ describe(harvestFailureScreenshotsAsync, () => {
     expect(shots).toEqual([]);
   });
 
+  // The cut names and their hashes in this test and the next one are real output of Maestro 2.14.0.
+  it.each([
+    {
+      case: 'a name one byte over the limit',
+      flowName: 'e'.repeat(235),
+      flowDir: `${'e'.repeat(234)}-3e0eac45`,
+    },
+    {
+      case: 'a multi-byte character across the limit',
+      flowName: `${'b'.repeat(232)}→tail`,
+      flowDir: `${'b'.repeat(232)}-885ebd18`,
+    },
+    {
+      case: 'shard and collision suffixes after the hash',
+      flowName: 'a'.repeat(240),
+      flowDir: `${'a'.repeat(234)}-9b304390-shard-2-2`,
+    },
+    {
+      case: 'the full name that Maestro < 2.12.0 writes',
+      flowName: 'a'.repeat(240),
+      flowDir: 'a'.repeat(240),
+    },
+  ])('resolves the bundle dir of a long flow name: $case', async ({ flowName, flowDir }) => {
+    const since = 1_000_000;
+    await makeBundle({
+      sessionDir: 'session',
+      flowDir,
+      stepFiles: [{ name: 'step-004-tapOn-Pay.png', mtimeMs: since + 1_000 }],
+      sessionDirMtimeMs: since + 5_000,
+    });
+
+    const shots = await harvestFailureScreenshotsAsync({
+      testsDirectory,
+      capturedSinceMs: since,
+      attemptIndex: 0,
+      failedFlowNames: new Set([flowName]),
+      logger,
+    });
+
+    expect(shots.map(shot => shot.metadata.flowName)).toEqual([flowName]);
+  });
+
+  it('resolves two long flow names with the same first 234 bytes to their own bundle dirs', async () => {
+    const since = 1_000_000;
+    const prefix = 'a'.repeat(234);
+    await makeBundle({
+      sessionDir: 'session',
+      flowDir: `${prefix}-9b304390`,
+      stepFiles: [{ name: 'step-004-tapOn-Pay.png', mtimeMs: since + 1_000 }],
+      sessionDirMtimeMs: since + 5_000,
+    });
+    await makeBundle({
+      sessionDir: 'session',
+      flowDir: `${prefix}-2d75947d`,
+      stepFiles: [{ name: 'step-002-tapOn-Cart.png', mtimeMs: since + 2_000 }],
+      sessionDirMtimeMs: since + 5_000,
+    });
+
+    const shots = await harvestFailureScreenshotsAsync({
+      testsDirectory,
+      capturedSinceMs: since,
+      attemptIndex: 0,
+      failedFlowNames: new Set([`${prefix}aaaaaa`, `${prefix}bbbbbb`]),
+      logger,
+    });
+
+    expect(
+      Object.fromEntries(
+        shots.map(shot => [shot.metadata.flowName, path.basename(shot.fileAbsPath)])
+      )
+    ).toEqual({
+      [`${prefix}aaaaaa`]: 'step-004-tapOn-Pay.png',
+      [`${prefix}bbbbbb`]: 'step-002-tapOn-Cart.png',
+    });
+  });
+
   it('skips a step screenshot captured before capturedSinceMs (dir touched later)', async () => {
     const since = 1_000_000;
     await makeBundle({
