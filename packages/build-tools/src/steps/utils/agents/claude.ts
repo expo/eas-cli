@@ -20,7 +20,7 @@ import { type AgentRunProviderCredentials } from '../agentRunLease';
 
 // The flags and the output format below are only known to hold for this version.
 export const CLAUDE_CODE_CLI: AgentCli = {
-  packageSpec: '@anthropic-ai/claude-code@2.1.291',
+  packageSpec: '@anthropic-ai/claude-code@2.1.347',
   bin: 'claude',
   formatOutputLine: formatClaudeCodeOutputLine,
   findFatalError: findUnconnectedMcpServersError,
@@ -102,6 +102,7 @@ export async function prepareClaudeCodeAsync({
       ...minimalEnv,
       CLAUDE_CODE_OAUTH_TOKEN: credentials.accessToken,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1',
     },
     stdin: isResuming ? createContinuationPrompt(prompt) : prompt,
     secrets: [credentials.accessToken],
