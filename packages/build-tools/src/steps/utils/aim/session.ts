@@ -49,10 +49,63 @@ export async function startAimAsync(
   const bootStarted = Date.now();
   const readyDevice = await runStartupPhaseAsync(session, BOOT_PHASE, async signal => {
     const device = await prepareDeviceAsync(work, port, options, signal);
-    await unpackRuntimeAsync(device, runtimeArchive, signal);
-    await mountImageAsync(session, device, image, signal);
-    await startControllerAsync(session, device, signal);
-    await waitForAimAsync(device, signal);
+    const { kit, bin, mount, aimctl, data, launchEnv } = device;
+
+    await fs.mkdir(kit);
+    await spawn('/usr/bin/tar', ['-xzf', runtimeArchive, '-C', kit], {
+      env: launchEnv,
+      signal,
+      timeout: 60_000,
+    });
+    await fs.rm(runtimeArchive);
+
+    // Check cancellation between commands. Interrupting attach or start can leave
+    // a mounted volume or a background controller behind.
+    await fs.mkdir(mount);
+    session.mount = { path: mount, env: launchEnv };
+    signal.throwIfAborted();
+    await spawn(
+      '/usr/bin/hdiutil',
+      ['attach', '-readonly', '-nobrowse', '-owners', 'off', '-mountpoint', mount, image],
+      { env: launchEnv, timeout: 120_000 }
+    );
+
+    signal.throwIfAborted();
+    captureLogs(session, device, 'emulator-output');
+    // Track the controller before starting it. It can survive a failed start command.
+    session.controller = device;
+
+    const aimctlArgs = [
+      '--data',
+      data,
+      'start',
+      '--image',
+      path.join(mount, 'derived'),
+      '--host-runtime',
+      bin,
+      '--userdata',
+      mount,
+      '--adb-port',
+      String(port),
+      '--headless',
+      '--refresh-rate',
+      '120',
+    ];
+    // Set the mask only for aimctl and its children so Android services can
+    // traverse the directories created by guest-init.
+    await spawn('/bin/sh', ['-c', 'umask 022 && exec "$@"', 'aim-launch', aimctl, ...aimctlArgs], {
+      env: launchEnv,
+      timeout: 90_000,
+    });
+
+    await withDeviceRunSessionTimeoutAsync(
+      { name: 'AIM readiness', signal, timeoutMs: SERVICE_READY_TIMEOUT_MS },
+      async readySignal => {
+        while (!(await isAndroidReadyAsync(device, readySignal))) {
+          await delay(500, undefined, { signal: readySignal });
+        }
+      }
+    );
     return device;
   });
 
@@ -185,87 +238,6 @@ async function prepareDeviceAsync(
       AIM_VIDEO_STREAM: '1',
     },
   };
-}
-
-async function unpackRuntimeAsync(
-  { kit, launchEnv }: AimDevice,
-  runtimeArchive: string,
-  signal: AbortSignal
-): Promise<void> {
-  await fs.mkdir(kit);
-  await spawn('/usr/bin/tar', ['-xzf', runtimeArchive, '-C', kit], {
-    env: launchEnv,
-    signal,
-    timeout: 60_000,
-  });
-  await fs.rm(runtimeArchive);
-}
-
-async function mountImageAsync(
-  session: AimSession,
-  { mount, launchEnv }: AimDevice,
-  image: string,
-  signal: AbortSignal
-): Promise<void> {
-  await fs.mkdir(mount);
-  session.mount = { path: mount, env: launchEnv };
-  // Let attach and start settle before cleanup. Killing either command mid-flight
-  // can leave a mounted volume or a background controller behind.
-  signal.throwIfAborted();
-  await spawn(
-    '/usr/bin/hdiutil',
-    ['attach', '-readonly', '-nobrowse', '-owners', 'off', '-mountpoint', mount, image],
-    { env: launchEnv, timeout: 120_000 }
-  );
-}
-
-async function startControllerAsync(
-  session: AimSession,
-  device: AimDevice,
-  signal: AbortSignal
-): Promise<void> {
-  signal.throwIfAborted();
-  const { aimctl, data, mount, bin, port, launchEnv } = device;
-  captureLogs(session, device, 'emulator-output');
-  // The resident can outlive a failed start command.
-  session.controller = device;
-  // Android services need to traverse the directories created by guest-init.
-  // Set the mask only for aimctl and its children.
-  await spawn(
-    '/bin/sh',
-    [
-      '-c',
-      'umask 022 && exec "$@"',
-      'aim-launch',
-      aimctl,
-      '--data',
-      data,
-      'start',
-      '--image',
-      path.join(mount, 'derived'),
-      '--host-runtime',
-      bin,
-      '--userdata',
-      mount,
-      '--adb-port',
-      String(port),
-      '--headless',
-      '--refresh-rate',
-      '120',
-    ],
-    { env: launchEnv, timeout: 90_000 }
-  );
-}
-
-async function waitForAimAsync(device: AimDevice, signal: AbortSignal): Promise<void> {
-  await withDeviceRunSessionTimeoutAsync(
-    { name: 'AIM readiness', signal, timeoutMs: SERVICE_READY_TIMEOUT_MS },
-    async readySignal => {
-      while (!(await isAndroidReadyAsync(device, readySignal))) {
-        await delay(500, undefined, { signal: readySignal });
-      }
-    }
-  );
 }
 
 async function isAndroidReadyAsync(
