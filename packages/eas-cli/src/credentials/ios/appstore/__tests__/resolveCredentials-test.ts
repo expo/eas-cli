@@ -7,6 +7,7 @@ import { promptAsync } from '../../../../prompts';
 import { AppleTeamType } from '../authenticateTypes';
 import * as Keychain from '../keychain';
 import {
+  promptPasswordAsync,
   resolveAppleTeamAsync,
   resolveAppleTeamTypeFromEnvironment,
   resolveAscApiKeyAsync,
@@ -349,5 +350,33 @@ describe(resolveUserCredentialsAsync, () => {
     expect(JSON.parse(await fs.readFile('./.app-store/auth/username.json', 'utf-8'))).toMatchObject(
       { username: 'newFakeUsername' }
     );
+  });
+});
+
+describe(promptPasswordAsync, () => {
+  let logWarnSpy: jest.SpyInstance;
+  beforeEach(() => {
+    (Keychain as any).EXPO_NO_KEYCHAIN = '';
+    jest.mocked(Keychain.getPasswordAsync).mockResolvedValueOnce(null);
+    jest.mocked(promptAsync).mockResolvedValueOnce({ password: 'fakePassword' });
+    logWarnSpy = jest.spyOn(Log, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    logWarnSpy.mockRestore();
+  });
+
+  it('suggests EXPO_NO_KEYCHAIN=1 when the Keychain cannot save the password', async () => {
+    const error = new Error('Security returned a non-successful error code: 36');
+    jest.mocked(Keychain.setPasswordAsync).mockRejectedValueOnce(error);
+
+    await expect(promptPasswordAsync({ username: 'fakeUsername' })).rejects.toBe(error);
+    expect(logWarnSpy).toHaveBeenCalledWith(expect.stringContaining('EXPO_NO_KEYCHAIN=1'));
+  });
+
+  it('does not warn when the Keychain saves the password', async () => {
+    jest.mocked(Keychain.setPasswordAsync).mockResolvedValueOnce(true);
+
+    await expect(promptPasswordAsync({ username: 'fakeUsername' })).resolves.toBe('fakePassword');
+    expect(logWarnSpy).not.toHaveBeenCalled();
   });
 });
