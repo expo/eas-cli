@@ -1,20 +1,18 @@
 name: codemention
 on:
-  # pull_request_target is required so fork PRs get a write token to post the
-  # mention comment. Safe because there is no checkout — the action only reads
-  # PR metadata via the GitHub API; no fork code is fetched or executed.
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, ready_for_review]
 jobs:
   codemention:
+    # A fork PR gets a read-only token, which cannot post the mention comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      # Pinned to a commit SHA (not a tag or branch) because this runs under
-      # pull_request_target with a write-scoped token — a re-pointed tag or
-      # moving branch would allow unreviewed upstream code to run here.
+      # Pinned to a commit SHA (not a tag or branch) so that a re-pointed tag or
+      # moving branch cannot run unreviewed upstream code with a write-scoped token.
       - uses: tobyhs/codemention@ebac5877393ab8693fd73b42708c8552043e9a3b # post-v1.5.2
         with:
           githubToken: ${{ secrets.GITHUB_TOKEN }}
