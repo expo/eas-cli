@@ -78,11 +78,22 @@ export async function startAgentDeviceEventCollectionAsync({
   });
 }
 
+// agent-device 0.22 moved the event logs from `sessions` to `session-journals`.
+const AGENT_DEVICE_EVENT_LOG_DIRECTORIES = ['sessions', 'session-journals'];
+
 async function findAgentDeviceEventFilesAsync(stateDir: string): Promise<string[]> {
-  const sessionsDir = path.join(stateDir, 'sessions');
+  const eventFiles = await Promise.all(
+    AGENT_DEVICE_EVENT_LOG_DIRECTORIES.map(directory =>
+      findEventFilesInDirectoryAsync(path.join(stateDir, directory))
+    )
+  );
+  return eventFiles.flat();
+}
+
+async function findEventFilesInDirectoryAsync(directory: string): Promise<string[]> {
   let entries: fs.Dirent[];
   try {
-    entries = await fs.promises.readdir(sessionsDir, { withFileTypes: true });
+    entries = await fs.promises.readdir(directory, { withFileTypes: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -92,7 +103,7 @@ async function findAgentDeviceEventFilesAsync(stateDir: string): Promise<string[
 
   return entries
     .filter(entry => entry.isDirectory())
-    .map(entry => path.join(sessionsDir, entry.name, 'events.ndjson'));
+    .map(entry => path.join(directory, entry.name, 'events.ndjson'));
 }
 
 type ParsedAgentDeviceEvent = {

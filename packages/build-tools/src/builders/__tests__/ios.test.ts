@@ -1,4 +1,5 @@
-import { BuildMode } from '@expo/eas-build-job';
+import { BuildMode, BuildPhase, BuildPhaseResult, LogMarker } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
 import { vol } from 'memfs';
 
 import { createTestBuildContext } from '../../__tests__/utils/context';
@@ -8,7 +9,9 @@ import {
   createTestXcodeSimulatorJob,
 } from '../../__tests__/utils/job';
 import { prepareProjectSourcesAsync } from '../../common/projectSources';
+import { installPods } from '../../ios/pod';
 import { downloadApplicationArchiveAsync } from '../../ios/resign';
+import { runHookIfPresent } from '../../utils/hooks';
 import { runBuilderWithHooksAsync } from '../common';
 import { runCustomBuildAsync } from '../custom';
 import iosBuilder from '../ios';
@@ -16,9 +19,16 @@ import iosBuilder from '../ios';
 jest.mock('../common', () => ({ runBuilderWithHooksAsync: jest.fn(async () => ({})) }));
 jest.mock('../custom', () => ({ runCustomBuildAsync: jest.fn(async () => ({})) }));
 jest.mock('../../common/projectSources');
+jest.mock('../../common/setup');
+jest.mock('../../ios/credentials/manager');
+jest.mock('../../ios/pod');
 jest.mock('../../ios/resign');
 jest.mock('../../ios/xcodeBuildLogs');
 jest.mock('../../utils/prepareBuildExecutable', () => ({ prepareExecutableAsync: jest.fn() }));
+jest.mock('../../utils/hooks', () => ({
+  ...jest.requireActual('../../utils/hooks'),
+  runHookIfPresent: jest.fn(),
+}));
 
 afterEach(() => {
   vol.reset();
@@ -77,5 +87,63 @@ describe(iosBuilder, () => {
     expect(downloadApplicationArchiveAsync).toHaveBeenCalledTimes(1);
     expect(runBuilderWithHooksAsync).toHaveBeenCalledTimes(1);
     expect(runCustomBuildAsync).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('iosBuilder install pods phase', () => {
+  function getPhaseLogger(defaultLogger: bunyan, phase: BuildPhase): bunyan {
+    const childMock = jest.mocked(defaultLogger.child);
+    const index = childMock.mock.calls.findIndex(
+      ([fields]) => (fields as { phase?: BuildPhase }).phase === phase
+    );
+    return childMock.mock.results[index].value;
+  }
+
+  async function runBuildUntilPostInstallHookAsync(files: Record<string, string>): Promise<bunyan> {
+    vol.fromJSON({ '/workingdir/env/.keep': '', ...files });
+    jest.mocked(runBuilderWithHooksAsync).mockImplementationOnce(async (ctx, buildAsync) => {
+      await buildAsync(ctx);
+      return {};
+    });
+    jest.mocked(runHookIfPresent).mockRejectedValueOnce(new Error('stop after install pods'));
+    jest.mocked(installPods).mockResolvedValue({
+      spawnPromise: Promise.resolve(),
+    } as unknown as Awaited<ReturnType<typeof installPods>>);
+    const ctx = createTestBuildContext(createTestIosJob());
+    const defaultLogger = ctx.logger;
+
+    await expect(iosBuilder(ctx)).rejects.toThrow();
+    expect(runHookIfPresent).toHaveBeenCalled();
+    return getPhaseLogger(defaultLogger, BuildPhase.INSTALL_PODS);
+  }
+
+  it('runs "pod install" in a CocoaPods project', async () => {
+    const phaseLogger = await runBuildUntilPostInstallHookAsync({
+      '/workingdir/build/ios/Podfile': '',
+      '/workingdir/build/ios/App.xcodeproj/project.pbxproj': '',
+    });
+
+    expect(installPods).toHaveBeenCalledTimes(1);
+    expect(phaseLogger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ marker: LogMarker.END_PHASE, result: BuildPhaseResult.SUCCESS }),
+      `End phase: ${BuildPhase.INSTALL_PODS}`
+    );
+  });
+
+  it('skips "pod install" in a Swift Package Manager project', async () => {
+    const phaseLogger = await runBuildUntilPostInstallHookAsync({
+      '/workingdir/build/ios/Podfile': '',
+      '/workingdir/build/ios/App.xcodeproj/project.pbxproj': '',
+      '/workingdir/build/ios/App.xcodeproj/.spm-injected.json': '{}',
+    });
+
+    expect(installPods).not.toHaveBeenCalled();
+    expect(phaseLogger.info).toHaveBeenCalledWith(
+      'The iOS project uses Swift Package Manager (ios/App.xcodeproj/.spm-injected.json exists). Skipping "pod install".'
+    );
+    expect(phaseLogger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ marker: LogMarker.END_PHASE, result: BuildPhaseResult.SKIPPED }),
+      `End phase: ${BuildPhase.INSTALL_PODS}`
+    );
   });
 });

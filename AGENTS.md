@@ -1,11 +1,10 @@
 # AGENTS.md
 
-When working with this repository follow instructions from CLAUDE.md.
-
-- [./CLAUDE.md](./CLAUDE.md)
-- Before committing, run the formatter on modified files.
+Follow [CLAUDE.md](./CLAUDE.md) when working in this repository. Before committing, run `yarn exec oxfmt <files>` on modified files (or `yarn fmt` repo-wide).
 
 ## Customer privacy
+
+<!-- Keep in sync with Customer privacy in CLAUDE.md -->
 
 Never name or identify an Expo customer anywhere in this repository or on GitHub. This applies to code, comments, tests and fixtures, docs, changesets, commit messages, branch names, and PR titles, descriptions, and comments.
 

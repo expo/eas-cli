@@ -14,6 +14,7 @@ import os from 'os';
 import path from 'path';
 
 import { compressCacheAsync, uploadCacheAsync } from './saveCache';
+import { getSwiftPMMarkerPath } from '../../ios/swiftPM';
 import {
   CcacheBuildTarget,
   generateDefaultBuildCacheKeyAsync,
@@ -106,6 +107,10 @@ export async function saveCocoapodsCacheAsync({
   secrets?: { robotAccessToken?: string };
 }): Promise<void> {
   if (env.EAS_PODS_CACHE !== '1') {
+    return;
+  }
+  if (getSwiftPMMarkerPath(path.join(workingDirectory, 'ios'))) {
+    logger.info('The iOS project uses Swift Package Manager. Skipping the CocoaPods cache save.');
     return;
   }
 
