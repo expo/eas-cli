@@ -77,8 +77,9 @@ export function createEasMaestroTestFunctionGroup(
           })
         );
       } else if (buildToolsContext.job.platform === Platform.ANDROID) {
-        // The emulator step interpolates its own inputs, so it gets the raw value.
-        const system_image_package = inputs.android_emulator_system_image_package.rawValue;
+        const system_image_package = inputs.android_emulator_system_image_package.getValue({
+          interpolationContext: globalCtx.getInterpolationContext(),
+        });
         steps.push(
           createStartAndroidEmulatorBuildFunction(
             buildToolsContext
@@ -89,6 +90,7 @@ export function createEasMaestroTestFunctionGroup(
                   callInputs: {
                     system_image_package,
                   },
+                  interpolableInputIds: [],
                 }
               : undefined
           )

@@ -23,7 +23,7 @@ function createGlobalContext(): BuildStepGlobalContext {
       },
     },
   });
-  globalCtx.updateEnv({ SECRET: 'top-secret', IMAGE: `image ${PLACEHOLDERS}` });
+  globalCtx.updateEnv({ SECRET: 'top-secret', IMAGE: `image ${PLACEHOLDERS}`, EMPTY: '' });
   return globalCtx;
 }
 
@@ -106,7 +106,7 @@ describe(createEasMaestroTestFunctionGroup, () => {
   });
 
   describe('android_emulator_system_image_package input', () => {
-    it('lets the emulator step resolve the value only once', () => {
+    it('passes the resolved value to the emulator step as a literal', () => {
       const globalCtx = createGlobalContext();
       const steps = createSteps(Platform.ANDROID, globalCtx, {
         flow_path: 'flows/a.yaml',
@@ -115,11 +115,28 @@ describe(createEasMaestroTestFunctionGroup, () => {
 
       const emulatorStep = findStep(steps, 'Start Android Emulator');
       const input = emulatorStep.inputs?.find(i => i.id === 'system_image_package');
-      expect(input?.rawValue).toBe('${{ env.IMAGE }}');
+      expect(input?.rawValue).toBe(`image ${PLACEHOLDERS}`);
       expect(input?.getValue({ interpolationContext: globalCtx.getInterpolationContext() })).toBe(
         `image ${PLACEHOLDERS}`
       );
     });
+
+    it.each(['${{ env.UNSET }}', '${{ env.EMPTY }}'])(
+      'keeps the emulator step default when the value resolves to nothing (%s)',
+      expression => {
+        const globalCtx = createGlobalContext();
+        const steps = createSteps(Platform.ANDROID, globalCtx, {
+          flow_path: 'flows/a.yaml',
+          android_emulator_system_image_package: expression,
+        });
+
+        const emulatorStep = findStep(steps, 'Start Android Emulator');
+        const input = emulatorStep.inputs?.find(i => i.id === 'system_image_package');
+        expect(input?.getValue({ interpolationContext: globalCtx.getInterpolationContext() })).toBe(
+          AndroidEmulatorUtils.defaultSystemImagePackage
+        );
+      }
+    );
 
     it('keeps the emulator step default when not provided', () => {
       const steps = createSteps(Platform.ANDROID, createGlobalContext(), {
