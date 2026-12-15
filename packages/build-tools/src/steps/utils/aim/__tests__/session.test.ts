@@ -171,17 +171,17 @@ it('stops startup on timeout and waits for outstanding writes before cleanup', a
     const downloading = new Promise<string>(started => {
       jest.mocked(downloadAimReleaseAsync).mockImplementationOnce(async work => {
         started(work);
-        await new Promise<void>(resolve => setTimeout(resolve, 301_000));
+        await new Promise<void>(resolve => setTimeout(resolve, 121_000));
         const image = path.join(work, 'guest.dmg');
         await fs.writeFile(image, 'image');
         return { image, runtimeArchive: path.join(work, 'runtime.tar.gz') };
       });
     });
     const result = expect(startAimAsync(global, options)).rejects.toThrow(
-      'AIM release downloads timed out after 300000ms'
+      'AIM release downloads timed out after 120000ms'
     );
     const work = await downloading;
-    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    await jest.advanceTimersByTimeAsync(2 * 60_000);
     await result;
     expect(spawn).not.toHaveBeenCalled();
     const cleanup = stopAimAsync(global);
@@ -196,20 +196,20 @@ it('stops startup on timeout and waits for outstanding writes before cleanup', a
   }
 });
 
-it('allows a 326-second cold start after download', async () => {
+it('starts the Android readiness timer only after setup and controller launch', async () => {
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   const global = createGlobalContextMock();
   try {
     const booting = new Promise<void>(started => {
       jest.mocked(prepareAndroidToolsDarwin).mockImplementationOnce(async () => {
         started();
-        await new Promise<void>(resolve => setTimeout(resolve, 326_000));
+        await new Promise<void>(resolve => setTimeout(resolve, 120_000));
         return '/sdk';
       });
     });
     const result = startAimAsync(global, options);
     await booting;
-    await jest.advanceTimersByTimeAsync(326_000);
+    await jest.advanceTimersByTimeAsync(120_000);
     await result;
     expect(global.env.ANDROID_SERIAL).toBe(serial);
   } finally {
@@ -233,10 +233,10 @@ it('cancels boot after the mount, controller and unlock budget expires', async (
         });
     });
     const result = expect(startAimAsync(global, options)).rejects.toThrow(
-      'AIM startup timed out after 840000ms'
+      'AIM startup timed out after 180000ms'
     );
     const signal = await booting;
-    await jest.advanceTimersByTimeAsync(14 * 60_000 - 1);
+    await jest.advanceTimersByTimeAsync(3 * 60_000 - 1);
     expect(signal.aborted).toBe(false);
     await jest.advanceTimersByTimeAsync(1);
     await result;
@@ -245,6 +245,40 @@ it('cancels boot after the mount, controller and unlock budget expires', async (
     await stopAimAsync(global);
     jest.useRealTimers();
   }
+});
+
+it('times out a locked guest after 90 seconds without publishing the serial', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  const global = createGlobalContextMock();
+  const native = jest.mocked(spawn);
+  const original = native.getMockImplementation()!;
+  try {
+    const probing = new Promise<AbortSignal>(started => {
+      native.mockImplementation((command, args, opts) => {
+        if (args.at(-1)?.includes('get-started-user-state')) {
+          started(opts!.signal!);
+          return Promise.resolve({ stdout: 'aim\n5641\n1\nRUNNING_LOCKED\n' }) as ReturnType<
+            typeof spawn
+          >;
+        }
+        return original(command, args, opts);
+      });
+    });
+    const result = expect(startAimAsync(global, options)).rejects.toThrow(
+      'AIM readiness timed out after 90000ms'
+    );
+    const signal = await probing;
+    await jest.advanceTimersByTimeAsync(89_999);
+    expect(signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    await result;
+    expect(global.env.EAS_AIM_SERIAL).toBeUndefined();
+  } finally {
+    await stopAimAsync(global);
+    jest.useRealTimers();
+  }
+  expect(native.mock.calls.at(-1)?.[1][0]).toBe('detach');
 });
 
 it('retains the owned mount for cleanup after a partial boot or a failed stop', async () => {

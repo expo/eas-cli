@@ -29,7 +29,7 @@ export async function downloadAimReleaseAsync(
     const { url, bytes } = AIM_ARTIFACTS[kind];
     const destination = path.join(work, kind === 'runtime' ? 'runtime.tar.gz' : 'guest.dmg');
     const started = Date.now();
-    await downloadFile(url, destination, { retry: 1, timeout: 150_000 });
+    await downloadFile(url, destination, { retry: 1, timeout: 55_000 });
     await checkFileSizeAsync(destination, bytes);
     logger.info(`Downloaded AIM ${kind} (${bytes} bytes) in ${Date.now() - started} ms.`);
     return destination;

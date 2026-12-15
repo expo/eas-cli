@@ -30,7 +30,7 @@ it('uses a prepared SDK, and fills in missing SDK tools on a stock worker', asyn
     await fs.unlink(path.join(configured, files[0]));
     jest.mocked(downloadFile).mockImplementation(async (url, destination, options) => {
       expect(url).toMatch(/^https:\/\/dl\.google\.com\/android\/repository\//);
-      expect(options).toEqual({ retry: 1, timeout: 60_000 });
+      expect(options).toEqual({ retry: 1, timeout: 20_000 });
       expect(destination).toBe(path.join(work, path.basename(url)));
       await fs.writeFile(destination, '');
       await fs.truncate(destination, url.includes('platform-tools') ? 16_602_139 : 148_818_148);

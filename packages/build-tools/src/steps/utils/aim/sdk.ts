@@ -54,7 +54,7 @@ export async function prepareAndroidToolsDarwin(
     const started = Date.now();
 
     signal.throwIfAborted();
-    await downloadFile(url, archive, { retry: 1, timeout: 60_000 });
+    await downloadFile(url, archive, { retry: 1, timeout: 20_000 });
     signal.throwIfAborted();
     await checkFileSizeAsync(archive, bytes);
     logger.info(`Downloaded ${name} (${bytes} bytes) in ${Date.now() - started} ms.`);

@@ -29,10 +29,9 @@ type BootOptions = {
   logCapture: AndroidEmulatorLogCapture;
 };
 
-const DOWNLOAD_PHASE = { name: 'AIM release downloads', timeoutMs: 5 * 60_000 };
-// Covers preflight, mount (2 min), controller start (90 s) and Android readiness (8 min).
-const BOOT_PHASE = { name: 'AIM startup', timeoutMs: 14 * 60_000 };
-const SERVICE_READY_TIMEOUT_MS = 8 * 60_000;
+const DOWNLOAD_PHASE = { name: 'AIM release downloads', timeoutMs: 2 * 60_000 };
+const BOOT_PHASE = { name: 'AIM startup', timeoutMs: 3 * 60_000 };
+const SERVICE_READY_TIMEOUT_MS = 90_000;
 
 const sessions = new WeakMap<BuildStepGlobalContext, AimSession>();
 
