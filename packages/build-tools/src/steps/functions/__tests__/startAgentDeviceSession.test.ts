@@ -1,4 +1,4 @@
-import { BuildRuntimePlatform, type BuildStepContext, StepsConfigParser } from '@expo/steps';
+import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
 import { UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
@@ -28,7 +28,6 @@ import {
 } from '../startAgentDeviceRemoteSession';
 import { runOnWarmIosSimulatorAsync } from '../../utils/warmDeviceSessionHost';
 import { createStartAgentDeviceSessionBuildFunction } from '../startAgentDeviceSession';
-import { createStartAimBuildFunction } from '../startAim';
 import { startAndroidEmulatorAsync } from '../startAndroidEmulator';
 import { bootIosSimulatorAsync } from '../startIosSimulator';
 
@@ -249,47 +248,33 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     }
   );
 
-  it('reuses the serial from the preceding AIM step for the APK and agent on macOS', async () => {
+  it('reserves and boots its own AIM target even with an inherited serial', async () => {
     const env = { EAS_AIM_SERIAL: '127.0.0.1:5641', ANDROID_SERIAL: '127.0.0.1:5641' };
-    const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
-    global.updateEnv({ DEVICE_RUN_SESSION_ID: sessionEnv.deviceRunSessionId });
-    jest.mocked(startAimAsync).mockImplementationOnce(async context => {
-      context.updateEnv({ ...context.env, ...env });
-    });
-    const config = await new StepsConfigParser(global, {
-      steps: [
-        {
-          uses: 'eas/start_aim',
-          with: {
-            device_identifier: 'medium_phone',
-            lcd_width: 720,
-            lcd_height: 1600,
-            lcd_density: 300,
-            log_sources: ['emulator-output'],
-          },
-        },
-        { uses: 'eas/start_agent_device_session', with: { install_app_path: '/tmp/App.apk' } },
-      ],
-      hooks: undefined,
-      externalFunctions: [
-        createStartAimBuildFunction(ctx),
-        createStartAgentDeviceSessionBuildFunction(ctx),
-      ],
-    }).parseAsync();
-    for (const step of config.getExecutionOrderedSteps()) {
-      await step.executeAsync();
-    }
-    expect(startAimAsync).toHaveBeenCalledTimes(1);
-    expect(reserveAimAsync).not.toHaveBeenCalled();
+    const reservation = { env } as Awaited<ReturnType<typeof reserveAimAsync>>;
+    jest.mocked(reserveAimAsync).mockResolvedValueOnce(reservation);
+    const boot = deferred();
+    jest.mocked(startAimAsync).mockReturnValueOnce(boot.promise);
+    const step = runStep(
+      BuildRuntimePlatform.DARWIN,
+      { use_aim: true, install_app_path: '/tmp/App.apk' },
+      undefined,
+      ctx,
+      false,
+      { EAS_AIM_SERIAL: '127.0.0.1:5000', ANDROID_SERIAL: '127.0.0.1:5000' }
+    );
+    await flushAsync();
+    expect(startAimAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ reservation })
+    );
+    expect(installBuildAsync).not.toHaveBeenCalled();
     expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
     expect(IosSimulatorUtils.resolveUdidAsync).not.toHaveBeenCalled();
+    boot.resolve();
+    await step;
     expect(installBuildAsync).toHaveBeenCalledWith(
       expect.objectContaining({ artifactPath: '/tmp/App.apk', env: expect.objectContaining(env) })
     );
-    expect(launchApplicationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ env: expect.objectContaining(env) })
-    );
-    expect(sessionDevice()).toHaveProperty('booted');
   });
 
   it('rejects AIM on Linux, in warm sessions and with local egress before starting any work', async () => {

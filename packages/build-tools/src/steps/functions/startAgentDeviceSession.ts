@@ -10,7 +10,7 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
-import { AIM_SERIAL_ENV, getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { reserveAimAsync, startAimAsync } from '../utils/aim/session';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
@@ -171,10 +171,9 @@ export function createStartAgentDeviceSessionBuildFunction(
         await validateAimWorkerAsync(runtimePlatform);
         signal?.throwIfAborted();
       }
-      const aim =
-        useAim && !childEnv[AIM_SERIAL_ENV] ? await reserveAimAsync(global, childEnv) : undefined;
+      const aim = useAim ? await reserveAimAsync(global, childEnv) : undefined;
       const env = { ...childEnv, ...aim?.env };
-      const isIos = getDeviceSessionPlatform(runtimePlatform, env) === 'ios';
+      const isIos = getDeviceSessionPlatform(runtimePlatform, aim?.env) === 'ios';
       const installAppPath = inputs.install_app_path.value as string | undefined;
       const buildId = inputs.build_id.value as string | undefined;
       const applicationArchiveUrl = inputs.application_archive_url.value as string | undefined;
@@ -285,8 +284,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                 signal: tasks.signal,
               })
             );
-          } else if (iosSimulatorUdid || env[AIM_SERIAL_ENV]) {
-            // Older workflows booted AIM in a preceding eas/start_aim step.
+          } else if (iosSimulatorUdid) {
             booted = Promise.resolve();
           } else {
             booted = tasks.run('Android Emulator boot', async taskLogger => {
