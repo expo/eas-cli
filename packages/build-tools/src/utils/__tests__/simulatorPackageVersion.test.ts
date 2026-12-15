@@ -17,6 +17,59 @@ it.each(['1.2.3', 'v1.2.3', '1.2.3-beta.1', '1.2.3-beta.1+build.2', 'v1.2.3+buil
 );
 
 it.each([
+  'https://artifacts.example.com/serve-sim.tgz',
+  'https://artifacts.example.com/serve-sim.tgz?X-Amz-Signature=abc&x-id=GetObject',
+  'file:../serve-sim.tgz',
+  'serve-sim.tgz',
+  './serve-sim.tgz',
+  '../serve-sim',
+  'example/serve-sim',
+  'github:example/serve-sim#main',
+  'sourcehut:~example/serve-sim#main',
+  'git+https://github.com/example/serve-sim.git',
+  'ssh://git@github.com/example/serve-sim.git#preview-fix',
+  'npm:@example/serve-sim@1.2.3',
+])(
+  'passes a spec with no registry version through without a registry call (%s)',
+  async requested => {
+    await expect(
+      resolveSimulatorPackageVersionAsync('serve-sim', requested, { env: {} })
+    ).resolves.toBe(requested);
+    expect(spawn).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  ['serve-sim', '@expo/serve-sim', 'not a valid spec'],
+  ['serve-sim', '@expo/serve-sim', 'workspace:*'],
+  ['serve-sim', '@expo/serve-sim', 'ftp://artifacts.example.com/serve-sim.tgz'],
+  ['agent-device', 'agent-device', '1.2.3:invalid'],
+] as const)(
+  'keeps malformed or unsupported specs on the registry lookup path (%s, %s@%s)',
+  async (engine, name, requested) => {
+    const error = new Error('invalid spec');
+    jest.mocked(spawn).mockRejectedValue(error);
+    await expect(resolveSimulatorPackageVersionAsync(engine, requested, { env: {} })).rejects.toBe(
+      error
+    );
+    expect(spawn).toHaveBeenCalledWith(
+      'npm',
+      [
+        'view',
+        `${name}@${requested}`,
+        'version',
+        '--json',
+        '--prefer-online',
+        '--prefer-offline=false',
+        '--offline=false',
+        '--fetch-retries=0',
+      ],
+      { env: {}, signal: undefined, stdio: 'pipe', timeout: 30_000 }
+    );
+  }
+);
+
+it.each([
   ['serve-sim', '@expo/serve-sim'],
   ['agent-device', 'agent-device'],
   ['argent', '@swmansion/argent'],
