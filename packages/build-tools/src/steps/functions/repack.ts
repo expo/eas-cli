@@ -3,6 +3,7 @@ import { type bunyan } from '@expo/logger';
 import {
   type AndroidSigningOptions,
   type IosSigningOptions,
+  type Options,
   type SpawnProcessAsync,
   type SpawnProcessOptions,
   type SpawnProcessPromise,
@@ -280,20 +281,8 @@ function createSpawnAsyncStepAdapter({
 
 /**
  * The version to write to the repacked app instead of the version in the app config.
- * Versions of `@expo/repack-app` that do not support these options ignore them.
- *
- * TODO: Pick these from the `Options` type of `@expo/repack-app` when the package declares them.
  */
-type RepackVersionOptions = {
-  /**
-   * iOS: `CFBundleShortVersionString`. Android: `versionName`.
-   */
-  appVersion?: string;
-  /**
-   * iOS: `CFBundleVersion`. Android: `versionCode`.
-   */
-  appBuildVersion?: string;
-};
+type RepackVersionOptions = Pick<Options, 'appVersion' | 'appBuildVersion'>;
 
 /**
  * Resolves the iOS version that EAS assigned to the job, the same version that
