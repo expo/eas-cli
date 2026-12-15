@@ -736,9 +736,7 @@ async function startDeviceSessionHostInternalAsync(
   packageVersion = isAim
     ? (packageVersion ?? AIM_HUB_VERSION)
     : (server.serveSimVersion ?? packageVersion);
-  // Only the pinned Hub is known to accept the native socket. Explicit older versions use scrcpy.
-  const aimVideoSocket =
-    isAim && packageVersion === AIM_HUB_VERSION ? env[AIM_VIDEO_SOCKET_ENV] : undefined;
+  const aimVideoSocket = isAim ? env[AIM_VIDEO_SOCKET_ENV] : undefined;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid
     ? createExpoDeviceHubPackageSpec(packageVersion)

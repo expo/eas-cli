@@ -262,13 +262,14 @@ afterEach(async () => {
 
 const testedHub = '0.27.1-canary-20261210-97ac024';
 it.each([
-  [false, undefined, testedHub, false],
-  [true, undefined, testedHub, true],
-  [true, testedHub, testedHub, true],
-  [true, '0.26.2', '0.26.2', false],
+  [false, undefined, testedHub],
+  [true, undefined, testedHub],
+  [true, testedHub, testedHub],
+  [true, '0.26.2', '0.26.2'],
+  [true, '0.28.0', '0.28.0'],
 ] as const)(
   'uses standard Hub readiness for AIM with socket present %s and requested Hub %s',
-  async (hasSocket, requested, selected, native) => {
+  async (hasSocket, requested, selected) => {
     const serial = '127.0.0.1:5641';
     const socket = '/private/tmp/fixture/data.aimctl/display.h264';
     jest.mocked(turtleFetch).mockResolvedValue({
@@ -298,14 +299,14 @@ it.each([
       for (const [flag, value] of [
         ['--single-device', serial],
         ['--platform', 'android'],
-        native ? ['--aim-video-socket', socket] : ['--stream-source', 'scrcpy'],
+        hasSocket ? ['--aim-video-socket', socket] : ['--stream-source', 'scrcpy'],
         ['--transport', 'webrtc'],
         ['--webrtc-codec', 'h264'],
       ]) {
         expect(args[args.indexOf(flag) + 1]).toBe(value);
       }
       expect(args).toContain(`expo-device-hub@${selected}`);
-      expect(args).not.toContain(native ? '--stream-source' : '--aim-video-socket');
+      expect(args).not.toContain(hasSocket ? '--stream-source' : '--aim-video-socket');
       expect(ensureMacosPreviewEncoderInstalledAsync).toHaveBeenCalledWith(
         expect.objectContaining({
           env: expect.objectContaining({ EAS_AIM_SERIAL: serial }),
