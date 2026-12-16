@@ -319,7 +319,7 @@ export function createStartAgentDeviceSessionBuildFunction(
                 logger: taskLogger,
                 onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
                 // Workflows and custom builds can use this step too, so the job must be a session.
-                allowBakedSnapshot: isDeviceRunSessionJob(global.staticContext.job),
+                allowBakedAvd: isDeviceRunSessionJob(global.staticContext.job),
               });
             });
           }

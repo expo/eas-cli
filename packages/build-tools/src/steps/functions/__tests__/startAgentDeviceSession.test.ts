@@ -599,7 +599,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
   });
 
-  it('does not allow the baked snapshot for a job that is not a device run session', async () => {
+  it('does not allow the baked AVD for a job that is not a device run session', async () => {
     // A workflow job that uses this step, with a session ID in its step env and a project secret
     // named like the session token.
     stepJob = {
@@ -620,7 +620,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     });
 
     expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ allowBakedSnapshot: false })
+      expect.objectContaining({ allowBakedAvd: false })
     );
   });
 
@@ -641,8 +641,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdWidth: 720,
         lcdHeight: 1600,
         lcdDensity: 300,
-        // The session starts one emulator, so it can use a matching baked snapshot.
-        allowBakedSnapshot: true,
+        // The session starts one emulator, so it can use the baked AVD.
+        allowBakedAvd: true,
       })
     );
 
