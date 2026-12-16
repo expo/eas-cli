@@ -1,6 +1,7 @@
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
+import path from 'node:path';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import type { CustomBuildContext } from '../../../customBuildContext';
@@ -89,7 +90,17 @@ beforeEach(() => {
         ? '/tmp/eas-android-emulator-logcat-test'
         : mkdtemp(prefix)
     );
-  jest.mocked(spawn).mockResolvedValue({ stdout: '{}' } as never);
+  jest.mocked(spawn).mockImplementation((async (_command, args, options) => {
+    if (args.includes('agent-device@latest')) {
+      const dir = path.join(options!.cwd as string, 'node_modules/agent-device');
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(dir, 'package.json'),
+        JSON.stringify({ version: '0.22.5' })
+      );
+    }
+    return { stdout: '{}' };
+  }) as typeof spawn);
   jest
     .mocked(AndroidEmulatorUtils.getAttachedDevicesAsync)
     .mockResolvedValue([{ serialId: 'emulator-5554', state: 'device' } as never]);
