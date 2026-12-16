@@ -1,5 +1,5 @@
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
-import { UserError } from '@expo/eas-build-job';
+import { EnvironmentSecretType, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
@@ -116,7 +116,20 @@ function runStep(
   const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
   const global = createGlobalContextMock({
     runtimePlatform,
-    staticContextContent: { job: { secrets: { robotAccessToken: 'robot-token' } } },
+    staticContextContent: {
+      job: {
+        secrets: {
+          robotAccessToken: 'robot-token',
+          environmentSecrets: [
+            {
+              name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+              type: EnvironmentSecretType.STRING,
+              value: 'session-token',
+            },
+          ],
+        },
+      },
+    },
   });
   const inputs = Object.fromEntries(
     (buildFunction.inputProviders ?? []).map(provider => {
@@ -433,7 +446,10 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
 
   it('defaults an omitted session log input to emulator output through the step boundary', async () => {
     const buildFunction = createStartAgentDeviceSessionBuildFunction(ctx);
-    const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.LINUX });
+    const global = createGlobalContextMock({
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      staticContextContent: { job: {} },
+    });
     const step = buildFunction.createBuildStepFromFunctionCall(global, {
       callInputs: {},
       env: { DEVICE_RUN_SESSION_ID: 'session' },
@@ -525,6 +541,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdWidth: 720,
         lcdHeight: 1600,
         lcdDensity: 300,
+        secretEnvNames: new Set(['EAS_DEVICE_RUN_SESSION_TOKEN']),
       })
     );
 

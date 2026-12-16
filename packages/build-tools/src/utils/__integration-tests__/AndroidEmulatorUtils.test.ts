@@ -83,6 +83,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
         deviceName,
         env: { ...process.env, ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+        secretEnvNames: new Set(),
         logcatDirectory,
       }));
       await AndroidEmulatorUtils.waitForReadyAsync({
@@ -111,6 +112,7 @@ describe('AndroidEmulatorUtils', () => {
       logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
       deviceName,
       env: { ...process.env, ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+      secretEnvNames: new Set(),
       logcatDirectory,
     });
     await AndroidEmulatorUtils.waitForReadyAsync({
@@ -142,6 +144,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
         deviceName: cloneDeviceName,
         env: { ...process.env, ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+        secretEnvNames: new Set(),
         logcatDirectory,
       });
     await AndroidEmulatorUtils.waitForReadyAsync({
@@ -180,6 +183,7 @@ describe('AndroidEmulatorUtils', () => {
       logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
       deviceName,
       env: { ...process.env, ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+      secretEnvNames: new Set(),
       logcatDirectory,
     });
     await AndroidEmulatorUtils.waitForReadyAsync({
@@ -235,6 +239,7 @@ describe('AndroidEmulatorUtils', () => {
             logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
             deviceName,
             env: envForAttempt,
+            secretEnvNames: new Set(),
             logcatDirectory,
           });
           serialId = startResult.serialId;
@@ -319,6 +324,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
         deviceName,
         env: { ...process.env, ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+        secretEnvNames: new Set(),
         logcatDirectory: testLogcatDirectory,
       });
       serialId = startResult.serialId;
@@ -413,6 +419,7 @@ describe('AndroidEmulatorUtils', () => {
       logCapture: new AndroidEmulatorLogFiles({ sources: ALL_ANDROID_EMULATOR_LOG_SOURCES }),
       deviceName,
       env: { ...process.env, ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+      secretEnvNames: new Set(),
       logcatDirectory,
     });
 

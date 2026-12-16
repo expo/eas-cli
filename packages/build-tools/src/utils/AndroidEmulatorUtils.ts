@@ -664,6 +664,7 @@ export namespace AndroidEmulatorUtils {
   export async function startAsync({
     deviceName,
     env,
+    secretEnvNames,
     logcatDirectory,
     launchGate,
     logCapture,
@@ -674,6 +675,11 @@ export namespace AndroidEmulatorUtils {
   }: {
     deviceName: AndroidVirtualDeviceName;
     env: NodeJS.ProcessEnv;
+    /**
+     * The names of the job's environment secrets. The emulator process does not get them, because
+     * a crash dump of the emulator holds its environment.
+     */
+    secretEnvNames: ReadonlySet<string>;
     logcatDirectory: string;
     launchGate?: AndroidEmulatorLaunchGate;
     logCapture: AndroidEmulatorLogCapture;
@@ -734,7 +740,7 @@ export namespace AndroidEmulatorUtils {
         : []),
     ];
     const emulatorEnv = {
-      ...env,
+      ...Object.fromEntries(Object.entries(env).filter(([name]) => !secretEnvNames.has(name))),
       ...extraEnv,
       // We don't need to wait for emulator to exit gracefully.
       ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1',

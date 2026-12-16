@@ -15,6 +15,7 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
+import { getEnvironmentSecretNames } from '../../utils/environmentSecrets';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
@@ -273,6 +274,9 @@ export function createStartAgentDeviceSessionBuildFunction(
                   logcatDirectory,
                   logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
                   env,
+                  secretEnvNames: getEnvironmentSecretNames(
+                    global.staticContext.job.secrets?.environmentSecrets
+                  ),
                   logger: taskLogger,
                   onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
                 });
