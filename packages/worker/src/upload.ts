@@ -10,6 +10,7 @@ import { z } from 'zod';
 
 import config from './config';
 import { Analytics, Event } from './external/analytics';
+import { maskJobSecrets } from './logger';
 import sentry from './sentry';
 import { TurtleFetchError, turtleFetch } from './utils/turtleFetch';
 
@@ -290,7 +291,7 @@ export async function uploadWithAnalyticsAsync<TReturn>(
     analytics.logEvent(Event.ARTIFACT_UPLOAD_SUCCESS, {});
     return bucketKey;
   } catch (err: any) {
-    analytics.logEvent(Event.ARTIFACT_UPLOAD_FAIL, { reason: err?.message });
+    analytics.logEvent(Event.ARTIFACT_UPLOAD_FAIL, { reason: maskJobSecrets(err?.message) });
     throw err;
   }
 }

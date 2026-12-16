@@ -32,7 +32,7 @@ import config from './config';
 import { createBuildContext } from './context';
 import { Analytics } from './external/analytics';
 import { LauncherMessage, Worker, WorkerMessage } from './external/turtle';
-import logger, { createBuildLoggerWithSecretsFilter } from './logger';
+import logger, { createBuildLoggerWithSecretsFilter, maskJobSecrets } from './logger';
 import sentry from './sentry';
 import State from './state';
 import { WebSocketServer } from './utils/WebSocketServer';
@@ -116,6 +116,7 @@ export default class BuildService {
   public async finishError(err: errors.ExpoError, artifacts: Artifacts | null): Promise<void> {
     logger.error({ err }, 'Job finished with error');
 
+    err.message = maskJobSecrets(err.message);
     this.state.finish(Worker.Status.ERROR, {
       applicationArchiveName: artifacts?.APPLICATION_ARCHIVE ?? null,
       buildArtifactsName: artifacts?.BUILD_ARTIFACTS ?? null,

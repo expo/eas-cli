@@ -10,6 +10,7 @@ import { createBuildLoggerWithSecretsFilter } from '../logger';
 import BuildService, { getExpoPackageVersionAsync } from '../service';
 
 jest.mock('fs');
+jest.mock('timers/promises', () => ({ setTimeout: jest.fn(async () => {}) }));
 jest.mock('@expo/build-tools', () => {
   const actual = jest.requireActual('@expo/build-tools');
   return {
@@ -45,6 +46,7 @@ jest.mock('../logger', () => ({
     level: jest.fn(),
   },
   createBuildLoggerWithSecretsFilter: jest.fn(),
+  maskJobSecrets: jest.fn((value: string) => value.replace('hunter2-secret', '******')),
 }));
 
 const buildMock = jest.mocked(build);
@@ -131,6 +133,19 @@ describe('BuildService error report', () => {
     });
     expect(service.finishError).toHaveBeenCalled();
     capture.mockRestore();
+  });
+
+  it('masks secrets in the error message that the launcher gets', async () => {
+    const send = jest.fn();
+    const service = new BuildService();
+    service.setWS({ send } as any);
+    service.checkForHangingWorker = jest.fn();
+
+    await service.finishError(new errors.UserError('CODE', 'failed with hunter2-secret'), null);
+
+    const externalBuildError = expect.objectContaining({ message: 'failed with ******' });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ externalBuildError }));
+    expect((service as any).state.stateResponse()).toMatchObject({ externalBuildError });
   });
 });
 
