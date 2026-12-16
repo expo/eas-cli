@@ -11,7 +11,6 @@ import { z } from 'zod';
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import {
-  AIM_HUB_VERSION,
   AIM_REFRESH_RATE_HZ,
   AIM_SERIAL_ENV,
   AIM_VIDEO_SOCKET_ENV,
@@ -734,9 +733,7 @@ async function startDeviceSessionHostInternalAsync(
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
   const isAim = Boolean(aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN);
-  packageVersion = isAim
-    ? (packageVersion ?? AIM_HUB_VERSION)
-    : (server.serveSimVersion ?? packageVersion);
+  packageVersion = server.serveSimVersion ?? packageVersion;
   const aimVideoSocket = isAim ? env[AIM_VIDEO_SOCKET_ENV] : undefined;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid

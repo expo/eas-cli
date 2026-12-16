@@ -260,13 +260,11 @@ afterEach(async () => {
   );
 });
 
-const testedHub = '0.27.1-canary-20261210-97ac024';
 it.each([
-  [false, undefined, testedHub],
-  [true, undefined, testedHub],
-  [true, testedHub, testedHub],
-  [true, '0.26.2', '0.26.2'],
-  [true, '0.28.0', '0.28.0'],
+  [false, undefined, 'latest'],
+  [true, undefined, 'latest'],
+  [true, '0.29.0', '0.29.0'],
+  [true, '0.30.0-beta.1', '0.30.0-beta.1'],
 ] as const)(
   'uses standard Hub readiness for AIM with socket present %s and requested Hub %s',
   async (hasSocket, requested, selected) => {
