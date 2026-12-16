@@ -1,5 +1,15 @@
 # @expo/steps
 
+## 28.4.1
+
+No changes in this release.
+
+## 28.4.0
+
+### Patch Changes
+
+- Log the display name of a skipped step in its start line. The line had the literal text `${this.displayName}`. ([#5080](https://github.com/expo/eas-cli/pull/5080) by [@hSATAC](https://github.com/hSATAC))
+
 ## 28.3.1
 
 No changes in this release.

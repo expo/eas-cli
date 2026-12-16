@@ -1,5 +1,25 @@
 # @expo/build-tools
 
+## 28.4.1
+
+### Patch Changes
+
+- Bump `@expo/repack-app` to `0.11.0`, which adds the `appVersion` and `appBuildVersion` options and the Apple TV and Android TV icon and iOS signing fixes from 0.10.x. ([#5107](https://github.com/expo/eas-cli/pull/5107) by [@douglowder](https://github.com/douglowder))
+- Pass the build number and app version that EAS assigned to the job to `@expo/repack-app` in `eas/repack`, so that a repacked app can carry the build number that EAS records. ([#4797](https://github.com/expo/eas-cli/pull/4797) by [@benjaminkomen](https://github.com/benjaminkomen))
+
+## 28.4.0
+
+### Minor Changes
+
+- Let each MCP server in the `EAS_AGENT_RUN_MCP_SERVERS` environment variable of `eas/run_agent` list the only tools the agent may call in an optional `allowed_tools`. ([#5012](https://github.com/expo/eas-cli/pull/5012) by [@AHGIJMKLKKZNPJKQR](https://github.com/AHGIJMKLKKZNPJKQR))
+- Connect the agent of `eas/run_agent` to the HTTP MCP servers in the `EAS_AGENT_RUN_MCP_SERVERS` environment variable, and stop the run when one of them does not connect. ([#4947](https://github.com/expo/eas-cli/pull/4947) by [@AHGIJMKLKKZNPJKQR](https://github.com/AHGIJMKLKKZNPJKQR))
+
+### Patch Changes
+
+- Lease agent run provider credentials with the job's agent run worker token instead of `EXPO_TOKEN`. ([#5078](https://github.com/expo/eas-cli/pull/5078) by [@sswrk](https://github.com/sswrk))
+- Start a cold iOS Simulator session when its package version is a tarball URL, file, or git spec, instead of failing the `npm view` version lookup that a warm Simulator runs. ([#5086](https://github.com/expo/eas-cli/pull/5086) by [@ericyd](https://github.com/ericyd))
+- Skip `pod install` and the CocoaPods cache for iOS projects that use Swift Package Manager. ([#5105](https://github.com/expo/eas-cli/pull/5105) by [@chrfalch](https://github.com/chrfalch))
+
 ## 28.3.1
 
 ### Patch Changes
