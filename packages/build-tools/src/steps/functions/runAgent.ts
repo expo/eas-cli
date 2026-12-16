@@ -13,6 +13,8 @@ import { AGENT_KINDS, runAgentAsync } from '../utils/agentRun';
 import { AGENT_RUN_WORKER_TOKEN_ENV } from '../utils/agentRunLease';
 import { MCP_SERVER_NAME, parseJsonLine } from '../utils/agents/agent';
 
+const MAX_ADDITIONAL_INSTRUCTIONS_LENGTH = 8192;
+
 export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunction {
   return new BuildFunction({
     namespace: 'eas',
@@ -51,6 +53,11 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      BuildStepInput.createProvider({
+        id: 'additional_instructions',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
     ],
     fn: async (stepCtx, { inputs, env, signal }) => {
       const inputErrors = {
@@ -60,6 +67,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         prompt: 'The "prompt" input must be a non-empty string.',
         model: `The "model" input must be a non-empty model name, but received "${String(inputs.model.value)}".`,
         effort: `The "effort" input must be a non-empty effort level, but received "${String(inputs.effort.value)}".`,
+        additionalInstructions: `The "additional_instructions" input must be a non-empty string of at most ${MAX_ADDITIONAL_INSTRUCTIONS_LENGTH} characters.`,
       };
       const parsedInputs = z
         .object({
@@ -78,6 +86,11 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
             .string({ error: inputErrors.effort })
             .min(1, { error: inputErrors.effort })
             .optional(),
+          additional_instructions: z
+            .string({ error: inputErrors.additionalInstructions })
+            .min(1, { error: inputErrors.additionalInstructions })
+            .max(MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, { error: inputErrors.additionalInstructions })
+            .optional(),
         })
         .safeParse({
           agent_kind: inputs.agent_kind.value,
@@ -86,6 +99,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
           prompt: inputs.prompt.value,
           model: inputs.model.value,
           effort: inputs.effort.value,
+          additional_instructions: inputs.additional_instructions.value,
         });
       if (!parsedInputs.success) {
         throw createValidationError(parsedInputs.error);
@@ -97,6 +111,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
         prompt,
         model,
         effort,
+        additional_instructions: additionalInstructions,
       } = parsedInputs.data;
       const mcpServersError = `The EAS_AGENT_RUN_MCP_SERVERS environment variable must be a JSON object that maps server names made of letters, digits, underscores and hyphens, other than "${MCP_SERVER_NAME}", to objects with a "url", optional string "headers" and an optional "allowed_tools" list of tool names made of letters, digits, dots, underscores and hyphens.`;
       const parsedEnv = z
@@ -196,6 +211,7 @@ export function createRunAgentBuildFunction(ctx: CustomBuildContext): BuildFunct
           agentKind,
           agentRunId,
           appId: ctx.job.appId,
+          additionalInstructions,
           prompt,
           model,
           effort,
