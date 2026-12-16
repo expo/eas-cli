@@ -93,7 +93,9 @@ For agent-device 0.22, `warmup` and `start` prepare the matching replay and Maes
 Simulator boot. Keep `~/Library/Caches/expo-simulator-startup/agent-device-plugins/<version>/` to
 reuse them. The launcher checks the managed store with `plugins list` before installing missing or
 incompatible plugins. The separate `agent-device/` directory contains daemon state and logs.
-If the running daemon lacks either backend, the worker stops warmup and retries cold before app actions.
+An install failure stops image preparation during `warmup`. At VM startup, the launcher warns and
+keeps other engines available. If the running daemon lacks either backend, the worker retries cold
+before app actions.
 
 `prefetch` writes `expo-go/` and `appium/` under `~/Library/Caches/expo-simulator-startup/`, and
 removes each one when its step is skipped. Each reader checks the files before it uses them and

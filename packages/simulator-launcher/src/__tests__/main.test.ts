@@ -190,6 +190,27 @@ test('warmup is finite, never claimable, and joins cleanup before returning', as
   }
 });
 
+test('image warmup fails after cleanup if a replay plugin cannot be installed', async () => {
+  process.env.AGENT_DEVICE_VERSION = '0.22.5';
+  process.env.EXPO_SIMULATOR_PREINSTALL_EXPO_GO = '0';
+  jest.spyOn(prefetch, 'prefetchAsync').mockResolvedValue(0);
+  jest.spyOn(commands, 'runOwnedAsync').mockImplementation(async (_file, args) => {
+    if (args.includes('@agent-device/maestro@0.22.5')) {
+      throw new Error('private registry output');
+    }
+    return JSON.stringify({ data: { plugins: [] } });
+  });
+
+  const message = 'Could not install @agent-device/maestro@0.22.5 for warm replay.';
+  await expect(mainAsync(['warmup'])).rejects.toThrow(message);
+  expect(await readLauncherStateAsync(boot)).toMatchObject({ status: 'disabled', error: message });
+  expect(commands.start).not.toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining(['prepare', 'ios-runner']),
+    expect.anything()
+  );
+});
+
 test('interrupted prefetch fails after cleanup instead of reporting success', async () => {
   jest.spyOn(prefetch, 'prefetchAsync').mockImplementation(
     signal =>

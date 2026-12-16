@@ -11,7 +11,7 @@ import { type WarmTool, untilAbortedAsync } from './tools';
 const PluginListSchema = z.object({ data: z.object({ plugins: z.array(z.unknown()) }) });
 
 /** `prepare ios-runner` builds and starts the runner and its daemon; it exits once both are up. */
-export function createAgentDeviceTool(): WarmTool {
+export function createAgentDeviceTool(warmup = false): WarmTool {
   const stateDir = (process.env.AGENT_DEVICE_STATE_DIR ||= path.join(
     os.homedir(),
     'Library/Caches/expo-simulator-startup/agent-device'
@@ -79,8 +79,12 @@ export function createAgentDeviceTool(): WarmTool {
         } catch {
           signal.throwIfAborted();
           commands.throwIfCommandCloseTimedOut();
+          const message = `Could not install ${name}@${version} for warm replay.`;
+          if (warmup) {
+            throw new Error(message);
+          }
           // Keep other engines available. The claiming worker checks the daemon's active plugins.
-          process.stderr.write(`Could not install ${name}@${version} for warm replay.\n`);
+          process.stderr.write(`${message}\n`);
         }
       }
     },
