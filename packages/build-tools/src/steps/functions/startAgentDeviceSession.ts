@@ -11,6 +11,8 @@ import {
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
 import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
+import { AimArtifactsSchema } from '../utils/aim/artifacts';
+import { reserveAimAsync, startAimAsync } from '../utils/aim/session';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
@@ -55,6 +57,7 @@ import {
   runAgentDeviceRemoteSessionAsync,
 } from './startAgentDeviceRemoteSession';
 import { startAndroidEmulatorAsync } from './startAndroidEmulator';
+import { validateAimWorkerAsync } from './startAim';
 
 const ANDROID_DEVICE_NAME = 'EasAndroidDevice01' as AndroidVirtualDeviceName;
 
@@ -76,6 +79,16 @@ export function createStartAgentDeviceSessionBuildFunction(
       // No default: an omitted input must stay distinguishable from an explicit selection.
       BuildStepInput.createProvider({
         id: 'log_sources',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.JSON,
+      }),
+      BuildStepInput.createProvider({
+        id: 'use_aim',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+      }),
+      BuildStepInput.createProvider({
+        id: 'aim_artifacts',
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
@@ -149,11 +162,29 @@ export function createStartAgentDeviceSessionBuildFunction(
     fn: withLocalEgressSession(async (stepsCtx, { inputs, env: stepEnv, signal }) => {
       const { logger, global } = stepsCtx;
       const { runtimePlatform } = global;
-      const isIos = getDeviceSessionPlatform(runtimePlatform, stepEnv) === 'ios';
 
       // Validate everything before any expensive work starts.
       const sessionEnv = getAgentDeviceRemoteSessionEnvOrThrow(stepEnv);
-      const env = omitNgrokAuthtoken(stepEnv);
+      const childEnv = omitNgrokAuthtoken(stepEnv);
+      const useAim = inputs.use_aim?.value === true;
+      if (useAim) {
+        if (warm) {
+          throw new UserError(
+            'EAS_AIM_WARM_SESSION',
+            'Use eas/start_agent_device_session for AIM. Warm sessions require an iOS Simulator.'
+          );
+        }
+        await validateAimWorkerAsync(runtimePlatform);
+        signal?.throwIfAborted();
+      }
+      const aim = useAim
+        ? {
+            artifacts: AimArtifactsSchema.parse(inputs.aim_artifacts.value),
+            reservation: await reserveAimAsync(global, childEnv),
+          }
+        : undefined;
+      const env = { ...childEnv, ...aim?.reservation.env };
+      const isIos = getDeviceSessionPlatform(runtimePlatform, aim?.reservation.env) === 'ios';
       const installAppPath = inputs.install_app_path.value as string | undefined;
       const buildId = inputs.build_id.value as string | undefined;
       const applicationArchiveUrl = inputs.application_archive_url.value as string | undefined;
@@ -254,27 +285,39 @@ export function createStartAgentDeviceSessionBuildFunction(
             logger.info(`Selected iOS Simulator: ${iosSimulatorUdid}.`);
           }
 
-          booted = iosSimulatorUdid
-            ? Promise.resolve()
-            : tasks.run('Android Emulator boot', async taskLogger => {
-                const logcatDirectory = await fs.promises.mkdtemp(
-                  path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
-                );
-                tasks.signal.throwIfAborted();
-                await startAndroidEmulatorAsync({
-                  deviceName: ANDROID_DEVICE_NAME,
-                  systemImagePackage: `${inputs.system_image_package.value}`,
-                  deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
-                  lcdWidth: inputs.lcd_width.value as number | undefined,
-                  lcdHeight: inputs.lcd_height.value as number | undefined,
-                  lcdDensity: inputs.lcd_density.value as number | undefined,
-                  logcatDirectory,
-                  logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
-                  env,
-                  logger: taskLogger,
-                  onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
-                });
+          if (aim) {
+            booted = tasks.run('AIM boot', async taskLogger =>
+              startAimAsync(global, {
+                ...aim,
+                logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
+                env,
+                logger: taskLogger,
+                signal: tasks.signal,
+              })
+            );
+          } else if (iosSimulatorUdid) {
+            booted = Promise.resolve();
+          } else {
+            booted = tasks.run('Android Emulator boot', async taskLogger => {
+              const logcatDirectory = await fs.promises.mkdtemp(
+                path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
+              );
+              tasks.signal.throwIfAborted();
+              await startAndroidEmulatorAsync({
+                deviceName: ANDROID_DEVICE_NAME,
+                systemImagePackage: `${inputs.system_image_package.value}`,
+                deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
+                lcdWidth: inputs.lcd_width.value as number | undefined,
+                lcdHeight: inputs.lcd_height.value as number | undefined,
+                lcdDensity: inputs.lcd_density.value as number | undefined,
+                logcatDirectory,
+                logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
+                env,
+                logger: taskLogger,
+                onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
               });
+            });
+          }
 
           downloaded = download
             ? tasks.run('build download', async taskLogger => {

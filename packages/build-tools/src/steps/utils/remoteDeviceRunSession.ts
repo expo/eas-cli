@@ -699,7 +699,7 @@ export async function finishRemoteSessionAsync({
   logger,
 }: {
   teardown: RemoteSessionTeardown[];
-  device: { runtimePlatform: BuildRuntimePlatform; env: BuildStepEnv };
+  device: { runtimePlatform: BuildRuntimePlatform; env: BuildStepEnv } | null;
   sessionFailed: boolean;
   logger: bunyan;
 }): Promise<void> {
@@ -709,7 +709,7 @@ export async function finishRemoteSessionAsync({
     // Last, because the tools above may still read the app.
     [
       'device apps',
-      others.then(() => endDeviceAppsAsync({ ...device, logger })),
+      device ? others.then(() => endDeviceAppsAsync({ ...device, logger })) : undefined,
       { failsSession: false },
     ],
   ];
