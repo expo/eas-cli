@@ -171,6 +171,19 @@ describe('host runner configuration', () => {
     }
   );
 
+  it.each(['invalid JSON', '{"iosXctestrunFile":false}'])(
+    'reports the config path without exposing invalid contents (case %#)',
+    async contents => {
+      process.env.AGENT_DEVICE_HOME = home;
+      const file = path.join(home, 'config.json');
+      await fs.writeFile(file, contents);
+      await expect(createAgentDeviceTool().prepareAsync!(signal)).rejects.toMatchObject({
+        message: `Invalid agent-device configuration in ${file}.`,
+      });
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
+
   it('requires an explicitly selected file', async () => {
     process.env.AGENT_DEVICE_CONFIG = path.join(home, 'missing.json');
     await expect(createAgentDeviceTool().prepareAsync!(signal)).rejects.toMatchObject({
