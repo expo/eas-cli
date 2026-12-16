@@ -357,6 +357,8 @@ const ObserveContextZ = z.looseObject({
   event: z.looseObject({
     id: z.uuid(),
     type: z.enum(['new_error', 'error_occurrence']),
+    scope: z.enum(['project', 'release']).optional(),
+    release: z.looseObject({ type: z.enum(['build', 'update']), id: z.uuid() }).optional(),
     occurredAt: z.iso.datetime(),
     appId: z.uuid(),
     fingerprint: z.looseObject({
