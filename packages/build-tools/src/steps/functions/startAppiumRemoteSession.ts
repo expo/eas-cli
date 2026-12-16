@@ -19,6 +19,7 @@ import plist from 'plist';
 import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
+import { Sentry } from '../../sentry';
 import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
@@ -51,6 +52,13 @@ import { turtleFetch } from '../../utils/turtleFetch';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
 import { readPreparedSimulatorToolAsync } from '../../utils/warmSimulator';
 import { startAppiumEventCollectionAsync } from '../utils/appiumEvents';
+import {
+  APPIUM_CONSOLE_OUTPUT_OPTIONS,
+  APPIUM_SERVER_LOG_FILENAME,
+  APPIUM_SERVER_LOG_FORMAT,
+  APPIUM_SERVER_LOG_LEVEL,
+  sanitizeAppiumLogError,
+} from '../utils/appiumServerLogEvents';
 import { preparePreinstalledWdaAsync } from '../utils/preinstalledWda';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
@@ -196,6 +204,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
         let sessionHost: DeviceSessionHost | undefined;
         let appiumProcess: ReturnType<typeof spawnDetached> | undefined;
         let appiumHome: string | undefined;
+        let appiumLogDirectory: string | undefined;
         let eventCollection:
           | Awaited<ReturnType<typeof startAppiumEventCollectionAsync>>
           | undefined;
@@ -288,6 +297,33 @@ export function createStartAppiumRemoteSessionBuildFunction(
           startupSignal?.throwIfAborted();
           const useFdaHelper =
             runtimePlatform === BuildRuntimePlatform.DARWIN && fs.existsSync(FDA_HELPER);
+          let appiumLogFilePath: string | undefined;
+          try {
+            appiumLogDirectory = await fs.promises.mkdtemp(
+              path.join(os.tmpdir(), 'eas-appium-log-')
+            );
+            appiumLogFilePath = path.join(appiumLogDirectory, APPIUM_SERVER_LOG_FILENAME);
+          } catch (error) {
+            startupSignal?.throwIfAborted();
+            const dirToClean = appiumLogDirectory;
+            appiumLogDirectory = undefined;
+            appiumLogFilePath = undefined;
+            if (dirToClean) {
+              await fs.promises.rm(dirToClean, { recursive: true, force: true }).catch(() => {});
+            }
+            const sanitizedError = sanitizeAppiumLogError(
+              'prepare the Appium server log directory',
+              error
+            );
+            Sentry.capture('Could not prepare the Appium server log directory', sanitizedError, {
+              level: 'warning',
+            });
+            logger.warn(
+              { err: sanitizedError },
+              'Could not prepare the Appium server log directory; continuing without Appium server log events.'
+            );
+          }
+          startupSignal?.throwIfAborted();
           appiumProcess = spawnDetached({
             command: useFdaHelper ? FDA_HELPER : appiumBinPath,
             args: [
@@ -298,8 +334,16 @@ export function createStartAppiumRemoteSessionBuildFunction(
               String(APPIUM_PORT),
               '--base-path',
               '/',
-              '--log-level',
-              'error',
+              ...(appiumLogFilePath
+                ? [
+                    '--log',
+                    appiumLogFilePath,
+                    '--log-level',
+                    APPIUM_SERVER_LOG_LEVEL,
+                    '--log-format',
+                    APPIUM_SERVER_LOG_FORMAT,
+                  ]
+                : ['--log-level', 'error']),
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
               // Appium Event Timings, so enable it for all drivers.
@@ -326,6 +370,12 @@ export function createStartAppiumRemoteSessionBuildFunction(
             ],
             env: appiumEnv,
             logger,
+            ...(appiumLogDirectory
+              ? {
+                  secrets: [appiumLogDirectory],
+                  outputOptions: APPIUM_CONSOLE_OUTPUT_OPTIONS,
+                }
+              : {}),
           });
           await waitForAppiumReadyAsync({ appiumProcess, logger, signal: startupSignal });
           if (hostStartup) {
@@ -336,6 +386,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             ctx,
             deviceRunSessionId,
             appiumUrl: `http://${APPIUM_HOST}:${APPIUM_PORT}/`,
+            serverLogFilePath: appiumLogFilePath,
             logger,
           });
           appiumTunnel = await startNgrokTunnelAsync({
@@ -415,20 +466,34 @@ export function createStartAppiumRemoteSessionBuildFunction(
           const appiumStopErrors: unknown[] = [];
           const appiumTeardown = (async () => {
             try {
-              await eventCollection?.stopAsync();
-            } finally {
               try {
-                await appiumProcess?.stopAsync();
-              } catch (error) {
-                appiumStopErrors.push(error);
-                throw error;
+                await eventCollection?.stopCommandPollingAsync?.();
               } finally {
-                if (appiumHome) {
-                  await fs.promises.rm(appiumHome, { recursive: true, force: true });
+                try {
+                  await appiumProcess?.stopAsync();
+                } catch (error) {
+                  appiumStopErrors.push(error);
+                  throw error;
+                } finally {
+                  if (appiumHome) {
+                    await fs.promises.rm(appiumHome, { recursive: true, force: true });
+                  }
                 }
               }
+            } finally {
+              await eventCollection?.stopAsync();
             }
           })();
+          const logDirectory = appiumLogDirectory;
+          const appiumLogCleanup = logDirectory
+            ? Promise.allSettled([appiumTeardown]).then(async () => {
+                try {
+                  await fs.promises.rm(logDirectory, { recursive: true, force: true });
+                } catch (error) {
+                  throw sanitizeAppiumLogError('remove the Appium server log directory', error);
+                }
+              })
+            : undefined;
           await finishRemoteSessionAsync({
             logger,
             device: { runtimePlatform, env },
@@ -436,6 +501,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             teardown: [
               ['Appium tunnel', appiumTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
               ['Appium server', appiumTeardown],
+              ['Appium server log', appiumLogCleanup, { failsSession: false }],
               [
                 'session host',
                 hostStartup?.then(async result => {

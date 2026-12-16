@@ -36,7 +36,9 @@ describe(startAppiumEventCollectionAsync, () => {
       logger: { warn: jest.fn() } as never,
       pollIntervalMs: 60_000,
     });
-    const source = jest.mocked(startDeviceRunSessionEventCollectionAsync).mock.calls[0][0].source;
+    const callArgs = jest.mocked(startDeviceRunSessionEventCollectionAsync).mock.calls[0][0];
+    expect(callArgs.source).toBeDefined();
+    const source = callArgs.source!;
     const [eventFile] = await source.findEventFilesAsync();
     let contents = '';
     await waitForAsync(async () => {
@@ -78,6 +80,42 @@ describe(startAppiumEventCollectionAsync, () => {
     );
 
     await collection.stopAsync();
+  });
+
+  it('attaches the Appium server log source to the same collection and stops command polling before stopping the collection', async () => {
+    jest.mocked(turtleFetch).mockReset();
+    jest.mocked(startDeviceRunSessionEventCollectionAsync).mockClear();
+    const stopUnderlying = jest.fn(async () => undefined);
+    jest.mocked(startDeviceRunSessionEventCollectionAsync).mockResolvedValueOnce({
+      getLastEventObservedAt: () => undefined,
+      stopAsync: stopUnderlying,
+    });
+    jest.mocked(turtleFetch).mockResolvedValue(response({ value: [] }));
+
+    const collection = await startAppiumEventCollectionAsync({
+      ctx: {} as never,
+      deviceRunSessionId: 'device-session-id',
+      appiumUrl: 'http://127.0.0.1:4723/',
+      serverLogFilePath: '/tmp/eas-appium-log-test/appium-server.log',
+      logger: { warn: jest.fn() } as never,
+      pollIntervalMs: 60_000,
+    });
+
+    const callArgs = jest.mocked(startDeviceRunSessionEventCollectionAsync).mock.calls[0][0];
+    expect(callArgs.sources).toHaveLength(2);
+    expect(callArgs.sources![0].producer).toBe('appium');
+    expect(callArgs.sources![0].countsAsActivity).toBeUndefined();
+    expect(callArgs.sources![1].producer).toBe('appium');
+    expect(callArgs.sources![1].countsAsActivity).toBe(false);
+    expect(callArgs.sources![1].sourceKeyForFile('/tmp/x/appium-server.log')).toBe('appium-server');
+
+    await collection.stopCommandPollingAsync!();
+    const fetchCallsAfterPollingStopped = jest.mocked(turtleFetch).mock.calls.length;
+    expect(stopUnderlying).not.toHaveBeenCalled();
+
+    await collection.stopAsync();
+    expect(stopUnderlying).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(turtleFetch)).toHaveBeenCalledTimes(fetchCallsAfterPollingStopped);
   });
 });
 

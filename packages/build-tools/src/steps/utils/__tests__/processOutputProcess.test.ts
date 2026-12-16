@@ -1,6 +1,10 @@
 import { type bunyan } from '@expo/logger';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import {
+  APPIUM_CONSOLE_OUTPUT_OPTIONS,
+  APPIUM_CONSOLE_RECORD_OMITTED,
+} from '../appiumServerLogEvents';
 import { spawnDetached } from '../remoteDeviceRunSession';
 
 jest.unmock('node:fs');
@@ -154,3 +158,45 @@ it('fails a stop whose output a detached descendant still holds open, after flus
     await handle.stopAsync().catch(() => {});
   }
 }, 20_000);
+
+it('transforms Appium JSON console records in spawnDetached, splits multi-line errors, and omits partial JSON at exit', async () => {
+  const logger = { info: jest.fn() } as unknown as bunyan;
+  const requestIdMarker = 'REQ_ID_SPAWN_SECRET_777';
+  const secretDir = '/tmp/eas-appium-log-spawn-secret';
+  const jsonLine = JSON.stringify({
+    context: { isSensitive: false, requestId: requestIdMarker },
+    level: 'error',
+    message: `[HTTP] Uncaught error: failed in ${secretDir}/appium-server.log\n    at stack.js:1`,
+  });
+  const partialJson = '{"context":{"requestId":"REVIEW_MARKER"},';
+  const handle = spawnDetached({
+    command: process.execPath,
+    args: [
+      '-e',
+      `console.error(${JSON.stringify(jsonLine)}); console.log(${JSON.stringify(
+        `plain line ${secretDir}`
+      )}); process.stderr.write(${JSON.stringify(partialJson)});`,
+    ],
+    env: {},
+    logger,
+    secrets: [secretDir],
+    outputOptions: APPIUM_CONSOLE_OUTPUT_OPTIONS,
+  });
+  try {
+    await handle.waitForOutputDrainAsync?.({ timeoutMs: 5_000 });
+    await handle.stopAsync();
+    expect(logger.info).toHaveBeenCalledWith(
+      { source: 'stderr' },
+      '[HTTP] Uncaught error: failed in [REDACTED]/appium-server.log'
+    );
+    expect(logger.info).toHaveBeenCalledWith({ source: 'stderr' }, '    at stack.js:1');
+    expect(logger.info).toHaveBeenCalledWith({ source: 'stdout' }, 'plain line [REDACTED]');
+    expect(logger.info).toHaveBeenCalledWith({ source: 'stderr' }, APPIUM_CONSOLE_RECORD_OMITTED);
+    for (const marker of [requestIdMarker, 'REVIEW_MARKER', secretDir]) {
+      expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toContain(marker);
+      expect(handle.getOutput()).not.toContain(marker);
+    }
+  } finally {
+    await handle.stopAsync();
+  }
+});
