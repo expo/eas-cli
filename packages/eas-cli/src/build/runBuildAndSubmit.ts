@@ -361,7 +361,6 @@ export async function runBuildAndSubmitAsync({
     if (flags.json) {
       printJsonOnlyOutput(builds);
     }
-    exitWithNonZeroCodeIfSomeBuildsFailed(builds);
   } else {
     const completedSubmissions = await waitForSubmissionsToCompleteAsync(
       graphqlClient,
@@ -378,6 +377,7 @@ export async function runBuildAndSubmitAsync({
     }
     exitWithNonZeroCodeIfSomeSubmissionsDidntFinish(completedSubmissions);
   }
+  exitWithNonZeroCodeIfSomeBuildsFailed(builds);
   return {
     buildIds: startedBuilds.map(({ build }) => build.id),
     buildProfiles,
@@ -617,11 +617,15 @@ async function prepareAndStartAutoSubmissionAsync({
   return await submitAsync(submissionCtx);
 }
 
-function exitWithNonZeroCodeIfSomeBuildsFailed(maybeBuilds: (BuildFragment | null)[]): void {
-  const failedBuilds = (maybeBuilds.filter(i => i) as BuildFragment[]).filter(
-    i => i.status === BuildStatus.Errored
-  );
-  if (failedBuilds.length > 0) {
+export function exitWithNonZeroCodeIfSomeBuildsFailed(maybeBuilds: (BuildFragment | null)[]): void {
+  if (
+    maybeBuilds.some(
+      build =>
+        build?.status === BuildStatus.Errored ||
+        build?.status === BuildStatus.Canceled ||
+        build?.status === BuildStatus.PendingCancel
+    )
+  ) {
     process.exit(1);
   }
 }
