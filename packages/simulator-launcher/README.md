@@ -58,10 +58,16 @@ Session adoption requires the serve-sim release supporting port-based device ado
 One durable state file, `/tmp/expo-simulator-startup.json`, holds the lifecycle, launcher version,
 selected device, server credentials, claim and native identity. It is independent of HOME/TMPDIR. A short boot-scoped lock
 serializes updates; an abandoned lock fails closed. State is scoped to the current boot.
-`start` uses the supplied runtime package versions and records exact version inputs as
-`serveSimVersion`, `agentDeviceVersion` and `argentVersion` in this state and the claim. Consumers
-compare explicit package requests with these versions before reuse. Tags, ranges and unset inputs
-do not report an exact version. Build-tools also uses `serveSimVersion` for warm adoption and recordings.
+`start` records exact version inputs as `serveSimVersion` and `argentVersion`. For agent-device,
+it reads `agentDeviceVersion` from the daemon after runner preparation, including when Bun resolves
+a tag or range. An early claim can arrive before that version is available.
+
+Build-tools resolves the job's agent-device selection (default `latest`) once and passes the exact
+version to `claim` in `EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION`. The launcher acknowledges it
+as `requestedAgentDeviceVersion`. When the version or device changes, the launcher stops the old
+runner and daemon and prepares the requested version after adoption on the same serve-sim server.
+Build-tools verifies the daemon before use. Older launchers that do not acknowledge the request
+can only be reused if the recorded version matches.
 
 ## Environment
 
@@ -72,8 +78,9 @@ do not report an exact version. Build-tools also uses `serveSimVersion` for warm
   the shortest available iPhone name, as does an empty or blank value. Empty list entries, missing,
   ambiguous or duplicate devices fail clearly.
 - `SERVE_SIM_VERSION`, `AGENT_DEVICE_VERSION`, `ARGENT_VERSION` (`start`/`warmup` only): runtime
-  package selections, each defaulting to `latest`. The launcher passes them to Bun without a separate
-  version lookup. Callers that select exact versions can identify them in state and claims.
+  package selections, each defaulting to `latest`. When `AGENT_DEVICE_VERSION` is unset or `latest`,
+  `start` checks npm hourly while awaiting a claim and replaces the runner if the version changes.
+  A failed lookup leaves the runner in place. Other selections skip the hourly check.
   `prefetch` ignores these settings and never records them in `prepared.json`.
 - `EXPO_GO_SDK_VERSION`: select an SDK for `prefetch` and `start` with an https iOS Simulator archive
   in the Expo versions API. Unset selects the latest stable SDK; a pin must be `x.y.z` and may select
@@ -146,8 +153,9 @@ reuse depends on the selected version and device.
   Claim reserves a device; it does not report that device ready. Private adoption must confirm
   the same server PID/port, selected-device readiness and native video/capture before tool setup
   and app actions. Job-time version and authentication checks remain authoritative.
-- Agent-device prestarts on the default device only. A secondary claim prepares its runner after
-  adoption and old-runner cleanup finish. One device-independent Argent server is reused for the claimed device.
+- Agent-device prestarts on the default device only. When the device or version changes, the launcher
+  prepares the new runner after adoption and cleanup of the old runner. One device-independent
+  Argent server is reused for the claimed device.
   Appium waits for unused tools to stop before starting its own WDA.
 - Warmup uses the prepared Expo Go selection, or the standalone SDK selection when none exists, once, from the
   prefetched archive (see

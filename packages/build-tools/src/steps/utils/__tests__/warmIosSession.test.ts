@@ -121,6 +121,68 @@ it('reads the agent-device server after tool preparation', async () => {
   expect(session!.tools).toEqual({ pid: 20, port: 4310, token: 'agent-token' });
 });
 
+it.each([undefined, '1.2.3'])(
+  'lets the launcher refresh agent-device from %s and verifies the daemon after adoption',
+  async agentDeviceVersion => {
+    const packageVersion = '1.2.4';
+    jest.mocked(runSimulatorLauncherAsync).mockResolvedValueOnce(
+      JSON.stringify({
+        ...claim,
+        agentDeviceVersion,
+        requestedAgentDeviceVersion: packageVersion,
+      })
+    );
+    jest.spyOn(fs, 'readFile').mockResolvedValue(
+      JSON.stringify({
+        pid: 20,
+        httpPort: 4310,
+        token: 'agent-token',
+        version: packageVersion,
+      })
+    );
+    const session = await tryClaimWarmIosSessionAsync({
+      engine: 'agent-device',
+      packageVersion,
+      env,
+      logger,
+    });
+    expect(runSimulatorLauncherAsync).toHaveBeenCalledWith(['claim', 'agent-device'], {
+      env: { ...env, EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION: packageVersion },
+      signal: undefined,
+    });
+    await session!.prepareToolsAsync();
+    expect(session?.agentDeviceVersion).toBe(packageVersion);
+    expect(session?.tools?.port).toBe(4310);
+    expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+  }
+);
+
+it.each([undefined, '1.2.3'])(
+  'rejects a prepared daemon with version %s despite a matching claim',
+  async version => {
+    const packageVersion = '1.2.4';
+    jest
+      .mocked(runSimulatorLauncherAsync)
+      .mockResolvedValueOnce(JSON.stringify({ ...claim, agentDeviceVersion: packageVersion }));
+    jest.spyOn(fs, 'readFile').mockResolvedValue(
+      JSON.stringify({
+        pid: 20,
+        httpPort: 4310,
+        token: 'agent-token',
+        version,
+      })
+    );
+    const session = await tryClaimWarmIosSessionAsync({
+      engine: 'agent-device',
+      packageVersion,
+      env,
+      logger,
+    });
+    await expect(session!.prepareToolsAsync()).rejects.toThrow('does not match');
+    expect(session?.tools).toBeUndefined();
+  }
+);
+
 it('uses the Argent identity validated by the launcher without scanning state files again', async () => {
   const tools = { pid: 30, port: 3201, token: 'argent-token' };
   const readDirectory = jest.spyOn(fs, 'readdir');

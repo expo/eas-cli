@@ -1,4 +1,5 @@
 import { type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
 
 import { createWarmSimulatorSession } from '../commands/start';
 import { createArgentTool } from '../utils/argent';
@@ -74,10 +75,10 @@ function mockDefaultExpoGoInstall(install: Promise<void>) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.spyOn(fs, 'readFile').mockResolvedValue('{"version":"0.21.36"}');
   jest.mocked(readPreparedExpoGoAsync).mockResolvedValue(undefined);
   jest.mocked(getConfiguredToolVersions).mockReturnValue({
     serveSimVersion: '0.13.3',
-    agentDeviceVersion: '0.21.36',
     argentVersion: '0.32.0',
   });
   env = { ...process.env };
@@ -417,6 +418,26 @@ it('reuses the default runner after adoption without preparing it twice', async 
   preparation.resolve('');
   await tools;
   expect(starts('prepare')).toHaveLength(1);
+  await session.stopAsync();
+});
+
+it('replaces a stale runner once on early claim and rejects the wrong replacement version', async () => {
+  const preparation = deferred<string>();
+  const start = jest.mocked(commands.start);
+  const original = start.getMockImplementation()!;
+  start.mockImplementation((file, args, options) =>
+    args.includes('prepare') && starts('prepare').length === 1
+      ? { ...agent, resultPromise: preparation.promise }
+      : original(file, args, options)
+  );
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'agent-device', requestedAgentDeviceVersion: '0.21.37' });
+  const tools = session.prepareToolsAsync();
+  preparation.resolve('');
+  await expect(tools).rejects.toThrow('does not match');
+  expect(starts('prepare')).toHaveLength(2);
+  expect(shutdownSimulatorAsync).not.toHaveBeenCalled();
   await session.stopAsync();
 });
 

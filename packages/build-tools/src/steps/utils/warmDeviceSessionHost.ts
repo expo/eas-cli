@@ -76,11 +76,16 @@ export async function runOnWarmIosSimulatorAsync<T>(
   run: (warm?: WarmIosSession, packageVersion?: string) => Promise<T>
 ): Promise<T> {
   let packageVersion = claim.packageVersion;
-  if (packageVersion !== undefined && claim.env.EAS_USE_WARM_SIMULATOR === '1') {
+  // An unpinned daemon may have started hours before this job. Resolve once for both
+  // warm preparation and any cold retry so a release during adoption cannot change it.
+  if (
+    claim.env.EAS_USE_WARM_SIMULATOR === '1' &&
+    (packageVersion !== undefined || claim.engine === 'agent-device')
+  ) {
     try {
       packageVersion = await resolveSimulatorPackageVersionAsync(
         claim.engine,
-        packageVersion,
+        packageVersion ?? 'latest',
         claim
       );
     } catch (error) {

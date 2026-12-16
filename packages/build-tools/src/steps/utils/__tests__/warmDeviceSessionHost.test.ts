@@ -128,6 +128,42 @@ it('reports a cancellation as a cancellation', async () => {
 describe(runOnWarmIosSimulatorAsync, () => {
   const claim = { engine: 'serve-sim' as const, env: {}, logger };
 
+  it('resolves an omitted agent-device version once for claim and cold retry', async () => {
+    const request = {
+      engine: 'agent-device' as const,
+      env: { EAS_USE_WARM_SIMULATOR: '1' },
+      logger,
+    };
+    jest.mocked(resolveSimulatorPackageVersionAsync).mockResolvedValue('0.21.37');
+    jest.mocked(tryClaimWarmIosSessionAsync).mockResolvedValue(warm);
+    const run = jest
+      .fn()
+      .mockRejectedValueOnce(new WarmSessionAdoptionError())
+      .mockResolvedValue('cold');
+    await runOnWarmIosSimulatorAsync(request, run);
+    expect(resolveSimulatorPackageVersionAsync).toHaveBeenCalledTimes(1);
+    expect(resolveSimulatorPackageVersionAsync).toHaveBeenCalledWith(
+      'agent-device',
+      'latest',
+      request
+    );
+    expect(tryClaimWarmIosSessionAsync).toHaveBeenCalledWith({
+      ...request,
+      packageVersion: '0.21.37',
+    });
+    expect(run.mock.calls).toEqual([
+      [warm, '0.21.37'],
+      [undefined, '0.21.37'],
+    ]);
+  });
+
+  it('leaves other engines and cold agent-device defaults alone', async () => {
+    const run = jest.fn();
+    await runOnWarmIosSimulatorAsync({ ...claim, env: { EAS_USE_WARM_SIMULATOR: '1' } }, run);
+    await runOnWarmIosSimulatorAsync({ ...claim, engine: 'agent-device' }, run);
+    expect(resolveSimulatorPackageVersionAsync).not.toHaveBeenCalled();
+  });
+
   it('runs cold when there is no warm Simulator to claim', async () => {
     jest.mocked(tryClaimWarmIosSessionAsync).mockResolvedValue(undefined);
     const run = jest.fn().mockResolvedValue('cold');

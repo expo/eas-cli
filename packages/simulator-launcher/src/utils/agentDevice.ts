@@ -1,12 +1,38 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { agentDevicePackageSpec } from './packageSpecs';
 import { type ChildProcessHandle, commands, stopProcessAndDescendantsAsync } from './processes';
+import { PackageVersionSchema } from './state';
 import { type WarmTool, untilAbortedAsync } from './tools';
 
+export async function resolveLatestAgentDeviceAsync(signal: AbortSignal): Promise<string> {
+  const output = await commands.runAsync(
+    'npm',
+    [
+      'view',
+      'agent-device@latest',
+      'version',
+      '--json',
+      '--prefer-online',
+      '--prefer-offline=false',
+      '--offline=false',
+      '--fetch-retries=0',
+    ],
+    AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+  );
+  return PackageVersionSchema.parse(JSON.parse(output));
+}
+
+type AgentDeviceTool = WarmTool & {
+  /** Observed after prepare succeeds, independent of the requested tag or pin. */
+  readonly version?: string;
+  nextVersion?: string;
+};
+
 /** `prepare ios-runner` builds and starts the runner and its daemon; it exits once both are up. */
-export function createAgentDeviceTool(): WarmTool {
+export function createAgentDeviceTool(): AgentDeviceTool {
   const stateDir = (process.env.AGENT_DEVICE_STATE_DIR ||= path.join(
     os.homedir(),
     'Library/Caches/expo-simulator-startup/agent-device'
@@ -16,14 +42,20 @@ export function createAgentDeviceTool(): WarmTool {
   process.env.AGENT_DEVICE_IOS_RUNNER_IDLE_STOP_MS ||= '0';
   process.env.AGENT_DEVICE_IOS_RUNNER_DETACH ||= '0';
   let prepareProcess: ChildProcessHandle | undefined;
+  let version: string | undefined;
+  let packageSpec = agentDevicePackageSpec();
   return {
     name: 'agent-device',
+    get version() {
+      return version;
+    },
     async startAsync(udid, signal) {
       signal.throwIfAborted();
+      packageSpec = agentDevicePackageSpec(this.nextVersion);
       prepareProcess = commands.start(
         'bunx',
         [
-          agentDevicePackageSpec(),
+          packageSpec,
           'prepare',
           'ios-runner',
           '--platform',
@@ -41,6 +73,17 @@ export function createAgentDeviceTool(): WarmTool {
         { detached: true }
       );
       await untilAbortedAsync(prepareProcess.resultPromise, signal);
+      // The daemon may have been started from a cached tag. Only publish its own version.
+      // Never include the contents of daemon.json in errors or logs.
+      try {
+        const daemon = JSON.parse(await fs.readFile(path.join(stateDir, 'daemon.json'), 'utf8'));
+        version = PackageVersionSchema.safeParse(daemon.version).data;
+      } catch {
+        version = undefined;
+      }
+      if (version) {
+        packageSpec = agentDevicePackageSpec(version);
+      }
     },
     async stopAsync() {
       const errors: unknown[] = [];
@@ -55,7 +98,7 @@ export function createAgentDeviceTool(): WarmTool {
       await commands
         .runAsync(
           'bunx',
-          [agentDevicePackageSpec(), 'daemon', 'stop', '--clean', '--state-dir', stateDir],
+          [packageSpec, 'daemon', 'stop', '--clean', '--state-dir', stateDir],
           AbortSignal.timeout(120_000)
         )
         .catch(error => errors.push(error));
@@ -65,6 +108,7 @@ export function createAgentDeviceTool(): WarmTool {
       if (errors.length) {
         throw errors[0];
       }
+      version = undefined;
     },
   };
 }

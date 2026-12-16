@@ -6,6 +6,7 @@ import { type WarmTool, startTool } from '../utils/tools';
 import { deferred } from './helpers';
 
 jest.mock('../utils/processes');
+jest.mock('node:fs/promises');
 
 beforeEach(() => {
   jest.resetAllMocks();

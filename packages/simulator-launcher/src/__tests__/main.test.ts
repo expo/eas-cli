@@ -57,6 +57,9 @@ const remap = (file: unknown): unknown =>
 async function status(value: string) {
   return await waitForLauncherStateAsync(boot, state => state?.status === value, 2_000);
 }
+async function waitForAgentDeviceAsync() {
+  return await waitForLauncherStateAsync(boot, state => !!state?.agentDeviceVersion, 2_000);
+}
 async function beginSession(): Promise<Promise<unknown>[]> {
   await updateLauncherStateAsync(boot, () => ({
     bootUuid: boot,
@@ -93,6 +96,9 @@ beforeEach(async () => {
 
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   environment = { ...process.env };
+  delete process.env.AGENT_DEVICE_VERSION;
+  delete process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION;
+  process.env.AGENT_DEVICE_STATE_DIR = root;
   process.env.EXPO_SIMULATOR_STARTUP = '1';
   process.env.ARGENT_EVENT_LOG = path.join(root, 'argent-events');
   active = [];
@@ -121,6 +127,14 @@ beforeEach(async () => {
     return '';
   });
   jest.spyOn(commands, 'start').mockImplementation((_file, args) => {
+    const prepare = async (): Promise<string> => {
+      if (args.includes('prepare')) {
+        const spec = args[0].slice('agent-device@'.length);
+        const version = ['latest', '^0.13'].includes(spec) ? '0.13.4' : spec;
+        await fs.writeFile(path.join(root, 'daemon.json'), JSON.stringify({ version }));
+      }
+      return '';
+    };
     const job = {
       child: Object.assign(new EventEmitter(), {
         pid: 90000 + jobs.length,
@@ -128,7 +142,7 @@ beforeEach(async () => {
         signalCode: null,
         kill: jest.fn(),
       }) as unknown as ChildProcess,
-      resultPromise: args.includes('server') ? new Promise<string>(() => {}) : Promise.resolve(''),
+      resultPromise: args.includes('server') ? new Promise<string>(() => {}) : prepare(),
     };
     jobs.push(job);
     return job;
@@ -317,7 +331,7 @@ test('concurrent starts acquire one session and record the exact package version
 });
 
 test.each([undefined, 'latest', '^0.13'])(
-  'start does not claim a resolved version for selector %s',
+  'start reports the running daemon version for selector %s',
   async version => {
     if (version === undefined) {
       delete process.env.SERVE_SIM_VERSION;
@@ -334,14 +348,193 @@ test.each([undefined, 'latest', '^0.13'])(
     const starting = startAsync(boot);
     active.push(starting);
     await status('ready');
-    const state = await readLauncherStateAsync(boot);
+    const state = await waitForAgentDeviceAsync();
     expect(state?.serveSimVersion).toBeUndefined();
-    expect(state?.agentDeviceVersion).toBeUndefined();
+    expect(state?.agentDeviceVersion).toBe('0.13.4');
     expect(state?.argentVersion).toBeUndefined();
     await stopAsync(boot);
     await starting;
   }
 );
+
+function runnerStarts(): string[] {
+  return jest
+    .mocked(commands.start)
+    .mock.calls.filter(([, args]) => args.includes('prepare'))
+    .map(([, args]) => args[0]);
+}
+
+test.each(['0.13.4', '0.13.5'])(
+  'prepares the requested agent-device %s on the same server',
+  async version => {
+    const [completion] = await beginSession();
+    const ready = await waitForAgentDeviceAsync();
+    const output = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = version;
+    await mainAsync(['claim', 'agent-device']);
+    expect(JSON.parse(String(output.mock.calls.at(-1)![0]))).toMatchObject({
+      requestedAgentDeviceVersion: version,
+      agentDeviceVersion: '0.13.4',
+    });
+    expect(runnerStarts()).toEqual(['agent-device@latest']);
+    await prepareToolsAsync(boot);
+    expect(await readLauncherStateAsync(boot)).toMatchObject({
+      agentDeviceVersion: version,
+      toolsReady: true,
+      server: ready?.server,
+    });
+    expect(runnerStarts()).toEqual(
+      version === '0.13.4'
+        ? ['agent-device@latest']
+        : ['agent-device@latest', 'agent-device@0.13.5']
+    );
+    expect(processes.stopProcessAndDescendantsAsync).not.toHaveBeenCalledWith(jobs[0]);
+    await stopAsync(boot);
+    expect(await completion).toBeUndefined();
+  }
+);
+
+test('only refreshes a changed latest while idle and stops each daemon with its own CLI', async () => {
+  const [completion] = await beginSession();
+  const ready = await waitForAgentDeviceAsync();
+  const now = Date.now;
+  let hours = 0;
+  jest.spyOn(Date, 'now').mockImplementation(() => now() + hours * 3_600_000);
+  const run = jest.mocked(commands.runAsync);
+  const original = run.getMockImplementation()!;
+  const lookup = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce('"0.13.4"')
+    .mockResolvedValueOnce('"0.13.5"');
+  run.mockImplementation((file, args, signal) =>
+    file === 'npm' ? lookup() : original(file, args, signal)
+  );
+  for (const hour of [1, 2, 3]) {
+    hours = hour;
+    await until(() => lookup.mock.calls.length === hours);
+  }
+  const refreshed = await waitForLauncherStateAsync(
+    boot,
+    state => state?.agentDeviceVersion === '0.13.5',
+    2_000
+  );
+  expect(refreshed).toMatchObject({ status: 'ready', server: ready?.server });
+  expect(runnerStarts()).toEqual(['agent-device@latest', 'agent-device@0.13.5']);
+  expect(run).toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining(['agent-device@0.13.4', 'stop']),
+    expect.any(AbortSignal)
+  );
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await claimAsync(boot, 'agent-device');
+  hours++;
+  await prepareToolsAsync(boot);
+  expect(lookup).toHaveBeenCalledTimes(3);
+  await stopAsync(boot);
+  expect(run).toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining(['agent-device@0.13.5', 'stop']),
+    expect.any(AbortSignal)
+  );
+  expect(await completion).toBeUndefined();
+});
+
+test('a claim cancels an hourly lookup and keeps the existing runner', async () => {
+  const [completion] = await beginSession();
+  await waitForAgentDeviceAsync();
+  const lookup = deferred<AbortSignal>();
+  const run = jest.mocked(commands.runAsync);
+  const original = run.getMockImplementation()!;
+  run.mockImplementation((file, args, signal) => {
+    if (file !== 'npm') {
+      return original(file, args, signal);
+    }
+    lookup.resolve(signal!);
+    return new Promise(resolve => signal!.addEventListener('abort', () => resolve('"0.13.5"')));
+  });
+  const now = Date.now;
+  jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+  const signal = await lookup.promise;
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await claimAsync(boot, 'agent-device');
+  expect(signal.aborted).toBe(true);
+  await prepareToolsAsync(boot);
+  expect(runnerStarts()).toEqual(['agent-device@latest']);
+  await stopAsync(boot);
+  expect(await completion).toBeUndefined();
+});
+
+test('a job arriving during hourly retirement starts only its requested version after adoption', async () => {
+  const [completion] = await beginSession();
+  await waitForAgentDeviceAsync();
+  const retirement = deferred();
+  const stop = jest.mocked(processes.stopProcessAndDescendantsAsync);
+  stop.mockReturnValueOnce(retirement.promise);
+  jest.mocked(commands.runAsync).mockResolvedValueOnce('"0.13.5"');
+  const now = Date.now;
+  jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+  try {
+    await until(() => stop.mock.calls.length > 0);
+    jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = '0.13.3';
+    const claiming = claimAsync(boot, 'agent-device');
+    await status('claiming');
+    retirement.resolve();
+    await claiming;
+    expect(runnerStarts()).toEqual(['agent-device@latest']);
+    await prepareToolsAsync(boot);
+    expect(runnerStarts()).toEqual(['agent-device@latest', 'agent-device@0.13.3']);
+    await stopAsync(boot);
+    expect(await completion).toBeUndefined();
+  } finally {
+    retirement.resolve();
+  }
+});
+
+test('a failed idle runner start is drained and retried on demand', async () => {
+  const [completion] = await beginSession();
+  await waitForAgentDeviceAsync();
+  const warning = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  jest.mocked(commands.runAsync).mockResolvedValueOnce('"0.13.5"');
+  jest.mocked(commands.start).mockImplementationOnce(() => {
+    throw new Error('install failed');
+  });
+  const now = Date.now;
+  jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+  await until(() => warning.mock.calls.some(([line]) => String(line).includes('retry on demand')));
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = '0.13.5';
+  await claimAsync(boot, 'agent-device');
+  await prepareToolsAsync(boot);
+  expect(runnerStarts()).toEqual([
+    'agent-device@latest',
+    'agent-device@0.13.5',
+    'agent-device@0.13.5',
+  ]);
+  expect(await readLauncherStateAsync(boot)).toMatchObject({
+    toolsReady: true,
+    agentDeviceVersion: '0.13.5',
+  });
+  await stopAsync(boot);
+  expect(await completion).toBeUndefined();
+});
+
+test('a configured pin skips hourly checks', async () => {
+  process.env.AGENT_DEVICE_VERSION = '0.13.3';
+  const [completion] = await beginSession();
+  await waitForAgentDeviceAsync();
+  const now = Date.now;
+  jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+  // Let both the watcher and the claim loop observe the time change.
+  const reads = jest.mocked(fs.readFile);
+  const before = reads.mock.calls.length;
+  await until(() => reads.mock.calls.length >= before + 4);
+  expect(commands.runAsync).not.toHaveBeenCalledWith('npm', expect.anything(), expect.anything());
+  expect(runnerStarts()).toEqual(['agent-device@0.13.3']);
+  await stopAsync(boot);
+  expect(await completion).toBeUndefined();
+});
 
 test('stop before start makes late startup a resource-free disabled no-op', async () => {
   expect(await stopAsync(boot)).toBe(0);
@@ -381,8 +574,9 @@ test('stop under different HOME and TMPDIR waits for the same active session cle
 
 test('ready contains one server identity and effective paths in the single state file', async () => {
   const [completion] = await beginSession();
-  const ready = await status('ready');
+  const ready = await waitForAgentDeviceAsync();
   expect(ready).toMatchObject({
+    status: 'ready',
     controllerPid: process.pid,
     device: { udid: 'PHONE' },
     server: { startupDevice: 'PHONE', pid: 90000, nativeStartTime: 'native-start', port: 3200 },
