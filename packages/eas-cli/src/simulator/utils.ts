@@ -372,16 +372,16 @@ function formatBrowserPreviewInstructions(
 /**
  * Remote config for `--json`. Private sessions omit the direct preview API address and preview
  * tokens. Public sessions include bearer preview links while preserving controller credentials.
- * A session with frame ancestors or CORS origins also includes the preview API address, since
- * the page on those origins needs it.
+ * A session with embed origins (frame ancestors or CORS origins) also includes the preview API
+ * address, since the page on those origins needs it.
  */
 export function sanitizeRemoteConfigForJson(
   remoteConfig: DeviceRunSessionRemoteConfig,
   privatePreviewUrl: string,
   publicLink = false,
-  { frameAncestors = [], corsOrigins = [] }: PreviewAccessOrigins = {}
+  { hasEmbedOrigins = false }: { hasEmbedOrigins?: boolean } = {}
 ): DeviceRunSessionRemoteConfig {
-  const includePreviewApiUrl = publicLink || frameAncestors.length > 0 || corsOrigins.length > 0;
+  const includePreviewApiUrl = publicLink || hasEmbedOrigins;
   switch (remoteConfig.__typename) {
     case 'ServeSimRunSessionRemoteConfig':
     case 'WebPreviewOnlyRunSessionRemoteConfig': {

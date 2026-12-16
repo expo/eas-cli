@@ -129,7 +129,8 @@ export default class SimulatorGet extends EasCommand {
           ? sanitizeRemoteConfigForJson(
               session.remoteConfig,
               deviceRunSessionPreviewUrl,
-              session.publicPreview
+              session.publicPreview,
+              { hasEmbedOrigins: session.hasEmbedOrigins }
             )
           : session.remoteConfig,
         artifacts,

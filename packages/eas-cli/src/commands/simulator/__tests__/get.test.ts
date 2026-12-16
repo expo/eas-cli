@@ -51,6 +51,7 @@ function makeDeviceRunSession(overrides: Partial<DeviceRunSessionById> = {}): De
     name: null,
     tags: [],
     publicPreview: false,
+    hasEmbedOrigins: false,
     status: DeviceRunSessionStatus.InProgress,
     type: DeviceRunSessionType.AgentDevice,
     platform: AppPlatform.Ios,
@@ -299,6 +300,40 @@ describe(SimulatorGet, () => {
       if (!publicPreview) {
         expect(JSON.stringify(jest.mocked(Log.log).mock.calls)).not.toContain('preview-secret');
       }
+    }
+  );
+
+  it.each([
+    [true, 'https://preview-api.example.test/?token=preview-secret'],
+    [false, null],
+  ])(
+    'returns previewApiUrl in JSON for a private session when hasEmbedOrigins=%s',
+    async (hasEmbedOrigins, expectedApiUrl) => {
+      mockByIdAsync.mockResolvedValue(
+        makeDeviceRunSession({
+          hasEmbedOrigins,
+          type: DeviceRunSessionType.WebPreviewOnly,
+          remoteConfig: {
+            __typename: 'WebPreviewOnlyRunSessionRemoteConfig',
+            previewUrl: 'https://expo.dev/simulator-preview/preview-123',
+            previewToken: 'preview-secret',
+            previewApiUrl: 'https://preview-api.example.test',
+          },
+        })
+      );
+
+      const { command } = createCommand(['--id', 'session-123', '--json']);
+      await command.runAsync();
+
+      expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remoteConfig: expect.objectContaining({
+            previewUrl:
+              'https://expo.dev/accounts/testuser/projects/testapp/simulator-sessions/session-123/preview',
+            previewApiUrl: expectedApiUrl,
+          }),
+        })
+      );
     }
   );
 

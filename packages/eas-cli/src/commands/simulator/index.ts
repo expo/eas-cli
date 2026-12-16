@@ -941,7 +941,7 @@ With local egress, actions wait for the connection and require interactive mode.
             remoteConfig,
             deviceRunSessionPreviewUrl,
             flags['public-link'],
-            { frameAncestors, corsOrigins }
+            { hasEmbedOrigins: frameAncestors.length > 0 || corsOrigins.length > 0 }
           ),
         });
         return;
