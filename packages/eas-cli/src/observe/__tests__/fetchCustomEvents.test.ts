@@ -102,13 +102,13 @@ describe('fetchObserveCustomEventsAsync', () => {
   it('forwards propertyFilters when provided', async () => {
     await fetchObserveCustomEventsAsync(mockGraphqlClient, 'project-123', {
       limit: 10,
-      propertyFilters: [{ key: 'expo.feedback.id', value: 'fb-1' }],
+      propertyFilters: [{ key: 'cart.id', value: 'cart-1' }],
       startTime: '2025-01-01T00:00:00.000Z',
       endTime: '2025-03-01T00:00:00.000Z',
     });
 
     const filter = mockCustomEventListAsync.mock.calls[0][1].filter;
-    expect(filter?.propertyFilters).toEqual([{ key: 'expo.feedback.id', value: 'fb-1' }]);
+    expect(filter?.propertyFilters).toEqual([{ key: 'cart.id', value: 'cart-1' }]);
   });
 
   it('does not send optional filters when their inputs are undefined', async () => {
