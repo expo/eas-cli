@@ -626,6 +626,17 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     );
   });
 
+  it('treats an empty snapshot_device_name as not set', async () => {
+    await runStep(BuildRuntimePlatform.LINUX, {
+      device_identifier: 'medium_phone',
+      snapshot_device_name: '',
+    });
+
+    expect(jest.mocked(startAndroidEmulatorAsync).mock.calls[0][0].snapshotDeviceName).toBe(
+      undefined
+    );
+  });
+
   it('stops the download and waits for it when Android boot fails', async () => {
     const download = mockStalledDownload();
     jest.mocked(startAndroidEmulatorAsync).mockRejectedValue(new Error('boot failed'));

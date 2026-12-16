@@ -250,6 +250,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
       }),
       // An AVD of the VM image with a Quick Boot snapshot. The step starts it by name and creates
       // no device, so it ignores device_name, device_identifier, lcd_* and system_image_package.
+      // It makes one start attempt. With device-logcat in log_sources, the emulator cold boots.
       BuildStepInput.createProvider({
         id: 'snapshot_device_name',
         required: false,
@@ -306,9 +307,9 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           'experimental_emulator_capture_version supports one emulator. Remove it, or set count to 1.'
         );
       }
-      const snapshotDeviceName = inputs.snapshot_device_name.value as
-        | AndroidVirtualDeviceName
-        | undefined;
+      // An empty value means that the input is not set.
+      const snapshotDeviceName =
+        (inputs.snapshot_device_name.value as AndroidVirtualDeviceName | undefined) || undefined;
       if (snapshotDeviceName && count > 1) {
         throw new UserError(
           'EAS_ANDROID_EMULATOR_INVALID_INPUT',
@@ -320,7 +321,9 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         fallback: ALL_ANDROID_EMULATOR_LOG_SOURCES,
       });
       const systemImagePackage = `${inputs.system_image_package.value}`;
-      validateAndroidSystemImagePackage(systemImagePackage);
+      if (!snapshotDeviceName) {
+        validateAndroidSystemImagePackage(systemImagePackage);
+      }
       if (emulatorCaptureVersion) {
         // Marks the request for the session step, which rejects session types that cannot use
         // the capture. The mark does not depend on the install, so the rejection does not either.
@@ -475,7 +478,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
 /**
  * Checks the host, installs the system image, then creates and starts one emulator and
  * waits until it is ready, with retries. With `snapshotDeviceName`, it starts that AVD of the VM
- * image instead, and installs and creates nothing.
+ * image instead, in one attempt, and installs and creates nothing.
  */
 export async function startAndroidEmulatorAsync({
   deviceName: requestedDeviceName,
@@ -515,7 +518,9 @@ export async function startAndroidEmulatorAsync({
   /** The capture agent's socket, when the emulator preloads the agent on the expected serial. */
   emulatorCaptureSocketPath?: string;
 }> {
-  validateAndroidSystemImagePackage(systemImagePackage);
+  if (!snapshotDeviceName) {
+    validateAndroidSystemImagePackage(systemImagePackage);
+  }
 
   if (env.EAS_NO_EMULATOR_HOST_SUPPORT_CHECK !== '1') {
     await assertAndroidEmulatorHostSupportAsync({ env });
@@ -535,6 +540,11 @@ export async function startAndroidEmulatorAsync({
       );
     }
     logger.info(`Starting ${snapshotDeviceName} from its Quick Boot snapshot in the VM image.`);
+    if (logCapture.sources.includes('device-logcat')) {
+      logger.info(
+        `The log sources include device-logcat. The emulator cannot load the snapshot with -logcat, so it cold boots ${snapshotDeviceName}.`
+      );
+    }
   } else {
     try {
       const availableDevices = await AndroidEmulatorUtils.getAvailableDevicesAsync({ env });
@@ -662,15 +672,10 @@ export async function startAndroidEmulatorAsync({
         logger.warn({ err }, `${deviceName} failed to start on attempt ${attempt}/${maxAttempts}.`);
         try {
           if (snapshotDeviceName) {
-            // Stop the emulator, but keep the AVD of the image, so that the next attempt starts it
-            // again.
-            const serialIdToStop =
-              err instanceof AndroidEmulatorExitedError
-                ? null
-                : (attemptSerialId ??
-                  (await AndroidEmulatorUtils.getSerialIdAsync({ deviceName, env })));
-            if (serialIdToStop) {
-              await AndroidEmulatorUtils.stopAsync({ serialId: serialIdToStop, env });
+            // Snapshot mode has one attempt. Stop only the emulator that this attempt started,
+            // and keep the AVD of the image.
+            if (attemptSerialId && !(err instanceof AndroidEmulatorExitedError)) {
+              await AndroidEmulatorUtils.stopAsync({ serialId: attemptSerialId, env });
             }
           } else if (err instanceof AndroidEmulatorExitedError) {
             await AndroidEmulatorUtils.deleteAsync({
@@ -699,7 +704,9 @@ export async function startAndroidEmulatorAsync({
     {
       logger,
       retryOptions: {
-        retries: ANDROID_STARTUP_RETRIES_COUNT,
+        // No retry in snapshot mode: a failed start can leave an emulator process that the
+        // worker cannot wait for, and the next attempt must not start the same AVD before it exits.
+        retries: snapshotDeviceName ? 0 : ANDROID_STARTUP_RETRIES_COUNT,
         retryIntervalMs: 1_000,
       },
       shouldRetry: isRetryableEmulatorStartupError,

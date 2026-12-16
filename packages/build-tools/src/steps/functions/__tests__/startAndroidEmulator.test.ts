@@ -282,35 +282,66 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
     });
 
-    it('stops a failed start and starts the same AVD again, without deleting it', async () => {
-      mockedAndroidUtils.startAsync
-        .mockResolvedValueOnce(createStartResult('emulator-5554'))
-        .mockResolvedValueOnce(createStartResult('emulator-5556'))
-        .mockResolvedValueOnce(createStartResult('emulator-5558'));
-      mockedAndroidUtils.waitForReadyAsync
-        .mockRejectedValueOnce(new Error('boot timed out'))
-        .mockRejectedValueOnce(
-          new AndroidEmulatorExitedError('The emulator exited.', {
-            exitCode: null,
-            signal: 'SIGABRT',
-            outputTail: '',
-            isRetryable: true,
-          })
-        );
+    it('makes one attempt and stops only the emulator that the attempt started', async () => {
+      mockedAndroidUtils.startAsync.mockResolvedValueOnce(createStartResult('emulator-5554'));
+      mockedAndroidUtils.waitForReadyAsync.mockRejectedValueOnce(new Error('boot timed out'));
 
-      await createStep({ snapshot_device_name: 'ExpoMediumPhone' }).executeAsync();
+      await expect(
+        createStep({ snapshot_device_name: 'ExpoMediumPhone' }).executeAsync()
+      ).rejects.toThrow('boot timed out');
 
+      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(1);
       expect(mockedAndroidUtils.stopAsync).toHaveBeenCalledTimes(1);
       expect(mockedAndroidUtils.stopAsync).toHaveBeenCalledWith({
         serialId: 'emulator-5554',
         env: expect.any(Object),
       });
+      expect(mockedAndroidUtils.getSerialIdAsync).not.toHaveBeenCalled();
       expect(mockedAndroidUtils.deleteAsync).not.toHaveBeenCalled();
-      expect(mockedAndroidUtils.createAsync).not.toHaveBeenCalled();
-      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(3);
-      for (const [options] of mockedAndroidUtils.startAsync.mock.calls) {
-        expect(options.deviceName).toBe('ExpoMediumPhone');
-      }
+    });
+
+    it('stops nothing when the attempt has no emulator serial', async () => {
+      mockedAndroidUtils.startAsync.mockRejectedValueOnce(new Error('emulator not found'));
+
+      await expect(
+        createStep({ snapshot_device_name: 'ExpoMediumPhone' }).executeAsync()
+      ).rejects.toThrow('emulator not found');
+
+      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(1);
+      expect(mockedAndroidUtils.stopAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.getSerialIdAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.deleteAsync).not.toHaveBeenCalled();
+    });
+
+    it('treats an empty value as not set', async () => {
+      await createStep({ snapshot_device_name: '' }).executeAsync();
+
+      expect(mockedAndroidUtils.createAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceName: 'EasAndroidDevice01' })
+      );
+      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceName: 'EasAndroidDevice01' })
+      );
+    });
+
+    it('does not validate system_image_package', async () => {
+      await createStep({
+        snapshot_device_name: 'ExpoMediumPhone',
+        system_image_package: 'not-a-system-image',
+      }).executeAsync();
+
+      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceName: 'ExpoMediumPhone' })
+      );
+    });
+
+    it('logs that device-logcat makes the emulator cold boot', async () => {
+      const step = createStep({ snapshot_device_name: 'ExpoMediumPhone' });
+      await step.executeAsync();
+
+      expect(stepLogger(step).info).toHaveBeenCalledWith(
+        'The log sources include device-logcat. The emulator cannot load the snapshot with -logcat, so it cold boots ExpoMediumPhone.'
+      );
     });
 
     it('rejects more than one emulator', async () => {

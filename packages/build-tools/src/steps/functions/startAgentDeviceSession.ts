@@ -312,9 +312,10 @@ export function createStartAgentDeviceSessionBuildFunction(
               tasks.signal.throwIfAborted();
               await startAndroidEmulatorAsync({
                 deviceName: ANDROID_DEVICE_NAME,
-                snapshotDeviceName: inputs.snapshot_device_name.value as
-                  | AndroidVirtualDeviceName
-                  | undefined,
+                // An empty value means that the input is not set.
+                snapshotDeviceName:
+                  (inputs.snapshot_device_name.value as AndroidVirtualDeviceName | undefined) ||
+                  undefined,
                 systemImagePackage: `${inputs.system_image_package.value}`,
                 deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
                 lcdWidth: inputs.lcd_width.value as number | undefined,
