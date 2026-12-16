@@ -51,6 +51,7 @@ function makeDeviceRunSession(overrides: Partial<DeviceRunSessionById> = {}): De
     name: null,
     tags: [],
     publicPreview: false,
+    screenRecording: true,
     status: DeviceRunSessionStatus.InProgress,
     type: DeviceRunSessionType.AgentDevice,
     platform: AppPlatform.Ios,
@@ -151,6 +152,7 @@ describe(SimulatorGet, () => {
       type: 'web-preview-only',
       status: DeviceRunSessionStatus.InProgress,
       platform: AppPlatform.Ios,
+      screenRecording: true,
       createdAt: '2025-01-01T00:00:00.000Z',
       startedAt: '2025-01-01T00:00:05.000Z',
       finishedAt: undefined,
@@ -168,6 +170,33 @@ describe(SimulatorGet, () => {
     });
     expect(mockJobRunErrorsByIdAsync).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [true, 'Enabled'],
+    [false, 'Disabled'],
+  ])(
+    'shows screenRecording=%s as "%s" in human and JSON output',
+    async (screenRecording, expectedLabel) => {
+      mockByIdAsync.mockResolvedValue(makeDeviceRunSession({ screenRecording }));
+
+      const { command: jsonCommand } = createCommand(['--id', 'session-123', '--json']);
+      await jsonCommand.runAsync();
+      expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
+        expect.objectContaining({ screenRecording })
+      );
+
+      jest.clearAllMocks();
+      mockByIdAsync.mockResolvedValue(makeDeviceRunSession({ screenRecording }));
+      const { command } = createCommand(['--id', 'session-123']);
+      await command.runAsync();
+      const output = jest
+        .mocked(Log.log)
+        .mock.calls.map(args => args.join(' '))
+        .join('\n');
+      expect(output).toContain('Screen recording');
+      expect(output).toContain(expectedLabel);
+    }
+  );
 
   describe('errored sessions', () => {
     const jobRunErrors = {

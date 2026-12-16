@@ -88,6 +88,7 @@ function makeDeviceRunSession(
     name: null,
     tags: [],
     publicPreview: false,
+    screenRecording: true,
     status: DeviceRunSessionStatus.InProgress,
     type: DeviceRunSessionType.WebPreviewOnly,
     platform: AppPlatform.Ios,
