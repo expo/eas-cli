@@ -152,8 +152,6 @@ describe(ObserveFeedback, () => {
   describe('report list', () => {
     it.each([
       [['--all-reports']],
-      [['--after', 'cursor-1']],
-      [['--limit', '5']],
       [['--feedback-id', 'checkout']],
       [['--has-message']],
       [['--no-has-message']],
@@ -230,12 +228,23 @@ describe(ObserveFeedback, () => {
       expect(mockBuildReportsTable).not.toHaveBeenCalled();
     });
 
-    it('lists reports with the given limit when --limit is the only flag', async () => {
-      await createCommand(['--limit', '1']).runAsync();
+    it('passes --limit and --after with --all-reports', async () => {
+      await createCommand(['--all-reports', '--limit', '1', '--after', 'cursor']).runAsync();
 
       expect(mockFetchSummaryAsync).not.toHaveBeenCalled();
-      expect(mockFetchReportsAsync.mock.calls[0][2].limit).toBe(1);
+      expect(mockFetchReportsAsync.mock.calls[0][2]).toMatchObject({ limit: 1, after: 'cursor' });
     });
+
+    it.each([[['--limit', '1']], [['--after', 'cursor']]])(
+      'rejects %p without --all-reports or a report filter',
+      async argv => {
+        await expect(createCommand(argv).runAsync()).rejects.toThrow(
+          '--after or --limit can only be used with --all-reports or a report filter.'
+        );
+        expect(mockFetchSummaryAsync).not.toHaveBeenCalled();
+        expect(mockFetchReportsAsync).not.toHaveBeenCalled();
+      }
+    );
 
     it.each([
       [['--feedback-id', ''], /--feedback-id cannot be empty/],

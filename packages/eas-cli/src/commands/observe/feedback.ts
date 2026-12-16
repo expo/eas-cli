@@ -77,7 +77,7 @@ const LIST_AND_SUMMARY_FLAGS = [
 
 export default class ObserveFeedback extends EasCommand {
   static override description =
-    'display feedback that app users sent with `Observe.reportFeedback`. With no report filters, a summary per feedback ID with report counts and average ratings is returned. Pass --all-reports, --limit, --after, or a report filter (--feedback-id, --has-message, --has-rating, --rating, --rating-scale, --status, --session-id, --attribute) to list individual reports, or a report ID to show one report';
+    'display feedback that app users sent with `Observe.reportFeedback`. With no report filters, a summary per feedback ID with report counts and average ratings is returned. Pass --all-reports or a report filter (--feedback-id, --has-message, --has-rating, --rating, --rating-scale, --status, --session-id, --attribute) to list individual reports, or a report ID to show one report';
 
   static override examples = [
     '$ eas observe:feedback --days 7  \t # Summary per feedback ID for the last 7 days',
@@ -248,9 +248,14 @@ export default class ObserveFeedback extends EasCommand {
       flags['session-id'] !== undefined ||
       (flags.attribute?.length ?? 0) > 0;
 
-    // The summary has no report-level filters and no pagination, so any of
-    // those (or --all-reports) means the caller wants the report list.
-    if (!hasReportFilter && !flags['all-reports'] && !flags.after && flags.limit === undefined) {
+    const listReports = hasReportFilter || flags['all-reports'];
+    if (!listReports && (flags.after || flags.limit !== undefined)) {
+      throw new EasCommandError(
+        '--after or --limit can only be used with --all-reports or a report filter.'
+      );
+    }
+
+    if (!listReports) {
       const summary = await withObservePlanGateHandlingAsync(() =>
         fetchObserveFeedbackSummaryAsync(graphqlClient, projectId, sharedOptions)
       );
