@@ -4,4 +4,4 @@
 '@expo/worker': patch
 ---
 
-Give unclaimed warm Simulator cleanup 30 seconds, force-stop verified leftover processes, and try cold startup on the same worker.
+Let builds and workflows try a cold Simulator start after the worker stops a stalled warmup. Keep the full cleanup window for jobs that requested a warm Simulator.

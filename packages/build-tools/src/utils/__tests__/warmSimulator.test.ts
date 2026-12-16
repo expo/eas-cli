@@ -131,6 +131,18 @@ it.each([
   }
 );
 
+it('keeps pre-claim fallback on graceful stop even if the job supplies the worker flag', async () => {
+  jest.spyOn(fs, 'readFile').mockResolvedValue('{}');
+  await stopWarmSimulatorAsync({
+    EAS_USE_WARM_SIMULATOR: '1',
+    SIMCTL_CHILD_FOO: '1',
+    EAS_WARM_SIMULATOR_BACKGROUND_STOP: '1',
+  });
+  const [, args, options] = jest.mocked(spawn).mock.calls[0];
+  expect(args).toContain('stop');
+  expect(options?.env).not.toHaveProperty('EAS_WARM_SIMULATOR_BACKGROUND_STOP');
+});
+
 it('rejects when the launcher cannot confirm cleanup', async () => {
   jest.spyOn(fs, 'readFile').mockResolvedValue('{}');
   jest.mocked(spawn).mockRejectedValue(new Error('cleanup failed'));

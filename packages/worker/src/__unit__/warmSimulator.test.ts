@@ -36,7 +36,10 @@ it('delegates state and boot handling to one launcher stop command', async () =>
   expect(fs.readFile).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenCalledTimes(1);
   expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@latest', 'stop'], {
-    env: expect.objectContaining({ PATH: process.env.PATH }),
+    env: expect.objectContaining({
+      PATH: process.env.PATH,
+      EAS_WARM_SIMULATOR_BACKGROUND_STOP: '1',
+    }),
     stdio: 'pipe',
     detached: true,
   });

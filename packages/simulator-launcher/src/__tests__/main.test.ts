@@ -351,7 +351,8 @@ test('stop before start makes late startup a resource-free disabled no-op', asyn
   expect(await readLauncherStateAsync(boot)).toEqual({ bootUuid: boot, status: 'disabled' });
 });
 
-test('plain stop reports unconfirmed cleanup with a nonzero exit after warmup fails cleanup', async () => {
+test('background stop reports unconfirmed cleanup after the controller records failure', async () => {
+  process.env.EAS_WARM_SIMULATOR_BACKGROUND_STOP = '1';
   await updateLauncherStateAsync(boot, () => ({
     bootUuid: boot,
     status: 'stopping',
@@ -377,6 +378,55 @@ test('plain stop reports unconfirmed cleanup with a nonzero exit after warmup fa
     });
   } finally {
     process.exitCode = previousExitCode;
+  }
+});
+
+test('background stop during startup waits past 30s while the controller can still shut down the device', async () => {
+  process.env.EAS_WARM_SIMULATOR_BACKGROUND_STOP = '1';
+  const preparing = deferred();
+  jest
+    .mocked(serveSim.waitForServeSimReadyAsync)
+    .mockImplementation(async (_udid, _server, signal) => {
+      preparing.resolve();
+      return await new Promise((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      );
+    });
+  const drain = deferred();
+  jest.mocked(processes.stopProcessAndDescendantsAsync).mockReturnValue(drain.promise);
+  const [completion] = await beginSession();
+  await preparing.promise;
+  expect(await readLauncherStateAsync(boot)).toMatchObject({ status: 'starting' });
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+  const stopping = mainAsync(['stop']).catch(error => error);
+  try {
+    await until(() => jest.mocked(processes.stopProcessAndDescendantsAsync).mock.calls.length > 0);
+    now.mockReturnValue(31_000);
+    const reads = jest.mocked(fs.readFile).mock.calls.length;
+    await until(() => jest.mocked(fs.readFile).mock.calls.length >= reads + 2);
+    const state = await readLauncherStateAsync(boot);
+    expect(state?.status).toBe('stopping');
+    expect(state?.forcedStopAttempted).toBeUndefined();
+    expect(kill).not.toHaveBeenCalled();
+    expect(commands.runAsync).not.toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'PHONE'],
+      expect.anything()
+    );
+    drain.resolve();
+    await completion;
+    expect(commands.runAsync).toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'PHONE'],
+      expect.anything()
+    );
+    expect(await stopping).toBe(0);
+    expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
+  } finally {
+    drain.resolve();
+    now.mockReturnValue(150_000);
+    await stopping;
   }
 });
 

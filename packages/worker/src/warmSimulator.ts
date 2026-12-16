@@ -42,7 +42,11 @@ export async function maybeStopWarmSimulatorAsync(job: Job): Promise<boolean> {
     resolveConfiguredPackageManager(env, PackageManager.BUN),
     ['@expo/simulator-launcher@latest', 'stop']
   );
-  const stop = spawn(command, args, { env, stdio: 'pipe', detached: true });
+  const stop = spawn(command, args, {
+    env: { ...env, EAS_WARM_SIMULATOR_BACKGROUND_STOP: '1' },
+    stdio: 'pipe',
+    detached: true,
+  });
   const timeout = setTimeout(
     () => killProcessGroup(stop.child, 'SIGKILL'),
     STOP_COMMAND_TIMEOUT_MS
