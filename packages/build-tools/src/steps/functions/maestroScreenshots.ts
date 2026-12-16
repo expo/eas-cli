@@ -362,15 +362,17 @@ function resolveBundleFlowName(
   bundleName: string,
   normalizedFailedFlowNames: ReadonlySet<string>
 ): string | null {
-  const withoutCollision = bundleName.replace(/-\d+$/, '');
+  // Java 17 NIO on macOS writes file names in NFD (`MacOSXFileSystem.normalizeNativePath`).
+  const nfcBundleName = bundleName.normalize('NFC');
+  const withoutCollision = nfcBundleName.replace(/-\d+$/, '');
   const preimages = [
-    bundleName,
+    nfcBundleName,
     withoutCollision,
     withoutCollision.replace(/-shard-\d+$/, ''),
-    bundleName.replace(/-shard-\d+$/, ''),
+    nfcBundleName.replace(/-shard-\d+$/, ''),
   ];
   const matches = [...normalizedFailedFlowNames].filter(flowName =>
-    bundleDirBaseNames(flowName).some(baseName => preimages.includes(baseName))
+    bundleDirBaseNames(flowName).some(baseName => preimages.includes(baseName.normalize('NFC')))
   );
   return matches.length === 1 ? matches[0] : null;
 }

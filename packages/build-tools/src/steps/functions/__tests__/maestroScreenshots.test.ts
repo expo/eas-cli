@@ -541,6 +541,7 @@ describe(harvestFailureScreenshotsAsync, () => {
   });
 
   // The cut names and their hashes in this test and the next one are real output of Maestro 2.14.0.
+  // So are the NFD dir names, on macOS with Java 17. Java on Linux keeps the form of the name.
   it.each([
     {
       case: 'a name one byte over the limit',
@@ -562,7 +563,27 @@ describe(harvestFailureScreenshotsAsync, () => {
       flowName: 'a'.repeat(240),
       flowDir: 'a'.repeat(240),
     },
-  ])('resolves the bundle dir of a long flow name: $case', async ({ flowName, flowDir }) => {
+    {
+      case: 'a dir in NFD',
+      flowName: 'Caf\u00e9 login',
+      flowDir: 'Cafe\u0301 login',
+    },
+    {
+      case: 'a dir in NFD for a name over the limit',
+      flowName: `\u00e9${'a'.repeat(233)}`,
+      flowDir: `e\u0301${'a'.repeat(232)}-c684a899`,
+    },
+    {
+      case: 'a flow name in NFD that is over the limit only in that form',
+      flowName: `e\u0301${'a'.repeat(232)}`,
+      flowDir: `e\u0301${'a'.repeat(231)}-5570823c`,
+    },
+    {
+      case: 'a dir in NFC',
+      flowName: 'Caf\u00e9 login',
+      flowDir: 'Caf\u00e9 login',
+    },
+  ])('resolves a bundle dir to its flow name: $case', async ({ flowName, flowDir }) => {
     const since = 1_000_000;
     await makeBundle({
       sessionDir: 'session',
