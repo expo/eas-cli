@@ -23,9 +23,19 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.EXPO_BOT_PAT }}
       - uses: ./.github/actions/setup-mise
-      - run: |
+      - name: Check that the previous release finished
+        run: |
           # Fetch tags so that `git tag` fails if the new vX.Y.Z tag already exists
           git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          # The release workflow bumps cli-versions.json on main as its last step.
+          # Until then, that push can land during this run and reject its push to main.
+          latest_tag="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          staging_version="$(jq -r .STAGING cli-versions.json)"
+          if [ "${latest_tag#v}" != "$staging_version" ]; then
+            echo "::error title=Previous release not finished::The latest tag is $latest_tag, but STAGING in cli-versions.json is $staging_version. Wait for the release workflow for $latest_tag to bump cli-versions.json on main, or fix that run if it failed, then trigger this release again."
+            exit 1
+          fi
+      - run: |
           # Checkout the main branch
           git checkout main
           git config --global user.email "support+ci@expo.io"
