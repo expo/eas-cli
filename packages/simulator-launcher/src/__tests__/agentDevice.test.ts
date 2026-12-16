@@ -117,6 +117,20 @@ describe('host runner configuration', () => {
     expect(process.env.AGENT_DEVICE_CONFIG).toBeUndefined();
   });
 
+  it('expands the home directory before resolving a shared config outside it', async () => {
+    jest.mocked(os.homedir).mockReturnValue(path.join(home, 'user'));
+    process.env.AGENT_DEVICE_HOME = '~/../Shared/agent-device';
+    const directory = path.join(home, 'Shared', 'agent-device');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify(settings));
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    await tool.startAsync('PHONE', signal);
+    expect(jest.mocked(commands.start).mock.calls[0][2]?.env?.AGENT_DEVICE_IOS_XCTESTRUN_FILE).toBe(
+      settings.iosXctestrunFile
+    );
+  });
+
   it.each([undefined, {}, { plugins: {} }])('needs no explicit config for %j', async config => {
     process.env.AGENT_DEVICE_HOME = home;
     if (config) {

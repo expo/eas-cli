@@ -22,7 +22,8 @@ const RunnerSettings = z.object({
 async function applyRunnerSettingsAsync(env: NodeJS.ProcessEnv): Promise<void> {
   const explicit = process.env.AGENT_DEVICE_CONFIG;
   const home = process.env.AGENT_DEVICE_HOME || '~/.agent-device';
-  const file = (explicit || path.join(home, 'config.json')).replace(/^~(?=\/|$)/, os.homedir());
+  const expanded = (explicit || home).replace(/^~(?=\/|$)/, () => os.homedir());
+  const file = explicit ? path.resolve(expanded) : path.join(expanded, 'config.json');
   if (!explicit && !path.isAbsolute(file)) {
     throw new Error('AGENT_DEVICE_HOME must be absolute or start with ~/.');
   }
