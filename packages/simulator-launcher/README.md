@@ -92,8 +92,9 @@ do not report an exact version. Build-tools also uses `serveSimVersion` for warm
 For agent-device 0.22, `warmup` and `start` prepare the matching replay and Maestro plugins during
 Simulator boot. Keep `~/Library/Caches/expo-simulator-startup/agent-device-plugins/<version>/` to
 reuse them. The launcher checks the managed store with `plugins list` before installing missing or
-incompatible plugins. Runner preparation keeps the host's CLI settings and uses only the versioned
-store for plugins. The separate `agent-device/` directory contains daemon state and logs.
+incompatible plugins. Runner preparation reads only the XCTest file, derived data path and
+environment directory from the host config. The daemon stays local and agent-device still validates
+the project's `agent-device.json`. The separate `agent-device/` directory contains daemon state and logs.
 An install failure stops image preparation during `warmup`. At VM startup, the launcher warns and
 keeps other engines available. If the running daemon lacks either backend, the worker retries cold
 before app actions.

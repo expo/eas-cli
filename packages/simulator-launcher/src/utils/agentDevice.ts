@@ -11,49 +11,45 @@ import { type WarmTool, untilAbortedAsync } from './tools';
 
 const PluginListSchema = z.object({ data: z.object({ plugins: z.array(z.unknown()) }) });
 
-// AGENT_DEVICE_HOME also selects the CLI's user defaults. Keep the host's runner settings
-// without copying them into the plugin cache captured in the VM image.
-async function withRunnerConfigAsync(
-  env: NodeJS.ProcessEnv | undefined,
-  run: (runnerEnv?: NodeJS.ProcessEnv) => Promise<void>
-): Promise<void> {
-  if (!env || env.AGENT_DEVICE_CONFIG) {
-    return await run(env);
-  }
+const RunnerSettings = z.object({
+  iosXctestrunFile: z.string().optional(),
+  iosXctestDerivedDataPath: z.string().optional(),
+  iosXctestEnvDir: z.string().optional(),
+});
+
+// The plugin home replaces the user config. Restore only XCTest defaults. Passing the whole
+// file as AGENT_DEVICE_CONFIG would override project pins and could select a remote daemon.
+async function applyRunnerSettingsAsync(env: NodeJS.ProcessEnv): Promise<void> {
+  const explicit = process.env.AGENT_DEVICE_CONFIG;
   const home = process.env.AGENT_DEVICE_HOME || '~/.agent-device';
-  const file = path.join(home.replace(/^~(?=\/|$)/, os.homedir()), 'config.json');
-  if (!path.isAbsolute(file)) {
+  const file = (explicit || path.join(home, 'config.json')).replace(/^~(?=\/|$)/, os.homedir());
+  if (!explicit && !path.isAbsolute(file)) {
     throw new Error('AGENT_DEVICE_HOME must be absolute or start with ~/.');
   }
   const contents = await fs.readFile(file, 'utf8').catch(error => {
-    if (error.code !== 'ENOENT') {
+    if (explicit || error.code !== 'ENOENT') {
       throw error;
     }
   });
   if (contents === undefined) {
-    return await run(env);
+    return;
   }
-  let config: unknown;
+  let settings;
   try {
-    config = JSON.parse(contents);
+    settings = RunnerSettings.parse(JSON.parse(contents));
   } catch {
     throw new Error(`Invalid agent-device configuration in ${file}.`);
   }
-  if (!config || typeof config !== 'object' || !('plugins' in config)) {
-    return await run({ ...env, AGENT_DEVICE_CONFIG: file });
-  }
-  // Only a user config accepts "plugins". An explicit config rejects it.
-  delete config.plugins;
-  if (!Object.keys(config).length) {
-    return await run(env);
-  }
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-device-config-'));
-  try {
-    const temporary = path.join(directory, 'config.json');
-    await fs.writeFile(temporary, JSON.stringify(config), { mode: 0o600 });
-    await run({ ...env, AGENT_DEVICE_CONFIG: temporary });
-  } finally {
-    await fs.rm(directory, { recursive: true, force: true });
+  // As in the CLI, an environment override takes precedence over a file default.
+  const defaults = {
+    AGENT_DEVICE_IOS_XCTESTRUN_FILE: settings.iosXctestrunFile,
+    AGENT_DEVICE_IOS_XCTEST_DERIVED_DATA_PATH: settings.iosXctestDerivedDataPath,
+    AGENT_DEVICE_IOS_XCTEST_ENV_DIR: settings.iosXctestEnvDir,
+  };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (value && !env[key]?.trim()) {
+      env[key] = value;
+    }
   }
 }
 
@@ -96,6 +92,10 @@ export function createAgentDeviceTool(warmup = false): WarmTool {
           version
         ),
       };
+      delete env.AGENT_DEVICE_CONFIG;
+      delete env.AGENT_DEVICE_DAEMON_BASE_URL;
+      delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+      await applyRunnerSettingsAsync(env);
       const runAsync = async (args: string[]): Promise<string> =>
         await commands.runOwnedAsync(
           'bunx',
@@ -136,30 +136,28 @@ export function createAgentDeviceTool(warmup = false): WarmTool {
       }
     },
     async startAsync(udid, signal) {
-      await withRunnerConfigAsync(env, async runnerEnv => {
-        signal.throwIfAborted();
-        prepareProcess = commands.start(
-          'bunx',
-          [
-            spec,
-            'prepare',
-            'ios-runner',
-            '--platform',
-            'ios',
-            '--udid',
-            udid,
-            '--daemon-server-mode',
-            'http',
-            '--daemon-transport',
-            'http',
-            '--timeout',
-            '240000',
-            '--json',
-          ],
-          { detached: true, env: runnerEnv }
-        );
-        await untilAbortedAsync(prepareProcess.resultPromise, signal);
-      });
+      signal.throwIfAborted();
+      prepareProcess = commands.start(
+        'bunx',
+        [
+          spec,
+          'prepare',
+          'ios-runner',
+          '--platform',
+          'ios',
+          '--udid',
+          udid,
+          '--daemon-server-mode',
+          'http',
+          '--daemon-transport',
+          'http',
+          '--timeout',
+          '240000',
+          '--json',
+        ],
+        { detached: true, env }
+      );
+      await untilAbortedAsync(prepareProcess.resultPromise, signal);
     },
     async stopAsync() {
       const errors: unknown[] = [];
