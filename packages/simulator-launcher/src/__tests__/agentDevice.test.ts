@@ -1,4 +1,5 @@
 import { type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -23,6 +24,7 @@ beforeEach(() => {
   process.env.AGENT_DEVICE_VERSION = version;
   process.env.AGENT_DEVICE_STATE_DIR = '/fixture/state';
   process.env.AGENT_DEVICE_HOME = '/unrelated';
+  delete process.env.AGENT_DEVICE_CONFIG;
   jest.resetAllMocks();
   run.mockResolvedValue(inventory());
   jest
@@ -77,6 +79,93 @@ it('prepares both plugins during boot and shares a versioned home with the runne
     expect.any(AbortSignal),
     env
   );
+});
+
+describe('host runner configuration', () => {
+  let home: string;
+  const settings = { iosXctestrunFile: '/fixture/Runner.xctestrun' };
+
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'launcher-home-'));
+    jest.spyOn(os, 'homedir').mockReturnValue(home);
+    delete process.env.AGENT_DEVICE_HOME;
+    run.mockResolvedValue(inventory(ad, maestro));
+  });
+
+  afterEach(async () => {
+    await fs.rm(home, { recursive: true, force: true });
+  });
+
+  it.each([undefined, '~/custom', 'absolute'])('respects the original %s home', async value => {
+    const directory = path.join(home, value ? 'custom' : '.agent-device');
+    if (value) {
+      process.env.AGENT_DEVICE_HOME = value === 'absolute' ? directory : value;
+    }
+    await fs.mkdir(directory);
+    const file = path.join(directory, 'config.json');
+    await fs.writeFile(file, JSON.stringify(settings));
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    await tool.startAsync('PHONE', signal);
+    const env = jest.mocked(commands.start).mock.calls[0][2]?.env;
+    expect(env?.AGENT_DEVICE_CONFIG).toBe(file);
+    expect(env?.AGENT_DEVICE_HOME).toBe(run.mock.calls[0][3]?.AGENT_DEVICE_HOME);
+    expect(process.env.AGENT_DEVICE_CONFIG).toBeUndefined();
+  });
+
+  it.each([undefined, { plugins: {} }])('needs no explicit config for %j', async config => {
+    process.env.AGENT_DEVICE_HOME = home;
+    if (config) {
+      await fs.writeFile(path.join(home, 'config.json'), JSON.stringify(config));
+    }
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    await tool.startAsync('PHONE', signal);
+    expect(jest.mocked(commands.start).mock.calls[0][2]?.env?.AGENT_DEVICE_CONFIG).toBeUndefined();
+  });
+
+  it('keeps an explicit configuration even if the default is invalid', async () => {
+    process.env.AGENT_DEVICE_HOME = home;
+    process.env.AGENT_DEVICE_CONFIG = '/fixture/explicit.json';
+    await fs.writeFile(path.join(home, 'config.json'), 'invalid');
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    await tool.startAsync('PHONE', signal);
+    expect(jest.mocked(commands.start).mock.calls[0][2]?.env?.AGENT_DEVICE_CONFIG).toBe(
+      '/fixture/explicit.json'
+    );
+  });
+
+  it('rejects relative plugin homes before reading a config from the working directory', async () => {
+    process.env.AGENT_DEVICE_HOME = 'relative';
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    await expect(tool.startAsync('PHONE', signal)).rejects.toThrow('AGENT_DEVICE_HOME');
+    expect(commands.start).not.toHaveBeenCalled();
+  });
+
+  it('excludes host plugin selections and removes the private config even on failure', async () => {
+    process.env.AGENT_DEVICE_HOME = home;
+    const file = path.join(home, 'config.json');
+    const original = JSON.stringify({ ...settings, plugins: { unrelated: {} } });
+    await fs.writeFile(file, original);
+    const finished = deferred<string>();
+    jest.mocked(commands.start).mockReturnValue({
+      child: {} as ChildProcess,
+      resultPromise: finished.promise,
+    });
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    const started = tool.startAsync('PHONE', signal);
+    await until(() => jest.mocked(commands.start).mock.calls.length > 0);
+    const config = jest.mocked(commands.start).mock.calls[0][2]?.env?.AGENT_DEVICE_CONFIG!;
+    expect(JSON.parse(await fs.readFile(config, 'utf8'))).toEqual(settings);
+    expect((await fs.stat(config)).mode & 0o777).toBe(0o600);
+    finished.reject(new Error('runner failed'));
+    await expect(started).rejects.toThrow('runner failed');
+    await expect(fs.stat(config)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
 });
 
 it.each([undefined, 'next', '^0.22.0'])(
