@@ -119,6 +119,7 @@ describe(createRunAgentBuildFunction, () => {
     const agentEnv = spawnMock.mock.calls[0][2].env!;
     expect(Object.keys(npmEnv).sort()).toEqual(['HOME', 'PATH']);
     expect(Object.keys(agentEnv).sort()).toEqual([
+      'CLAUDE_CODE_DISABLE_FILE_MENTIONS',
       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
       'CLAUDE_CODE_OAUTH_TOKEN',
       'HOME',

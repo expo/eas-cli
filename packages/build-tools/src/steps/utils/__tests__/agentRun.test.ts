@@ -215,7 +215,7 @@ describe(runAgentAsync, () => {
         '--no-update-notifier',
         '--registry',
         'https://npm-cache.expo.test',
-        '@anthropic-ai/claude-code@2.1.291',
+        '@anthropic-ai/claude-code@2.1.347',
       ],
     ]);
     expect(invocations).toHaveLength(1);
@@ -247,6 +247,7 @@ describe(runAgentAsync, () => {
       LANG: 'C.UTF-8',
       CLAUDE_CODE_OAUTH_TOKEN: 'anthropic-access-token',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1',
     });
     expect(agent.cwd).toBe(path.join(runDirectory, 'cwd'));
     expect(agent.stdin).toHaveBeenCalledWith('Fix the failing test.');
