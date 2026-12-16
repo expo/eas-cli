@@ -324,6 +324,15 @@ describe(buildObserveFeedbackReportDetail, () => {
     expect(output).not.toContain('Done');
   });
 
+  it('links to the session timeline when the report has a session', () => {
+    expect(withoutStyles(buildObserveFeedbackReportDetail(makeReport()))).toContain(
+      'Show the session timeline: eas observe:session session-1'
+    );
+    expect(
+      withoutStyles(buildObserveFeedbackReportDetail(makeReport({ sessionId: null })))
+    ).not.toContain('eas observe:session');
+  });
+
   it('shows who reviewed and finished the report, and the notes', () => {
     const output = withoutStyles(
       buildObserveFeedbackReportDetail(

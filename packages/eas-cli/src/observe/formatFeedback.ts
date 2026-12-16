@@ -425,5 +425,12 @@ export function buildObserveFeedbackReportDetail(report: AppObserveFeedbackRepor
     );
   }
 
+  if (report.sessionId) {
+    lines.push(
+      '',
+      `Show the session timeline: eas observe:session ${sanitizeTerminalText(report.sessionId)}`
+    );
+  }
+
   return lines.join('\n');
 }
