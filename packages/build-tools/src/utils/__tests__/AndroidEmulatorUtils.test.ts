@@ -289,6 +289,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env: process.env,
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
       });
       child.emit('close');
@@ -337,6 +338,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: capture,
         deviceName,
         env: {},
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
       });
       const capturesOutput = sources.includes('emulator-output');
@@ -384,6 +386,7 @@ describe('AndroidEmulatorUtils', () => {
       await AndroidEmulatorUtils.startAsync({
         deviceName,
         env: {},
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
         logCapture: capture,
       });
@@ -413,6 +416,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env,
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
       });
 
@@ -454,6 +458,41 @@ describe('AndroidEmulatorUtils', () => {
       ).toEqual([]);
     });
 
+    it("does not give the job's secrets to the emulator process", async () => {
+      const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'logcat-staging-'));
+      temporaryDirectories.push(outputDir);
+      const deviceName = 'eas-simulator' as AndroidVirtualDeviceName;
+      mockSuccessfulStart(deviceName);
+
+      await AndroidEmulatorUtils.startAsync({
+        logCapture: buildCapture,
+        deviceName,
+        env: {
+          ANDROID_HOME: '/android/home',
+          ANDROID_EMULATOR_EXTRA_ARGS: '-gpu swiftshader_indirect',
+          NGROK_AUTHTOKEN: 'ngrok-token',
+          EAS_DEVICE_RUN_SESSION_TOKEN: 'session-token',
+        },
+        secretEnvNames: new Set([
+          'NGROK_AUTHTOKEN',
+          'EAS_DEVICE_RUN_SESSION_TOKEN',
+          'ANDROID_EMULATOR_EXTRA_ARGS',
+        ]),
+        logcatDirectory: outputDir,
+      });
+
+      const [[, args, options]] = mockedSpawn.mock.calls.filter(([command]) =>
+        command.endsWith('/emulator/emulator')
+      );
+      // The worker still reads a secret that configures the emulator.
+      expect(args).toEqual(expect.arrayContaining(['-gpu', 'swiftshader_indirect']));
+      expect(options).toEqual(
+        expect.objectContaining({
+          env: { ANDROID_HOME: '/android/home', ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: '1' },
+        })
+      );
+    });
+
     it('adds the console port before $ANDROID_EMULATOR_EXTRA_ARGS', async () => {
       const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'logcat-staging-'));
       temporaryDirectories.push(outputDir);
@@ -465,6 +504,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env,
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
         consolePort: 5556,
         extraEnv: { LD_PRELOAD: '/tmp/libexpo_emulator_capture.so' },
@@ -506,6 +546,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env: {},
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
         launchGate: {
           emulatorArgs: ['-http-proxy', '127.0.0.1:8898', '-no-metrics'],
@@ -569,6 +610,7 @@ describe('AndroidEmulatorUtils', () => {
           logCapture: buildCapture,
           deviceName,
           env: {},
+          secretEnvNames: new Set(),
           logcatDirectory: outputDir,
           launchGate: {
             emulatorArgs: [],
@@ -593,6 +635,7 @@ describe('AndroidEmulatorUtils', () => {
       const { serialId } = await AndroidEmulatorUtils.startAsync({
         deviceName,
         env: {},
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
         logCapture: capture,
         logger,
@@ -625,6 +668,7 @@ describe('AndroidEmulatorUtils', () => {
       await AndroidEmulatorUtils.startAsync({
         deviceName,
         env: {},
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
         logCapture: capture,
         logger,
@@ -712,6 +756,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env: process.env,
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
       }).catch(err => err);
 
@@ -751,6 +796,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env: process.env,
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
       }).catch(err => err);
 
@@ -785,6 +831,7 @@ describe('AndroidEmulatorUtils', () => {
         logCapture: buildCapture,
         deviceName,
         env: process.env,
+        secretEnvNames: new Set(),
         logcatDirectory: outputDir,
       }).catch(err => err);
 
@@ -807,6 +854,7 @@ describe('AndroidEmulatorUtils', () => {
             logCapture: buildCapture,
             deviceName,
             env: process.env,
+            secretEnvNames: new Set(),
             logcatDirectory: outputDir,
           })
         ).rejects.toEqual(
@@ -1044,6 +1092,7 @@ describe('AndroidEmulatorUtils', () => {
           logCapture: buildCapture,
           deviceName,
           env: process.env,
+          secretEnvNames: new Set(),
           logcatDirectory: outputDir,
         });
 
@@ -1113,6 +1162,7 @@ describe('AndroidEmulatorUtils', () => {
           logCapture: buildCapture,
           deviceName,
           env: process.env,
+          secretEnvNames: new Set(),
           logcatDirectory: outputDir,
         });
         const stderrListenersBefore = child.stderr.listenerCount('data');

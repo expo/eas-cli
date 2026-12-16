@@ -21,6 +21,13 @@ export function getStringEnvironmentSecretValue(
   return secret.value;
 }
 
+/** Returns the names of the job's environment secrets, string and file secrets alike. */
+export function getEnvironmentSecretNames(
+  environmentSecrets: EnvironmentSecret[] | undefined
+): ReadonlySet<string> {
+  return new Set((environmentSecrets ?? []).map(({ name }) => name));
+}
+
 export function createTemporaryEnvironmentSecretFile({
   secretsDir,
   name,

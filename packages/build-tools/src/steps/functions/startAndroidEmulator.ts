@@ -24,6 +24,7 @@ import {
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
 import { type AndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogCapture';
+import { getEnvironmentSecretNames } from '../../utils/environmentSecrets';
 import { retryAsync } from '../../utils/retry';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { resolveAndroidEmulatorLocalEgressAsync } from '../utils/androidLocalEgress';
@@ -321,6 +322,9 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
       );
       const logCapture = getAndroidEmulatorLogCapture(global, env, logSources);
+      const secretEnvNames = getEnvironmentSecretNames(
+        global.staticContext.job.secrets?.environmentSecrets
+      );
       outputs.logcat_directory.set(logcatDirectory);
 
       const deviceName = `${inputs.device_name.value}` as AndroidVirtualDeviceName;
@@ -336,6 +340,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           logcatDirectory,
           logCapture,
           env,
+          secretEnvNames,
           logger,
           emulatorCaptureLibrary,
           // When this job runs a session, the session then ends with an error.
@@ -387,6 +392,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
                 const startResult = await AndroidEmulatorUtils.startAsync({
                   deviceName: cloneIdentifier,
                   env,
+                  secretEnvNames,
                   logcatDirectory,
                   logCapture,
                   logger,
@@ -469,6 +475,7 @@ export async function startAndroidEmulatorAsync({
   logcatDirectory,
   logCapture,
   env,
+  secretEnvNames,
   logger,
   emulatorCaptureLibrary,
   onUnexpectedExit,
@@ -482,6 +489,8 @@ export async function startAndroidEmulatorAsync({
   logcatDirectory: string;
   logCapture: AndroidEmulatorLogCapture;
   env: BuildStepEnv;
+  /** The names of the job's environment secrets, which the emulator process does not get. */
+  secretEnvNames: ReadonlySet<string>;
   logger: bunyan;
   /** The expo-emulator-capture agent library that the emulator preloads (experimental). */
   emulatorCaptureLibrary?: string;
@@ -577,6 +586,7 @@ export async function startAndroidEmulatorAsync({
         const startResult = await AndroidEmulatorUtils.startAsync({
           deviceName,
           env,
+          secretEnvNames,
           logcatDirectory,
           logCapture,
           logger,

@@ -1,4 +1,9 @@
-import { SystemError, UserError } from '@expo/eas-build-job';
+import {
+  type EnvironmentSecret,
+  EnvironmentSecretType,
+  SystemError,
+  UserError,
+} from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,12 +70,19 @@ const mockedAndroidUtils = jest.mocked(AndroidEmulatorUtils);
 const mockedResolveLocalEgress = jest.mocked(resolveAndroidEmulatorLocalEgressAsync);
 const mockedMkdtemp = jest.spyOn(fs.promises, 'mkdtemp');
 const mockedArch = jest.spyOn(os, 'arch');
-function createStep(callInputs?: Record<string, unknown>, envOverrides?: NodeJS.ProcessEnv) {
+function createStep(
+  callInputs?: Record<string, unknown>,
+  envOverrides?: NodeJS.ProcessEnv,
+  environmentSecrets: EnvironmentSecret[] = []
+) {
   const logger = createMockLogger();
   // A new job for each step, so an exit that one test records does not reach another.
   const jobCtx = {} as CustomBuildContext;
   const fn = createStartAndroidEmulatorBuildFunction(jobCtx);
-  const globalCtx = createGlobalContextMock({ logger });
+  const globalCtx = createGlobalContextMock({
+    logger,
+    staticContextContent: { job: { secrets: { environmentSecrets } } },
+  });
   globalCtx.updateEnv({ HOME: '/home/expo', ANDROID_HOME: '/android/home', ...envOverrides });
   const step = fn.createBuildStepFromFunctionCall(globalCtx, {
     callInputs,
@@ -149,6 +161,19 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     }
   });
 
+  it("gives the names of the job's secrets to the emulator and its clones", async () => {
+    await createStep({ count: 2 }, { DEVICE_RUN_SESSION_ID: 'session' }, [
+      { name: 'NGROK_AUTHTOKEN', type: EnvironmentSecretType.STRING, value: 'ngrok' },
+      { name: 'GOOGLE_SERVICES_JSON', type: EnvironmentSecretType.FILE, value: 'e30=' },
+    ]).executeAsync();
+
+    // The first emulator and its two clones.
+    expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(3);
+    for (const [options] of mockedAndroidUtils.startAsync.mock.calls) {
+      expect(options.secretEnvNames).toEqual(new Set(['NGROK_AUTHTOKEN', 'GOOGLE_SERVICES_JSON']));
+    }
+  });
+
   it('rejects invalid sources before starting the emulator', async () => {
     await expect(createStep({ log_sources: ['unknown'] }).executeAsync()).rejects.toThrow();
     expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
@@ -174,6 +199,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith({
         deviceName: 'EasAndroidDevice01',
         env: expect.any(Object),
+        secretEnvNames: new Set(),
         logcatDirectory: '/tmp/logcat-directory',
         logCapture: expect.objectContaining({ sources: ['emulator-output', 'device-logcat'] }),
         logger: expect.anything(),
@@ -552,6 +578,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       return {
         deviceName: 'EasAndroidDevice01',
         env: expect.any(Object),
+        secretEnvNames: new Set(),
         logcatDirectory: '/tmp/logcat-directory',
         logCapture: expect.objectContaining({ sources: ['emulator-output', 'device-logcat'] }),
         logger: expect.anything(),
@@ -673,6 +700,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith({
         deviceName: 'EasAndroidDevice01',
         env: expect.any(Object),
+        secretEnvNames: new Set(),
         logcatDirectory: '/tmp/logcat-directory',
         logCapture: expect.objectContaining({ sources: ['emulator-output', 'device-logcat'] }),
         logger: expect.anything(),
