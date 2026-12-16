@@ -265,7 +265,6 @@ export function createExpoDeviceHubArgs({
   corsOriginArgs: corsArgs = [],
   packageVersion,
   recordingDirectory,
-  aim = false,
   aimVideoSocket,
 }: {
   port: number;
@@ -276,7 +275,6 @@ export function createExpoDeviceHubArgs({
   corsOriginArgs?: string[];
   packageVersion?: string;
   recordingDirectory?: string;
-  aim?: boolean;
   aimVideoSocket?: string;
 }): string[] {
   return [
@@ -293,11 +291,7 @@ export function createExpoDeviceHubArgs({
     'webrtc',
     '--webrtc-codec',
     'h264',
-    ...(aimVideoSocket
-      ? ['--aim-video-socket', aimVideoSocket]
-      : aim
-        ? ['--stream-source', 'scrcpy']
-        : []),
+    ...(aimVideoSocket ? ['--aim-video-socket', aimVideoSocket] : []),
     '--webrtc-ice-policy',
     'all',
     '--max-dimension',
@@ -305,7 +299,7 @@ export function createExpoDeviceHubArgs({
     '--video-bitrate',
     EXPO_DEVICE_HUB_VIDEO_BITRATE,
     '--video-fps',
-    aim ? AIM_REFRESH_RATE_HZ : EXPO_DEVICE_HUB_VIDEO_FPS,
+    aimVideoSocket ? AIM_REFRESH_RATE_HZ : EXPO_DEVICE_HUB_VIDEO_FPS,
     '--hide-sidebar',
     '--hide-boot-device',
     ...(recordingDirectory ? ['--android-recording-directory', recordingDirectory] : []),
@@ -314,6 +308,35 @@ export function createExpoDeviceHubArgs({
     ...frameArgs,
     ...corsArgs,
   ];
+}
+
+async function waitForAimVideoSocketAsync(
+  socketPath: string | undefined,
+  signal?: AbortSignal
+): Promise<string> {
+  if (!socketPath) {
+    throw new SystemError(`Missing ${AIM_VIDEO_SOCKET_ENV} for the AIM session.`);
+  }
+  return await withDeviceRunSessionTimeoutAsync(
+    { name: 'AIM video socket', timeoutMs: 2_000, signal },
+    async waitSignal => {
+      for (;;) {
+        waitSignal.throwIfAborted();
+        try {
+          const entry = await fs.promises.lstat(socketPath);
+          if (!entry.isSocket()) {
+            throw new SystemError(`AIM video path is not a Unix socket: ${socketPath}`);
+          }
+          return socketPath;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error;
+          }
+          await sleepAsync(WEB_PREVIEW_READY_POLL_INTERVAL_MS, waitSignal);
+        }
+      }
+    }
+  );
 }
 
 const WebPreviewReadyResponseSchema = z.object({
@@ -701,13 +724,17 @@ async function startDeviceSessionHostInternalAsync(
   if (application && (isAndroid || !iosSimulatorUdid)) {
     throw new SystemError('Deferred startup requires an explicit iOS Simulator.');
   }
+  const aimSerial = env[AIM_SERIAL_ENV];
+  const aimVideoSocket =
+    aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN
+      ? await waitForAimVideoSocketAsync(env[AIM_VIDEO_SOCKET_ENV], signal)
+      : undefined;
   if (isAndroid) {
     await ensureFfmpegInstalledOnceAsync({ runtimePlatform, env, logger });
   }
   const deviceIdPattern = isAndroid ? ANDROID_DEVICE_SERIAL : IOS_SIMULATOR_UDID_PATTERN;
   const validPreviewDevice =
     previewDeviceId && deviceIdPattern.test(previewDeviceId) ? previewDeviceId : undefined;
-  const aimSerial = env[AIM_SERIAL_ENV];
   const previewDevice = isAndroid
     ? (aimSerial ?? validPreviewDevice)
     : (iosSimulatorUdid ?? validPreviewDevice);
@@ -732,9 +759,7 @@ async function startDeviceSessionHostInternalAsync(
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
-  const isAim = Boolean(aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN);
   packageVersion = server.serveSimVersion ?? packageVersion;
-  const aimVideoSocket = isAim ? env[AIM_VIDEO_SOCKET_ENV] : undefined;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid
     ? createExpoDeviceHubPackageSpec(packageVersion)
@@ -889,7 +914,6 @@ async function startDeviceSessionHostInternalAsync(
         ? createExpoDeviceHubArgs({
             port,
             device: previewDevice,
-            aim: isAim,
             aimVideoSocket,
             turnArgs,
             packageVersion,

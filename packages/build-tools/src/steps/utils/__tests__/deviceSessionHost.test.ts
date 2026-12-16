@@ -2,8 +2,10 @@ import { BuildPhase, BuildPhaseResult, LogMarker, SystemError } from '@expo/eas-
 import type { bunyan } from '@expo/logger';
 import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import * as ngrok from '@ngrok/ngrok';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { promises as fsPromises, mkdirSync, writeFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { type Server, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -260,62 +262,126 @@ afterEach(async () => {
   );
 });
 
-it.each([
-  [false, undefined, 'latest'],
-  [true, undefined, 'latest'],
-  [true, '0.29.0', '0.29.0'],
-  [true, '0.30.0-beta.1', '0.30.0-beta.1'],
-] as const)(
-  'uses standard Hub readiness for AIM with socket present %s and requested Hub %s',
-  async (hasSocket, requested, selected) => {
-    const serial = '127.0.0.1:5641';
-    const socket = '/private/tmp/fixture/data.aimctl/display.h264';
-    jest.mocked(turtleFetch).mockResolvedValue({
-      ok: true,
-      json: async () => ({ status: 'ready', device: 'no-device-id' }),
-    } as Awaited<ReturnType<typeof turtleFetch>>);
-    const host = await startDeviceSessionHostAsync(ctx, {
+describe('AIM video', () => {
+  // The test suite uses memfs, but a Unix socket lives on the host filesystem.
+  const realFs = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const serial = '127.0.0.1:5641';
+  let directory: string;
+  let socket: string;
+  let server: Server;
+
+  beforeEach(async () => {
+    jest.spyOn(fsPromises, 'lstat').mockImplementation(realFs.lstat);
+    directory = await realFs.mkdtemp(path.join(os.tmpdir(), 'aim-'));
+    socket = path.join(directory, 'display.h264');
+    server = createServer();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    if (server.listening) {
+      server.close();
+      await once(server, 'close');
+    }
+    await realFs.rm(directory, { recursive: true, force: true });
+  });
+
+  function startAimHostAsync(socketPath?: string, packageVersion?: string, signal?: AbortSignal) {
+    return startDeviceSessionHostAsync(ctx, {
       runtimePlatform: BuildRuntimePlatform.DARWIN,
       env: {
         ...env,
         EAS_AIM_SERIAL: serial,
         ANDROID_SERIAL: serial,
-        ...(hasSocket && {
-          EAS_AIM_VIDEO_SOCKET: socket,
-        }),
+        ...(socketPath && { EAS_AIM_VIDEO_SOCKET: socketPath }),
       },
-      ...(requested && { packageVersion: requested }),
+      packageVersion,
+      signal,
       logger,
-      timeoutMs: 10000,
+      timeoutMs: 10_000,
       preview: { baseDomain, authtoken },
     });
-    try {
-      const urls = jest.mocked(turtleFetch).mock.calls.map(([url]) => url);
-      expect(urls).toContainEqual(expect.stringMatching(/\/readyz$/));
-      expect(urls).not.toContainEqual(expect.stringContaining('/api/devices'));
-      const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
-      for (const [flag, value] of [
-        ['--single-device', serial],
-        ['--platform', 'android'],
-        hasSocket ? ['--aim-video-socket', socket] : ['--stream-source', 'scrcpy'],
-        ['--transport', 'webrtc'],
-        ['--webrtc-codec', 'h264'],
-        ['--video-fps', '120'],
-      ]) {
-        expect(args[args.indexOf(flag) + 1]).toBe(value);
+  }
+
+  it.each([
+    [undefined, 'latest'],
+    ['0.29.0', '0.29.0'],
+    ['0.30.0-beta.1', '0.30.0-beta.1'],
+  ] as const)(
+    'uses the compositor socket and standard Hub readiness with version %s',
+    async (requested, selected) => {
+      server.listen(socket);
+      await once(server, 'listening');
+      jest.mocked(turtleFetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: 'ready', device: 'no-device-id' }),
+      } as Awaited<ReturnType<typeof turtleFetch>>);
+      const host = await startAimHostAsync(socket, requested);
+      try {
+        const urls = jest.mocked(turtleFetch).mock.calls.map(([url]) => url);
+        expect(urls).toContainEqual(expect.stringMatching(/\/readyz$/));
+        expect(urls).not.toContainEqual(expect.stringContaining('/api/devices'));
+        const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
+        for (const [flag, value] of [
+          ['--single-device', serial],
+          ['--platform', 'android'],
+          ['--aim-video-socket', socket],
+          ['--transport', 'webrtc'],
+          ['--webrtc-codec', 'h264'],
+          ['--video-fps', '120'],
+        ]) {
+          expect(args[args.indexOf(flag) + 1]).toBe(value);
+        }
+        expect(args).toContain(`expo-device-hub@${selected}`);
+        expect(args).not.toContain('--stream-source');
+        expect(ensureMacosPreviewEncoderInstalledAsync).toHaveBeenCalledWith(
+          expect.objectContaining({
+            env: expect.objectContaining({ EAS_AIM_SERIAL: serial }),
+          })
+        );
+      } finally {
+        await host.finishAsync();
       }
-      expect(args).toContain(`expo-device-hub@${selected}`);
-      expect(args).not.toContain(hasSocket ? '--stream-source' : '--aim-video-socket');
-      expect(ensureMacosPreviewEncoderInstalledAsync).toHaveBeenCalledWith(
-        expect.objectContaining({
-          env: expect.objectContaining({ EAS_AIM_SERIAL: serial }),
-        })
-      );
+    }
+  );
+
+  it('fails before starting Hub when the video socket variable is unset', async () => {
+    await expect(startAimHostAsync()).rejects.toThrow('EAS_AIM_VIDEO_SOCKET');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('fails before starting Hub when the configured socket never appears', async () => {
+    await expect(startAimHostAsync(socket)).rejects.toThrow(/AIM video socket.*timed out/);
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('rejects a regular file at the configured path', async () => {
+    await realFs.writeFile(socket, '');
+    await expect(startAimHostAsync(socket)).rejects.toThrow('not a Unix socket');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('waits for a late socket before starting Hub', async () => {
+    const pending = startAimHostAsync(socket);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(spawnDetached).not.toHaveBeenCalled();
+    server.listen(socket);
+    const host = await pending;
+    try {
+      expect(jest.mocked(spawnDetached).mock.calls[0][0].args).toContain(socket);
     } finally {
       await host.finishAsync();
     }
-  }
-);
+  });
+
+  it('stops waiting for the socket when the session is cancelled', async () => {
+    const controller = new AbortController();
+    const pending = startAimHostAsync(socket, undefined, controller.signal);
+    controller.abort(new Error('session stopped'));
+    await expect(pending).rejects.toThrow('session stopped');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+});
 
 it.each([undefined, '', 'invalid serial', 'all', 'booted'])(
   'starts Hub without adding a device restriction for %j',

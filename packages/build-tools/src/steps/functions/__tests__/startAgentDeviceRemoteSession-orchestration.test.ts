@@ -836,6 +836,21 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       expect(endDeviceAppsAsync).toHaveBeenCalledWith(deviceOptions);
     });
 
+    it('fails the session and stops the running daemon and tunnel when AIM video is unavailable', async () => {
+      const failure = new Error('AIM video socket timed out');
+      jest.mocked(startDeviceSessionHostAsync).mockRejectedValueOnce(failure);
+      const { result, boot, daemonStarted } = startAimSession(false);
+      await daemonStarted.promise;
+      await flushAsync();
+      expect(startNgrokTunnelAsync).toHaveBeenCalledTimes(1);
+
+      boot.resolve();
+      await expect(result).rejects.toThrow(failure.message);
+      expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
+      expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
+      expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['stop', 'boot failure'])(
       'drains AIM and the daemon after %s without touching the unverified guest',
       async reason => {
