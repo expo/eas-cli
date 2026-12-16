@@ -3,19 +3,12 @@ import { GraphQLError } from 'graphql';
 
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
 import { getMockOclifConfig } from '../../../__tests__/commands/utils';
-import {
-  AppObserveFeedbackReportFragment,
-  AppObserveFeedbackReportStatus,
-  AppObservePlatform,
-} from '../../../graphql/generated';
-import { ObserveQuery } from '../../../graphql/queries/ObserveQuery';
+import { AppObserveFeedbackReportStatus, AppObservePlatform } from '../../../graphql/generated';
 import {
   fetchObserveFeedbackReportsAsync,
   fetchObserveFeedbackSummaryAsync,
 } from '../../../observe/fetchFeedback';
 import {
-  buildObserveFeedbackReportDetail,
-  buildObserveFeedbackReportJson,
   buildObserveFeedbackReportsJson,
   buildObserveFeedbackReportsTable,
   buildObserveFeedbackSummaryJson,
@@ -31,30 +24,18 @@ jest.mock('../../../observe/formatFeedback', () => ({
   buildObserveFeedbackSummaryJson: jest.fn().mockReturnValue({ groups: [] }),
   buildObserveFeedbackReportsTable: jest.fn().mockReturnValue('reports-table'),
   buildObserveFeedbackReportsJson: jest.fn().mockReturnValue({ reports: [] }),
-  buildObserveFeedbackReportDetail: jest.fn().mockReturnValue('report-detail'),
-  buildObserveFeedbackReportJson: jest.fn().mockReturnValue({ id: 'report-json' }),
-}));
-jest.mock('../../../graphql/queries/ObserveQuery', () => ({
-  ObserveQuery: {
-    feedbackReportByIdAsync: jest.fn(),
-  },
 }));
 jest.mock('../../../log');
 jest.mock('../../../utils/json');
 
 const mockFetchSummaryAsync = jest.mocked(fetchObserveFeedbackSummaryAsync);
 const mockFetchReportsAsync = jest.mocked(fetchObserveFeedbackReportsAsync);
-const mockFeedbackReportByIdAsync = jest.mocked(ObserveQuery.feedbackReportByIdAsync);
 const mockBuildSummaryTable = jest.mocked(buildObserveFeedbackSummaryTable);
 const mockBuildSummaryJson = jest.mocked(buildObserveFeedbackSummaryJson);
 const mockBuildReportsTable = jest.mocked(buildObserveFeedbackReportsTable);
 const mockBuildReportsJson = jest.mocked(buildObserveFeedbackReportsJson);
-const mockBuildReportDetail = jest.mocked(buildObserveFeedbackReportDetail);
-const mockBuildReportJson = jest.mocked(buildObserveFeedbackReportJson);
 const mockEnableJsonOutput = jest.mocked(enableJsonOutput);
 const mockPrintJsonOnlyOutput = jest.mocked(printJsonOnlyOutput);
-
-const REPORT_ID = '123e4567-e89b-42d3-a456-426614174000';
 
 describe(ObserveFeedback, () => {
   const graphqlClient = {} as any as ExpoGraphqlClient;
@@ -152,7 +133,7 @@ describe(ObserveFeedback, () => {
   describe('report list', () => {
     it.each([
       [['--all-reports']],
-      [['--feedback-id', 'checkout']],
+      [['checkout']],
       [['--has-message']],
       [['--no-has-message']],
       [['--has-rating']],
@@ -171,7 +152,6 @@ describe(ObserveFeedback, () => {
 
     it('passes every report filter to the fetch', async () => {
       await createCommand([
-        '--feedback-id',
         'checkout',
         '--no-has-message',
         '--has-rating',
@@ -239,7 +219,7 @@ describe(ObserveFeedback, () => {
       'rejects %p without --all-reports or a report filter',
       async argv => {
         await expect(createCommand(argv).runAsync()).rejects.toThrow(
-          '--after or --limit can only be used with --all-reports or a report filter.'
+          '--after or --limit can only be used with a feedback ID, --all-reports, or a report filter.'
         );
         expect(mockFetchSummaryAsync).not.toHaveBeenCalled();
         expect(mockFetchReportsAsync).not.toHaveBeenCalled();
@@ -247,7 +227,7 @@ describe(ObserveFeedback, () => {
     );
 
     it.each([
-      [['--feedback-id', ''], /--feedback-id cannot be empty/],
+      [[''], /The feedback ID cannot be empty/],
       [['--session-id', ' '], /--session-id cannot be empty/],
       [['--rating-scale', ''], /Invalid --rating-scale ""/],
     ])('rejects the empty value in %p before any request', async (argv, message) => {
@@ -270,13 +250,13 @@ describe(ObserveFeedback, () => {
       expect(mockFetchReportsAsync).not.toHaveBeenCalled();
     });
 
-    it('allows only 4 attributes with --feedback-id, since the API counts it as one', async () => {
+    it('allows only 4 attributes with a feedback ID, since the API counts it as one', async () => {
       const attributes = ['a=1', 'b=2', 'c=3', 'd=4', 'e=5'].flatMap(a => ['--attribute', a]);
-      await expect(
-        createCommand(['--feedback-id', 'checkout', ...attributes]).runAsync()
-      ).rejects.toThrow(/up to 4 times with --feedback-id, but got 5/);
+      await expect(createCommand(['checkout', ...attributes]).runAsync()).rejects.toThrow(
+        /up to 4 times with a feedback ID, but got 5/
+      );
 
-      await createCommand(['--feedback-id', 'checkout', ...attributes.slice(0, 8)]).runAsync();
+      await createCommand(['checkout', ...attributes.slice(0, 8)]).runAsync();
       expect(mockFetchReportsAsync).toHaveBeenCalledTimes(1);
     });
 
@@ -288,63 +268,11 @@ describe(ObserveFeedback, () => {
     });
   });
 
-  describe('one report', () => {
-    const report = { id: REPORT_ID } as AppObserveFeedbackReportFragment;
-
-    it('shows one report by ID', async () => {
-      mockFeedbackReportByIdAsync.mockResolvedValue(report);
-      await createCommand([REPORT_ID]).runAsync();
-
-      expect(mockFeedbackReportByIdAsync).toHaveBeenCalledWith(graphqlClient, {
-        appId: projectId,
-        id: REPORT_ID,
-      });
-      expect(mockBuildReportDetail).toHaveBeenCalledWith(report);
-      expect(mockFetchSummaryAsync).not.toHaveBeenCalled();
-      expect(mockFetchReportsAsync).not.toHaveBeenCalled();
-    });
-
-    it('emits one report as JSON with --json', async () => {
-      mockFeedbackReportByIdAsync.mockResolvedValue(report);
-      await createCommand([REPORT_ID, '--json', '--non-interactive']).runAsync();
-
-      expect(mockBuildReportJson).toHaveBeenCalledWith(report);
-      expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith({ report: { id: 'report-json' } });
-      expect(mockBuildReportDetail).not.toHaveBeenCalled();
-    });
-
-    it('rejects an ID that is not a UUID before any request', async () => {
-      await expect(createCommand(['not-a-uuid']).runAsync()).rejects.toThrow(
-        /"not-a-uuid" is not a valid feedback report ID/
-      );
-      expect(mockFeedbackReportByIdAsync).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      [['--days', '7']],
-      [['--feedback-id', 'checkout']],
-      [['--no-has-message']],
-      [['--all-reports']],
-      [['--limit', '5']],
-    ])('rejects a report ID combined with %p', async argv => {
-      await expect(createCommand([REPORT_ID, ...argv]).runAsync()).rejects.toThrow(
-        /cannot be combined with a report ID/
-      );
-      expect(mockFeedbackReportByIdAsync).not.toHaveBeenCalled();
-    });
-
-    it('throws not-found when the report does not exist', async () => {
-      mockFeedbackReportByIdAsync.mockResolvedValue(null);
-      await expect(createCommand([REPORT_ID]).runAsync()).rejects.toThrow(
-        new RegExp(`No feedback report found with ID "${REPORT_ID}".*age out of retention`)
-      );
-    });
-
-    it('surfaces the plan-gate message', async () => {
-      mockFeedbackReportByIdAsync.mockRejectedValueOnce(planGateError());
-      await expect(createCommand([REPORT_ID]).runAsync()).rejects.toThrow(
-        /Subscription to EAS is required/
-      );
-    });
+  it('rejects --all-reports with a feedback ID before any request', async () => {
+    await expect(createCommand(['checkout', '--all-reports']).runAsync()).rejects.toThrow(
+      /--all-reports cannot be combined with a feedback ID argument/
+    );
+    expect(mockFetchSummaryAsync).not.toHaveBeenCalled();
+    expect(mockFetchReportsAsync).not.toHaveBeenCalled();
   });
 });

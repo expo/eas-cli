@@ -1,5 +1,4 @@
 import { Args, Flags } from '@oclif/core';
-import { validate as isUuid } from 'uuid';
 
 import EasCommand from '../../commandUtils/EasCommand';
 import { EasCommandError } from '../../commandUtils/errors';
@@ -9,7 +8,6 @@ import {
   resolveNonInteractiveAndJsonFlags,
 } from '../../commandUtils/flags';
 import { getLimitFlagWithCustomValues } from '../../commandUtils/pagination';
-import { ObserveQuery } from '../../graphql/queries/ObserveQuery';
 import Log from '../../log';
 import {
   MAX_OBSERVE_ATTRIBUTE_FILTERS,
@@ -38,8 +36,6 @@ import {
   observeAttributeFlag,
 } from '../../observe/flags';
 import {
-  buildObserveFeedbackReportDetail,
-  buildObserveFeedbackReportJson,
   buildObserveFeedbackReportsJson,
   buildObserveFeedbackReportsTable,
   buildObserveFeedbackSummaryJson,
@@ -52,45 +48,21 @@ import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 
 const DEFAULT_REPORTS_LIMIT = 20;
 
-// Flags that narrow the summary or the report list, so they mean nothing with a report ID.
-const LIST_AND_SUMMARY_FLAGS = [
-  'platform',
-  'after',
-  'limit',
-  'start',
-  'end',
-  'days',
-  'app-version',
-  'build-number',
-  'update-id',
-  'environment',
-  'feedback-id',
-  'has-message',
-  'has-rating',
-  'rating',
-  'rating-scale',
-  'status',
-  'session-id',
-  'attribute',
-  'all-reports',
-] as const;
-
 export default class ObserveFeedback extends EasCommand {
   static override description =
-    'display feedback that app users sent with `Observe.reportFeedback`. With no report filters, a summary per feedback ID with report counts and average ratings is returned. Pass --all-reports or a report filter (--feedback-id, --has-message, --has-rating, --rating, --rating-scale, --status, --session-id, --attribute) to list individual reports, or a report ID to show one report';
+    'display feedback that app users sent with `Observe.reportFeedback`, filtered by the feedback ID in the argument. With no arguments and no report filters, a summary per feedback ID with report counts and average ratings is returned. Pass --all-reports or a report filter (--has-message, --has-rating, --rating, --rating-scale, --status, --session-id, --attribute) to list reports across all feedback IDs. To show one report, use `eas observe:feedback:view`';
 
   static override examples = [
     '$ eas observe:feedback --days 7  \t # Summary per feedback ID for the last 7 days',
-    '$ eas observe:feedback --feedback-id checkout  \t # Reports collected under one feedback ID',
+    '$ eas observe:feedback checkout  \t # Reports collected under one feedback ID',
     '$ eas observe:feedback --all-reports --status new  \t # Reports nobody has acted on',
     '$ eas observe:feedback --rating 1 --rating-scale 1-5  \t # Reports rated 1 on a 1 to 5 scale',
-    '$ eas observe:feedback 123e4567-e89b-42d3-a456-426614174000  \t # One report with its full message',
   ];
 
   static override args = {
-    reportId: Args.string({
+    feedbackId: Args.string({
       description:
-        'ID of a single report to show. IDs are in the report list, and in its output with --json',
+        'Feedback ID to list the reports of (the ID the app passed to Observe.reportFeedback)',
       required: false,
     }),
   };
@@ -107,10 +79,6 @@ export default class ObserveFeedback extends EasCommand {
     ...ObserveBuildNumberFlag,
     ...ObserveUpdateIdFlag,
     ...ObserveEnvironmentFlag,
-    'feedback-id': Flags.string({
-      description:
-        'Only reports collected under this feedback ID (the ID the app passed to Observe.reportFeedback)',
-    }),
     'has-message': Flags.boolean({
       description:
         'Only reports with a message. --no-has-message: only reports with a rating and no message',
@@ -138,11 +106,11 @@ export default class ObserveFeedback extends EasCommand {
     }),
     attribute: observeAttributeFlag({
       subject: 'an attribute the app attached to the report',
-      details: 'With --feedback-id, up to 4 times.',
+      details: 'With a feedback ID, up to 4 times.',
     }),
     'all-reports': Flags.boolean({
       description:
-        'List individual reports instead of the summary per feedback ID, even with no report filter',
+        'List reports across all feedback IDs instead of the summary per feedback ID, even with no report filter',
       default: false,
     }),
     ...EasProjectIdFlag,
@@ -158,34 +126,25 @@ export default class ObserveFeedback extends EasCommand {
     const { flags, args } = await this.parse(ObserveFeedback);
     const { json, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
 
-    if (args.reportId !== undefined) {
-      const conflictingFlag = LIST_AND_SUMMARY_FLAGS.find(name =>
-        name === 'all-reports' ? flags['all-reports'] : flags[name] !== undefined
+    if (args.feedbackId !== undefined && flags['all-reports']) {
+      throw new EasCommandError(
+        '--all-reports cannot be combined with a feedback ID argument. Pass a feedback ID to list its reports, or pass --all-reports to list reports across all feedback IDs.'
       );
-      if (conflictingFlag) {
-        throw new EasCommandError(
-          `--${conflictingFlag} cannot be combined with a report ID. Pass a report ID alone to show one report, or leave it out to list reports.`
-        );
-      }
-      if (!isUuid(args.reportId)) {
-        throw new EasCommandError(
-          `"${args.reportId}" is not a valid feedback report ID. IDs come from the report list of \`eas observe:feedback\`.`
-        );
-      }
+    }
+    if (args.feedbackId !== undefined && !args.feedbackId.trim()) {
+      throw new EasCommandError('The feedback ID cannot be empty.');
     }
 
     assertValidObserveAttributeFilters(flags.attribute, '--attribute');
-    // The API counts --feedback-id as one of its attribute filters.
-    if (flags['feedback-id'] && (flags.attribute?.length ?? 0) >= MAX_OBSERVE_ATTRIBUTE_FILTERS) {
+    // The API counts the feedback ID as one of its attribute filters.
+    if (args.feedbackId && (flags.attribute?.length ?? 0) >= MAX_OBSERVE_ATTRIBUTE_FILTERS) {
       throw new EasCommandError(
-        `--attribute can be used up to ${MAX_OBSERVE_ATTRIBUTE_FILTERS - 1} times with --feedback-id, but got ${flags.attribute?.length}.`
+        `--attribute can be used up to ${MAX_OBSERVE_ATTRIBUTE_FILTERS - 1} times with a feedback ID, but got ${flags.attribute?.length}.`
       );
     }
 
-    for (const name of ['feedback-id', 'session-id'] as const) {
-      if (flags[name] !== undefined && !flags[name].trim()) {
-        throw new EasCommandError(`--${name} cannot be empty.`);
-      }
+    if (flags['session-id'] !== undefined && !flags['session-id'].trim()) {
+      throw new EasCommandError('--session-id cannot be empty.');
     }
 
     const ratingScale =
@@ -208,25 +167,6 @@ export default class ObserveFeedback extends EasCommand {
       enableJsonOutput();
     }
 
-    if (args.reportId !== undefined) {
-      const reportId = args.reportId;
-      const report = await withObservePlanGateHandlingAsync(() =>
-        ObserveQuery.feedbackReportByIdAsync(graphqlClient, { appId: projectId, id: reportId })
-      );
-      if (!report) {
-        throw new EasCommandError(
-          `No feedback report found with ID "${reportId}". IDs come from the report list of \`eas observe:feedback\`, and reports age out of retention.`
-        );
-      }
-      if (json) {
-        printJsonOnlyOutput({ report: buildObserveFeedbackReportJson(report) });
-      } else {
-        Log.addNewLineIfNone();
-        Log.log(buildObserveFeedbackReportDetail(report));
-      }
-      return;
-    }
-
     const { daysBack, startTime, endTime } = resolveTimeRange(flags);
     const sharedOptions = {
       startTime,
@@ -239,7 +179,7 @@ export default class ObserveFeedback extends EasCommand {
     };
 
     const hasReportFilter =
-      flags['feedback-id'] !== undefined ||
+      args.feedbackId !== undefined ||
       flags['has-message'] !== undefined ||
       flags['has-rating'] !== undefined ||
       flags.rating !== undefined ||
@@ -251,7 +191,7 @@ export default class ObserveFeedback extends EasCommand {
     const listReports = hasReportFilter || flags['all-reports'];
     if (!listReports && (flags.after || flags.limit !== undefined)) {
       throw new EasCommandError(
-        '--after or --limit can only be used with --all-reports or a report filter.'
+        '--after or --limit can only be used with a feedback ID, --all-reports, or a report filter.'
       );
     }
 
@@ -274,7 +214,7 @@ export default class ObserveFeedback extends EasCommand {
         ...sharedOptions,
         limit: flags.limit ?? DEFAULT_REPORTS_LIMIT,
         ...(flags.after && { after: flags.after }),
-        feedbackId: flags['feedback-id'],
+        feedbackId: args.feedbackId,
         hasMessage: flags['has-message'],
         hasRating: flags['has-rating'],
         rating: flags.rating,
@@ -294,7 +234,7 @@ export default class ObserveFeedback extends EasCommand {
           daysBack,
           startTime,
           endTime,
-          feedbackId: flags['feedback-id'],
+          feedbackId: args.feedbackId,
         })
       );
     }

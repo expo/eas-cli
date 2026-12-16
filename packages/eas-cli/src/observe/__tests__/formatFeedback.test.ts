@@ -127,7 +127,7 @@ describe(buildObserveFeedbackSummaryTable, () => {
     expect(output).toContain('Feedback for the last 7 days (13 reports)');
     expect(output).toMatch(/checkout\s+6\s+4\s+5\s+7\.5 \/ 10 \(\+1 scale\)\s+68%/);
     expect(output).toMatch(/suggestion\s+7\s+7\s+0\s+-\s+-/);
-    expect(output).toContain('eas observe:feedback --feedback-id <Feedback ID>');
+    expect(output).toContain('eas observe:feedback <Feedback ID>');
     expect(output).not.toContain('truncated');
   });
 
@@ -137,7 +137,7 @@ describe(buildObserveFeedbackSummaryTable, () => {
 
     expect(output).toMatch(/Feedback ID\s+Reports\s+Messages\s+Last Seen/);
     expect(output).not.toMatch(/Ratings|Average|Score/);
-    expect(output).toContain('eas observe:feedback --feedback-id <Feedback ID>');
+    expect(output).toContain('eas observe:feedback <Feedback ID>');
   });
 
   it('notes a truncated summary', () => {
@@ -205,7 +205,7 @@ describe(buildObserveFeedbackReportsTable, () => {
       /checkout\s+2 \/ 5\s+The pay button is hidden behind the keyboard\s+new\s+1\.2\.0 \(42\)\s+iOS 18\.0\s+123e4567/
     );
     expect(output).toMatch(/suggestion\s+-\s+Line one line two\s+done\s+-\s+iOS 18\.0\s+report-2/);
-    expect(output).toContain('eas observe:feedback <ID>');
+    expect(output).toContain('eas observe:feedback:view <ID>');
     expect(output).not.toContain('Next page');
   });
 

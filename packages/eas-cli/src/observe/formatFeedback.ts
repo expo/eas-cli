@@ -203,9 +203,7 @@ export function buildObserveFeedbackSummaryTable(
       'Average is on the newest rating scale. Score is the average position on each scale, from 0% to 100%.'
     );
   }
-  lines.push(
-    'List the reports of one feedback ID: eas observe:feedback --feedback-id <Feedback ID>'
-  );
+  lines.push('List the reports of one feedback ID: eas observe:feedback <Feedback ID>');
 
   return lines.join('\n');
 }
@@ -341,7 +339,7 @@ export function buildObserveFeedbackReportsTable(
 
   lines.push(renderTextTable(headers, rows));
 
-  lines.push('', 'Show one report with its full message: eas observe:feedback <ID>');
+  lines.push('', 'Show one report with its full message: eas observe:feedback:view <ID>');
 
   if (pageInfo.hasNextPage && pageInfo.endCursor) {
     lines.push('', `Next page: --after ${pageInfo.endCursor}`);
