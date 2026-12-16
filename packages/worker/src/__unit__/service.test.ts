@@ -1,4 +1,4 @@
-import { Datadog } from '@expo/build-tools';
+import { Datadog, Sentry } from '@expo/build-tools';
 import { Job, errors } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
@@ -102,6 +102,35 @@ describe(getExpoPackageVersionAsync, () => {
       errorCode: 'EAS_BUILD_EXPO_PACKAGE_VERSION_INVALID',
     });
     await expect(getExpoPackageVersionAsync(buildContext)).rejects.toBeInstanceOf(errors.UserError);
+  });
+});
+
+describe('BuildService error report', () => {
+  it('reports the output of a failed command that is a Buffer', async () => {
+    const capture = jest.spyOn(Sentry, 'capture').mockImplementation(() => {});
+    createBuildLoggerWithSecretsFilterMock.mockRejectedValue(
+      Object.assign(new Error('command failed'), {
+        stderr: Buffer.from('command output'),
+      })
+    );
+    const service = new BuildService();
+    service.finishError = jest.fn(async () => {});
+
+    await (service as any).startBuildInternal({
+      job: {} as Job,
+      metadata: {},
+      projectId: 'project-id',
+      initiatingUserId: 'user-id',
+    });
+
+    expect(capture).toHaveBeenCalledWith(expect.any(String), expect.any(Error), {
+      tags: expect.anything(),
+      extras: expect.objectContaining({
+        stderr: 'command output',
+      }),
+    });
+    expect(service.finishError).toHaveBeenCalled();
+    capture.mockRestore();
   });
 });
 

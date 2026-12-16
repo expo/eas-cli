@@ -49,9 +49,7 @@ function handleConnection(socket: WebSocket, service: BuildService): void {
     try {
       const { handled } = handleMessage(service, message) || { handled: false };
       if (!handled) {
-        throw new Error(
-          `Unknown message type received from launcher\n${JSON.stringify(message, null, 2)}`
-        );
+        throw new Error(`Unknown message type received from launcher: ${message.type}`);
       }
     } catch (err: any) {
       const msg = 'Unhandled WebSocket message';

@@ -15,8 +15,15 @@ describe('Sentry singleton', () => {
 
   describe('setup', () => {
     it('initializes the SDK with dsn + environment when dsn is non-null', () => {
-      Sentry.setup({ dsn: 'https://example@sentry.io/1', environment: 'production' });
+      Sentry.setup({
+        dsn: 'https://example@sentry.io/1',
+        environment: 'production',
+        maskSecrets: value => value,
+      });
       expect(sentryNode.init).toHaveBeenCalledWith({
+        maxValueLength: 0,
+        stackParser: expect.any(Function),
+        beforeSend: expect.any(Function),
         dsn: 'https://example@sentry.io/1',
         environment: 'production',
       });
@@ -27,8 +34,12 @@ describe('Sentry singleton', () => {
         dsn: 'https://example@sentry.io/1',
         environment: 'production',
         tags: { service: 'worker:darwin' },
+        maskSecrets: value => value,
       });
       expect(sentryNode.init).toHaveBeenCalledWith({
+        maxValueLength: 0,
+        stackParser: expect.any(Function),
+        beforeSend: expect.any(Function),
         dsn: 'https://example@sentry.io/1',
         environment: 'production',
         initialScope: { tags: { service: 'worker:darwin' } },
@@ -36,7 +47,7 @@ describe('Sentry singleton', () => {
     });
 
     it('skips SDK init when dsn is null', () => {
-      Sentry.setup({ dsn: null, environment: 'development' });
+      Sentry.setup({ dsn: null, environment: 'development', maskSecrets: value => value });
       expect(sentryNode.init).not.toHaveBeenCalled();
     });
 
@@ -45,11 +56,13 @@ describe('Sentry singleton', () => {
         dsn: 'https://e@sentry.io/1',
         environment: 'test',
         tags: { service: 'first' },
+        maskSecrets: value => value,
       });
       Sentry.setup({
         dsn: 'https://e@sentry.io/1',
         environment: 'test',
         tags: { service: 'second' },
+        maskSecrets: value => value,
       });
 
       expect(sentryNode.init).toHaveBeenNthCalledWith(

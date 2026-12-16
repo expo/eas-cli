@@ -355,8 +355,8 @@ export default class BuildService {
         extras: {
           buildId: this.buildId,
           ...(err.metadata ? { errorMetadata: err.metadata } : {}),
-          ...(maybeRawError?.stdout ? { stdout: getLastNLines(100, maybeRawError.stdout) } : {}),
-          ...(maybeRawError?.stderr ? { stderr: getLastNLines(100, maybeRawError.stderr) } : {}),
+          ...(maybeRawError?.stdout ? { stdout: String(maybeRawError.stdout) } : {}),
+          ...(maybeRawError?.stderr ? { stderr: String(maybeRawError.stderr) } : {}),
         },
       });
 
@@ -372,15 +372,6 @@ export default class BuildService {
     } else {
       logger.debug('Not uploading XCode logs for Android job');
     }
-  }
-}
-
-function getLastNLines(numberOfLines: number, stream: string): string {
-  const lines = stream.split('\n');
-  if (lines.length <= numberOfLines) {
-    return stream;
-  } else {
-    return lines.slice(lines.length - numberOfLines, lines.length).join('\n');
   }
 }
 
