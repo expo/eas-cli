@@ -6,6 +6,7 @@ import path from 'node:path';
 import semver from 'semver';
 import { z } from 'zod';
 
+import { getAgentDeviceReplayPlugins } from '../../utils/agentDeviceReplay';
 import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../utils/warmSimulator';
 import { readLocalEgressHandoffAsync } from './localEgress';
 import { type DetachedProcessHandle, isProcessRunning } from './remoteDeviceRunSession';
@@ -148,10 +149,7 @@ export async function tryClaimWarmIosSessionAsync({
         // The launcher reports the Expo Go it preinstalled once its install has finished.
         session.preinstalledExpoGo = prepared.preinstalledExpoGo ?? session.preinstalledExpoGo;
         if (engine === 'agent-device') {
-          const daemon = z
-            .object({ pid: z.number(), httpPort: z.number(), token: z.string() })
-            .parse(await readJsonAsync(path.join(claim.agentDeviceStateDir, 'daemon.json')));
-          session.tools = { pid: daemon.pid, port: daemon.httpPort, token: daemon.token };
+          session.tools = await readWarmAgentDeviceAsync(claim, logger);
         } else if (engine === 'argent') {
           session.tools = ServiceSchema.parse(prepared.tools);
         }
@@ -187,6 +185,42 @@ export async function tryClaimWarmIosSessionAsync({
     signal?.throwIfAborted();
     return undefined;
   }
+}
+
+async function readWarmAgentDeviceAsync(
+  claim: z.infer<typeof ClaimSchema>,
+  logger: bunyan
+): Promise<Service> {
+  const daemon = z
+    .object({
+      pid: z.number(),
+      httpPort: z.number(),
+      token: z.string(),
+      version: PackageVersionSchema.optional(),
+      plugins: z.array(z.unknown()).optional(),
+    })
+    .parse(await readJsonAsync(path.join(claim.agentDeviceStateDir, 'daemon.json')));
+  // Older launchers can start 0.22 without plugins. Check what the daemon actually
+  // registered before app actions, while adoption can still retry cold.
+  if (claim.agentDeviceVersion && daemon.version && daemon.version !== claim.agentDeviceVersion) {
+    throw new Error('The warm agent-device daemon does not match the claimed version.');
+  }
+  const version = daemon.version ?? claim.agentDeviceVersion;
+  if (version) {
+    for (const { name, backend } of getAgentDeviceReplayPlugins(version)) {
+      const active = z.object({
+        package: z.literal(name),
+        version: z.literal(version),
+        backend: z.literal(backend),
+        state: z.literal('active'),
+      });
+      if (!daemon.plugins?.some(plugin => active.safeParse(plugin).success)) {
+        logger.warn(`The warm agent-device daemon did not load ${name}@${version}.`);
+        throw new Error('The warm agent-device daemon is missing a replay backend.');
+      }
+    }
+  }
+  return { pid: daemon.pid, port: daemon.httpPort, token: daemon.token };
 }
 
 async function readJsonAsync(file: string): Promise<unknown> {

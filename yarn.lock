@@ -3127,6 +3127,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@expo/simulator-launcher@workspace:packages/simulator-launcher"
   dependencies:
+    "@expo/build-tools": "npm:28.5.0"
     "@types/jest": "npm:^29.5.12"
     "@types/node": "npm:22.20.5"
     "@types/semver": "npm:^7.5.8"

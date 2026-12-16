@@ -26,6 +26,7 @@
     "rebuild": "yarn build"
   },
   "devDependencies": {
+    "@expo/build-tools": "28.5.0",
     "@types/jest": "^29.5.12",
     "@types/node": "22.20.5",
     "@types/semver": "^7.5.8",

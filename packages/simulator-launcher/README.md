@@ -72,8 +72,9 @@ do not report an exact version. Build-tools also uses `serveSimVersion` for warm
   the shortest available iPhone name, as does an empty or blank value. Empty list entries, missing,
   ambiguous or duplicate devices fail clearly.
 - `SERVE_SIM_VERSION`, `AGENT_DEVICE_VERSION`, `ARGENT_VERSION` (`start`/`warmup` only): runtime
-  package selections, each defaulting to `latest`. The launcher passes them to Bun without a separate
-  version lookup. Callers that select exact versions can identify them in state and claims.
+  package selections, each defaulting to `latest`. For a floating agent-device selection, the launcher
+  runs `--version` once and uses that release for plugins, runner preparation and cleanup.
+  Only exact inputs appear in state and claims.
   `prefetch` ignores these settings and never records them in `prepared.json`.
 - `EXPO_GO_SDK_VERSION`: select an SDK for `prefetch` and `start` with an https iOS Simulator archive
   in the Expo versions API. Unset selects the latest stable SDK; a pin must be `x.y.z` and may select
@@ -87,6 +88,16 @@ do not report an exact version. Build-tools also uses `serveSimVersion` for warm
   and `AGENT_DEVICE_IOS_RUNNER_IDLE_STOP_MS` (milliseconds).
 
 ## Prepared files
+
+For agent-device 0.22, `warmup` and `start` prepare the matching replay and Maestro plugins during
+Simulator boot. Keep `~/Library/Caches/expo-simulator-startup/agent-device-plugins/<version>/` to
+reuse them. The launcher checks the managed store with `plugins list` before installing missing or
+incompatible plugins. Runner preparation reads only the XCTest file, derived data path and
+environment directory from the host config. The daemon stays local and agent-device still validates
+the project's `agent-device.json`. The separate `agent-device/` directory contains daemon state and logs.
+An install failure stops image preparation during `warmup`. At VM startup, the launcher warns and
+keeps other engines available. If the running daemon lacks either backend, the worker retries cold
+before app actions.
 
 `prefetch` writes `expo-go/` and `appium/` under `~/Library/Caches/expo-simulator-startup/`, and
 removes each one when its step is skipped. Each reader checks the files before it uses them and

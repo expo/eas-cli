@@ -276,7 +276,7 @@ export function createWarmSimulatorSession({
 }): WarmSimulatorSession {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([parentSignal, lifetime.signal]);
-  const warmTools = [createAgentDeviceTool(), createArgentTool(onPreparationFailure)];
+  const warmTools = [createAgentDeviceTool(warmup), createArgentTool(onPreparationFailure)];
   const startedTools = new Map<WarmTool, StartedTool>();
   const ownedDevices = new Set<string>();
   // Each device's apsd step; only the terminal stop joins them.
