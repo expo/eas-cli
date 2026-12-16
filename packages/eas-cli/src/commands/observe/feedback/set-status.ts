@@ -8,7 +8,6 @@ import {
   EasProjectIdFlag,
   resolveNonInteractiveAndJsonFlags,
 } from '../../../commandUtils/flags';
-import { AppObserveFeedbackReportStatus } from '../../../graphql/generated';
 import { ObserveFeedbackMutation } from '../../../graphql/mutations/ObserveFeedbackMutation';
 import Log from '../../../log';
 import {
@@ -68,18 +67,6 @@ export default class ObserveFeedbackSetStatus extends EasCommand {
       );
     }
     const status = feedbackStatusFromFlag(args.status);
-    if (flags.notes !== undefined) {
-      if (status === AppObserveFeedbackReportStatus.New) {
-        throw new EasCommandError(
-          '--notes cannot be used with the new status, which clears who reviewed or finished the report, when, and the notes.'
-        );
-      }
-      if (flags.notes.length > MAX_FEEDBACK_STATUS_NOTES_LENGTH) {
-        throw new EasCommandError(
-          `--notes can be at most ${MAX_FEEDBACK_STATUS_NOTES_LENGTH} characters, but got ${flags.notes.length}.`
-        );
-      }
-    }
 
     const {
       projectId,

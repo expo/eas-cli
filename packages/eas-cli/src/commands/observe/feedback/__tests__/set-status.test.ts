@@ -99,21 +99,10 @@ describe(ObserveFeedbackSetStatus, () => {
     expect(mockSetReportStatusAsync).not.toHaveBeenCalled();
   });
 
-  it.each(['x', ''])('rejects notes %p with the new status before any request', async notes => {
-    await expect(createCommand([REPORT_ID, 'new', '--notes', notes]).runAsync()).rejects.toThrow(
-      /--notes cannot be used with the new status/
-    );
-    expect(mockSetReportStatusAsync).not.toHaveBeenCalled();
-  });
-
-  it('rejects notes over 2048 characters before any request', async () => {
-    await createCommand([REPORT_ID, 'done', '--notes', 'x'.repeat(2048)]).runAsync();
-    expect(mockSetReportStatusAsync).toHaveBeenCalledTimes(1);
-
-    await expect(
-      createCommand([REPORT_ID, 'done', '--notes', 'x'.repeat(2049)]).runAsync()
-    ).rejects.toThrow('--notes can be at most 2048 characters, but got 2049.');
-    expect(mockSetReportStatusAsync).toHaveBeenCalledTimes(1);
+  it('leaves the notes rules to the server', async () => {
+    await createCommand([REPORT_ID, 'new', '--notes', '']).runAsync();
+    await createCommand([REPORT_ID, 'done', '--notes', 'x'.repeat(2049)]).runAsync();
+    expect(mockSetReportStatusAsync).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces the plan-gate message', async () => {
