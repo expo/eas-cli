@@ -11,6 +11,14 @@ export function sanitizeTerminalText(value: string): string {
   return value.replace(CONTROL_CHARACTERS, '').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Like sanitizeTerminalText, but keeps line breaks, for text printed as its own block, such as a
+ * message a user wrote.
+ */
+export function sanitizeTerminalMultilineText(value: string): string {
+  return value.replace(CONTROL_CHARACTERS, '').replace(/\r\n?/g, '\n').trim();
+}
+
 export function truncate(value: string, maxLength: number): string {
   return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
 }

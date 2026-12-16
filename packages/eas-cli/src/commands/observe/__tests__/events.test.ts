@@ -303,9 +303,9 @@ describe(ObserveEvents, () => {
 
   it('passes repeated --property flags as property filters', async () => {
     const command = createCommand([
-      'expo.feedback',
+      'checkout_completed',
       '--property',
-      'expo.feedback.id=fb-1',
+      'cart.id=cart-1',
       '--property',
       'note=a=b',
     ]);
@@ -313,29 +313,29 @@ describe(ObserveEvents, () => {
 
     const options = mockFetchObserveCustomEventsAsync.mock.calls[0][2];
     expect(options.propertyFilters).toEqual([
-      { key: 'expo.feedback.id', value: 'fb-1' },
+      { key: 'cart.id', value: 'cart-1' },
       { key: 'note', value: 'a=b' },
     ]);
   });
 
   it('lists events instead of the event-name summary when --property is set with no positional arg', async () => {
-    const command = createCommand(['--property', 'expo.feedback.id=fb-1']);
+    const command = createCommand(['--property', 'cart.id=cart-1']);
     await command.runAsync();
 
     expect(mockFetchObserveCustomEventsAsync).toHaveBeenCalledTimes(1);
     expect(mockCustomEventNamesAsync).not.toHaveBeenCalled();
     const options = mockFetchObserveCustomEventsAsync.mock.calls[0][2];
-    expect(options.propertyFilters).toEqual([{ key: 'expo.feedback.id', value: 'fb-1' }]);
+    expect(options.propertyFilters).toEqual([{ key: 'cart.id', value: 'cart-1' }]);
   });
 
   it('rejects --property without "="', async () => {
-    const command = createCommand(['my_event', '--property', 'expo.feedback.id']);
+    const command = createCommand(['my_event', '--property', 'cart.id']);
     await expect(command.runAsync()).rejects.toThrow(/Expected key=value/);
     expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
   });
 
   it('rejects --property with an empty key', async () => {
-    const command = createCommand(['my_event', '--property', '=fb-1']);
+    const command = createCommand(['my_event', '--property', '=cart-1']);
     await expect(command.runAsync()).rejects.toThrow(/Expected key=value/);
     expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
   });
@@ -544,7 +544,7 @@ describe(ObserveEvents, () => {
 
   it.each([
     ['--session-id', 'session-xyz'],
-    ['--property', 'expo.feedback.id=fb-1'],
+    ['--property', 'cart.id=cart-1'],
   ])(
     'does not suggest event names when an event name and %s return 0 events',
     async (flag, value) => {

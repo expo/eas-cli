@@ -223,3 +223,54 @@ export const AppObserveSpanFragmentNode = gql`
     countryCode
   }
 `;
+
+export const AppObserveFeedbackReportFragmentNode = gql`
+  fragment AppObserveFeedbackReportFragment on AppObserveFeedbackReport {
+    id
+    feedbackId
+    message
+    rating
+    ratingScale {
+      min
+      max
+    }
+    status
+    reviewedBy {
+      __typename
+      id
+      displayName
+    }
+    reviewedAt
+    reviewNotes
+    doneBy {
+      __typename
+      id
+      displayName
+    }
+    doneAt
+    doneNotes
+    timestamp
+    ingestedAt
+    sessionId
+    properties {
+      key
+      value
+      type
+    }
+    appIdentifier
+    appVersion
+    appBuildNumber
+    appUpdateId
+    appEasBuildId
+    expoSdkVersion
+    reactNativeVersion
+    clientVersion
+    deviceOs
+    deviceOsVersion
+    deviceModel
+    deviceLanguageTag
+    environment
+    easClientId
+    countryCode
+  }
+`;
