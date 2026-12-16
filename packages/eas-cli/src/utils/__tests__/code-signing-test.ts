@@ -1,3 +1,6 @@
+import { isMLDSA87Supported } from '@expo/code-signing-certificates';
+import { ExpoConfig } from '@expo/config';
+import crypto from 'crypto';
 import FormData from 'form-data';
 import path from 'path';
 
@@ -8,7 +11,26 @@ import {
   getCodeSigningInfoAsync,
   getKeyAndCertificateFromPathsAsync,
   getManifestBodyAsync,
+  signBody,
 } from '../code-signing';
+
+const rsaCertificatePath = path.join(__dirname, './fixtures/test-certificate.pem');
+const rsaPrivateKeyPath = path.join(__dirname, './fixtures/test-private-key.pem');
+const mldsa87CertificatePath = path.join(__dirname, './fixtures/test-mldsa87-certificate.pem');
+const mldsa87PrivateKeyPath = path.join(__dirname, './fixtures/test-mldsa87-private-key.pem');
+
+// ML-DSA-87 needs Node.js 24.7.0 or later. On older versions, only the error is tested.
+const describeWithMLDSA87 = isMLDSA87Supported() ? describe : describe.skip;
+const describeWithoutMLDSA87 = isMLDSA87Supported() ? describe.skip : describe;
+
+// `alg` is a string here because the app config types may not list every supported algorithm.
+function createConfig(codeSigningCertificate: string, alg: string): ExpoConfig {
+  return {
+    name: 'wat',
+    slug: 'test',
+    updates: { codeSigningCertificate, codeSigningMetadata: { alg, keyid: 'main' } },
+  } as ExpoConfig;
+}
 
 function generateMultipartBody(stringifiedManifest: string): FormData {
   const form = new FormData();
@@ -70,6 +92,86 @@ describe(getCodeSigningInfoAsync, () => {
       'Must specify codeSigningMetadata under the "updates" field of your app config file to use EAS code signing'
     );
   });
+
+  it('throws when the algorithm is not supported', async () => {
+    await expect(
+      getCodeSigningInfoAsync(createConfig(rsaCertificatePath, 'rsa-pss-sha256'), rsaPrivateKeyPath)
+    ).rejects.toThrow(
+      'Unsupported code signing algorithm "rsa-pss-sha256" in updates.codeSigningMetadata.alg of your app config. Set it to the algorithm of your code signing certificate. Supported algorithms: rsa-v1_5-sha256, ml-dsa-87.'
+    );
+  });
+
+  it('throws when the algorithm is ML-DSA-87 and the certificate contains an RSA key', async () => {
+    await expect(
+      getCodeSigningInfoAsync(createConfig(rsaCertificatePath, 'ml-dsa-87'), rsaPrivateKeyPath)
+    ).rejects.toThrow(
+      'updates.codeSigningMetadata.alg is "ml-dsa-87" in your app config, but the code signing certificate at updates.codeSigningCertificate contains an RSA key. An update signed this way would be rejected by the app. Set alg to "rsa-v1_5-sha256", or generate a certificate for "ml-dsa-87".'
+    );
+  });
+
+  it('signs with RSA when the algorithm is rsa-v1_5-sha256', async () => {
+    const codeSigningInfo = await getCodeSigningInfoAsync(
+      createConfig(rsaCertificatePath, 'rsa-v1_5-sha256'),
+      rsaPrivateKeyPath
+    );
+    expect(codeSigningInfo?.codeSigningMetadata).toEqual({ alg: 'rsa-v1_5-sha256', keyid: 'main' });
+
+    const signature = Buffer.from(signBody('{"hello":"world"}', codeSigningInfo!), 'base64');
+    expect(
+      crypto.verify(
+        'RSA-SHA256',
+        Buffer.from('{"hello":"world"}', 'utf-8'),
+        codeSigningInfo!.certificate.publicKey,
+        signature
+      )
+    ).toBe(true);
+  });
+
+  describeWithMLDSA87('with an ML-DSA-87 certificate', () => {
+    it('signs with ML-DSA-87 when the algorithm is ml-dsa-87', async () => {
+      const codeSigningInfo = await getCodeSigningInfoAsync(
+        createConfig(mldsa87CertificatePath, 'ml-dsa-87'),
+        mldsa87PrivateKeyPath
+      );
+      expect(codeSigningInfo?.codeSigningMetadata).toEqual({ alg: 'ml-dsa-87', keyid: 'main' });
+
+      const signature = Buffer.from(signBody('{"hello":"world"}', codeSigningInfo!), 'base64');
+      expect(signature).toHaveLength(4627);
+      expect(
+        crypto.verify(
+          null,
+          Buffer.from('{"hello":"world"}', 'utf-8'),
+          codeSigningInfo!.certificate.publicKey,
+          signature
+        )
+      ).toBe(true);
+    });
+
+    it('throws when the algorithm is rsa-v1_5-sha256', async () => {
+      await expect(
+        getCodeSigningInfoAsync(
+          createConfig(mldsa87CertificatePath, 'rsa-v1_5-sha256'),
+          mldsa87PrivateKeyPath
+        )
+      ).rejects.toThrow(
+        'updates.codeSigningMetadata.alg is "rsa-v1_5-sha256" in your app config, but the code signing certificate at updates.codeSigningCertificate contains an ML-DSA-87 key. An update signed this way would be rejected by the app. Set alg to "ml-dsa-87", or generate a certificate for "rsa-v1_5-sha256".'
+      );
+    });
+  });
+
+  describeWithoutMLDSA87(
+    'with an ML-DSA-87 certificate on a Node.js version without ML-DSA-87',
+    () => {
+      it('throws an error that names the required Node.js version', async () => {
+        await expect(
+          getCodeSigningInfoAsync(
+            createConfig(mldsa87CertificatePath, 'ml-dsa-87'),
+            mldsa87PrivateKeyPath
+          )
+        ).rejects.toThrow('ML-DSA-87 keys and certificates need Node.js 24.7.0 or later');
+      });
+    }
+  );
 });
 
 describe(getKeyAndCertificateFromPathsAsync, () => {

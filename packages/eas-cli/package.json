@@ -45,7 +45,7 @@
   },
   "dependencies": {
     "@expo/apple-utils": "2.4.0",
-    "@expo/code-signing-certificates": "0.0.5",
+    "@expo/code-signing-certificates": "0.1.0-canary.3",
     "@expo/config": "55.0.10",
     "@expo/config-plugins": "55.0.7",
     "@expo/eas-build-job": "28.5.0",

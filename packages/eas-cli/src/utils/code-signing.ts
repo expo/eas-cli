@@ -1,6 +1,8 @@
 import {
+  CodeSigningCertificate,
   convertCertificatePEMToCertificate,
   convertPrivateKeyPEMToPrivateKey,
+  signBufferMLDSA87AndVerify,
   signBufferRSASHA256AndVerify,
   validateSelfSignedCertificate,
 } from '@expo/code-signing-certificates';
@@ -9,9 +11,9 @@ import {
   isMultipartPartWithName,
   parseMultipartMixedResponseAsync,
 } from '@expo/multipart-body-parser';
+import { KeyObject } from 'crypto';
 import isDeepEqual from 'fast-deep-equal';
 import { promises as fs } from 'fs';
-import { pki as PKI } from 'node-forge';
 import nullthrows from 'nullthrows';
 
 import areSetsEqual from './expodash/areSetsEqual';
@@ -19,10 +21,64 @@ import { Response } from '../fetch';
 import { PartialManifest, PartialManifestAsset } from '../graphql/generated';
 
 export type CodeSigningInfo = {
-  privateKey: PKI.rsa.PrivateKey;
-  certificate: PKI.Certificate;
+  privateKey: KeyObject;
+  certificate: CodeSigningCertificate;
   codeSigningMetadata: { alg: string; keyid: string };
 };
+
+type CodeSigningAlgorithm = {
+  /** The `asymmetricKeyType` of the keys this algorithm signs with. */
+  keyType: string;
+  /** How the key type is named in error messages. */
+  keyDescription: string;
+  sign: (
+    privateKey: KeyObject,
+    certificate: CodeSigningCertificate,
+    bufferToSign: Buffer
+  ) => string;
+};
+
+const CODE_SIGNING_ALGORITHMS: ReadonlyMap<string, CodeSigningAlgorithm> = new Map([
+  [
+    'rsa-v1_5-sha256',
+    { keyType: 'rsa', keyDescription: 'an RSA', sign: signBufferRSASHA256AndVerify },
+  ],
+  [
+    'ml-dsa-87',
+    { keyType: 'ml-dsa-87', keyDescription: 'an ML-DSA-87', sign: signBufferMLDSA87AndVerify },
+  ],
+]);
+
+function getCodeSigningAlgorithm(alg: string): CodeSigningAlgorithm {
+  const algorithm = CODE_SIGNING_ALGORITHMS.get(alg);
+  if (!algorithm) {
+    const supportedAlgorithms = [...CODE_SIGNING_ALGORITHMS.keys()].join(', ');
+    throw new Error(
+      `Unsupported code signing algorithm "${alg}" in updates.codeSigningMetadata.alg of your app config. Set it to the algorithm of your code signing certificate. Supported algorithms: ${supportedAlgorithms}.`
+    );
+  }
+  return algorithm;
+}
+
+function assertCertificateMatchesAlgorithm(certificate: CodeSigningCertificate, alg: string): void {
+  const algorithm = getCodeSigningAlgorithm(alg);
+  const certificateKeyType = certificate.publicKey.asymmetricKeyType;
+  if (certificateKeyType === algorithm.keyType) {
+    return;
+  }
+  const algorithmForCertificate = [...CODE_SIGNING_ALGORITHMS].find(
+    ([, { keyType }]) => keyType === certificateKeyType
+  );
+  const certificateDescription = algorithmForCertificate
+    ? `${algorithmForCertificate[1].keyDescription} key`
+    : `a key of type "${certificateKeyType}"`;
+  const suggestion = algorithmForCertificate
+    ? `Set alg to "${algorithmForCertificate[0]}", or generate a certificate for "${alg}".`
+    : `Generate a certificate for "${alg}".`;
+  throw new Error(
+    `updates.codeSigningMetadata.alg is "${alg}" in your app config, but the code signing certificate at updates.codeSigningCertificate contains ${certificateDescription}. An update signed this way would be rejected by the app. ${suggestion}`
+  );
+}
 
 export async function getCodeSigningInfoAsync(
   config: ExpoConfig,
@@ -49,18 +105,23 @@ export async function getCodeSigningInfoAsync(
     );
   }
 
-  const { alg, keyid } = codeSigningMetadata;
+  // The app config types may not list every algorithm that this version of EAS CLI supports.
+  const { alg, keyid }: { alg?: string; keyid?: string } = codeSigningMetadata;
   if (!alg || !keyid) {
     throw new Error(
       'Must specify keyid and alg in the codeSigningMetadata field under the "updates" field of your app config file to use EAS code signing'
     );
   }
+  getCodeSigningAlgorithm(alg);
+
+  const keyAndCertificate = await getKeyAndCertificateFromPathsAsync({
+    codeSigningCertificatePath,
+    privateKeyPath,
+  });
+  assertCertificateMatchesAlgorithm(keyAndCertificate.certificate, alg);
 
   return {
-    ...(await getKeyAndCertificateFromPathsAsync({
-      codeSigningCertificatePath,
-      privateKeyPath,
-    })),
+    ...keyAndCertificate,
     codeSigningMetadata: {
       alg,
       keyid,
@@ -82,7 +143,7 @@ export async function getKeyAndCertificateFromPathsAsync({
 }: {
   codeSigningCertificatePath: string;
   privateKeyPath: string;
-}): Promise<{ privateKey: PKI.rsa.PrivateKey; certificate: PKI.Certificate }> {
+}): Promise<{ privateKey: KeyObject; certificate: CodeSigningCertificate }> {
   const [codeSigningCertificatePEM, privateKeyPEM] = await Promise.all([
     readFileAsync(
       codeSigningCertificatePath,
@@ -97,7 +158,7 @@ export async function getKeyAndCertificateFromPathsAsync({
   const privateKey = convertPrivateKeyPEMToPrivateKey(privateKeyPEM);
   const certificate = convertCertificatePEMToCertificate(codeSigningCertificatePEM);
   validateSelfSignedCertificate(certificate, {
-    publicKey: certificate.publicKey as PKI.rsa.PublicKey,
+    publicKey: certificate.publicKey,
     privateKey,
   });
 
@@ -130,7 +191,7 @@ export async function getDirectiveBodyAsync(res: Response): Promise<string | nul
 }
 
 export function signBody(body: string, codeSigningInfo: CodeSigningInfo): string {
-  return signBufferRSASHA256AndVerify(
+  return getCodeSigningAlgorithm(codeSigningInfo.codeSigningMetadata.alg).sign(
     codeSigningInfo.privateKey,
     codeSigningInfo.certificate,
     Buffer.from(body, 'utf-8')
