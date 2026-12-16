@@ -216,11 +216,11 @@ it.each([
     {},
     () => jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({ port: 1 } as never),
   ],
-])('stops warmup and returns nothing for %s', async (_name, options, setup) => {
+])('stops warmup and runs cold for %s', async (_name, options, setup) => {
   setup();
-  await expect(
-    tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger, ...options })
-  ).resolves.toBeUndefined();
+  const run = jest.fn();
+  await runOnWarmIosSimulatorAsync({ engine: 'serve-sim', env, logger, ...options }, run);
+  expect(run).toHaveBeenCalledWith(undefined, undefined);
   expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
 });
 

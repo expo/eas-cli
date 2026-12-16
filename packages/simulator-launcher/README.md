@@ -69,6 +69,10 @@ runner and daemon and prepares the requested version after adoption on the same 
 Build-tools verifies the daemon before use. Older launchers that do not acknowledge the request
 can only be reused if the recorded version matches.
 
+Agent-device registry checks use a fresh npm cache so an outage cannot silently select a stale tag.
+If a job omitted the version and the lookup fails, build-tools stops warmup and uses the ordinary
+cold installation path. An explicit version lookup failure still fails the job.
+
 ## Environment
 
 - `EXPO_SIMULATOR_STARTUP=1` enables warmup.

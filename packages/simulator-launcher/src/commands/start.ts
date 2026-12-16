@@ -511,7 +511,7 @@ export function createWarmSimulatorSession({
       if (idleSignal.aborted) {
         return;
       }
-      agentDevice.nextVersion = version;
+      agentDevice.targetVersion = version;
       startedTools.set(
         agentDevice,
         startTool(agentDevice, info.device.udid, Promise.resolve(), signal, () => {
@@ -564,10 +564,11 @@ export function createWarmSimulatorSession({
       ownedDevices.add(selected.udid);
       const requestedTool = warmTools.find(tool => tool.name === input.engine);
       const sameDevice = selected.udid === warmDevices[0].udid;
+      const currentVersion = agentDevice.version ?? agentDevice.targetVersion;
       const stale =
         input.requestedAgentDeviceVersion !== undefined &&
-        agentDevice.version !== undefined &&
-        agentDevice.version !== input.requestedAgentDeviceVersion;
+        currentVersion !== undefined &&
+        currentVersion !== input.requestedAgentDeviceVersion;
       toolRetirement = Promise.allSettled(
         [...startedTools]
           .filter(
@@ -634,7 +635,7 @@ export function createWarmSimulatorSession({
               started = undefined;
             }
           }
-          agentDevice.nextVersion = request.requestedAgentDeviceVersion;
+          agentDevice.targetVersion = request.requestedAgentDeviceVersion;
         }
         if (!started) {
           started = startTool(

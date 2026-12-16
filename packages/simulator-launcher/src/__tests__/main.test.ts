@@ -309,7 +309,7 @@ test('concurrent starts acquire one session and record the exact package version
     )
   );
   active.push(...starts);
-  await status('ready');
+  await waitForAgentDeviceAsync();
   await until(() => results.length === 1);
   expect(results[0]).toBeInstanceOf(Error);
   expect((await readLauncherStateAsync(boot))?.launcherVersion).toBe(
@@ -582,11 +582,11 @@ test('ready contains one server identity and effective paths in the single state
     server: { startupDevice: 'PHONE', pid: 90000, nativeStartTime: 'native-start', port: 3200 },
   });
   expect(ready?.agentDeviceStateDir).toContain(root);
+  await stopAsync(boot);
+  expect(await completion).toBeUndefined();
   expect(await fs.readdir(path.join(root, 'control'))).toEqual([
     path.basename(LAUNCHER_STATE_FILE),
   ]);
-  await stopAsync(boot);
-  expect(await completion).toBeUndefined();
 });
 
 test.each([undefined, 'phone', 'iPhone 17 Pro'])(
@@ -619,8 +619,7 @@ test.each([
   ['serve-sim', ' '],
 ])('invalid claim %s/%s does not acquire or mutate state', async (engine, device) => {
   const [completion] = await beginSession();
-  await status('ready');
-  const before = await readLauncherStateAsync(boot);
+  const before = await waitForAgentDeviceAsync();
   await expect(claimAsync(boot, engine, device)).rejects.toThrow(
     'Invalid Simulator session request'
   );
@@ -860,7 +859,7 @@ test('start uses supplied runtime versions, ignores legacy pins and claims one b
   );
   const starting = startAsync(boot);
   active.push(starting);
-  await status('ready');
+  await waitForAgentDeviceAsync();
   expect(commands.start).toHaveBeenCalledWith(
     'bunx',
     expect.arrayContaining(['@expo/serve-sim@0.13.3']),

@@ -7,7 +7,6 @@ import semver from 'semver';
 import { z } from 'zod';
 
 import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../utils/warmSimulator';
-import { readLocalEgressHandoffAsync } from './localEgress';
 import { type DetachedProcessHandle, isProcessRunning } from './remoteDeviceRunSession';
 import { followWarmLog } from './warmLogReader';
 
@@ -65,15 +64,6 @@ export async function tryClaimWarmIosSessionAsync({
     return undefined;
   }
   try {
-    const setting = Object.keys(env).find(
-      name => name === 'SERVE_SIM_ADDITIONAL_DYLIBS' || name.startsWith('SIMCTL_CHILD_')
-    );
-    if (setting) {
-      throw new Error(`${setting} needs a cold start.`);
-    }
-    if (await readLocalEgressHandoffAsync()) {
-      throw new Error('A local egress session needs a cold start.');
-    }
     if (packageVersion !== undefined && semver.valid(packageVersion) === null) {
       throw new Error('A non-semver package_version needs a cold start.');
     }

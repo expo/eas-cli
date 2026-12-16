@@ -8,27 +8,36 @@ import { PackageVersionSchema } from './state';
 import { type WarmTool, untilAbortedAsync } from './tools';
 
 export async function resolveLatestAgentDeviceAsync(signal: AbortSignal): Promise<string> {
-  const output = await commands.runAsync(
-    'npm',
-    [
-      'view',
-      'agent-device@latest',
-      'version',
-      '--json',
-      '--prefer-online',
-      '--prefer-offline=false',
-      '--offline=false',
-      '--fetch-retries=0',
-    ],
-    AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-  );
-  return PackageVersionSchema.parse(JSON.parse(output));
+  // npm can return stale metadata on network errors even with --prefer-online.
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-device-version-'));
+  try {
+    signal.throwIfAborted();
+    const output = await commands.runAsync(
+      'npm',
+      [
+        'view',
+        'agent-device@latest',
+        'version',
+        '--json',
+        '--prefer-online',
+        '--prefer-offline=false',
+        '--offline=false',
+        '--fetch-retries=0',
+        `--cache=${cache}`,
+      ],
+      AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+    );
+    return PackageVersionSchema.parse(JSON.parse(output));
+  } finally {
+    await fs.rm(cache, { recursive: true, force: true });
+  }
 }
 
 type AgentDeviceTool = WarmTool & {
   /** Observed after prepare succeeds, independent of the requested tag or pin. */
   readonly version?: string;
-  nextVersion?: string;
+  /** Exact target, if known, so a claim can cancel a mismatched preparation early. */
+  targetVersion?: string;
 };
 
 /** `prepare ios-runner` builds and starts the runner and its daemon; it exits once both are up. */
@@ -43,15 +52,27 @@ export function createAgentDeviceTool(): AgentDeviceTool {
   process.env.AGENT_DEVICE_IOS_RUNNER_DETACH ||= '0';
   let prepareProcess: ChildProcessHandle | undefined;
   let version: string | undefined;
-  let packageSpec = agentDevicePackageSpec();
+  let cleanupSpec = agentDevicePackageSpec();
+
+  async function readDaemonVersionAsync(): Promise<string | undefined> {
+    try {
+      const daemon = JSON.parse(await fs.readFile(path.join(stateDir, 'daemon.json'), 'utf8'));
+      return PackageVersionSchema.safeParse(daemon.version).data;
+    } catch {
+      // The daemon may not have registered. Its state can contain credentials.
+      return undefined;
+    }
+  }
+
   return {
     name: 'agent-device',
+    targetVersion: PackageVersionSchema.safeParse(process.env.AGENT_DEVICE_VERSION).data,
     get version() {
       return version;
     },
     async startAsync(udid, signal) {
       signal.throwIfAborted();
-      packageSpec = agentDevicePackageSpec(this.nextVersion);
+      const packageSpec = agentDevicePackageSpec(this.targetVersion);
       prepareProcess = commands.start(
         'bunx',
         [
@@ -74,16 +95,8 @@ export function createAgentDeviceTool(): AgentDeviceTool {
       );
       await untilAbortedAsync(prepareProcess.resultPromise, signal);
       // The daemon may have been started from a cached tag. Only publish its own version.
-      // Never include the contents of daemon.json in errors or logs.
-      try {
-        const daemon = JSON.parse(await fs.readFile(path.join(stateDir, 'daemon.json'), 'utf8'));
-        version = PackageVersionSchema.safeParse(daemon.version).data;
-      } catch {
-        version = undefined;
-      }
-      if (version) {
-        packageSpec = agentDevicePackageSpec(version);
-      }
+      version = await readDaemonVersionAsync();
+      cleanupSpec = version ? agentDevicePackageSpec(version) : packageSpec;
     },
     async stopAsync() {
       const errors: unknown[] = [];
@@ -92,13 +105,21 @@ export function createAgentDeviceTool(): AgentDeviceTool {
           () => (prepareProcess = undefined),
           error => errors.push(error)
         );
+        // A failed or cancelled prepare can leave a registered daemon. If Bun failed
+        // before installing the replacement, keep the last working CLI for cleanup.
+        if (!version) {
+          const registered = await readDaemonVersionAsync();
+          if (registered) {
+            cleanupSpec = agentDevicePackageSpec(registered);
+          }
+        }
       }
       // The daemon outlives the prepare process, so it stops even if the prepare stop failed.
       // A stop that cannot finish fails instead of blocking cleanup forever.
       await commands
         .runAsync(
           'bunx',
-          [packageSpec, 'daemon', 'stop', '--clean', '--state-dir', stateDir],
+          [cleanupSpec, 'daemon', 'stop', '--clean', '--state-dir', stateDir],
           AbortSignal.timeout(120_000)
         )
         .catch(error => errors.push(error));
