@@ -4,7 +4,10 @@ import { vol } from 'memfs';
 
 import {
   fetchAndCheckoutRefAsync,
+  fetchCommitAsync,
   fetchHeadHistoryAsync,
+  isCommitHash,
+  isCustomRefName,
   stripRepositoryCredentialsAsync,
 } from '../git';
 
@@ -249,6 +252,135 @@ describe(fetchHeadHistoryAsync, () => {
     const error = await promise.catch(err => err);
     expect(error.message).toContain('fetch_depth: 5');
     expect(error.message).not.toContain('ghs_secret123');
+  });
+});
+
+describe(fetchCommitAsync, () => {
+  const commit = '89abcdef0123456789abcdef0123456789abcdef';
+  const ref = 'refs/eas/base';
+
+  beforeEach(async () => {
+    await vol.promises.mkdir(`${repositoryDirectory}/.git`, { recursive: true });
+  });
+
+  const catFileArgs = ['cat-file', '-e', `${commit}^{commit}`];
+  const missingCommitError = new Error('git exited with non-zero code: 128');
+
+  it('fetches a commit that the repository does not have at depth 1 and points the ref at it', async () => {
+    jest.mocked(spawn).mockRejectedValueOnce(missingCommitError);
+
+    await fetchCommitAsync({ commit, ref, repositoryDirectory });
+
+    expect(spawn).toHaveBeenNthCalledWith(1, 'git', catFileArgs, { cwd: repositoryDirectory });
+    expect(spawn).toHaveBeenNthCalledWith(
+      2,
+      'git',
+      ['fetch', 'origin', '--depth', '1', '--no-tags', commit],
+      { cwd: repositoryDirectory }
+    );
+    expect(spawn).toHaveBeenNthCalledWith(3, 'git', ['update-ref', ref, commit], {
+      cwd: repositoryDirectory,
+    });
+    expect(spawn).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not fetch a commit that the repository already has', async () => {
+    await fetchCommitAsync({ commit, ref, repositoryDirectory });
+
+    expect(spawn).toHaveBeenNthCalledWith(1, 'git', catFileArgs, { cwd: repositoryDirectory });
+    expect(spawn).toHaveBeenNthCalledWith(2, 'git', ['update-ref', ref, commit], {
+      cwd: repositoryDirectory,
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws when the directory is not a git repository', async () => {
+    await vol.promises.mkdir('/not-a-repo', { recursive: true });
+
+    await expect(
+      fetchCommitAsync({ commit, ref, repositoryDirectory: '/not-a-repo' })
+    ).rejects.toMatchObject({ errorCode: 'EAS_FETCH_COMMIT_NOT_A_GIT_REPOSITORY' });
+
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('wraps git errors in a UserError without relaying git output', async () => {
+    const gitError = Object.assign(new Error('git exited with non-zero code: 128'), {
+      stderr:
+        "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/expo/app.git/': The requested URL returned error: 403",
+    });
+    jest.mocked(spawn).mockRejectedValueOnce(missingCommitError).mockRejectedValueOnce(gitError);
+
+    const promise = fetchCommitAsync({ commit, ref, repositoryDirectory });
+
+    await expect(promise).rejects.toBeInstanceOf(UserError);
+    await expect(promise).rejects.toMatchObject({
+      errorCode: 'EAS_FETCH_COMMIT_FAILED_TO_FETCH',
+      cause: gitError,
+    });
+    const error = await promise.catch(err => err);
+    expect(error.message).toContain(`Failed to fetch commit ${commit}`);
+    expect(error.message).not.toContain('ghs_secret123');
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a ref that git cannot write separately from a failed fetch', async () => {
+    const gitError = new Error('git exited with non-zero code: 128');
+    jest
+      .mocked(spawn)
+      .mockRejectedValueOnce(missingCommitError)
+      .mockResolvedValueOnce({} as Awaited<ReturnType<typeof spawn>>)
+      .mockRejectedValueOnce(gitError);
+
+    const promise = fetchCommitAsync({ commit, ref, repositoryDirectory });
+
+    await expect(promise).rejects.toBeInstanceOf(UserError);
+    await expect(promise).rejects.toMatchObject({
+      errorCode: 'EAS_FETCH_COMMIT_FAILED_TO_WRITE_REF',
+      cause: gitError,
+    });
+  });
+});
+
+describe(isCommitHash, () => {
+  it.each([
+    [true, '0123456789abcdef0123456789abcdef01234567'],
+    [true, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'],
+    [false, '0123456789ABCDEF0123456789ABCDEF01234567'],
+    [false, '0123456789abcdef'],
+    [false, '0123456789abcdef0123456789abcdef01234567\n'],
+    [false, 'main'],
+    [false, ''],
+  ])('returns %s for %j', (expected, value) => {
+    expect(isCommitHash(value)).toBe(expected);
+  });
+});
+
+describe(isCustomRefName, () => {
+  it.each([
+    [true, 'refs/eas/base'],
+    [true, 'refs/my-tool/pull-request/base-1'],
+    [false, 'refs/eas'],
+    [false, 'refs/heads/main'],
+    [false, 'refs/tags/v1'],
+    [false, 'refs/remotes/origin/main'],
+    [false, 'refs/replace/0123456789abcdef0123456789abcdef01234567'],
+    [false, 'refs/notes/commits'],
+    [false, 'HEAD'],
+    [false, 'eas/base'],
+    [false, '--stdin'],
+    [false, 'refs/eas/Base'],
+    [false, 'refs/eas/base.lock'],
+    [false, 'refs/eas/../heads/main'],
+    [false, 'refs/eas//base'],
+    [false, 'refs/eas/base/'],
+    [false, 'refs/eas/base name'],
+    [false, 'refs/eas/`base`'],
+    [false, 'refs/eas/base\n'],
+    [false, `refs/eas/${'a'.repeat(200)}`],
+    [false, ''],
+  ])('returns %s for %j', (expected, value) => {
+    expect(isCustomRefName(value)).toBe(expected);
   });
 });
 
