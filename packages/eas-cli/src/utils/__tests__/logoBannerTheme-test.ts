@@ -100,4 +100,42 @@ describe(probeTerminalThemeAsync, () => {
     expect(terminal.writes).toEqual([]);
     expect(terminal.rawModes).toEqual([]);
   });
+
+  it('restores stdin and exits with 130 when Ctrl+C arrives while waiting for DA1', async () => {
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(code => {
+      throw new Error(`process.exit(${code})`);
+    });
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const terminal = createFakeTerminal(() => ['\u0003']);
+      await expect(
+        probeTerminalThemeAsync({ ...terminal, env: {}, timeoutMs: 5_000 })
+      ).rejects.toThrow('process.exit(130)');
+      expect(exitSpy).toHaveBeenCalledWith(130);
+      expect(terminal.rawModes).toEqual([true, false]);
+      expect(terminal.stdin.pause).toHaveBeenCalledTimes(1);
+      expect(terminal.stdin.listenerCount('data')).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('still exits with 130 when Ctrl+C arrives after partial OSC replies', async () => {
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(code => {
+      throw new Error(`process.exit(${code})`);
+    });
+    try {
+      const terminal = createFakeTerminal(() => [OSC_REPLIES.slice(0, 12), '\u0003']);
+      await expect(
+        probeTerminalThemeAsync({ ...terminal, env: {}, timeoutMs: 5_000 })
+      ).rejects.toThrow('process.exit(130)');
+      expect(exitSpy).toHaveBeenCalledWith(130);
+      expect(terminal.rawModes).toEqual([true, false]);
+      expect(terminal.stdin.listenerCount('data')).toBe(0);
+    } finally {
+      exitSpy.mockRestore();
+    }
+  });
 });

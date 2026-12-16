@@ -10878,6 +10878,7 @@ __metadata:
     sandbox-cli-detector: "npm:0.2.0"
     semver: "npm:7.5.4"
     set-interval-async: "npm:3.0.3"
+    signal-exit: "npm:^3.0.3"
     slash: "npm:3.0.0"
     tar: "npm:7.5.22"
     tar-stream: "npm:3.1.7"

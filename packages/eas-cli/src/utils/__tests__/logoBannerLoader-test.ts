@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+
 import { ora } from '../../ora';
 import { BANNER_ROWS } from '../logoBanner';
 import { startBannerWaitScreenAsync } from '../logoBannerLoader';
@@ -21,9 +25,12 @@ const HUMAN_ENV = { TERM: 'xterm-256color', COLORTERM: '' } as NodeJS.ProcessEnv
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
-function createFakeTty(rows = 40): NodeJS.WriteStream & { output: () => string } {
+type FakeTtyStream = NodeJS.WriteStream & EventEmitter & { output: () => string };
+
+function createFakeTty(rows = 40): FakeTtyStream {
   const chunks: string[] = [];
-  const stream = {
+  const emitter = new EventEmitter();
+  const stream = Object.assign(emitter, {
     isTTY: true,
     columns: 100,
     rows,
@@ -31,11 +38,103 @@ function createFakeTty(rows = 40): NodeJS.WriteStream & { output: () => string }
       chunks.push(chunk);
       return true;
     },
-    on: jest.fn(),
-    off: jest.fn(),
     output: () => chunks.join(''),
+  });
+  return stream as unknown as FakeTtyStream;
+}
+
+type FakeTtyStdin = NodeJS.ReadStream &
+  EventEmitter & {
+    rawModes: boolean[];
+    resume: jest.Mock;
+    pause: jest.Mock;
+    ref: jest.Mock;
+    unref: jest.Mock;
   };
-  return stream as unknown as NodeJS.WriteStream & { output: () => string };
+
+function createFakeStdin(onEvent?: (event: string) => void): FakeTtyStdin {
+  const rawModes: boolean[] = [];
+  const stdin = Object.assign(new EventEmitter(), {
+    isTTY: true,
+    isRaw: false,
+    rawModes,
+    setRawMode: (mode: boolean): void => {
+      stdin.isRaw = mode;
+      rawModes.push(mode);
+      onEvent?.(`stdin:raw:${mode}`);
+    },
+    resume: jest.fn((): void => {
+      onEvent?.('stdin:resume');
+    }),
+    pause: jest.fn((): void => {
+      onEvent?.('stdin:pause');
+    }),
+    ref: jest.fn((): void => {
+      onEvent?.('stdin:ref');
+    }),
+    unref: jest.fn((): void => {
+      onEvent?.('stdin:unref');
+    }),
+  });
+  return stdin as unknown as FakeTtyStdin;
+}
+
+const LOADER_MODULE_PATH = path.resolve(__dirname, '../logoBannerLoader');
+const ORA_MODULE_PATH = path.resolve(__dirname, '../../ora');
+
+async function runBannerChildAsync(
+  script: string,
+  onReady?: (child: ReturnType<typeof spawn>) => void
+): Promise<{
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+}> {
+  const child = spawn(
+    process.execPath,
+    ['-r', require.resolve('ts-node/register/transpile-only'), '-e', script],
+    {
+      cwd: path.resolve(__dirname, '../../..'),
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        TERM: 'xterm-256color',
+        COLORTERM: '',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }
+  );
+  let stdout = '';
+  let stderr = '';
+  let readyTriggered = false;
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    stdout += chunk;
+    if (!readyTriggered && stdout.includes('READY\n')) {
+      readyTriggered = true;
+      onReady?.(child);
+    }
+  });
+  child.stderr.on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`Child did not exit in time.\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+    }, 10_000);
+    child.on('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
 }
 
 /** The rows written after the last full erase, which is what stays on the screen. */
@@ -188,27 +287,141 @@ describe(startBannerWaitScreenAsync, () => {
     }
   });
 
-  it('restores the cursor and stops the process when it gets SIGTERM during the wait', async () => {
-    const killSpy = jest.spyOn(process, 'kill').mockImplementation(() => true);
-    const otherListeners = process.listeners('SIGTERM');
-    process.removeAllListeners('SIGTERM');
-    const sighupListenerCount = process.listenerCount('SIGHUP');
+  it.each(['SIGTERM', 'SIGHUP'] as const)(
+    'exits on the first %s and restores the cursor even after an earlier ora spinner finished',
+    async signal => {
+      const script = `
+        process.stdin.isTTY = true;
+        process.stdout.isTTY = true;
+        process.stdout.columns = 100;
+        process.stderr.isTTY = true;
+        process.stderr.columns = 100;
+        process.stderr.rows = 40;
+        process.stderr.clearLine = () => true;
+        process.stderr.cursorTo = () => true;
+        process.stderr.moveCursor = () => true;
+        const { ora } = require(${JSON.stringify(ORA_MODULE_PATH)});
+        const { startBannerWaitScreenAsync } = require(${JSON.stringify(LOADER_MODULE_PATH)});
+        (async () => {
+          const previous = ora('Linking project').start();
+          previous.succeed('Linked project');
+          const screen = await startBannerWaitScreenAsync({ argv: [] });
+          screen.start('Creating session').succeed('Session created');
+          screen.start('Waiting for session');
+          process.stdout.write('READY\\n');
+          setTimeout(() => {}, 30_000);
+        })();
+      `;
+      const result = await runBannerChildAsync(script, child => {
+        child.kill(signal);
+      });
+      expect(result.signal).toBe(signal);
+      // Confirm the banner actually rendered (did not fall back to plain ora).
+      expect(result.stderr).toMatch(/[\u2801-\u28ff]/);
+      expect(rowsAfterLastErase(result.stderr)).toEqual(['✔ Session created']);
+      expect(result.stderr.endsWith('\x1b[?25h')).toBe(true);
+    },
+    15_000
+  );
+
+  it('discards stdin while the banner is active, forwards Ctrl+C, and restores stdin on end', async () => {
+    const stream = createFakeTty();
+    const stdin = createFakeStdin();
+    const sigintSpy = jest.fn();
+    process.on('SIGINT', sigintSpy);
     try {
-      const stream = createFakeTty();
-      const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
-      screen.start('Creating session').succeed('Session created');
-      process.emit('SIGTERM', 'SIGTERM');
-      expect(rowsAfterLastErase(stream.output())).toEqual(['✔ Session created']);
-      expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
-      expect(killSpy).toHaveBeenCalledWith(process.pid, 'SIGTERM');
-      expect(process.listenerCount('SIGTERM')).toBe(0);
-      expect(process.listenerCount('SIGHUP')).toBe(sighupListenerCount);
+      const screen = await startBannerWaitScreenAsync({
+        env: HUMAN_ENV,
+        stream,
+        stdin,
+        argv: [],
+      });
+      screen.start('Waiting for session');
+
+      expect(stdin.rawModes).toEqual([true]);
+      expect(stdin.resume).toHaveBeenCalledTimes(1);
+      expect(stdin.unref).toHaveBeenCalledTimes(1);
+      expect(stdin.listenerCount('data')).toBe(1);
+
+      const beforeInput = stream.output();
+      stdin.emit('data', Buffer.from('test123\n'));
+      expect(sigintSpy).not.toHaveBeenCalled();
+      expect(stream.output()).toBe(beforeInput);
+
+      // First and second Ctrl+C both forward SIGINT while the banner stays open.
+      stdin.emit('data', Buffer.from('\u0003'));
+      stdin.emit('data', Buffer.from('\u0003'));
+      expect(sigintSpy).toHaveBeenCalledTimes(2);
+
+      screen.end({ keepLogo: true });
+      expect(stdin.rawModes).toEqual([true, false]);
+      expect(stdin.pause).toHaveBeenCalledTimes(1);
+      expect(stdin.ref).toHaveBeenCalledTimes(1);
+      expect(stdin.listenerCount('data')).toBe(0);
     } finally {
-      for (const listener of otherListeners) {
-        process.on('SIGTERM', listener);
-      }
-      killSpy.mockRestore();
+      process.off('SIGINT', sigintSpy);
     }
+  });
+
+  it('restores stdin before handing off to ora on height limit and resize', async () => {
+    const events: string[] = [];
+    jest.mocked(ora).mockImplementationOnce(((text: string) => {
+      const spinner = {
+        text,
+        start: jest.fn(),
+        succeed: jest.fn(),
+        fail: jest.fn(),
+        stop: jest.fn(),
+      };
+      spinner.start.mockImplementation(() => {
+        events.push('ora:start');
+        return spinner;
+      });
+      return spinner;
+    }) as unknown as typeof ora);
+
+    const stream = createFakeTty(BANNER_ROWS + 5);
+    const stdin = createFakeStdin(event => events.push(event));
+    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, stdin, argv: [] });
+    screen.start('Step 1').succeed('Step 1 done');
+    screen.start('Step 2').succeed('Step 2 done');
+    screen.start('Step 3');
+
+    expect(stdin.listenerCount('data')).toBe(0);
+    expect(events.indexOf('stdin:raw:false')).toBeGreaterThan(-1);
+    expect(events.indexOf('stdin:pause')).toBeGreaterThan(-1);
+    expect(events.indexOf('stdin:pause')).toBeLessThan(events.indexOf('ora:start'));
+
+    // Also verify resize handoff restores stdin before ora starts.
+    const resizeEvents: string[] = [];
+    jest.mocked(ora).mockImplementationOnce(((text: string) => {
+      const spinner = {
+        text,
+        start: jest.fn(),
+        succeed: jest.fn(),
+        fail: jest.fn(),
+        stop: jest.fn(),
+      };
+      spinner.start.mockImplementation(() => {
+        resizeEvents.push('ora:start');
+        return spinner;
+      });
+      return spinner;
+    }) as unknown as typeof ora);
+    const resizeStream = createFakeTty();
+    const resizeStdin = createFakeStdin(event => resizeEvents.push(event));
+    const resizeScreen = await startBannerWaitScreenAsync({
+      env: HUMAN_ENV,
+      stream: resizeStream,
+      stdin: resizeStdin,
+      argv: [],
+    });
+    resizeScreen.start('Waiting');
+    resizeStream.emit('resize');
+
+    expect(resizeStdin.listenerCount('data')).toBe(0);
+    expect(resizeEvents.indexOf('stdin:raw:false')).toBeGreaterThan(-1);
+    expect(resizeEvents.indexOf('stdin:pause')).toBeLessThan(resizeEvents.indexOf('ora:start'));
   });
 
   it('prints later result rows after it ended, like ora', async () => {
@@ -234,11 +447,23 @@ describe(startBannerWaitScreenAsync, () => {
   });
 
   it('cleans up the screen when the process exits during the wait', async () => {
-    const stream = createFakeTty();
-    const screen = await startBannerWaitScreenAsync({ env: HUMAN_ENV, stream, argv: [] });
-    screen.start('Creating session').fail('Simulator session request canceled');
-    process.emit('exit', 130);
-    expect(rowsAfterLastErase(stream.output())).toEqual(['✖ Simulator session request canceled']);
-    expect(stream.output().endsWith('\x1b[?25h')).toBe(true);
-  });
+    const script = `
+      process.stdin.isTTY = true;
+      process.stdout.isTTY = true;
+      process.stdout.columns = 100;
+      process.stderr.isTTY = true;
+      process.stderr.columns = 100;
+      process.stderr.rows = 40;
+      const { startBannerWaitScreenAsync } = require(${JSON.stringify(LOADER_MODULE_PATH)});
+      (async () => {
+        const screen = await startBannerWaitScreenAsync({ argv: [] });
+        screen.start('Creating session').fail('Simulator session request canceled');
+        process.exit(130);
+      })();
+    `;
+    const result = await runBannerChildAsync(script);
+    expect(result.code).toBe(130);
+    expect(rowsAfterLastErase(result.stderr)).toEqual(['✖ Simulator session request canceled']);
+    expect(result.stderr.endsWith('\x1b[?25h')).toBe(true);
+  }, 15_000);
 });

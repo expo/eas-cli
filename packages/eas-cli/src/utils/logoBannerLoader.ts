@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import logSymbols from 'log-symbols';
 import { format } from 'node:util';
+import onExit from 'signal-exit';
 import wrapAnsi from 'wrap-ansi';
 
 import { ORBIT_ATLAS_FRAMES, ORBIT_ATLAS_PERIOD_MS } from './logoBannerAtlas';
@@ -46,13 +47,7 @@ const INTRO_MS = 650;
 // Emoji widths differ between terminals, so keep a margin.
 const ROW_MARGIN = 2;
 
-// Signals that stop the process without an `exit` event, for example when the terminal tab
-// closes or the user runs `kill`.
-const TERMINATION_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
-const SIGNAL_EXIT_CODES: Record<(typeof TERMINATION_SIGNALS)[number], number> = {
-  SIGTERM: 143,
-  SIGHUP: 129,
-};
+const ASCII_ETX = '\u0003';
 
 type ConsoleMethod = 'log' | 'info' | 'warn' | 'error';
 const CONSOLE_METHODS: readonly ConsoleMethod[] = ['log', 'info', 'warn', 'error'];
@@ -68,16 +63,18 @@ export async function startBannerWaitScreenAsync({
   argv = process.argv.slice(2),
   env = process.env,
   stream = process.stderr,
+  stdin = process.stdin,
 }: {
   enabled?: boolean;
   argv?: readonly string[];
   env?: NodeJS.ProcessEnv;
   stream?: NodeJS.WriteStream;
+  stdin?: NodeJS.ReadStream;
 } = {}): Promise<WaitScreen> {
   const policy: BannerPolicy = enabled
     ? resolveBannerPolicy({
         stdout: process.stdout,
-        stdin: process.stdin,
+        stdin,
         env,
         argv,
         isDebug: Log.isDebug,
@@ -90,8 +87,8 @@ export async function startBannerWaitScreenAsync({
     return new OraWaitScreen();
   }
 
-  const shading = await resolveShadingModeAsync({ colorTier: policy.colorTier, env });
-  return new BannerWaitScreen(stream, shading, resolveBackdropStyle(env));
+  const shading = await resolveShadingModeAsync({ colorTier: policy.colorTier, stdin, env });
+  return new BannerWaitScreen(stream, stdin, shading, resolveBackdropStyle(env));
 }
 
 /** Each step is its own ora spinner, as without the banner. */
@@ -124,24 +121,32 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
   /** After `end`, a new step runs as a plain ora spinner. */
   private fallback: WaitIndicator | null = null;
   private readonly originalConsole = new Map<ConsoleMethod, (...args: unknown[]) => void>();
+  private removeExitListener: (() => void) | null = null;
+  private discardingStdin = false;
+  private stdinWasRaw = false;
 
   constructor(
     private readonly stream: NodeJS.WriteStream,
+    private readonly stdin: NodeJS.ReadStream,
     private readonly shading: ShadingMode,
     private readonly backdrop: BannerBackdropStyle
   ) {
     this.stream.write('\x1b[?25l');
-    process.once('exit', this.onExit);
-    for (const signal of TERMINATION_SIGNALS) {
-      process.once(signal, this.onTerminationSignal);
-    }
+    // Share signal-exit with ora's cli-cursor/restore-cursor so SIGTERM and SIGHUP run both
+    // cleanups and terminate on the first signal instead of deferring to each other.
+    this.removeExitListener = onExit(() => {
+      this.close({ keepLogo: false, continueSpinner: false });
+    });
     this.stream.on('resize', this.onResize);
+    this.startDiscardingStdin();
     this.wrapConsole();
     this.draw();
-    this.timer = setInterval(() => {
-      this.draw();
-    }, FRAME_INTERVAL_MS);
-    this.timer.unref?.();
+    if (this.mode === 'banner') {
+      this.timer = setInterval(() => {
+        this.draw();
+      }, FRAME_INTERVAL_MS);
+      this.timer.unref?.();
+    }
   }
 
   start(text: string): WaitIndicator {
@@ -245,11 +250,12 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
       clearInterval(this.timer);
       this.timer = null;
     }
-    process.off('exit', this.onExit);
-    for (const signal of TERMINATION_SIGNALS) {
-      process.off(signal, this.onTerminationSignal);
+    if (this.removeExitListener !== null) {
+      this.removeExitListener();
+      this.removeExitListener = null;
     }
     this.stream.off('resize', this.onResize);
+    this.stopDiscardingStdin();
     this.unwrapConsole();
   }
 
@@ -389,23 +395,50 @@ class BannerWaitScreen implements WaitScreen, WaitIndicator {
     this.originalConsole.clear();
   }
 
-  // For example, process.exit after Ctrl+C. Leave the rows and the cursor in a clean state.
-  private readonly onExit = (): void => {
-    this.close({ keepLogo: false, continueSpinner: false });
-  };
-
-  // Node does not emit `exit` for these signals. Restore the cursor and the rows, then stop the
-  // process as the signal would have, unless another part of the CLI handles the signal.
-  private readonly onTerminationSignal = (signal: NodeJS.Signals): void => {
-    this.close({ keepLogo: false, continueSpinner: false });
-    if (process.listenerCount(signal) > 0) {
+  private startDiscardingStdin(): void {
+    if (!this.stdin.isTTY || typeof this.stdin.setRawMode !== 'function') {
       return;
     }
+    this.stdinWasRaw = Boolean(this.stdin.isRaw);
     try {
-      process.kill(process.pid, signal);
+      this.stdin.setRawMode(true);
     } catch {
-      // Some platforms cannot send this signal to the process. Exit with the same code instead.
-      process.exit(SIGNAL_EXIT_CODES[signal as (typeof TERMINATION_SIGNALS)[number]] ?? 1);
+      return;
+    }
+    this.discardingStdin = true;
+    this.stdin.on('data', this.onStdinData);
+    this.stdin.resume();
+    this.stdin.unref?.();
+  }
+
+  private stopDiscardingStdin(): void {
+    if (!this.discardingStdin) {
+      return;
+    }
+    this.discardingStdin = false;
+    this.stdin.off('data', this.onStdinData);
+    try {
+      this.stdin.setRawMode(this.stdinWasRaw);
+    } catch {
+      // Ignore cleanup errors on closed stdin.
+    }
+    this.stdin.pause();
+    this.stdin.ref?.();
+  }
+
+  // Raw mode turns Ctrl+C into ETX instead of SIGINT. Forward it as SIGINT so command-level
+  // interrupt handlers (and signal-exit when none is registered) run as usual, while dropping
+  // other typed/pasted input so it neither echoes over the banner nor reaches the next shell.
+  private readonly onStdinData = (chunk: Buffer | string): void => {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (!text.includes(ASCII_ETX)) {
+      return;
+    }
+    if (process.listenerCount('SIGINT') > 0) {
+      process.emit('SIGINT', 'SIGINT');
+    } else {
+      this.close({ keepLogo: false, continueSpinner: false });
+      process.exit(130);
     }
   };
 

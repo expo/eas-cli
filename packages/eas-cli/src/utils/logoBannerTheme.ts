@@ -284,6 +284,7 @@ export function parseColorFgBg(value: string | undefined): TerminalThemeColors |
 // The reply to the DA1 query (`\x1b[c`), for example `\x1b[?62;22c`.
 // eslint-disable-next-line no-control-regex
 const DA1_REPLY_PATTERN = /\x1b\[\?[0-9;]*c/;
+const ASCII_ETX = '\u0003';
 
 /**
  * Actively queries the terminal's foreground (OSC 10) and background (OSC 11) RGB colors.
@@ -314,20 +315,15 @@ export async function probeTerminalThemeAsync({
   const wasRaw = Boolean(stdin.isRaw);
   try {
     stdin.setRawMode(true);
-    stdin.resume();
   } catch {
     return null;
   }
 
-  return await new Promise<TerminalThemeColors | null>(resolve => {
+  return await new Promise<TerminalThemeColors | null>((resolve, reject) => {
     let buffer = '';
     let settled = false;
 
-    const finish = (theme: TerminalThemeColors | null): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
+    const cleanup = (): void => {
       clearTimeout(timer);
       stdin.off('data', onData);
       try {
@@ -336,11 +332,35 @@ export async function probeTerminalThemeAsync({
       } catch {
         // Ignore cleanup errors on closed stdin.
       }
+    };
+
+    const finish = (theme: TerminalThemeColors | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
       resolve(theme);
     };
 
     const onData = (chunk: Buffer | string): void => {
-      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      // Raw mode delivers Ctrl+C as ETX instead of SIGINT. Restore stdin and exit immediately
+      // so the caller does not continue to create a session after the user tried to cancel.
+      if (text.includes(ASCII_ETX)) {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        try {
+          process.exit(130);
+        } catch (error) {
+          reject(error);
+        }
+        return;
+      }
+      buffer += text;
       if (!DA1_REPLY_PATTERN.test(buffer)) {
         return;
       }
@@ -358,6 +378,12 @@ export async function probeTerminalThemeAsync({
     }, timeoutMs);
 
     stdin.on('data', onData);
+    try {
+      stdin.resume();
+    } catch {
+      finish(null);
+      return;
+    }
     stdout.write('\x1b]10;?\x07\x1b]11;?\x07\x1b[c');
   });
 }
