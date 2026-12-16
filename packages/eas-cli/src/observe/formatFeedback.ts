@@ -153,22 +153,26 @@ export function buildObserveFeedbackSummaryTable(
     return chalk.yellow('No feedback found.');
   }
 
+  // Feedback collected without a rating, such as a suggestion box, needs no rating columns.
+  const showRatings = summary.groups.some(group => group.ratingCount > 0);
   const headers = [
     'Feedback ID',
     'Reports',
     'Messages',
-    'Ratings',
-    'Average',
-    'Score',
+    ...(showRatings ? ['Ratings', 'Average', 'Score'] : []),
     'Last Seen',
   ];
   const rows: string[][] = summary.groups.map(group => [
     sanitizeTerminalText(group.feedbackId),
     group.reportCount.toLocaleString(),
     group.messageCount.toLocaleString(),
-    group.ratingCount.toLocaleString(),
-    formatGroupAverage(group),
-    formatScore(group.averageScore),
+    ...(showRatings
+      ? [
+          group.ratingCount.toLocaleString(),
+          formatGroupAverage(group),
+          formatScore(group.averageScore),
+        ]
+      : []),
     formatLogTimestamp(group.lastSeenAt),
   ]);
 
@@ -193,9 +197,13 @@ export function buildObserveFeedbackSummaryTable(
     );
   }
 
+  lines.push('');
+  if (showRatings) {
+    lines.push(
+      'Average is on the newest rating scale. Score is the average position on each scale, from 0% to 100%.'
+    );
+  }
   lines.push(
-    '',
-    'Average is on the newest rating scale. Score is the average position on each scale, from 0% to 100%.',
     'List the reports of one feedback ID: eas observe:feedback --feedback-id <Feedback ID>'
   );
 
@@ -299,10 +307,11 @@ export function buildObserveFeedbackReportsTable(
   }
 
   const showFeedbackId = !options?.feedbackId;
+  const showRating = reports.some(report => report.rating != null && report.ratingScale);
   const headers = [
     'Timestamp',
     ...(showFeedbackId ? ['Feedback ID'] : []),
-    'Rating',
+    ...(showRating ? ['Rating'] : []),
     'Message',
     'Status',
     'App Version',
@@ -312,7 +321,7 @@ export function buildObserveFeedbackReportsTable(
   const rows: string[][] = reports.map(report => [
     formatLogTimestamp(report.timestamp),
     ...(showFeedbackId ? [sanitizeTerminalText(report.feedbackId)] : []),
-    formatRating(report),
+    ...(showRating ? [formatRating(report)] : []),
     formatMessagePreview(report.message),
     formatStatus(report),
     formatAppVersion(report),
@@ -361,14 +370,11 @@ export function buildObserveFeedbackReportDetail(report: AppObserveFeedbackRepor
   const rows: string[][] = [
     ['ID', report.id],
     ['Feedback ID', sanitizeTerminalText(report.feedbackId)],
-    [
-      'Rating',
-      report.ratingScale
-        ? `${formatRating(report)} (scale ${formatScale(report.ratingScale)})`
-        : '-',
-    ],
-    ['Status', formatStatus(report)],
   ];
+  if (report.rating != null && report.ratingScale) {
+    rows.push(['Rating', `${formatRating(report)} (scale ${formatScale(report.ratingScale)})`]);
+  }
+  rows.push(['Status', formatStatus(report)]);
   if (report.reviewedAt) {
     rows.push([
       'Reviewed',

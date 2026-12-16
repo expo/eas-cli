@@ -131,6 +131,15 @@ describe(buildObserveFeedbackSummaryTable, () => {
     expect(output).not.toContain('truncated');
   });
 
+  it('leaves out the rating columns and their explanation when no feedback ID has a rating', () => {
+    const summary = makeSummary();
+    const output = buildObserveFeedbackSummaryTable({ ...summary, groups: [summary.groups[1]] });
+
+    expect(output).toMatch(/Feedback ID\s+Reports\s+Messages\s+Last Seen/);
+    expect(output).not.toMatch(/Ratings|Average|Score/);
+    expect(output).toContain('eas observe:feedback --feedback-id <Feedback ID>');
+  });
+
   it('notes a truncated summary', () => {
     const output = buildObserveFeedbackSummaryTable(
       makeSummary({ isTruncated: true, totalGroupCount: 600 })
@@ -198,6 +207,16 @@ describe(buildObserveFeedbackReportsTable, () => {
     expect(output).toMatch(/suggestion\s+-\s+Line one line two\s+done\s+-\s+iOS 18\.0\s+report-2/);
     expect(output).toContain('eas observe:feedback <ID>');
     expect(output).not.toContain('Next page');
+  });
+
+  it('leaves out the rating column when no report on the page has a rating', () => {
+    const output = buildObserveFeedbackReportsTable(
+      [makeReport({ rating: null, ratingScale: null })],
+      noNextPage
+    );
+
+    expect(output).toMatch(/Feedback ID\s+Message\s+Status/);
+    expect(output).not.toContain('Rating');
   });
 
   it('strips terminal control characters from what the app sent', () => {
@@ -341,14 +360,14 @@ describe(buildObserveFeedbackReportDetail, () => {
     expect(rawOutput).toMatch(/Session ID\s+session-1/);
   });
 
-  it('shows a dash for a report with no message or rating', () => {
+  it('leaves out the rating and shows a dash for the message when the report has neither', () => {
     const output = withoutStyles(
       buildObserveFeedbackReportDetail(
         makeReport({ message: null, rating: null, ratingScale: null, properties: [] })
       )
     );
 
-    expect(output).toMatch(/Rating\s+-/);
+    expect(output).not.toContain('Rating');
     expect(output).toContain('Message\n-');
     expect(output).not.toContain('Properties');
   });
