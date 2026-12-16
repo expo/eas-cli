@@ -3,7 +3,7 @@ import { type bunyan } from '@expo/logger';
 import { type Result, asyncResult } from '@expo/results';
 import {
   BuildFunction,
-  BuildRuntimePlatform,
+  type BuildRuntimePlatform,
   type BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
@@ -19,6 +19,7 @@ import plist from 'plist';
 import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
@@ -129,8 +130,10 @@ export function createStartAppiumRemoteSessionBuildFunction(
       const packageVersion = inputs.package_version.value as string | undefined;
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const { runtimePlatform } = global;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, env) === 'ios';
       const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
         runtimePlatform,
+        env,
       });
       const startupStop = new AbortController();
       const watchSignal = signal
@@ -163,7 +166,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             networkCapture: inputs.network_capture?.value,
             networkCaptureFields: inputs.network_capture_fields?.value,
           },
-          { runtimePlatform }
+          { runtimePlatform, env }
         );
         const resolveRequestedVersionAsync =
           packageVersion === undefined
@@ -286,8 +289,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
           });
 
           startupSignal?.throwIfAborted();
-          const useFdaHelper =
-            runtimePlatform === BuildRuntimePlatform.DARWIN && fs.existsSync(FDA_HELPER);
+          const useFdaHelper = isIos && fs.existsSync(FDA_HELPER);
           appiumProcess = spawnDetached({
             command: useFdaHelper ? FDA_HELPER : appiumBinPath,
             args: [
@@ -460,7 +462,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
       };
       try {
         watchSignal.throwIfAborted();
-        if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {
+        if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(
             // package_version is the Appium version. The job installs it or uses the prepared
             // home; the warm claim does not depend on it.
@@ -513,8 +515,8 @@ export async function resolveAppiumDeviceAsync({
   runtimePlatform: BuildRuntimePlatform;
   env: BuildStepEnv;
 }): Promise<AppiumDevice> {
-  switch (runtimePlatform) {
-    case BuildRuntimePlatform.DARWIN: {
+  switch (getDeviceSessionPlatform(runtimePlatform, env)) {
+    case 'ios': {
       const [bootedDevice] = await IosSimulatorUtils.getAvailableDevicesAsync({
         env,
         filter: 'booted',
@@ -530,7 +532,7 @@ export async function resolveAppiumDeviceAsync({
         runtimeIdentifier: bootedDevice.runtime,
       };
     }
-    case BuildRuntimePlatform.LINUX: {
+    case 'android': {
       const attachedDevices = await AndroidEmulatorUtils.getAttachedDevicesAsync({ env });
       const bootedDevice = attachedDevices.find(device => device.state === 'device');
       if (!bootedDevice) {

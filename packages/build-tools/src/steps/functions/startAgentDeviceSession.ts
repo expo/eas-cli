@@ -1,10 +1,5 @@
 import { UserError, validateAndroidLaunchOptions } from '@expo/eas-build-job';
-import {
-  BuildFunction,
-  BuildRuntimePlatform,
-  BuildStepInput,
-  BuildStepInputValueTypeName,
-} from '@expo/steps';
+import { BuildFunction, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +10,7 @@ import {
   AndroidEmulatorUtils,
   AndroidVirtualDeviceName,
 } from '../../utils/AndroidEmulatorUtils';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
@@ -153,7 +149,7 @@ export function createStartAgentDeviceSessionBuildFunction(
     fn: withLocalEgressSession(async (stepsCtx, { inputs, env: stepEnv, signal }) => {
       const { logger, global } = stepsCtx;
       const { runtimePlatform } = global;
-      const isIos = runtimePlatform === BuildRuntimePlatform.DARWIN;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, stepEnv) === 'ios';
 
       // Validate everything before any expensive work starts.
       const sessionEnv = getAgentDeviceRemoteSessionEnvOrThrow(stepEnv);
@@ -202,17 +198,19 @@ export function createStartAgentDeviceSessionBuildFunction(
       }
       const logSources = parseLogSourcesInput(inputs.log_sources.value, {
         runtimePlatform,
+        env,
         fallback: isIos ? [] : ['emulator-output'],
       });
       const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier.value, {
         runtimePlatform,
+        env,
       });
       const capture = parseNetworkCaptureInputs(
         {
           networkCapture: inputs.network_capture.value,
           networkCaptureFields: inputs.network_capture_fields.value,
         },
-        { runtimePlatform }
+        { runtimePlatform, env }
       );
 
       const startup = new AbortController();

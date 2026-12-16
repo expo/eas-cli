@@ -1,6 +1,6 @@
 import { UserError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
-import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
+import { type BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
 
@@ -9,6 +9,7 @@ import {
   IosSimulatorUtils,
   type IosSimulatorUuid,
 } from '../../utils/IosSimulatorUtils';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
@@ -34,11 +35,11 @@ export type IosSessionStartup = {
  */
 export function parseSessionDeviceIdentifierInput(
   value: unknown,
-  { runtimePlatform }: { runtimePlatform: BuildRuntimePlatform }
+  { runtimePlatform, env }: { runtimePlatform: BuildRuntimePlatform; env?: NodeJS.ProcessEnv }
 ): string | undefined {
   const deviceIdentifier = value as string | undefined;
   if (
-    runtimePlatform === BuildRuntimePlatform.DARWIN &&
+    getDeviceSessionPlatform(runtimePlatform, env) === 'ios' &&
     deviceIdentifier &&
     IOS_SIMULATOR_UDID_PATTERN.test(deviceIdentifier.trim())
   ) {
@@ -83,7 +84,10 @@ export async function resolveIosSessionStartupAsync({
   resolveBootLibrariesAsync?: () => Promise<string[]>;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
-  if ((bootSimulator || installAppPath) && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
+  if (
+    (bootSimulator || installAppPath) &&
+    getDeviceSessionPlatform(runtimePlatform, env) !== 'ios'
+  ) {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
       'install_app_path is only supported for iOS Simulator sessions.'
@@ -96,10 +100,10 @@ export async function resolveIosSessionStartupAsync({
       : undefined);
   const launch = parseServeSimLaunchInputs(
     { launchAppIdentifier: applicationIdentifier, launchArgs, openUrl },
-    { runtimePlatform }
+    { runtimePlatform, env }
   );
   if (
-    runtimePlatform !== BuildRuntimePlatform.DARWIN ||
+    getDeviceSessionPlatform(runtimePlatform, env) !== 'ios' ||
     (!bootSimulator && !deviceIdentifier && !installAppPath)
   ) {
     return { launch };

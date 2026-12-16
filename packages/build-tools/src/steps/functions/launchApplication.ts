@@ -7,13 +7,14 @@ import {
 import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
-  BuildRuntimePlatform,
+  type BuildRuntimePlatform,
   BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
 } from '@expo/steps';
 import spawn, { SpawnResult } from '@expo/turtle-spawn';
 
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   isAndroidLauncherActivityAsync,
   resolveAndroidLauncherActivityAsync,
@@ -122,7 +123,7 @@ export async function launchApplicationAsync({
   env: BuildStepEnv;
   logger: bunyan;
 }): Promise<void> {
-  if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
+  if (getDeviceSessionPlatform(runtimePlatform, env) === 'ios') {
     logApplicationLaunch(logger, applicationIdentifier, launchArgs);
     await spawn('xcrun', ['simctl', 'launch', 'booted', applicationIdentifier, ...launchArgs], {
       env,

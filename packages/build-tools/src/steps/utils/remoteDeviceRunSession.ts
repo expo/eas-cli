@@ -17,6 +17,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
 
 import { CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   parseLaunchArgsInput,
   parseNonEmptyStringInput,
@@ -989,7 +990,7 @@ export function parseServeSimLaunchInputs(
     launchArgs: rawLaunchArgs,
     openUrl: rawOpenUrl,
   }: { launchAppIdentifier?: unknown; launchArgs?: unknown; openUrl?: unknown },
-  { runtimePlatform }: { runtimePlatform: BuildRuntimePlatform }
+  { runtimePlatform, env }: { runtimePlatform: BuildRuntimePlatform; env?: NodeJS.ProcessEnv }
 ): ServeSimLaunchOptions {
   const launchAppIdentifier =
     rawLaunchAppIdentifier === undefined
@@ -1003,7 +1004,7 @@ export function parseServeSimLaunchInputs(
       'Inputs "launch_args" and "open_url" only work with an application launch. Pass "launch_app_identifier", or remove them.'
     );
   }
-  if (launchAppIdentifier && runtimePlatform !== BuildRuntimePlatform.DARWIN) {
+  if (launchAppIdentifier && getDeviceSessionPlatform(runtimePlatform, env) !== 'ios') {
     throw new UserError(
       'EAS_LAUNCH_APPLICATION_INVALID_INPUT',
       `Input "launch_app_identifier" launches an application on an iOS simulator, and this session runs on ${runtimePlatform}. Run the session on an iOS simulator, or drop the launch inputs.`

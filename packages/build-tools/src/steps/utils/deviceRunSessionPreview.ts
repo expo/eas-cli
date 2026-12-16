@@ -10,6 +10,7 @@ import path from 'node:path';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import { uploadContentWithSignedUrl } from '../../storage/uploadWithSignedUrl';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { killProcessGroup } from '../../utils/processes';
 import {
   type CapturedDisplayRotation,
@@ -295,30 +296,29 @@ export async function captureDeviceRunSessionPreviewAsync({
   const directory = await mkdtemp(path.join(os.tmpdir(), 'session-preview-'));
   try {
     const options = { env, signal, timeout: 30_000, stdio: 'pipe' as const };
+    const screenshot = path.join(directory, 'screen.png');
     const preview = path.join(directory, 'preview.webp');
     let displayRotation: DisplayRotation | undefined;
-    if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
+    if (getDeviceSessionPlatform(runtimePlatform, env) === 'ios') {
       if (!captureIosScreenshotAsync) {
         throw new Error(
           'Cannot capture the iOS session preview: serve-sim screenshot capture is not configured.'
         );
       }
-      ({ displayRotation } = await captureIosPreviewAsync({
-        captureIosScreenshotAsync,
-        directory,
-        preview,
-        options,
-      }));
+      const capture = await captureIosScreenshotAsync(signal);
+      signal.throwIfAborted();
+      await writeFile(screenshot, capture.image);
+      displayRotation = capture.displayRotation;
     } else {
       ({ displayRotation } = await captureAndroidPreviewAsync({
         captureAndroidScreenshotAsync,
         device,
-        directory,
-        preview,
+        screenshot,
         options,
         logger,
       }));
     }
+    await encodePreviewAsync(runtimePlatform, screenshot, preview, options);
     const image = await readFile(preview);
     return { image, displayRotation };
   } finally {
@@ -339,39 +339,16 @@ type CaptureOptions = {
   stdio: 'pipe';
 };
 
-async function captureIosPreviewAsync({
-  captureIosScreenshotAsync,
-  directory,
-  preview,
-  options,
-}: {
-  captureIosScreenshotAsync: ScreenshotCapture;
-  directory: string;
-  preview: string;
-  options: CaptureOptions;
-}): Promise<CapturedDisplayRotation> {
-  const screenshot = path.join(directory, 'screen.png');
-  const resized = path.join(directory, 'resized.png');
-  const { image, displayRotation } = await captureIosScreenshotAsync(options.signal);
-  options.signal.throwIfAborted();
-  await writeFile(screenshot, image);
-  await spawn('sips', ['-Z', String(PREVIEW_MAX_DIMENSION), screenshot, '--out', resized], options);
-  await spawn('cwebp', ['-quiet', '-q', String(PREVIEW_QUALITY), resized, '-o', preview], options);
-  return { displayRotation };
-}
-
 async function captureAndroidPreviewAsync({
   captureAndroidScreenshotAsync,
   device,
-  directory,
-  preview,
+  screenshot,
   options,
   logger,
 }: {
   captureAndroidScreenshotAsync?: AndroidScreenshotCapture;
   device: string;
-  directory: string;
-  preview: string;
+  screenshot: string;
   options: CaptureOptions;
   logger?: bunyan;
 }): Promise<CapturedDisplayRotation> {
@@ -388,7 +365,6 @@ async function captureAndroidPreviewAsync({
     }
     serial = devices[0][0];
   }
-  const screenshot = path.join(directory, 'screen.png');
   let captured: DeviceScreenshot | undefined;
   if (captureAndroidScreenshotAsync) {
     // serve-emu captures through its streaming app, which can fail to start or stop streaming
@@ -411,7 +387,29 @@ async function captureAndroidPreviewAsync({
     // adb screencap reports no rotation.
     await captureAdbScreenshotAsync({ serial, screenshot, options });
   }
-  const displayRotation = captured?.displayRotation;
+  return { displayRotation: captured?.displayRotation };
+}
+
+async function encodePreviewAsync(
+  runtimePlatform: BuildRuntimePlatform,
+  screenshot: string,
+  preview: string,
+  options: CaptureOptions
+): Promise<void> {
+  if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
+    const resized = path.join(path.dirname(preview), 'resized.png');
+    await spawn(
+      'sips',
+      ['-Z', String(PREVIEW_MAX_DIMENSION), screenshot, '--out', resized],
+      options
+    );
+    await spawn(
+      'cwebp',
+      ['-quiet', '-q', String(PREVIEW_QUALITY), resized, '-o', preview],
+      options
+    );
+    return;
+  }
   await spawn(
     'ffmpeg',
     [
@@ -431,7 +429,6 @@ async function captureAndroidPreviewAsync({
     ],
     options
   );
-  return { displayRotation };
 }
 
 async function captureAdbScreenshotAsync({
