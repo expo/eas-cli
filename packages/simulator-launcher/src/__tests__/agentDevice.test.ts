@@ -131,6 +131,20 @@ describe('host runner configuration', () => {
     );
   });
 
+  it('lets the filesystem follow symlinks in an absolute config path', async () => {
+    const shared = path.join(home, 'shared');
+    await fs.mkdir(path.join(shared, 'child'), { recursive: true });
+    await fs.symlink(path.join(shared, 'child'), path.join(home, 'link'), 'dir');
+    await fs.writeFile(path.join(shared, 'config.json'), JSON.stringify(settings));
+    process.env.AGENT_DEVICE_CONFIG = `${home}/link/../config.json`;
+    const tool = createAgentDeviceTool();
+    await tool.prepareAsync!(signal);
+    await tool.startAsync('PHONE', signal);
+    expect(jest.mocked(commands.start).mock.calls[0][2]?.env?.AGENT_DEVICE_IOS_XCTESTRUN_FILE).toBe(
+      settings.iosXctestrunFile
+    );
+  });
+
   it.each([undefined, {}, { plugins: {} }])('needs no explicit config for %j', async config => {
     process.env.AGENT_DEVICE_HOME = home;
     if (config) {
@@ -199,7 +213,7 @@ describe('host runner configuration', () => {
   );
 
   it('requires an explicitly selected file', async () => {
-    process.env.AGENT_DEVICE_CONFIG = path.join(home, 'missing.json');
+    process.env.AGENT_DEVICE_CONFIG = path.relative(process.cwd(), path.join(home, 'missing.json'));
     await expect(createAgentDeviceTool().prepareAsync!(signal)).rejects.toMatchObject({
       code: 'ENOENT',
     });

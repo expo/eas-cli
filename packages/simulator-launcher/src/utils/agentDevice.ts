@@ -21,11 +21,16 @@ const RunnerSettings = z.object({
 // file as AGENT_DEVICE_CONFIG would override project pins and could select a remote daemon.
 async function applyRunnerSettingsAsync(env: NodeJS.ProcessEnv): Promise<void> {
   const explicit = process.env.AGENT_DEVICE_CONFIG;
-  const home = process.env.AGENT_DEVICE_HOME || '~/.agent-device';
-  const expanded = (explicit || home).replace(/^~(?=\/|$)/, () => os.homedir());
-  const file = explicit ? path.resolve(expanded) : path.join(expanded, 'config.json');
-  if (!explicit && !path.isAbsolute(file)) {
-    throw new Error('AGENT_DEVICE_HOME must be absolute or start with ~/.');
+  const source = explicit || process.env.AGENT_DEVICE_HOME || '~/.agent-device';
+  const expanded =
+    source === '~' || source.startsWith('~/') ? path.join(os.homedir(), source.slice(2)) : source;
+  // Like agent-device, preserve absolute config paths so the filesystem resolves symlinks.
+  let file = explicit ? expanded : path.join(expanded, 'config.json');
+  if (!path.isAbsolute(file)) {
+    if (!explicit) {
+      throw new Error('AGENT_DEVICE_HOME must be absolute or start with ~/.');
+    }
+    file = path.resolve(file);
   }
   const contents = await fs.readFile(file, 'utf8').catch(error => {
     if (explicit || error.code !== 'ENOENT') {
