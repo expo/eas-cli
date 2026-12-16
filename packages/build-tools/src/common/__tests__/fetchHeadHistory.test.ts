@@ -11,7 +11,6 @@ import {
   shallowCloneRepositoryAsync,
 } from '../git';
 
-// A mocked git cannot show which commits a fetch at a depth adds to a shallow clone.
 jest.unmock('fs');
 jest.unmock('node:fs');
 jest.unmock('fs/promises');

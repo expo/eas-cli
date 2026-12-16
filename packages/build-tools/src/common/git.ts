@@ -57,7 +57,6 @@ export async function shallowCloneRepositoryAsync({
   }
 }
 
-// A depth of 0 is the full history.
 function getFetchDepthArgs(depth: number): string[] {
   return depth === 0 ? ['--unshallow'] : ['--depth', String(depth)];
 }
