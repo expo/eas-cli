@@ -215,25 +215,3 @@ export function getDeviceRunSessionTokenFromEnvironmentSecrets(
 ): string | null {
   return getStringEnvironmentSecretValue(environmentSecrets, DEVICE_RUN_SESSION_TOKEN_ENV);
 }
-
-/**
- * Whether the job itself is the job of a device run session. It reads the job that www submitted,
- * so the env of a step cannot change it. In a session job, the session token is both the session
- * token secret and `robotAccessToken`. Every other job run gets a `robotAccessToken` that www
- * creates for that run, so a project secret with the session token's name (which a Workflow job
- * can have) never equals it. A Build (with a platform) is never one.
- */
-export function isDeviceRunSessionJob(
-  job:
-    | {
-        platform?: unknown;
-        secrets?: { environmentSecrets?: EnvironmentSecret[]; robotAccessToken?: string };
-      }
-    | undefined
-): boolean {
-  if (job === undefined || job.platform) {
-    return false;
-  }
-  const token = getDeviceRunSessionTokenFromEnvironmentSecrets(job.secrets?.environmentSecrets);
-  return token !== null && job.secrets?.robotAccessToken === token;
-}

@@ -1,4 +1,4 @@
-import { EnvironmentSecretType, SystemError, UserError } from '@expo/eas-build-job';
+import { SystemError, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -54,6 +54,8 @@ jest.mock('../../../utils/AndroidEmulatorUtils', () => ({
     waitForReadyAsync: jest.fn(),
     disableWindowAndTransitionAnimationsAsync: jest.fn(),
     deleteAsync: jest.fn(),
+    stopAsync: jest.fn(),
+    getSerialIdAsync: jest.fn(),
     findFreeConsolePortAsync: jest.fn(),
     expectExit: jest.fn(),
   },
@@ -65,16 +67,12 @@ const mockedAndroidUtils = jest.mocked(AndroidEmulatorUtils);
 const mockedResolveLocalEgress = jest.mocked(resolveAndroidEmulatorLocalEgressAsync);
 const mockedMkdtemp = jest.spyOn(fs.promises, 'mkdtemp');
 const mockedArch = jest.spyOn(os, 'arch');
-function createStep(
-  callInputs?: Record<string, unknown>,
-  envOverrides?: NodeJS.ProcessEnv,
-  job?: object
-) {
+function createStep(callInputs?: Record<string, unknown>, envOverrides?: NodeJS.ProcessEnv) {
   const logger = createMockLogger();
   // A new job for each step, so an exit that one test records does not reach another.
   const jobCtx = {} as CustomBuildContext;
   const fn = createStartAndroidEmulatorBuildFunction(jobCtx);
-  const globalCtx = createGlobalContextMock({ logger, staticContextContent: { job } });
+  const globalCtx = createGlobalContextMock({ logger });
   globalCtx.updateEnv({ HOME: '/home/expo', ANDROID_HOME: '/android/home', ...envOverrides });
   const step = fn.createBuildStepFromFunctionCall(globalCtx, {
     callInputs,
@@ -238,30 +236,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     });
   });
 
-  describe('baked AVD', () => {
-    // The job of a device run session: the session token is also its robot access token.
-    const sessionJob = {
-      secrets: {
-        robotAccessToken: 'session-token',
-        environmentSecrets: [
-          {
-            name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
-            value: 'session-token',
-            type: EnvironmentSecretType.STRING,
-          },
-        ],
-      },
-    };
-    // What www sends for a session with the default device.
-    const defaultSessionInputs = {
-      log_sources: ['emulator-output'],
-      device_identifier: 'medium_phone',
-      lcd_width: 720,
-      lcd_height: 1600,
-      lcd_density: 300,
-      system_image_package: 'system-images;android-35;google_apis;x86_64',
-    };
-    const snapshotPath = '/home/expo/.android/avd/EasAndroidDevice01.avd/snapshots/default_boot';
+  describe('snapshot_device_name', () => {
+    const snapshotPath = '/home/expo/.android/avd/ExpoMediumPhone.avd/snapshots/default_boot';
     const existsSync = jest.requireActual<typeof fs>('node:fs').existsSync;
     let mockedExistsSync: jest.SpyInstance;
 
@@ -275,8 +251,11 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       mockedExistsSync.mockRestore();
     });
 
-    it('starts the AVD of the image for the default session device, without sdkmanager or avdmanager', async () => {
-      const step = createStep(defaultSessionInputs, {}, sessionJob);
+    it('starts the AVD of the image, without sdkmanager or avdmanager', async () => {
+      const step = createStep({
+        snapshot_device_name: 'ExpoMediumPhone',
+        device_identifier: 'medium_phone',
+      });
       await step.executeAsync();
 
       expect(mockedSpawn.mock.calls.some(([command]) => command === 'sdkmanager')).toBe(false);
@@ -284,75 +263,61 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(mockedAndroidUtils.createAsync).not.toHaveBeenCalled();
       expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(1);
       expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ deviceName: 'EasAndroidDevice01' })
-      );
-      expect(mockedAndroidUtils.waitForReadyAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ serialId: 'emulator-default', timeoutMs: 60_000 })
+        expect.objectContaining({ deviceName: 'ExpoMediumPhone' })
       );
       expect(stepLogger(step).info).toHaveBeenCalledWith(
-        'Starting EasAndroidDevice01 from the VM image.'
+        'Starting ExpoMediumPhone from its Quick Boot snapshot in the VM image.'
       );
     });
 
-    it.each([
-      ['a job that is not a device run session', defaultSessionInputs, {}],
-      ['another device', { ...defaultSessionInputs, device_identifier: 'pixel_9' }, sessionJob],
-      ['another screen', { ...defaultSessionInputs, lcd_density: 262 }, sessionJob],
-      [
-        'another system image',
-        {
-          ...defaultSessionInputs,
-          system_image_package: 'system-images;android-36;google_apis;x86_64',
-        },
-        sessionJob,
-      ],
-      ['more than one emulator', { ...defaultSessionInputs, count: 2 }, sessionJob],
-    ])('creates a new AVD for %s', async (_, inputs, job) => {
-      await createStep(inputs, {}, job).executeAsync();
-
-      expect(mockedSpawn.mock.calls.some(([command]) => command === 'sdkmanager')).toBe(true);
-      expect(mockedAndroidUtils.createAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ deviceName: 'EasAndroidDevice01' })
+    it('fails without a snapshot of that AVD and creates nothing', async () => {
+      await expect(
+        createStep({ snapshot_device_name: 'MissingDevice' }).executeAsync()
+      ).rejects.toThrow(
+        'The VM image has no Quick Boot snapshot of the AVD MissingDevice (/home/expo/.android/avd/MissingDevice.avd/snapshots/default_boot).'
       );
+
+      expect(mockedSpawn.mock.calls.some(([command]) => command === 'sdkmanager')).toBe(false);
+      expect(mockedAndroidUtils.createAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
     });
 
-    it('creates a new AVD when the image has no baked AVD', async () => {
-      mockedExistsSync.mockImplementation(file => file !== snapshotPath && existsSync(file));
-
-      await createStep(defaultSessionInputs, {}, sessionJob).executeAsync();
-
-      expect(mockedExistsSync).toHaveBeenCalledWith(snapshotPath);
-      expect(mockedAndroidUtils.createAsync).toHaveBeenCalledTimes(1);
-    });
-
-    it('deletes the baked AVD and cold boots a new AVD when the baked AVD does not start', async () => {
+    it('stops a failed start and starts the same AVD again, without deleting it', async () => {
       mockedAndroidUtils.startAsync
         .mockResolvedValueOnce(createStartResult('emulator-5554'))
-        .mockResolvedValueOnce(createStartResult('emulator-5556'));
-      // An exit that the normal path does not retry.
-      mockedAndroidUtils.waitForReadyAsync.mockRejectedValueOnce(
-        new AndroidEmulatorExitedError('Unknown AVD name.', {
-          exitCode: 1,
-          signal: null,
-          outputTail: 'Unknown AVD name',
-          isRetryable: false,
-        })
-      );
+        .mockResolvedValueOnce(createStartResult('emulator-5556'))
+        .mockResolvedValueOnce(createStartResult('emulator-5558'));
+      mockedAndroidUtils.waitForReadyAsync
+        .mockRejectedValueOnce(new Error('boot timed out'))
+        .mockRejectedValueOnce(
+          new AndroidEmulatorExitedError('The emulator exited.', {
+            exitCode: null,
+            signal: 'SIGABRT',
+            outputTail: '',
+            isRetryable: true,
+          })
+        );
 
-      await createStep(defaultSessionInputs, {}, sessionJob).executeAsync();
+      await createStep({ snapshot_device_name: 'ExpoMediumPhone' }).executeAsync();
 
-      expect(mockedAndroidUtils.deleteAsync).toHaveBeenCalledWith({
-        deviceName: 'EasAndroidDevice01',
+      expect(mockedAndroidUtils.stopAsync).toHaveBeenCalledTimes(1);
+      expect(mockedAndroidUtils.stopAsync).toHaveBeenCalledWith({
+        serialId: 'emulator-5554',
         env: expect.any(Object),
-        skipStop: true,
       });
-      expect(mockedAndroidUtils.createAsync).toHaveBeenCalledTimes(1);
-      expect(mockedAndroidUtils.deleteAsync.mock.invocationCallOrder[0]).toBeLessThan(
-        mockedAndroidUtils.createAsync.mock.invocationCallOrder[0]
-      );
-      expect(mockedAndroidUtils.waitForReadyAsync).toHaveBeenLastCalledWith(
-        expect.objectContaining({ serialId: 'emulator-5556', timeoutMs: 120_000 })
-      );
+      expect(mockedAndroidUtils.deleteAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.createAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(3);
+      for (const [options] of mockedAndroidUtils.startAsync.mock.calls) {
+        expect(options.deviceName).toBe('ExpoMediumPhone');
+      }
+    });
+
+    it('rejects more than one emulator', async () => {
+      await expect(
+        createStep({ snapshot_device_name: 'ExpoMediumPhone', count: 2 }).executeAsync()
+      ).rejects.toThrow('snapshot_device_name supports one emulator.');
+      expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
     });
   });
 

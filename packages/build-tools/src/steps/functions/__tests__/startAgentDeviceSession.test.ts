@@ -1,5 +1,5 @@
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
-import { EnvironmentSecretType, UserError } from '@expo/eas-build-job';
+import { UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
 import { testAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
@@ -111,24 +111,6 @@ async function flushAsync(): Promise<void> {
   }
 }
 
-/**
- * The job that www submits for a device run session: the session token is both the session token
- * secret and `robotAccessToken`.
- */
-const SESSION_JOB = {
-  secrets: {
-    robotAccessToken: 'session-token',
-    environmentSecrets: [
-      {
-        name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
-        value: 'session-token',
-        type: EnvironmentSecretType.STRING,
-      },
-    ],
-  },
-};
-let stepJob: object = SESSION_JOB;
-
 function runStep(
   runtimePlatform: BuildRuntimePlatform,
   inputValues: Record<string, unknown> = {},
@@ -141,7 +123,7 @@ function runStep(
   const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
   const global = createGlobalContextMock({
     runtimePlatform,
-    staticContextContent: { job: stepJob },
+    staticContextContent: { job: { secrets: { robotAccessToken: 'robot-token' } } },
   });
   const inputs = Object.fromEntries(
     (buildFunction.inputProviders ?? []).map(provider => {
@@ -190,7 +172,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         jest.requireActual('../../utils/androidEmulatorLogs').getAndroidEmulatorLogCapture
       );
     deviceLaunch = undefined;
-    stepJob = SESSION_JOB;
     jest.clearAllMocks();
     jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue(null);
     jest.mocked(startLocalEgressGuardRelayAsync).mockResolvedValue(undefined);
@@ -599,23 +580,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
   });
 
-  it('does not allow the baked AVD for a job that is not a device run session', async () => {
-    // A workflow job that uses this step, with a session ID in its step env and a project secret
-    // named like the session token.
-    stepJob = {
-      ...SESSION_JOB,
-      secrets: { ...SESSION_JOB.secrets, robotAccessToken: 'workflow-job-run-token' },
-    };
-
-    await runStep(BuildRuntimePlatform.LINUX, {}, undefined, ctx, false, {
-      DEVICE_RUN_SESSION_ID: 'session',
-    });
-
-    expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ allowBakedAvd: false })
-    );
-  });
-
   it('boots the Android Emulator with the device inputs', async () => {
     await runStep(BuildRuntimePlatform.LINUX, {
       device_identifier: 'pixel_7',
@@ -633,8 +597,10 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdWidth: 720,
         lcdHeight: 1600,
         lcdDensity: 300,
-        allowBakedAvd: true,
       })
+    );
+    expect(jest.mocked(startAndroidEmulatorAsync).mock.calls[0][0].snapshotDeviceName).toBe(
+      undefined
     );
 
     expect(launchApplicationAsync).toHaveBeenCalledWith(
@@ -643,6 +609,20 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     // The remote session reports it so clients can attach to an archive session's app.
     await expect((sessionDevice() as { ready: Promise<unknown> }).ready).resolves.toBe(
       'dev.example.app'
+    );
+  });
+
+  it('passes snapshot_device_name to the Android Emulator boot', async () => {
+    await runStep(BuildRuntimePlatform.LINUX, {
+      device_identifier: 'medium_phone',
+      snapshot_device_name: 'ExpoMediumPhone',
+    });
+
+    expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deviceName: 'EasAndroidDevice01',
+        snapshotDeviceName: 'ExpoMediumPhone',
+      })
     );
   });
 
@@ -811,6 +791,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       'lcd_width',
       'lcd_height',
       'lcd_density',
+      'snapshot_device_name',
       'install_app_path',
       'build_id',
       'application_archive_url',
