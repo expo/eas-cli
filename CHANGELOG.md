@@ -2,6 +2,19 @@
 
 This is the log of notable changes to EAS CLI and related packages.
 
+## [28.5.0](https://github.com/expo/eas-cli/releases/tag/v28.5.0) - 2026-12-16
+
+### 🎉 New features
+
+- [eas-cli] Add `eas observe:feedback` to show the feedback that app users send with `Observe.reportFeedback`, `eas observe:feedback:view` to show one report, and `eas observe:feedback:set-status` to mark a report as reviewed or done. ([#5121](https://github.com/expo/eas-cli/pull/5121) by [@kadikraman](https://github.com/kadikraman))
+
+### 🐛 Bug fixes
+
+- [build-tools] Deny the Claude Code agent of `eas/run_agent` every MCP tool that the `allowed_tools` of its server leaves out. ([#5108](https://github.com/expo/eas-cli/pull/5108) by [@AHGIJMKLKKZNPJKQR](https://github.com/AHGIJMKLKKZNPJKQR))
+- [build-tools] Stop the Claude Code agent of `eas/run_agent` from attaching files that its prompt `@`-mentions, and update Claude Code to 2.1.347. ([#5114](https://github.com/expo/eas-cli/pull/5114) by [@AHGIJMKLKKZNPJKQR](https://github.com/AHGIJMKLKKZNPJKQR))
+- [build-tools] Find the failure screenshot of a Maestro flow whose name is over 234 bytes. Maestro 2.12.0 and later cut the name of the flow's output directory and add a hash, so the directory no longer matched the flow. ([#5109](https://github.com/expo/eas-cli/pull/5109) by [@hSATAC](https://github.com/hSATAC))
+- [build-tools] Find the failure screenshot of a Maestro flow on iOS jobs when the flow name has a character with two Unicode forms, such as `é`. Java 17 on macOS writes the name of the flow's output directory in decomposed form, so the directory did not match the flow. ([#5110](https://github.com/expo/eas-cli/pull/5110) by [@hSATAC](https://github.com/hSATAC))
+
 ## [28.4.1](https://github.com/expo/eas-cli/releases/tag/v28.4.1) - 2026-12-15
 
 ### 🐛 Bug fixes

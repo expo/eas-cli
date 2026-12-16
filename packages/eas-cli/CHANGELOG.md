@@ -1,5 +1,11 @@
 # eas-cli
 
+## 28.5.0
+
+### Minor Changes
+
+- Add `eas observe:feedback` to show the feedback that app users send with `Observe.reportFeedback`, `eas observe:feedback:view` to show one report, and `eas observe:feedback:set-status` to mark a report as reviewed or done. ([#5121](https://github.com/expo/eas-cli/pull/5121) by [@kadikraman](https://github.com/kadikraman))
+
 ## 28.4.1
 
 No changes in this release.

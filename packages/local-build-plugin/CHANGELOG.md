@@ -1,5 +1,9 @@
 # eas-cli-local-build-plugin
 
+## 28.5.0
+
+No changes in this release.
+
 ## 28.4.1
 
 No changes in this release.
