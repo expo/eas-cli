@@ -94,6 +94,7 @@ beforeEach(async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   environment = { ...process.env };
   process.env.EXPO_SIMULATOR_STARTUP = '1';
+  process.env.AGENT_DEVICE_VERSION = '0.21.48';
   process.env.ARGENT_EVENT_LOG = path.join(root, 'argent-events');
   active = [];
   jobs = [];
@@ -319,6 +320,7 @@ test('concurrent starts acquire one session and record the exact package version
 test.each([undefined, 'latest', '^0.13'])(
   'start does not claim a resolved version for selector %s',
   async version => {
+    jest.spyOn(commands, 'runOwnedAsync').mockResolvedValue('0.13.3\n');
     if (version === undefined) {
       delete process.env.SERVE_SIM_VERSION;
     } else {

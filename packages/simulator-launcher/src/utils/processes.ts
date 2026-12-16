@@ -17,11 +17,13 @@ export const commands = {
     args: string[],
     {
       signal,
+      env,
       captureStdout = false,
       detached = false,
       logPath,
     }: {
       signal?: AbortSignal;
+      env?: NodeJS.ProcessEnv;
       captureStdout?: boolean;
       /** Lead a new process group so cleanup can stop children that respawn. */
       detached?: boolean;
@@ -59,6 +61,7 @@ export const commands = {
               : 'inherit'
             : ['ignore', logFd, logFd],
         signal,
+        env,
         detached,
       });
     } finally {
@@ -113,13 +116,23 @@ export const commands = {
       ...(detached && child.pid ? { processGroupId: child.pid } : {}),
     };
   },
-  async runAsync(file: string, args: string[], signal?: AbortSignal): Promise<string> {
-    return await commands.start(file, args, { signal, captureStdout: true }).resultPromise;
+  async runAsync(
+    file: string,
+    args: string[],
+    signal?: AbortSignal,
+    env?: NodeJS.ProcessEnv
+  ): Promise<string> {
+    return await commands.start(file, args, { signal, env, captureStdout: true }).resultPromise;
   },
   /** Finite tool preparation: cancellation stops the whole owned group before returning. */
-  async runOwnedAsync(file: string, args: string[], signal: AbortSignal): Promise<string> {
+  async runOwnedAsync(
+    file: string,
+    args: string[],
+    signal: AbortSignal,
+    env?: NodeJS.ProcessEnv
+  ): Promise<string> {
     signal.throwIfAborted();
-    const handle = commands.start(file, args, { detached: true, captureStdout: true });
+    const handle = commands.start(file, args, { detached: true, env, captureStdout: true });
     let stopping: Promise<void> | undefined;
     const stop = (): void => {
       stopping ??= terminateProcessGroupAsync(handle);

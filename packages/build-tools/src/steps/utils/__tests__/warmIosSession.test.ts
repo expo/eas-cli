@@ -121,6 +121,56 @@ it('reads the agent-device server after tool preparation', async () => {
   expect(session!.tools).toEqual({ pid: 20, port: 4310, token: 'agent-token' });
 });
 
+describe('warm agent-device replay', () => {
+  const daemon = { pid: 20, httpPort: 4310, token: 'agent-token', version: '0.22.5' };
+  const ad = {
+    package: '@agent-device/replay',
+    backend: 'ad',
+    version: daemon.version,
+    state: 'active',
+  };
+  const maestro = { ...ad, package: '@agent-device/maestro', backend: 'maestro' };
+
+  it.each([
+    { version: '0.21.48', plugins: undefined },
+    { version: '0.22.5', plugins: [maestro, { platform: 'ios' }, ad] },
+  ])('accepts a ready $version daemon without a version in the claim', async registration => {
+    jest.spyOn(fs, 'readFile').mockResolvedValue(JSON.stringify({ ...daemon, ...registration }));
+    const session = await tryClaimWarmIosSessionAsync({ engine: 'agent-device', env, logger });
+    await session!.prepareToolsAsync();
+    expect(session!.tools?.pid).toBe(daemon.pid);
+  });
+
+  it.each([
+    { reason: 'old launcher', plugins: undefined },
+    { reason: 'missing native replay', plugins: [maestro] },
+    { reason: 'missing Maestro', plugins: [ad] },
+    { reason: 'failed registration', plugins: [ad, { ...maestro, state: 'failed' }] },
+    { reason: 'stale plugin', plugins: [{ ...ad, version: '0.22.4' }, maestro] },
+    { reason: 'wrong backend', plugins: [{ ...ad, backend: 'maestro' }, maestro] },
+  ])('rejects adoption before sharing a 0.22 daemon with $reason', async ({ plugins }) => {
+    jest.spyOn(fs, 'readFile').mockResolvedValue(JSON.stringify({ ...daemon, plugins }));
+    const session = await tryClaimWarmIosSessionAsync({ engine: 'agent-device', env, logger });
+    await expect(session!.prepareToolsAsync()).rejects.toThrow('missing a replay backend');
+    expect(session!.tools).toBeUndefined();
+    expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain(daemon.token);
+  });
+
+  it('checks the claim when the daemon omits its version and rejects a stale daemon', async () => {
+    jest
+      .mocked(runSimulatorLauncherAsync)
+      .mockResolvedValueOnce(JSON.stringify({ ...claim, agentDeviceVersion: '0.22.5' }));
+    jest
+      .spyOn(fs, 'readFile')
+      .mockResolvedValueOnce(JSON.stringify({ ...daemon, version: undefined }))
+      .mockResolvedValueOnce(JSON.stringify({ ...daemon, version: '0.21.48' }));
+    const session = await tryClaimWarmIosSessionAsync({ engine: 'agent-device', env, logger });
+    await expect(session!.prepareToolsAsync()).rejects.toThrow('missing a replay backend');
+    await expect(session!.prepareToolsAsync()).rejects.toThrow('does not match');
+    expect(session!.tools).toBeUndefined();
+  });
+});
+
 it('uses the Argent identity validated by the launcher without scanning state files again', async () => {
   const tools = { pid: 30, port: 3201, token: 'argent-token' };
   const readDirectory = jest.spyOn(fs, 'readdir');

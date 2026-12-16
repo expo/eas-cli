@@ -7,10 +7,17 @@ import { deferred } from './helpers';
 
 jest.mock('../utils/processes');
 
+let environment: NodeJS.ProcessEnv;
 beforeEach(() => {
+  environment = { ...process.env };
+  process.env.AGENT_DEVICE_VERSION = '0.21.48';
   jest.resetAllMocks();
   jest.mocked(commands.runAsync).mockResolvedValue('');
   jest.mocked(stopProcessAndDescendantsAsync).mockResolvedValue();
+});
+
+afterEach(() => {
+  process.env = environment;
 });
 
 it('prepares at once, starts after serve-sim, and reports a failure before cancellation', async () => {
@@ -67,7 +74,8 @@ it('stops agent-device mid-prepare without reporting it, and stops the daemon', 
     expect(commands.runAsync).toHaveBeenCalledWith(
       'bunx',
       expect.arrayContaining(['daemon', 'stop']),
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      undefined
     );
     expect(onFailure).not.toHaveBeenCalled();
   } finally {
@@ -86,7 +94,8 @@ it('stops the agent-device daemon even when the prepare process cannot be stoppe
   expect(commands.runAsync).toHaveBeenCalledWith(
     'bunx',
     expect.arrayContaining(['daemon', 'stop']),
-    expect.any(AbortSignal)
+    expect.any(AbortSignal),
+    undefined
   );
   // The prepare process stays owned, so a later stop tries it again.
   await tool.stopAsync();
