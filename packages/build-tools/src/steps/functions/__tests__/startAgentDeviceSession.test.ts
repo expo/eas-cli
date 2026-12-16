@@ -112,8 +112,8 @@ async function flushAsync(): Promise<void> {
 }
 
 /**
- * The job that www submits for a device run session: a job run whose only credential is the
- * session token, as a secret and as `robotAccessToken`.
+ * The job that www submits for a device run session: the session token is both the session token
+ * secret and `robotAccessToken`.
  */
 const SESSION_JOB = {
   secrets: {
@@ -603,16 +603,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     // A workflow job that uses this step, with a session ID in its step env and a project secret
     // named like the session token.
     stepJob = {
-      secrets: {
-        robotAccessToken: 'workflow-job-run-token',
-        environmentSecrets: [
-          {
-            name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
-            value: 'session-token',
-            type: EnvironmentSecretType.STRING,
-          },
-        ],
-      },
+      ...SESSION_JOB,
+      secrets: { ...SESSION_JOB.secrets, robotAccessToken: 'workflow-job-run-token' },
     };
 
     await runStep(BuildRuntimePlatform.LINUX, {}, undefined, ctx, false, {
@@ -641,7 +633,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdWidth: 720,
         lcdHeight: 1600,
         lcdDensity: 300,
-        // The session starts one emulator, so it can use the baked AVD.
         allowBakedAvd: true,
       })
     );

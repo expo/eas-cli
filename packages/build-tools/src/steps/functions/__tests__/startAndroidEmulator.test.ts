@@ -239,7 +239,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
   });
 
   describe('baked AVD', () => {
-    // The job of a device run session: its only credential is the session token.
+    // The job of a device run session: the session token is also its robot access token.
     const sessionJob = {
       secrets: {
         robotAccessToken: 'session-token',
@@ -290,7 +290,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         expect.objectContaining({ serialId: 'emulator-default', timeoutMs: 60_000 })
       );
       expect(stepLogger(step).info).toHaveBeenCalledWith(
-        'Using the EasAndroidDevice01 AVD and its Quick Boot snapshot from the VM image.'
+        'Starting EasAndroidDevice01 from the VM image.'
       );
     });
 

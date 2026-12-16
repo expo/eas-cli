@@ -37,7 +37,7 @@ describe(isDeviceRunSessionJob, () => {
     type: EnvironmentSecretType.STRING,
   };
 
-  it('accepts the job of a session, whose only credential is the session token', () => {
+  it('accepts the job of a session, whose session token is also its robot access token', () => {
     expect(
       isDeviceRunSessionJob({
         secrets: { robotAccessToken: TOKEN, environmentSecrets: [sessionToken] },
