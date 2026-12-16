@@ -230,6 +230,8 @@ describe(runAgentAsync, () => {
       '--verbose',
       '--tools',
       '',
+      '--permission-mode',
+      'dontAsk',
       '--allowedTools',
       'mcp__expo__*',
       '--mcp-config',
