@@ -57,11 +57,17 @@ export async function shallowCloneRepositoryAsync({
   }
 }
 
+function getFetchDepthArgs(depth: number): string[] {
+  return depth === 0 ? ['--unshallow'] : ['--depth', String(depth)];
+}
+
 export async function fetchAndCheckoutRefAsync({
   ref,
+  depth = 1,
   repositoryDirectory,
 }: {
   ref: string;
+  depth?: number;
   repositoryDirectory: string;
 }): Promise<void> {
   if (!(await fs.pathExists(path.join(repositoryDirectory, '.git')))) {
@@ -76,7 +82,7 @@ export async function fetchAndCheckoutRefAsync({
   const refToFetch =
     type === 'branch' ? `refs/heads/${name}` : type === 'tag' ? `refs/tags/${name}` : name;
   try {
-    await spawn('git', ['fetch', 'origin', '--depth', '1', '--no-tags', refToFetch], {
+    await spawn('git', ['fetch', 'origin', ...getFetchDepthArgs(depth), '--no-tags', refToFetch], {
       cwd: repositoryDirectory,
     });
     if (type === 'tag') {
@@ -94,6 +100,37 @@ export async function fetchAndCheckoutRefAsync({
     throw new UserError(
       'EAS_CHECKOUT_FAILED_TO_CHECKOUT_REF',
       `Failed to fetch and check out ref "${ref}". Make sure it is a branch, tag, or commit SHA reachable in the source repository.`,
+      { cause: err }
+    );
+  }
+}
+
+export async function fetchHeadHistoryAsync({
+  depth,
+  repositoryDirectory,
+}: {
+  depth: number;
+  repositoryDirectory: string;
+}): Promise<void> {
+  if (!(await fs.pathExists(path.join(repositoryDirectory, '.git')))) {
+    throw new UserError(
+      'EAS_CHECKOUT_NOT_A_GIT_REPOSITORY',
+      `Cannot fetch the history of the checked out commit: ${repositoryDirectory} is not a Git repository.`
+    );
+  }
+
+  try {
+    const { stdout } = await spawn('git', ['rev-parse', 'HEAD'], { cwd: repositoryDirectory });
+    await spawn(
+      'git',
+      ['fetch', 'origin', ...getFetchDepthArgs(depth), '--no-tags', stdout.trim()],
+      { cwd: repositoryDirectory }
+    );
+  } catch (err) {
+    // Git output is not relayed because it may contain the credentialed repository URL.
+    throw new UserError(
+      'EAS_CHECKOUT_FAILED_TO_FETCH_HISTORY',
+      `Failed to fetch the history of the checked out commit (fetch_depth: ${depth}).`,
       { cause: err }
     );
   }

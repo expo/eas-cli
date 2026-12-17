@@ -2,7 +2,11 @@ import { SystemError, UserError } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
 
-import { fetchAndCheckoutRefAsync, stripRepositoryCredentialsAsync } from '../git';
+import {
+  fetchAndCheckoutRefAsync,
+  fetchHeadHistoryAsync,
+  stripRepositoryCredentialsAsync,
+} from '../git';
 
 jest.mock('@expo/turtle-spawn');
 
@@ -115,6 +119,36 @@ describe(fetchAndCheckoutRefAsync, () => {
     expect(spawn).toHaveBeenCalledTimes(2);
   });
 
+  it('fetches the ref at the given depth', async () => {
+    await fetchAndCheckoutRefAsync({
+      ref: 'refs/heads/feature/add-icon',
+      depth: 5,
+      repositoryDirectory,
+    });
+
+    expect(spawn).toHaveBeenNthCalledWith(
+      1,
+      'git',
+      ['fetch', 'origin', '--depth', '5', '--no-tags', 'refs/heads/feature/add-icon'],
+      { cwd: repositoryDirectory }
+    );
+  });
+
+  it('fetches the full history of the ref at depth 0', async () => {
+    await fetchAndCheckoutRefAsync({
+      ref: 'refs/heads/feature/add-icon',
+      depth: 0,
+      repositoryDirectory,
+    });
+
+    expect(spawn).toHaveBeenNthCalledWith(
+      1,
+      'git',
+      ['fetch', 'origin', '--unshallow', '--no-tags', 'refs/heads/feature/add-icon'],
+      { cwd: repositoryDirectory }
+    );
+  });
+
   it('throws when the directory is not a git repository', async () => {
     await vol.promises.mkdir('/not-a-repo', { recursive: true });
 
@@ -144,6 +178,76 @@ describe(fetchAndCheckoutRefAsync, () => {
     });
     const error = await promise.catch(err => err);
     expect(error.message).toContain('Failed to fetch and check out ref "main"');
+    expect(error.message).not.toContain('ghs_secret123');
+  });
+});
+
+describe(fetchHeadHistoryAsync, () => {
+  const headCommit = '0123456789abcdef0123456789abcdef01234567';
+
+  beforeEach(async () => {
+    await vol.promises.mkdir(`${repositoryDirectory}/.git`, { recursive: true });
+  });
+
+  it('fetches the checked out commit at the given depth', async () => {
+    jest.mocked(spawn).mockResolvedValueOnce({ stdout: `${headCommit}\n` } as never);
+
+    await fetchHeadHistoryAsync({ depth: 5, repositoryDirectory });
+
+    expect(spawn).toHaveBeenNthCalledWith(1, 'git', ['rev-parse', 'HEAD'], {
+      cwd: repositoryDirectory,
+    });
+    expect(spawn).toHaveBeenNthCalledWith(
+      2,
+      'git',
+      ['fetch', 'origin', '--depth', '5', '--no-tags', headCommit],
+      { cwd: repositoryDirectory }
+    );
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches the full history of the checked out commit at depth 0', async () => {
+    jest.mocked(spawn).mockResolvedValueOnce({ stdout: `${headCommit}\n` } as never);
+
+    await fetchHeadHistoryAsync({ depth: 0, repositoryDirectory });
+
+    expect(spawn).toHaveBeenNthCalledWith(
+      2,
+      'git',
+      ['fetch', 'origin', '--unshallow', '--no-tags', headCommit],
+      { cwd: repositoryDirectory }
+    );
+  });
+
+  it('throws when the directory is not a git repository', async () => {
+    await vol.promises.mkdir('/not-a-repo', { recursive: true });
+
+    await expect(
+      fetchHeadHistoryAsync({ depth: 5, repositoryDirectory: '/not-a-repo' })
+    ).rejects.toMatchObject({ errorCode: 'EAS_CHECKOUT_NOT_A_GIT_REPOSITORY' });
+
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('wraps git errors in a UserError without relaying git output', async () => {
+    const gitError = Object.assign(new Error('git exited with non-zero code: 128'), {
+      stderr:
+        "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/expo/app.git/': The requested URL returned error: 403",
+    });
+    jest
+      .mocked(spawn)
+      .mockResolvedValueOnce({ stdout: `${headCommit}\n` } as never)
+      .mockRejectedValueOnce(gitError);
+
+    const promise = fetchHeadHistoryAsync({ depth: 5, repositoryDirectory });
+
+    await expect(promise).rejects.toBeInstanceOf(UserError);
+    await expect(promise).rejects.toMatchObject({
+      errorCode: 'EAS_CHECKOUT_FAILED_TO_FETCH_HISTORY',
+      cause: gitError,
+    });
+    const error = await promise.catch(err => err);
+    expect(error.message).toContain('fetch_depth: 5');
     expect(error.message).not.toContain('ghs_secret123');
   });
 });
