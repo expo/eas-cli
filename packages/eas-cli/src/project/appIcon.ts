@@ -11,6 +11,7 @@ import {
   getIctoolPathAsync,
   isIconComposerFileAsync,
 } from './iconComposer';
+import { findNativeProjectIconsAsync } from './nativeProjectIcon';
 import { Client as VcsClient } from '../vcs/vcs';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
@@ -23,7 +24,7 @@ const FINGERPRINT_VERSION = 'v1';
 
 /** The app's icon: one image, an Android adaptive icon, or an Xcode `.icon` file. */
 export interface AppIcon {
-  /** The app config field that the icon came from. */
+  /** Where the icon came from: an app config field, or a path in a native project. */
   field: string;
   /** The image, the foreground layer of an adaptive icon, or the `.icon` directory. */
   path: string;
@@ -43,7 +44,8 @@ export interface AppIconSource {
 
 /**
  * The app's icon, or null. The app config wins: `icon`, `ios.icon` (an image, its `light` variant,
- * or a `.icon` file), `android.icon`, then `android.adaptiveIcon`.
+ * or a `.icon` file), `android.icon`, then `android.adaptiveIcon`. Only when the app config sets no
+ * icon, the Xcode and Android projects are searched, so that fully native apps have an icon too.
  *
  * Files that builds do not include (by `.gitignore` or `.easignore` in `vcsClient`) are skipped, so that
  * a laptop and a build server choose the same icon. Whether the icon is a template icon is for
@@ -52,7 +54,14 @@ export interface AppIconSource {
 export async function findAppIconAsync(
   projectDir: string,
   exp: ExpoConfig,
-  { vcsClient }: { vcsClient?: VcsClient } = {}
+  {
+    vcsClient,
+    signal,
+  }: {
+    vcsClient?: VcsClient;
+    /** Stops the search of native projects. */
+    signal?: AbortSignal;
+  } = {}
 ): Promise<AppIcon | null> {
   const isIgnored = vcsClient ? createVcsIgnoreFilter(vcsClient) : async () => false;
   const isUsableAsync = async (
@@ -105,6 +114,18 @@ export async function findAppIconAsync(
     };
   }
 
+  // Any icon field, even one that EAS CLI cannot use, means that the app config sets the icon.
+  const appConfigSetsAnIcon = [exp.icon, exp.ios?.icon, exp.android?.icon, adaptiveIcon].some(
+    value => value !== undefined && value !== null
+  );
+  if (appConfigSetsAnIcon) {
+    return null;
+  }
+  for (const icon of await findNativeProjectIconsAsync(projectDir, { signal })) {
+    if (await isUsableAsync(icon.path, icon.iconComposer ? 'icon' : 'image')) {
+      return icon;
+    }
+  }
   return null;
 }
 
