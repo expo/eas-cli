@@ -1,15 +1,18 @@
 import { BuildContext, uploadWithSignedUrl } from '@expo/build-tools';
-import { Job, errors } from '@expo/eas-build-job';
+import { EnvironmentSecretType, Job, errors } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import { randomBytes, randomUUID } from 'crypto';
 import { vol } from 'memfs';
 import { Response } from 'node-fetch';
 
+import { Event } from '../external/analytics';
+import { createBuildLoggerWithSecretsFilter } from '../logger';
 import {
   uploadApplicationArchiveAsync,
   uploadBuildArtifactsAsync,
   uploadDebugSymbolsAsync,
   uploadSourceMapAsync,
+  uploadWithAnalyticsAsync,
   uploadWorkflowArtifactAsync,
 } from '../upload';
 import { TurtleFetchError, turtleFetch } from '../utils/turtleFetch';
@@ -34,11 +37,36 @@ jest.mock('../config', () => ({
     base: {
       name: 'test',
     },
+    gcs: {},
+    http: {},
   },
   sentry: {},
   rudderstack: {},
   wwwApiV2BaseUrl: 'https://api.expo.test/v2/',
 }));
+
+describe(uploadWithAnalyticsAsync, () => {
+  it('masks secrets in the failure reason that analytics gets', async () => {
+    const { cleanUp } = await createBuildLoggerWithSecretsFilter({
+      environmentSecrets: [
+        { name: 'TOKEN', value: 'hunter2-secret', type: EnvironmentSecretType.STRING },
+      ],
+    });
+    const analytics = { logEvent: jest.fn() };
+    const error = new Error('hunter2-secret.ipa not found');
+
+    await expect(
+      uploadWithAnalyticsAsync(async () => {
+        throw error;
+      }, analytics as any)
+    ).rejects.toBe(error);
+    await cleanUp();
+
+    expect(analytics.logEvent).toHaveBeenCalledWith(Event.ARTIFACT_UPLOAD_FAIL, {
+      reason: '**************.ipa not found',
+    });
+  });
+});
 
 describe(uploadApplicationArchiveAsync.name, () => {
   it('should throw if configuration is missing', async () => {

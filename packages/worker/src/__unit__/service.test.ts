@@ -1,4 +1,4 @@
-import { Datadog } from '@expo/build-tools';
+import { Datadog, Sentry } from '@expo/build-tools';
 import { Job, errors } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
@@ -10,6 +10,7 @@ import { createBuildLoggerWithSecretsFilter } from '../logger';
 import BuildService, { getExpoPackageVersionAsync } from '../service';
 
 jest.mock('fs');
+jest.mock('timers/promises', () => ({ setTimeout: jest.fn(async () => {}) }));
 jest.mock('@expo/build-tools', () => {
   const actual = jest.requireActual('@expo/build-tools');
   return {
@@ -45,6 +46,7 @@ jest.mock('../logger', () => ({
     level: jest.fn(),
   },
   createBuildLoggerWithSecretsFilter: jest.fn(),
+  maskJobSecrets: jest.fn((value: string) => value.replace('hunter2-secret', '******')),
 }));
 
 const buildMock = jest.mocked(build);
@@ -102,6 +104,48 @@ describe(getExpoPackageVersionAsync, () => {
       errorCode: 'EAS_BUILD_EXPO_PACKAGE_VERSION_INVALID',
     });
     await expect(getExpoPackageVersionAsync(buildContext)).rejects.toBeInstanceOf(errors.UserError);
+  });
+});
+
+describe('BuildService error report', () => {
+  it('reports the output of a failed command that is a Buffer', async () => {
+    const capture = jest.spyOn(Sentry, 'capture').mockImplementation(() => {});
+    createBuildLoggerWithSecretsFilterMock.mockRejectedValue(
+      Object.assign(new Error('command failed'), {
+        stderr: Buffer.from('command output'),
+      })
+    );
+    const service = new BuildService();
+    service.finishError = jest.fn(async () => {});
+
+    await (service as any).startBuildInternal({
+      job: {} as Job,
+      metadata: {},
+      projectId: 'project-id',
+      initiatingUserId: 'user-id',
+    });
+
+    expect(capture).toHaveBeenCalledWith(expect.any(String), expect.any(Error), {
+      tags: expect.anything(),
+      extras: expect.objectContaining({
+        stderr: 'command output',
+      }),
+    });
+    expect(service.finishError).toHaveBeenCalled();
+    capture.mockRestore();
+  });
+
+  it('masks secrets in the error message that the launcher gets', async () => {
+    const send = jest.fn();
+    const service = new BuildService();
+    service.setWS({ send } as any);
+    service.checkForHangingWorker = jest.fn();
+
+    await service.finishError(new errors.UserError('CODE', 'failed with hunter2-secret'), null);
+
+    const externalBuildError = expect.objectContaining({ message: 'failed with ******' });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ externalBuildError }));
+    expect((service as any).state.stateResponse()).toMatchObject({ externalBuildError });
   });
 });
 

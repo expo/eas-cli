@@ -74,7 +74,7 @@ export class XcodeBuildLogger {
           if (!this.reportedFormatterError) {
             this.reportedFormatterError = true;
             Sentry.capture('xcpretty formatter failed to parse xcodebuild logs', err, {
-              extras: { data: data.toString().slice(-2000) },
+              extras: { data: data.toString() },
             });
           }
           this.logger.info(data.toString());
