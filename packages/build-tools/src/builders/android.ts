@@ -4,6 +4,7 @@ import path from 'path';
 
 import { runBuilderWithHooksAsync } from './common';
 import { runCustomBuildAsync } from './custom';
+import { runGradleBuildAsync } from './gradle';
 import { restoreCredentials } from '../android/credentials';
 import {
   ensureLFLineEndingsInGradlewScript,
@@ -45,6 +46,9 @@ import { Hook, runHookIfPresent } from '../utils/hooks';
 import { prepareExecutableAsync } from '../utils/prepareBuildExecutable';
 
 export default async function androidBuilder(ctx: BuildContext<Android.Job>): Promise<Artifacts> {
+  if (ctx.job.builder !== undefined) {
+    return await runGradleBuildAsync(ctx);
+  }
   if (ctx.job.mode === BuildMode.BUILD) {
     await prepareExecutableAsync(ctx);
     return await runBuilderWithHooksAsync(ctx, buildAsync);

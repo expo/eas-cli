@@ -1,14 +1,13 @@
-import { ErrorCode, Ios, Step, SystemError, UserError } from '@expo/eas-build-job';
+import { Ios, Step } from '@expo/eas-build-job';
 import {
   BuildStepGlobalContext,
   BuildWorkflow,
   StepsConfigParser,
   createLocalCompositeFunctionLoader,
-  errors,
 } from '@expo/steps';
 import path from 'node:path';
 
-import { prepareProjectForStepsAsync } from './prepareProjectForSteps';
+import { runBuilderWorkflowAsync } from './builderWorkflow';
 import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
 import { findAndUploadXcodeBuildLogsAsync } from '../ios/xcodeBuildLogs';
@@ -24,72 +23,9 @@ import { createInstallXcodePodsBuildFunction } from '../steps/functions/xcode/in
 import { createSetXcodeBuildNumberBuildFunction } from '../steps/functions/xcode/setXcodeBuildNumber';
 
 export async function runXcodeBuildAsync(ctx: BuildContext<Ios.Job>): Promise<Artifacts> {
-  validateXcodeJob(ctx.job);
-
-  const customBuildCtx = new CustomBuildContext(ctx);
-  await prepareProjectForStepsAsync(ctx, customBuildCtx.projectSourceDirectory);
-  const globalContext = new BuildStepGlobalContext(customBuildCtx, /* skipCleanup */ false);
-  let workflow: BuildWorkflow;
-  try {
-    workflow = await createXcodeWorkflowAsync(globalContext, customBuildCtx, ctx.job.hooks);
-  } catch (parseError) {
-    const reasons: unknown[] =
-      parseError instanceof errors.BuildWorkflowError ? parseError.errors : [parseError];
-    if (await isWorkflowValidWithoutHooksAsync(customBuildCtx)) {
-      throw new UserError(
-        ErrorCode.HOOKS_ERROR,
-        `The job's hooks are invalid: ${reasons
-          .map(reason => (reason instanceof Error ? reason.message : String(reason)))
-          .join('; ')}. Hooks use the same syntax as workflow steps.`,
-        { cause: parseError }
-      );
-    }
-    if (parseError instanceof errors.BuildWorkflowError) {
-      for (const err of parseError.errors) {
-        ctx.logger.error({ err });
-      }
-    }
-    throw parseError;
-  }
-  try {
-    await workflow.executeAsync();
-  } catch (err: any) {
-    err.artifacts = ctx.artifacts;
-    throw err;
-  } finally {
+  return await runBuilderWorkflowAsync(ctx, createXcodeWorkflowAsync, async () => {
     await findAndUploadXcodeBuildLogsAsync(ctx, { logger: ctx.logger });
-    await customBuildCtx.drainPendingMetricUploads();
-  }
-  return ctx.artifacts;
-}
-
-export function validateXcodeJob(job: Ios.Job): void {
-  const { error } = Ios.JobSchema.validate(job, {
-    allowUnknown: true,
-    convert: false,
-    abortEarly: false,
   });
-  if (error) {
-    throw new SystemError(
-      `EAS created an Xcode build job that is not valid: ${error.message}. Your project did not cause this. Run the build again, and contact Expo support if it keeps failing.`,
-      { trackingCode: 'INVALID_BUILDER_JOB' }
-    );
-  }
-}
-
-async function isWorkflowValidWithoutHooksAsync(
-  customBuildCtx: CustomBuildContext<Ios.Job>
-): Promise<boolean> {
-  try {
-    await createXcodeWorkflowAsync(
-      new BuildStepGlobalContext(customBuildCtx, /* skipCleanup */ false),
-      customBuildCtx,
-      /* hooks */ undefined
-    );
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function createXcodeWorkflowAsync(
