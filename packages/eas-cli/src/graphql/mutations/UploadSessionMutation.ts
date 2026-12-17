@@ -20,6 +20,27 @@ export interface SignedUrl {
   bucketKey: string;
 }
 
+/**
+ * A plain string, not a `gql` document, so that GraphQL codegen does not check it against a
+ * production schema that does not have `appIconFingerprint` yet.
+ * TODO: add `appIconFingerprint` to CreateAppScopedUploadSessionMutation once it is in production.
+ */
+const CREATE_APP_SCOPED_UPLOAD_SESSION_WITH_APP_ICON_FINGERPRINT_MUTATION = `
+  mutation CreateAppScopedUploadSessionWithAppIconFingerprintMutation(
+    $appID: ID!
+    $type: AppUploadSessionType!
+    $appIconFingerprint: String!
+  ) {
+    uploadSession {
+      createAppScopedUploadSession(
+        appID: $appID
+        type: $type
+        appIconFingerprint: $appIconFingerprint
+      )
+    }
+  }
+`;
+
 export const UploadSessionMutation = {
   async createUploadSessionAsync(
     graphqlClient: ExpoGraphqlClient,
@@ -110,6 +131,30 @@ export const UploadSessionMutation = {
         )
         .toPromise()
     );
+    return data.uploadSession.createAppScopedUploadSession;
+  },
+  /**
+   * An upload session for the project icon that also stores the app icon's fingerprint, so that
+   * builds know that the image shows that app icon. Throws on servers without the argument.
+   */
+  async createProfileImageUploadSessionWithAppIconFingerprintAsync(
+    graphqlClient: ExpoGraphqlClient,
+    { appID, appIconFingerprint }: { appID: string; appIconFingerprint: string }
+  ): Promise<SignedUrl> {
+    // Not withErrorHandlingAsync, which prints transient errors: the caller falls back.
+    const { data, error } = await graphqlClient
+      .mutation<{ uploadSession: { createAppScopedUploadSession: SignedUrl } }>(
+        CREATE_APP_SCOPED_UPLOAD_SESSION_WITH_APP_ICON_FINGERPRINT_MUTATION,
+        { appID, type: AppUploadSessionType.ProfileImageUpload, appIconFingerprint },
+        { noRetry: true }
+      )
+      .toPromise();
+    if (error) {
+      throw error;
+    }
+    if (!data) {
+      throw new Error('Returned query result data is null!');
+    }
     return data.uploadSession.createAppScopedUploadSession;
   },
 };

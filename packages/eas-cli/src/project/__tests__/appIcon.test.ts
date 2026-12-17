@@ -27,6 +27,17 @@ describe(findAppIconAsync, () => {
     ).resolves.toEqual({ field: 'android.icon', path: '/app/assets/android.png' });
   });
 
+  it('uses a .icon file and the light variant of ios.icon', async () => {
+    vol.fromJSON({ '/app/assets/app.icon/icon.json': '{}' });
+
+    await expect(
+      findAppIconAsync(projectDir, {
+        ...baseExp,
+        ios: { icon: { light: './assets/app.icon', dark: './assets/dark.icon' } },
+      } as ExpoConfig)
+    ).resolves.toEqual({ field: 'ios.icon', path: '/app/assets/app.icon', iconComposer: true });
+  });
+
   it('uses the adaptive icon with its background', async () => {
     vol.fromJSON({ '/app/fg.png': 'fg', '/app/bg.png': 'bg' });
 
@@ -112,8 +123,55 @@ describe(getAppIconSourceAsync, () => {
     const red = await getAppIconSourceAsync(icon('#FF0000'));
     const blue = await getAppIconSourceAsync(icon('#0000FF'));
 
-    expect(red.sourceFiles).toEqual(blue.sourceFiles);
-    expect(red.fingerprint).not.toEqual(blue.fingerprint);
+    expect(red?.sourceFiles).toEqual(blue?.sourceFiles);
+    expect(red?.fingerprint).not.toEqual(blue?.fingerprint);
+  });
+
+  it('accepts a .icon file with 50 layer images', async () => {
+    vol.fromJSON({
+      '/app/app.icon/icon.json': '{}',
+      ...Object.fromEntries(
+        Array.from({ length: 50 }, (_, i) => [`/app/app.icon/Assets/layer-${i}.png`, `${i}`])
+      ),
+    });
+
+    expect(
+      (
+        await getAppIconSourceAsync({
+          field: 'ios.icon',
+          path: '/app/app.icon',
+          iconComposer: true,
+        })
+      )?.sourceFiles
+    ).toHaveLength(50);
+  });
+
+  it('is null for a .icon file that expo.dev cannot accept', async () => {
+    const icon = { field: 'ios.icon', path: '/app/app.icon', iconComposer: true as const };
+    vol.fromJSON({ '/app/app.icon/icon.json': '{}' });
+    await expect(getAppIconSourceAsync(icon)).resolves.toBeNull();
+
+    vol.fromJSON(
+      Object.fromEntries(
+        Array.from({ length: 51 }, (_, i) => [`/app/app.icon/Assets/layer-${i}.png`, `${i}`])
+      )
+    );
+    await expect(getAppIconSourceAsync(icon)).resolves.toBeNull();
+  });
+
+  it('changes the fingerprint of a .icon file when only icon.json changes', async () => {
+    vol.fromJSON({ '/app/app.icon/icon.json': '{"a":1}', '/app/app.icon/Assets/logo.png': 'logo' });
+    const icon = { field: 'ios.icon', path: '/app/app.icon', iconComposer: true as const };
+    const before = await getAppIconSourceAsync(icon);
+
+    vol.writeFileSync('/app/app.icon/icon.json', '{"a":2}');
+    const after = await getAppIconSourceAsync(icon);
+
+    expect(before?.sourceFiles).toEqual([
+      { role: 'ICON_COMPOSER_ASSET', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+    ]);
+    expect(after?.sourceFiles).toEqual(before?.sourceFiles);
+    expect(after?.fingerprint).not.toEqual(before?.fingerprint);
   });
 
   it('gives the same fingerprint for colors that draw the same', async () => {
@@ -125,7 +183,7 @@ describe(getAppIconSourceAsync, () => {
           path: '/app/fg.png',
           adaptiveIcon: { backgroundImagePath: null, backgroundColor },
         })
-      ).fingerprint;
+      )?.fingerprint ?? '';
 
     const white = await fingerprintOfAsync('#FFFFFF');
     await expect(fingerprintOfAsync('#fff')).resolves.toBe(white);

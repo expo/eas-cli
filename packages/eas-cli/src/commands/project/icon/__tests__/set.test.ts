@@ -3,13 +3,24 @@ import { vol } from 'memfs';
 
 import { ExpoGraphqlClient } from '../../../../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppUploadSessionType } from '../../../../graphql/generated';
+import { UploadSessionMutation } from '../../../../graphql/mutations/UploadSessionMutation';
 import { AppQuery } from '../../../../graphql/queries/AppQuery';
-import { uploadAppScopedFileAtPathToGCSAsync } from '../../../../uploads';
+import { getAppIconSourceAsync } from '../../../../project/appIcon';
+import { getPrivateExpoConfigAsync } from '../../../../project/expoConfig';
+import {
+  uploadAppScopedFileAtPathToGCSAsync,
+  uploadFileToSignedUrlAsync,
+} from '../../../../uploads';
 import { sleepAsync } from '../../../../utils/promise';
+import { resolveVcsClient } from '../../../../vcs';
+import { Client as VcsClient } from '../../../../vcs/vcs';
+import Log from '../../../../log';
 import ProjectIconSet from '../set';
 
 jest.mock('fs');
+jest.mock('../../../../graphql/mutations/UploadSessionMutation');
 jest.mock('../../../../graphql/queries/AppQuery');
+jest.mock('../../../../project/expoConfig');
 jest.mock('../../../../log');
 jest.mock('../../../../ora', () => ({
   ora: jest.fn(() => {
@@ -25,11 +36,18 @@ jest.mock('../../../../ora', () => ({
 }));
 jest.mock('../../../../uploads');
 jest.mock('../../../../utils/promise');
+jest.mock('../../../../vcs');
 
 const mockByIdAsync = jest.mocked(AppQuery.byIdAsync);
 const mockByIdProfileImageUrlAsync = jest.mocked(AppQuery.byIdProfileImageUrlAsync);
 const mockUploadAsync = jest.mocked(uploadAppScopedFileAtPathToGCSAsync);
 const mockSleepAsync = jest.mocked(sleepAsync);
+const mockCreateSessionWithFingerprintAsync = jest.mocked(
+  UploadSessionMutation.createProfileImageUploadSessionWithAppIconFingerprintAsync
+);
+const mockUploadToSignedUrlAsync = jest.mocked(uploadFileToSignedUrlAsync);
+const mockGetPrivateExpoConfigAsync = jest.mocked(getPrivateExpoConfigAsync);
+const mockIsFileIgnoredAsync = jest.fn<Promise<boolean>, [string]>();
 
 function getMockOclifConfig(): Config {
   const config = new Config({ root: __dirname });
@@ -57,6 +75,12 @@ describe(ProjectIconSet, () => {
       now += ms;
     });
 
+    mockGetPrivateExpoConfigAsync.mockResolvedValue({ name: 'My App', slug: 'my-app' });
+    mockIsFileIgnoredAsync.mockResolvedValue(false);
+    jest.mocked(resolveVcsClient).mockReturnValue({
+      getRootPathAsync: async () => '/app',
+      isFileIgnoredAsync: mockIsFileIgnoredAsync,
+    } as unknown as VcsClient);
     mockByIdAsync.mockResolvedValue({
       id: projectId,
       fullName: '@test-account/test-project',
@@ -74,6 +98,7 @@ describe(ProjectIconSet, () => {
     // @ts-expect-error getContextAsync is protected
     jest.spyOn(command, 'getContextAsync').mockResolvedValue({
       projectId,
+      projectDir: '/app',
       loggedIn: { graphqlClient },
     });
     return command;
@@ -95,6 +120,115 @@ describe(ProjectIconSet, () => {
       path: '/app/icon.png',
     });
     expect(mockByIdProfileImageUrlAsync).toHaveBeenCalledTimes(3);
+    expect(mockCreateSessionWithFingerprintAsync).not.toHaveBeenCalled();
+  });
+
+  describe('when the app icon is an Xcode .icon file', () => {
+    const uploadSession = {
+      url: 'https://storage.example.com/upload',
+      headers: {},
+      bucketKey: 'profile-images/upload',
+    };
+
+    beforeEach(() => {
+      vol.fromJSON({
+        '/app/icon.png': 'fake-png-bytes',
+        '/app/assets/app.icon/icon.json': '{}',
+        '/app/assets/app.icon/Assets/logo.png': 'logo',
+      });
+      mockGetPrivateExpoConfigAsync.mockResolvedValue({
+        name: 'My App',
+        slug: 'my-app',
+        ios: { icon: './assets/app.icon' },
+      });
+      mockByIdProfileImageUrlAsync
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('https://example.com/new.png');
+      mockCreateSessionWithFingerprintAsync.mockResolvedValue(uploadSession);
+    });
+
+    it('uploads the image with the fingerprint of the .icon file', async () => {
+      await createCommand(['/app/icon.png']).runAsync();
+
+      // The same fingerprint as builds send, so that builds stop asking for the image.
+      const buildSource = await getAppIconSourceAsync({
+        field: 'ios.icon',
+        path: '/app/assets/app.icon',
+        iconComposer: true,
+      });
+      expect(mockCreateSessionWithFingerprintAsync).toHaveBeenCalledWith(graphqlClient, {
+        appID: projectId,
+        appIconFingerprint: buildSource?.fingerprint,
+      });
+      expect(mockUploadToSignedUrlAsync).toHaveBeenCalledWith('/app/icon.png', uploadSession, {
+        signal: expect.any(AbortSignal),
+      });
+      expect(mockUploadAsync).not.toHaveBeenCalled();
+    });
+
+    it('uploads the image without the fingerprint when the server rejects it', async () => {
+      mockCreateSessionWithFingerprintAsync.mockRejectedValue(
+        new Error('Unknown argument "appIconFingerprint"')
+      );
+
+      await createCommand(['/app/icon.png']).runAsync();
+
+      expect(mockUploadToSignedUrlAsync).not.toHaveBeenCalled();
+      expect(mockUploadAsync).toHaveBeenCalledTimes(1);
+      expect(Log.warn).not.toHaveBeenCalled();
+    });
+
+    it('uploads the image without the fingerprint when the fingerprint cannot be computed', async () => {
+      mockGetPrivateExpoConfigAsync.mockRejectedValue(new Error('Invalid app config'));
+
+      await createCommand(['/app/icon.png']).runAsync();
+
+      expect(mockCreateSessionWithFingerprintAsync).not.toHaveBeenCalled();
+      expect(mockUploadAsync).toHaveBeenCalledTimes(1);
+      expect(Log.warn).not.toHaveBeenCalled();
+    });
+
+    it('retries a failed upload with a new session that has the fingerprint', async () => {
+      mockUploadToSignedUrlAsync.mockRejectedValueOnce(new Error('Upload failed'));
+
+      await createCommand(['/app/icon.png']).runAsync();
+
+      expect(mockCreateSessionWithFingerprintAsync).toHaveBeenCalledTimes(2);
+      expect(mockUploadToSignedUrlAsync).toHaveBeenCalledTimes(2);
+      expect(mockUploadAsync).not.toHaveBeenCalled();
+    });
+
+    it('warns when the session for the retry cannot be created', async () => {
+      mockUploadToSignedUrlAsync.mockRejectedValueOnce(new Error('Upload failed'));
+      mockCreateSessionWithFingerprintAsync
+        .mockResolvedValueOnce(uploadSession)
+        .mockRejectedValueOnce(new Error('Server error'));
+
+      await createCommand(['/app/icon.png']).runAsync();
+
+      expect(mockUploadAsync).toHaveBeenCalledTimes(1);
+      expect(Log.warn).toHaveBeenCalled();
+    });
+
+    it('uploads the image without the fingerprint when both uploads with it fail', async () => {
+      mockUploadToSignedUrlAsync.mockRejectedValue(new Error('Upload failed'));
+
+      await createCommand(['/app/icon.png']).runAsync();
+
+      expect(mockCreateSessionWithFingerprintAsync).toHaveBeenCalledTimes(2);
+      expect(mockUploadAsync).toHaveBeenCalledTimes(1);
+      expect(Log.warn).toHaveBeenCalled();
+    });
+
+    it('does not use a .icon file that builds leave out', async () => {
+      mockIsFileIgnoredAsync.mockResolvedValue(true);
+
+      await createCommand(['/app/icon.png']).runAsync();
+
+      expect(mockIsFileIgnoredAsync).toHaveBeenCalledWith('assets/app.icon/icon.json');
+      expect(mockCreateSessionWithFingerprintAsync).not.toHaveBeenCalled();
+      expect(mockUploadAsync).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('succeeds when the project had no icon before', async () => {
