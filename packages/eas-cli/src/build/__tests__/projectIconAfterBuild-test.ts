@@ -1,5 +1,6 @@
 import { ExpoConfig } from '@expo/config';
 import { vol } from 'memfs';
+import { PNG } from 'pngjs';
 
 import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppMutation } from '../../graphql/mutations/AppMutation';
@@ -28,6 +29,12 @@ const uploadSession = {
   headers: {},
   bucketKey: 'profile-images/upload',
 };
+
+function pngBytes(): Buffer {
+  const image = new PNG({ width: 4, height: 4 });
+  image.data.fill(200);
+  return PNG.sync.write(image);
+}
 
 async function runAsync(exp: ExpoConfig): Promise<void> {
   await maybeUpdateProjectIconAfterBuildAsync(graphqlClient, {
@@ -85,6 +92,46 @@ it('uploads the icon when expo.dev needs it', async () => {
     signal: expect.any(AbortSignal),
   });
   expect(Log.withTick).toHaveBeenCalledWith(expect.stringContaining('./assets/icon.png'));
+});
+
+it('draws an adaptive icon, uploads it, and removes the drawn image', async () => {
+  vol.mkdirSync('/app/assets', { recursive: true });
+  vol.writeFileSync('/app/assets/foreground.png', pngBytes());
+  mockRequestAppIconSyncAsync.mockResolvedValue({
+    needed: true,
+    skipReason: null,
+    uploadSession,
+  });
+
+  await runAsync({
+    name: 'My App',
+    slug: 'my-app',
+    android: {
+      adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#FF0000' },
+    },
+  });
+
+  expect(mockRequestAppIconSyncAsync.mock.calls[0][1].sourceFiles).toEqual([
+    { role: 'FOREGROUND', sha256: expect.any(String) },
+  ]);
+  const uploadedPath = mockUploadAsync.mock.calls[0][0];
+  expect(uploadedPath).toMatch(/app-icon-.*\.png$/);
+  expect(vol.existsSync(uploadedPath)).toBe(false);
+});
+
+it('removes the drawn image when the upload fails', async () => {
+  vol.mkdirSync('/app/assets', { recursive: true });
+  vol.writeFileSync('/app/assets/foreground.png', pngBytes());
+  mockRequestAppIconSyncAsync.mockResolvedValue({ needed: true, skipReason: null, uploadSession });
+  mockUploadAsync.mockRejectedValue(new Error('Upload failed'));
+
+  await runAsync({
+    name: 'My App',
+    slug: 'my-app',
+    android: { adaptiveIcon: { foregroundImage: './assets/foreground.png' } },
+  });
+
+  expect(vol.existsSync(mockUploadAsync.mock.calls[0][0])).toBe(false);
 });
 
 it('skips icons that builds do not include', async () => {
