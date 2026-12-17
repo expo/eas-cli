@@ -566,7 +566,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     }
 
     beforeEach(() => {
-      mockedInstall.mockReset().mockResolvedValue({ library: LIBRARY, backend: 'default' });
+      mockedInstall.mockReset().mockResolvedValue(LIBRARY);
       mockedAndroidUtils.findFreeConsolePortAsync
         .mockReset()
         .mockResolvedValueOnce(5554)
@@ -584,7 +584,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
 
       expect(mockedInstall).toHaveBeenCalledWith({
         version: '0.1.0',
-        backend: 'default',
+        backend: undefined,
         env: expect.any(Object),
         logger: expect.anything(),
       });
@@ -600,7 +600,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     });
 
     it('starts the NVIDIA agent with the host GPU and selects the NVIDIA backend for expo-device-hub', async () => {
-      mockedInstall.mockResolvedValue({ library: NVIDIA_LIBRARY, backend: 'nvidia' });
+      mockedInstall.mockResolvedValue(NVIDIA_LIBRARY);
       mockedAndroidUtils.startAsync
         .mockRejectedValueOnce(new Error('emulator did not start'))
         .mockResolvedValue(createStartResult('emulator-5556'));
@@ -614,6 +614,11 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
 
       await step.executeAsync();
 
+      const nvidiaSmi = mockedSpawn.mock.calls.findIndex(([command]) => command === 'nvidia-smi');
+      expect(nvidiaSmi).not.toBe(-1);
+      expect(mockedSpawn.mock.invocationCallOrder[nvidiaSmi]).toBeLessThan(
+        mockedInstall.mock.invocationCallOrder[0]
+      );
       expect(mockedInstall).toHaveBeenCalledWith({
         version: '0.2.0',
         backend: 'nvidia',
@@ -641,12 +646,45 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       );
     });
 
-    it('starts the default agent without renderer arguments when the NVIDIA backend falls back', async () => {
+    it('fails before the install and the emulator start when nvidia-smi fails', async () => {
+      mockedSpawn.mockImplementation((async (command: string) => {
+        if (command === 'nvidia-smi') {
+          throw new Error('nvidia-smi exited with non-zero code: 9');
+        }
+        return { stdout: '', stderr: '' };
+      }) as any);
+      const step = createStep({
+        experimental_emulator_capture_version: '0.2.0',
+        experimental_emulator_capture_backend: 'nvidia',
+      });
+
+      await expect(step.executeAsync()).rejects.toThrow(
+        expect.objectContaining({ errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE' })
+      );
+
+      expect(mockedInstall).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.createAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
+    });
+
+    it('fails without starting the emulator when the NVIDIA agent cannot be installed', async () => {
+      mockedInstall.mockRejectedValue(
+        new UserError('EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE', 'No NVIDIA agent.')
+      );
+      const step = createStep({
+        experimental_emulator_capture_version: '0.1.0',
+        experimental_emulator_capture_backend: 'nvidia',
+      });
+
+      await expect(step.executeAsync()).rejects.toThrow('No NVIDIA agent.');
+
+      expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
+      expect(step.globalCtx.env).not.toHaveProperty('EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY');
+    });
+
+    it('removes a backend variable from the job env for the default backend', async () => {
       const step = createStep(
-        {
-          experimental_emulator_capture_version: '0.2.0',
-          experimental_emulator_capture_backend: 'nvidia',
-        },
+        { experimental_emulator_capture_version: '0.1.0' },
         { TMPDIR: '/tmp/job', EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia' }
       );
 
@@ -662,7 +700,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     });
 
     it('sets no capture variables for the NVIDIA backend on another console port', async () => {
-      mockedInstall.mockResolvedValue({ library: NVIDIA_LIBRARY, backend: 'nvidia' });
+      mockedInstall.mockResolvedValue(NVIDIA_LIBRARY);
       mockedAndroidUtils.startAsync.mockResolvedValue(createStartResult('emulator-5560'));
       const step = createStep(
         {
@@ -709,7 +747,12 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         experimental_emulator_capture_backend: '',
       }).executeAsync();
 
-      expect(mockedInstall).toHaveBeenCalledWith(expect.objectContaining({ backend: 'default' }));
+      expect(mockedInstall).toHaveBeenCalledWith(expect.objectContaining({ backend: undefined }));
+      expect(mockedSpawn).not.toHaveBeenCalledWith(
+        'nvidia-smi',
+        expect.anything(),
+        expect.anything()
+      );
     });
 
     it('uses the temporary directory rule of Node when TMPDIR is empty', async () => {

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { installIsolatedNpmPackageAsync } from '../../../utils/installIsolatedNpmPackageAsync';
 import {
-  findNvidiaDriverProblemAsync,
+  assertNvidiaGpuAvailableAsync,
   installEmulatorCaptureAsync,
   parseExperimentalEmulatorCaptureBackendInput,
   parseExperimentalEmulatorCaptureVersionInput,
@@ -96,41 +96,47 @@ describe(parseExperimentalEmulatorCaptureBackendInput, () => {
   });
 });
 
-describe(findNvidiaDriverProblemAsync, () => {
-  it('finds no problem when nvidia-smi exits 0', async () => {
+describe(assertNvidiaGpuAvailableAsync, () => {
+  it('resolves when nvidia-smi exits 0', async () => {
     mockedSpawn.mockResolvedValue({ stdout: '', stderr: '' } as any);
     const env = { PATH: '/usr/bin' };
 
-    await expect(findNvidiaDriverProblemAsync(env)).resolves.toBeUndefined();
+    await expect(assertNvidiaGpuAvailableAsync(env)).resolves.toBeUndefined();
     expect(mockedSpawn).toHaveBeenCalledWith('nvidia-smi', [], {
       env,
       signal: expect.any(AbortSignal),
     });
   });
 
-  it('returns the reason when nvidia-smi fails', async () => {
-    mockedSpawn.mockRejectedValue(new Error('spawn nvidia-smi ENOENT'));
+  it('throws with the nvidia-smi error as the cause when nvidia-smi fails', async () => {
+    const cause = new Error('spawn nvidia-smi ENOENT');
+    mockedSpawn.mockRejectedValue(cause);
 
-    await expect(findNvidiaDriverProblemAsync({})).resolves.toBe(
-      'nvidia-smi did not find a working NVIDIA driver (spawn nvidia-smi ENOENT)'
+    const error = await assertNvidiaGpuAvailableAsync({}).catch(err => err);
+
+    expect(error).toBeInstanceOf(UserError);
+    expect(error).toMatchObject({
+      errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE',
+      cause,
+    });
+    expect(error.message).toMatch(
+      /^nvidia-smi did not find a working NVIDIA GPU \(spawn nvidia-smi ENOENT\)\. .*Run the job on a Linux runner with an NVIDIA GPU/
     );
   });
 });
 
 describe(installEmulatorCaptureAsync, () => {
   const env = { PATH: '/usr/bin', EAS_BUILD_NPM_CACHE_URL: 'https://npm-cache.example' };
+  const nvidiaUnavailable = expect.objectContaining({
+    errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE',
+  });
 
   it('installs the package in its own directory and returns its agent library', async () => {
     setHost('linux', 'x64');
-    installFiles(AGENT);
+    installFiles(AGENT, NVIDIA_AGENT);
     const logger = createMockLogger();
 
-    const capture = await installEmulatorCaptureAsync({
-      version: '0.1.0',
-      backend: 'default',
-      env,
-      logger,
-    });
+    const library = await installEmulatorCaptureAsync({ version: '0.1.0', env, logger });
 
     expect(mockedInstall).toHaveBeenCalledWith({
       packageSpec: 'expo-emulator-capture@0.1.0',
@@ -140,101 +146,79 @@ describe(installEmulatorCaptureAsync, () => {
       logger,
       signal: expect.any(AbortSignal),
     });
-    expect(capture).toEqual({
-      library: path.join(mockedInstall.mock.calls[0][0].directory, AGENT),
-      backend: 'default',
-    });
+    expect(library).toBe(path.join(mockedInstall.mock.calls[0][0].directory, AGENT));
   });
 
-  it('returns the NVIDIA agent library when the host has a working NVIDIA driver', async () => {
+  it('returns the NVIDIA agent library for the nvidia backend', async () => {
     setHost('linux', 'x64');
     installFiles(AGENT, NVIDIA_AGENT);
-    const findNvidiaDriverProblem = jest.fn().mockResolvedValue(undefined);
     const logger = createMockLogger();
 
-    const capture = await installEmulatorCaptureAsync({
+    const library = await installEmulatorCaptureAsync({
       version: '0.2.0',
       backend: 'nvidia',
       env,
       logger,
-      findNvidiaDriverProblem,
     });
 
-    expect(capture).toEqual({
-      library: path.join(mockedInstall.mock.calls[0][0].directory, NVIDIA_AGENT),
-      backend: 'nvidia',
-    });
-    expect(findNvidiaDriverProblem).toHaveBeenCalledWith(env);
+    expect(library).toBe(path.join(mockedInstall.mock.calls[0][0].directory, NVIDIA_AGENT));
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it('uses the default agent library when the package has no NVIDIA agent', async () => {
+  it('throws for the nvidia backend when the package has no NVIDIA agent', async () => {
     setHost('linux', 'x64');
     installFiles(AGENT);
-    const findNvidiaDriverProblem = jest.fn().mockResolvedValue(undefined);
-    const logger = createMockLogger();
 
-    const capture = await installEmulatorCaptureAsync({
-      version: '0.1.0',
-      backend: 'nvidia',
-      env,
-      logger,
-      findNvidiaDriverProblem,
-    });
-
-    expect(capture).toEqual({
-      library: path.join(mockedInstall.mock.calls[0][0].directory, AGENT),
-      backend: 'default',
-    });
-    expect(findNvidiaDriverProblem).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /^expo-emulator-capture@0\.1\.0 has no NVIDIA agent at .*libexpo_emulator_capture_nvidia\.so\. The emulator capture uses the default backend\.$/
-      )
+    await expect(
+      installEmulatorCaptureAsync({
+        version: '0.1.0',
+        backend: 'nvidia',
+        env,
+        logger: createMockLogger(),
+      })
+    ).rejects.toThrow(
+      expect.objectContaining({
+        errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE',
+        message: expect.stringMatching(
+          /^expo-emulator-capture@0\.1\.0 has no NVIDIA agent at .*libexpo_emulator_capture_nvidia\.so\. .*expo-emulator-capture 0\.2\.0 or later/
+        ),
+      })
     );
   });
 
-  it('uses the default agent library when the host has no working NVIDIA driver', async () => {
+  it('throws for the nvidia backend when the install fails', async () => {
     setHost('linux', 'x64');
-    installFiles(AGENT, NVIDIA_AGENT);
-    const findNvidiaDriverProblem = jest
-      .fn()
-      .mockResolvedValue('nvidia-smi did not find a working NVIDIA driver (exit code 9)');
-    const logger = createMockLogger();
+    const cause = new Error('npm error 404');
+    mockedInstall.mockRejectedValue(cause);
 
-    const capture = await installEmulatorCaptureAsync({
-      version: '0.2.0',
-      backend: 'nvidia',
-      env,
-      logger,
-      findNvidiaDriverProblem,
-    });
-
-    expect(capture).toEqual({
-      library: path.join(mockedInstall.mock.calls[0][0].directory, AGENT),
-      backend: 'default',
-    });
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'nvidia-smi did not find a working NVIDIA driver (exit code 9). The emulator capture uses the default backend.'
+    await expect(
+      installEmulatorCaptureAsync({
+        version: '0.2.0',
+        backend: 'nvidia',
+        env,
+        logger: createMockLogger(),
+      })
+    ).rejects.toThrow(
+      expect.objectContaining({
+        errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE',
+        message: expect.stringMatching(/^Could not install expo-emulator-capture@0\.2\.0\. /),
+        cause,
+      })
     );
   });
 
-  it('does not probe the NVIDIA driver for the default backend', async () => {
-    setHost('linux', 'x64');
-    installFiles(AGENT, NVIDIA_AGENT);
-    const findNvidiaDriverProblem = jest.fn();
+  it('throws for the nvidia backend on a host that is not Linux x86-64', async () => {
+    setHost('darwin', 'arm64');
 
-    await installEmulatorCaptureAsync({
-      version: '0.2.0',
-      backend: 'default',
-      env,
-      logger: createMockLogger(),
-      findNvidiaDriverProblem,
-    });
-
-    expect(findNvidiaDriverProblem).not.toHaveBeenCalled();
+    await expect(
+      installEmulatorCaptureAsync({
+        version: '0.2.0',
+        backend: 'nvidia',
+        env,
+        logger: createMockLogger(),
+      })
+    ).rejects.toThrow(nvidiaUnavailable);
+    expect(mockedInstall).not.toHaveBeenCalled();
   });
 
   it('returns undefined when the install fails', async () => {
@@ -243,7 +227,7 @@ describe(installEmulatorCaptureAsync, () => {
     const logger = createMockLogger();
 
     await expect(
-      installEmulatorCaptureAsync({ version: '0.1.0', backend: 'default', env, logger })
+      installEmulatorCaptureAsync({ version: '0.1.0', env, logger })
     ).resolves.toBeUndefined();
     expect(logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ err: expect.any(Error) }),
@@ -257,7 +241,7 @@ describe(installEmulatorCaptureAsync, () => {
     const logger = createMockLogger();
 
     await expect(
-      installEmulatorCaptureAsync({ version: 'latest', backend: 'default', env, logger })
+      installEmulatorCaptureAsync({ version: 'latest', env, logger })
     ).resolves.toBeUndefined();
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('expo-emulator-capture@latest has no Linux x86-64 agent at')
@@ -269,7 +253,7 @@ describe(installEmulatorCaptureAsync, () => {
     const logger = createMockLogger();
 
     await expect(
-      installEmulatorCaptureAsync({ version: '0.1.0', backend: 'default', env, logger })
+      installEmulatorCaptureAsync({ version: '0.1.0', env, logger })
     ).resolves.toBeUndefined();
     expect(mockedInstall).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Linux x86-64'));

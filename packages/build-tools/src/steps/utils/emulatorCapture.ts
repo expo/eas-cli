@@ -36,10 +36,10 @@ const LINUX_NVIDIA_AGENT_LIBRARY = path.join(
   'libexpo_emulator_capture_nvidia.so'
 );
 /**
- * The capture agent that the emulator preloads. `default` is the x264 agent. `nvidia` is the
- * CUDA/NVENC agent.
+ * The capture agent that the emulator preloads: `nvidia` is the CUDA/NVENC agent. Without a
+ * backend, the emulator preloads the default x264 agent.
  */
-export type EmulatorCaptureBackend = 'default' | 'nvidia';
+export type EmulatorCaptureBackend = 'nvidia';
 /**
  * expo-device-hub reads this variable: `nvidia` or unset. It throws at startup when the variable
  * and the agent library select different backends.
@@ -76,7 +76,9 @@ export function parseExperimentalEmulatorCaptureVersionInput(value: unknown): st
 }
 
 /** The requested capture backend: `nvidia`, or undefined for the default backend. */
-export function parseExperimentalEmulatorCaptureBackendInput(value: unknown): 'nvidia' | undefined {
+export function parseExperimentalEmulatorCaptureBackendInput(
+  value: unknown
+): EmulatorCaptureBackend | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
   }
@@ -89,43 +91,44 @@ export function parseExperimentalEmulatorCaptureBackendInput(value: unknown): 'n
   return value;
 }
 
-/**
- * Why the NVIDIA agent cannot run on this host, or undefined when `nvidia-smi` finds a working
- * driver.
- */
-export async function findNvidiaDriverProblemAsync(env: BuildStepEnv): Promise<string | undefined> {
+/** Throws when `nvidia-smi` does not find a working NVIDIA driver and GPU on this host. */
+export async function assertNvidiaGpuAvailableAsync(env: BuildStepEnv): Promise<void> {
   try {
     await spawn('nvidia-smi', [], {
       env,
       signal: AbortSignal.timeout(NVIDIA_SMI_TIMEOUT_MS),
     });
-    return undefined;
   } catch (err) {
-    return `nvidia-smi did not find a working NVIDIA driver (${err instanceof Error ? err.message : String(err)})`;
+    throw createNvidiaUnavailableError(
+      `nvidia-smi did not find a working NVIDIA GPU (${err instanceof Error ? err.message : String(err)}).`,
+      err
+    );
   }
 }
 
 /**
- * Installs the agent package and returns the path of its library and the backend that the
- * library uses. For the `nvidia` backend, it uses the default library after a warning when the
- * package has no NVIDIA agent or the host has no working NVIDIA driver. Returns undefined after a
- * warning when the agent cannot run on this host or the install fails. The emulator then starts
- * as it does without the capture.
+ * Installs the agent package and returns the path of its library. For the default backend, it
+ * returns undefined after a warning when the agent cannot run on this host or the install fails.
+ * The emulator then starts as it does without the capture. For the `nvidia` backend, it throws
+ * instead: a session that asks for the GPU must not run without it.
  */
 export async function installEmulatorCaptureAsync({
   version,
   backend,
   env,
   logger,
-  findNvidiaDriverProblem = findNvidiaDriverProblemAsync,
 }: {
   version: string;
-  backend: EmulatorCaptureBackend;
+  backend?: EmulatorCaptureBackend;
   env: BuildStepEnv;
   logger: bunyan;
-  findNvidiaDriverProblem?: (env: BuildStepEnv) => Promise<string | undefined>;
-}): Promise<{ library: string; backend: EmulatorCaptureBackend } | undefined> {
+}): Promise<string | undefined> {
   if (process.platform !== 'linux' || process.arch !== 'x64') {
+    if (backend === 'nvidia') {
+      throw createNvidiaUnavailableError(
+        `The NVIDIA emulator capture runs only on Linux x86-64 hosts, and this host is ${process.platform} ${process.arch}.`
+      );
+    }
     logger.warn(
       `The experimental emulator capture runs only on Linux x86-64 hosts. The emulator starts without ${PACKAGE_NAME}.`
     );
@@ -144,6 +147,9 @@ export async function installEmulatorCaptureAsync({
       signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS),
     });
   } catch (err) {
+    if (backend === 'nvidia') {
+      throw createNvidiaUnavailableError(`Could not install ${PACKAGE_NAME}@${version}.`, err);
+    }
     logger.warn(
       { err },
       `Could not install ${PACKAGE_NAME}@${version}. The emulator starts without it.`
@@ -152,13 +158,12 @@ export async function installEmulatorCaptureAsync({
   }
   if (backend === 'nvidia') {
     const nvidiaLibrary = path.join(directory, LINUX_NVIDIA_AGENT_LIBRARY);
-    const problem = fs.existsSync(nvidiaLibrary)
-      ? await findNvidiaDriverProblem(env)
-      : `${PACKAGE_NAME}@${version} has no NVIDIA agent at ${nvidiaLibrary}`;
-    if (!problem) {
-      return { library: nvidiaLibrary, backend: 'nvidia' };
+    if (!fs.existsSync(nvidiaLibrary)) {
+      throw createNvidiaUnavailableError(
+        `${PACKAGE_NAME}@${version} has no NVIDIA agent at ${nvidiaLibrary}.`
+      );
     }
-    logger.warn(`${problem}. The emulator capture uses the default backend.`);
+    return nvidiaLibrary;
   }
   const library = path.join(directory, LINUX_AGENT_LIBRARY);
   if (!fs.existsSync(library)) {
@@ -167,5 +172,13 @@ export async function installEmulatorCaptureAsync({
     );
     return undefined;
   }
-  return { library, backend: 'default' };
+  return library;
+}
+
+function createNvidiaUnavailableError(problem: string, cause?: unknown): UserError {
+  return new UserError(
+    'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE',
+    `${problem} experimental_emulator_capture_backend is "nvidia", so the emulator does not start without the NVIDIA emulator capture. Run the job on a Linux runner with an NVIDIA GPU and use ${PACKAGE_NAME} 0.2.0 or later, or remove experimental_emulator_capture_backend.`,
+    { cause }
+  );
 }
