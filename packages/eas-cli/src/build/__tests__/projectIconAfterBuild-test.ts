@@ -2,7 +2,10 @@ import { ExpoConfig } from '@expo/config';
 import { vol } from 'memfs';
 import { PNG } from 'pngjs';
 
-import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
+import {
+  ExpoGraphqlClient,
+  createGraphqlClient,
+} from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppMutation } from '../../graphql/mutations/AppMutation';
 import Log from '../../log';
 import { uploadFileToSignedUrlAsync } from '../../uploads';
@@ -10,12 +13,14 @@ import { Client as VcsClient } from '../../vcs/vcs';
 import { maybeUpdateProjectIconAfterBuildAsync } from '../projectIconAfterBuild';
 
 jest.mock('fs');
+jest.mock('../../commandUtils/context/contextUtils/createGraphqlClient');
 jest.mock('../../graphql/mutations/AppMutation');
 jest.mock('../../log');
 jest.mock('../../uploads');
 
 const mockRequestAppIconSyncAsync = jest.mocked(AppMutation.requestAppIconSyncAsync);
 const mockUploadAsync = jest.mocked(uploadFileToSignedUrlAsync);
+const mockCreateGraphqlClient = jest.mocked(createGraphqlClient);
 
 const graphqlClient = {} as ExpoGraphqlClient;
 const mockIsFileIgnoredAsync = jest.fn<Promise<boolean>, [string]>();
@@ -132,6 +137,35 @@ it('removes the drawn image when the upload fails', async () => {
   });
 
   expect(vol.existsSync(mockUploadAsync.mock.calls[0][0])).toBe(false);
+});
+
+it('shows the full path of an icon outside the project', async () => {
+  vol.fromJSON({ '/shared/icon.png': 'icon' });
+  mockRequestAppIconSyncAsync.mockResolvedValue({ needed: true, skipReason: null, uploadSession });
+
+  await runAsync({ name: 'My App', slug: 'my-app', icon: '../shared/icon.png' });
+
+  expect(Log.withTick).toHaveBeenCalledWith(expect.stringContaining('from /shared/icon.png'));
+});
+
+it('uses its own GraphQL client when it gets authentication info', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+  const ownClient = {} as ExpoGraphqlClient;
+  mockCreateGraphqlClient.mockReturnValue(ownClient);
+  const authenticationInfo = { accessToken: 'token', sessionSecret: null };
+
+  await maybeUpdateProjectIconAfterBuildAsync(graphqlClient, {
+    projectId,
+    projectDir: '/app',
+    exp: { name: 'My App', slug: 'my-app', icon: './assets/icon.png' },
+    vcsClient,
+    authenticationInfo,
+  });
+
+  expect(mockCreateGraphqlClient).toHaveBeenCalledWith(authenticationInfo, {
+    requestTimeoutMs: expect.any(Number),
+  });
+  expect(mockRequestAppIconSyncAsync).toHaveBeenCalledWith(ownClient, expect.anything());
 });
 
 it('skips icons that builds do not include', async () => {

@@ -82,6 +82,31 @@ describe(findAppIconAsync, () => {
       })
     ).resolves.toBeNull();
   });
+
+  it('uses icons outside the repository and icons whose ignore check fails', async () => {
+    vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+    const exp = { ...baseExp, icon: './assets/icon.png' } as ExpoConfig;
+    const expected = { field: 'icon', path: '/app/assets/icon.png' };
+
+    await expect(
+      findAppIconAsync(projectDir, exp, {
+        vcsClient: {
+          getRootPathAsync: async () => '/repo',
+          isFileIgnoredAsync: async () => true,
+        } as unknown as VcsClient,
+      })
+    ).resolves.toEqual(expected);
+    await expect(
+      findAppIconAsync(projectDir, exp, {
+        vcsClient: {
+          getRootPathAsync: async () => '/app',
+          isFileIgnoredAsync: async () => {
+            throw new Error('git failed');
+          },
+        } as unknown as VcsClient,
+      })
+    ).resolves.toEqual(expected);
+  });
 });
 
 describe(getAppIconSourceAsync, () => {
