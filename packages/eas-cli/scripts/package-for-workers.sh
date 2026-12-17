@@ -5,14 +5,45 @@ set -x
 
 ROOT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/../../.. && pwd )"
 
-OUTPUT_FILE=$1
-
-if [[ -z "$OUTPUT_FILE" ]]; then
+if [[ -z "$1" ]]; then
   echo "Please specify the output file (.tar.gz)"
   echo "Usage: ./package-for-workers.sh OUTPUT_FILE"
   echo "Example: ./package-for-workers.sh eas-cli.tar.gz"
   exit 1
 fi
+OUTPUT_DIR="$( cd "$( dirname "$1" )" && pwd )"
+OUTPUT_FILE="$OUTPUT_DIR/$( basename "$1" )"
+
+cd "$ROOT_DIR"
+
+YARN_ENABLE_SCRIPTS=false yarn install --immutable
+
+yarn run -T lerna run build --scope eas-cli --include-dependencies
+(cd packages/eas-cli && yarn run -T oclif manifest)
+
+workspace_dirs=$(yarn run -T lerna list --all --scope eas-cli --include-dependencies --parseable --loglevel silent)
+
+YARN_ENABLE_SCRIPTS=false yarn workspaces focus eas-cli --production
+
+package_paths=()
+while IFS= read -r workspace_dir; do
+  package_dir="packages/$(basename "$workspace_dir")"
+  files=$(jq -r '.files[] | ltrimstr("/")' "$package_dir/package.json")
+  package_paths+=("$package_dir/package.json")
+  for file in $files; do
+    package_paths+=("$package_dir/$file")
+  done
+done <<< "$workspace_dirs"
+
+tar -czf "$OUTPUT_FILE" \
+  --exclude='*.map' \
+  --exclude='*.d.ts' \
+  --exclude='*.d.mts' \
+  --exclude='*.d.cts' \
+  --exclude=node_modules/.cache \
+  node_modules \
+  packages/*/node_modules \
+  "${package_paths[@]}"
 
 tmp_dir=""
 cleanup() {
@@ -23,53 +54,14 @@ cleanup() {
 trap cleanup EXIT
 
 tmp_dir=$(mktemp -d)
+tar -xzf "$OUTPUT_FILE" -C "$tmp_dir"
 
-copy_manifest() {
-  src=$1
-  dst=$2
-  mkdir -p "$dst"
-  cp "$src/package.json" "$dst/package.json"
-}
-
-copy_package() {
-  src=$1
-  dst=$2
-  copy_manifest "$src" "$dst"
-  for item in tsconfig.json tsconfig.build.json src bin schema; do
-    if [[ -e "$src/$item" ]]; then
-      cp -r "$src/$item" "$dst/$item"
-    fi
-  done
-}
-
-cp "$ROOT_DIR/package.json" "$ROOT_DIR/yarn.lock" "$ROOT_DIR/.yarnrc.yml" "$tmp_dir/"
-cp -r "$ROOT_DIR/ts-declarations" "$tmp_dir/"
-
-for package_dir in "$ROOT_DIR"/packages/*; do
-  if [[ -f "$package_dir/package.json" ]]; then
-    copy_manifest "$package_dir" "$tmp_dir/packages/$(basename "$package_dir")"
-  fi
-done
-
-YARN_ENABLE_SCRIPTS=false yarn --cwd "$tmp_dir" install --immutable
-
-while IFS= read -r package_dir; do
-  location="packages/$(basename "$package_dir")"
-  copy_package "$ROOT_DIR/$location" "$tmp_dir/$location"
-done < <(yarn --cwd "$tmp_dir" workspaces foreach --recursive --from eas-cli exec pwd | grep '^/')
-
-yarn --cwd "$tmp_dir" workspaces foreach --recursive --from eas-cli --topological run build
-yarn --cwd "$tmp_dir/packages/eas-cli" run -T oclif manifest
-YARN_ENABLE_SCRIPTS=false yarn --cwd "$tmp_dir" workspaces focus --production eas-cli
-
-version=$(jq -r .version "$tmp_dir/packages/eas-cli/package.json")
+version=$(jq -r .version packages/eas-cli/package.json)
 reported_version=$(node "$tmp_dir/node_modules/eas-cli/bin/run" --version)
 if [[ "$reported_version" != "eas-cli/$version "* ]]; then
   echo "The packaged eas-cli reports '$reported_version', but packages/eas-cli/package.json is at $version." >&2
   echo "The focused install likely did not link the built eas-cli. Check the build and focus output above." >&2
   exit 1
 fi
-
-tar czf "$OUTPUT_FILE" -C "$tmp_dir" .
 
 echo "Tarball is ready: $OUTPUT_FILE"
