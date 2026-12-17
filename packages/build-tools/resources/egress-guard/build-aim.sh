@@ -40,10 +40,25 @@ xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -O2 \
 # though linux-run has no direct references to its interposed functions.
 (
   cd "$work/src"
+  # Keep caller flags and pass remaps as single arguments, even for paths with spaces.
+  separator=$'\x1f'
+  encoded_rustflags=${CARGO_ENCODED_RUSTFLAGS-}
+  if [[ -z ${CARGO_ENCODED_RUSTFLAGS+x} && -n ${RUSTFLAGS:-} ]]; then
+    IFS=$' \t\n' read -r -a inherited_rustflags <<< "${RUSTFLAGS//$'\n'/ }"
+    encoded_rustflags=$(IFS="$separator"; printf '%s' "${inherited_rustflags[*]-}")
+  fi
+  sysroot=$(rustc --print sysroot)
+  remap_flags="--remap-path-prefix=$sysroot=/rust-toolchain"
+  remap_flags+="${separator}--remap-path-prefix=$HOME=/build"
+  export CARGO_ENCODED_RUSTFLAGS="${encoded_rustflags:+$encoded_rustflags$separator}$remap_flags"
   MACOSX_DEPLOYMENT_TARGET=15.0 cargo rustc --release --locked --target-dir target \
     -p aim-linux-abi --bin linux-run -- -C "link-arg=-Wl,-needed_library,$dylib"
 )
 runner="$work/src/target/release/linux-run"
+if LC_ALL=C grep -aFq -- "$HOME" "$runner"; then
+  echo "The AIM runner still embeds the build user's home directory." >&2
+  exit 1
+fi
 codesign --verify --strict "$runner"
 codesign --verify --strict "$dylib"
 nm -gU "$dylib" | awk '$2 == "T" && $3 == "_eg_aim_proxy_only_guard_v1" { found = 1 } END { exit !found }'
