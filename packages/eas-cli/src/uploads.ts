@@ -149,6 +149,15 @@ export async function uploadAppScopedFileAtPathToGCSAsync(
   return signedUrl.bucketKey;
 }
 
+/** Upload a file to a signed URL from the server, for example from `app.requestAppIconSync`. */
+export async function uploadFileToSignedUrlAsync(
+  path: string,
+  signedUrl: SignedUrl,
+  { signal }: { signal?: AbortSignal } = {}
+): Promise<void> {
+  await uploadWithSignedUrlWithProgressAsync(path, signedUrl, () => {}, signal);
+}
+
 export async function uploadWithPresignedPostWithRetryAsync(
   file: string,
   presignedPost: PresignedPost,
@@ -252,8 +261,10 @@ async function uploadWithPresignedPostAsync(
 async function uploadWithSignedUrlWithProgressAsync(
   file: string,
   signedUrl: SignedUrl,
-  handleProgressEvent: ProgressHandler
+  handleProgressEvent: ProgressHandler,
+  signal?: AbortSignal
 ): Promise<Response> {
+  signal?.throwIfAborted();
   const fileStat = await fs.stat(file);
   const fileSize = fileStat.size;
   if (fileSize === 0) {
@@ -270,6 +281,10 @@ async function uploadWithSignedUrlWithProgressAsync(
     readStream.on('error', () => {});
     abortController.abort();
   };
+  signal?.addEventListener('abort', abortRequest, { once: true });
+  if (signal?.aborted) {
+    abortRequest();
+  }
   const uploadPromise = fetch(signedUrl.url, {
     method: 'PUT',
     body: readStream,
@@ -316,6 +331,8 @@ async function uploadWithSignedUrlWithProgressAsync(
     }
     handleProgressEvent({ isComplete: true, error: enrichedError as Error });
     throw enrichedError;
+  } finally {
+    signal?.removeEventListener('abort', abortRequest);
   }
 }
 

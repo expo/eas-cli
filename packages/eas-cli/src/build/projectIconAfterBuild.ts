@@ -1,0 +1,103 @@
+import { ExpoConfig } from '@expo/config';
+import path from 'path';
+
+import {
+  ExpoGraphqlClient,
+  createGraphqlClient,
+} from '../commandUtils/context/contextUtils/createGraphqlClient';
+import { AppMutation } from '../graphql/mutations/AppMutation';
+import Log from '../log';
+import { findAppIconAsync, getAppIconSourceAsync } from '../project/appIcon';
+import { uploadFileToSignedUrlAsync } from '../uploads';
+import { LoggedInAuthenticationInfo } from '../user/SessionManager';
+import { Client as VcsClient } from '../vcs/vcs';
+
+/**
+ * The icon is not part of the build, so it must not hold the build up. The step returns after this
+ * time, and its requests and upload stop, so that the process can exit: the build server waits for
+ * `eas build:internal` to exit.
+ */
+const TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * Keep the project's icon on expo.dev the same as the app icon. This runs for every build: after
+ * `eas build` starts a cloud build, after `eas build --local`, and in `eas build:internal`, which
+ * builds triggered from GitHub and EAS Workflows run on the build server.
+ *
+ * EAS CLI finds the icon and sends its fingerprint. expo.dev decides whether to set it: the
+ * "Automatically update avatar" setting, whether the icon changed, and whether it is a template.
+ *
+ * Never throws: the icon is not part of the build.
+ */
+export async function maybeUpdateProjectIconAfterBuildAsync(
+  graphqlClient: ExpoGraphqlClient,
+  options: UpdateProjectIconOptions
+): Promise<void> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const timedOut = new Promise<void>(resolve => {
+    signal.addEventListener(
+      'abort',
+      () => {
+        Log.debug('Stopped updating the project icon on expo.dev: it took too long.');
+        resolve();
+      },
+      { once: true }
+    );
+  });
+  await Promise.race([updateProjectIconAsync(graphqlClient, options, signal), timedOut]);
+}
+
+interface UpdateProjectIconOptions {
+  projectId: string;
+  projectDir: string;
+  exp: ExpoConfig;
+  /** Used to skip icons that builds do not include. */
+  vcsClient: VcsClient;
+  /** Used for requests that time out. Without it, `graphqlClient` is used. */
+  authenticationInfo?: LoggedInAuthenticationInfo;
+}
+
+async function updateProjectIconAsync(
+  graphqlClient: ExpoGraphqlClient,
+  { projectId, projectDir, exp, vcsClient, authenticationInfo }: UpdateProjectIconOptions,
+  signal: AbortSignal
+): Promise<void> {
+  const client = authenticationInfo
+    ? createGraphqlClient(authenticationInfo, { requestTimeoutMs: REQUEST_TIMEOUT_MS })
+    : graphqlClient;
+  try {
+    const icon = await findAppIconAsync(projectDir, exp, { vcsClient });
+    if (!icon) {
+      return;
+    }
+    const { fingerprint, sourceFiles } = await getAppIconSourceAsync(icon);
+    signal.throwIfAborted();
+    const result = await AppMutation.requestAppIconSyncAsync(client, {
+      appId: projectId,
+      fingerprint,
+      sourceFiles,
+    });
+    if (!result.needed || !result.uploadSession) {
+      Log.debug(`The project icon on expo.dev was not updated: ${result.skipReason}`);
+      return;
+    }
+    await uploadFileToSignedUrlAsync(icon.path, result.uploadSession, { signal });
+    Log.withTick(
+      `Set the project icon on expo.dev from ${formatDisplayPath(projectDir, icon.path)}`
+    );
+    Log.newLine();
+  } catch (error: unknown) {
+    // The user did not ask for this, so a failure is not worth a warning.
+    Log.debug(
+      `Could not update the project icon on expo.dev: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
+function formatDisplayPath(projectDir: string, iconPath: string): string {
+  const relativePath = path.relative(projectDir, iconPath);
+  return relativePath.startsWith('..') || path.isAbsolute(relativePath)
+    ? iconPath
+    : `./${relativePath}`;
+}

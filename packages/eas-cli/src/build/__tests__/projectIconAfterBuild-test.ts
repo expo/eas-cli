@@ -1,0 +1,151 @@
+import { ExpoConfig } from '@expo/config';
+import { vol } from 'memfs';
+
+import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
+import { AppMutation } from '../../graphql/mutations/AppMutation';
+import Log from '../../log';
+import { uploadFileToSignedUrlAsync } from '../../uploads';
+import { Client as VcsClient } from '../../vcs/vcs';
+import { maybeUpdateProjectIconAfterBuildAsync } from '../projectIconAfterBuild';
+
+jest.mock('fs');
+jest.mock('../../graphql/mutations/AppMutation');
+jest.mock('../../log');
+jest.mock('../../uploads');
+
+const mockRequestAppIconSyncAsync = jest.mocked(AppMutation.requestAppIconSyncAsync);
+const mockUploadAsync = jest.mocked(uploadFileToSignedUrlAsync);
+
+const graphqlClient = {} as ExpoGraphqlClient;
+const mockIsFileIgnoredAsync = jest.fn<Promise<boolean>, [string]>();
+const vcsClient = {
+  getRootPathAsync: async () => '/app',
+  isFileIgnoredAsync: mockIsFileIgnoredAsync,
+} as unknown as VcsClient;
+const projectId = 'project-123';
+const uploadSession = {
+  url: 'https://storage.example.com/upload',
+  headers: {},
+  bucketKey: 'profile-images/upload',
+};
+
+async function runAsync(exp: ExpoConfig): Promise<void> {
+  await maybeUpdateProjectIconAfterBuildAsync(graphqlClient, {
+    projectId,
+    projectDir: '/app',
+    exp,
+    vcsClient,
+  });
+}
+
+beforeEach(() => {
+  vol.reset();
+  jest.resetAllMocks();
+  mockIsFileIgnoredAsync.mockResolvedValue(false);
+  mockRequestAppIconSyncAsync.mockResolvedValue({
+    needed: false,
+    skipReason: 'UP_TO_DATE',
+    uploadSession: null,
+  });
+});
+
+it('does nothing when the app has no icon', async () => {
+  vol.fromJSON({ '/app/package.json': '{}' });
+
+  await runAsync({ name: 'My App', slug: 'my-app' });
+
+  expect(mockRequestAppIconSyncAsync).not.toHaveBeenCalled();
+});
+
+it('sends the fingerprint and does not upload when expo.dev does not need the icon', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+
+  await runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' });
+
+  expect(mockRequestAppIconSyncAsync).toHaveBeenCalledWith(graphqlClient, {
+    appId: projectId,
+    fingerprint: expect.stringMatching(/^v1:[0-9a-f]{64}$/),
+    sourceFiles: [{ role: 'ICON', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+  });
+  expect(mockUploadAsync).not.toHaveBeenCalled();
+  expect(Log.withTick).not.toHaveBeenCalled();
+});
+
+it('uploads the icon when expo.dev needs it', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+  mockRequestAppIconSyncAsync.mockResolvedValue({
+    needed: true,
+    skipReason: null,
+    uploadSession,
+  });
+
+  await runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' });
+
+  expect(mockUploadAsync).toHaveBeenCalledWith('/app/assets/icon.png', uploadSession, {
+    signal: expect.any(AbortSignal),
+  });
+  expect(Log.withTick).toHaveBeenCalledWith(expect.stringContaining('./assets/icon.png'));
+});
+
+it('skips icons that builds do not include', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+  mockIsFileIgnoredAsync.mockResolvedValue(true);
+
+  await runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' });
+
+  expect(mockIsFileIgnoredAsync).toHaveBeenCalledWith('assets/icon.png');
+  expect(mockRequestAppIconSyncAsync).not.toHaveBeenCalled();
+});
+
+it('never throws, even for a rejection that is not an Error', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+  mockRequestAppIconSyncAsync.mockRejectedValue(undefined);
+
+  await expect(
+    runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' })
+  ).resolves.toBeUndefined();
+});
+
+it('never throws when the upload fails', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+  mockRequestAppIconSyncAsync.mockResolvedValue({ needed: true, skipReason: null, uploadSession });
+  mockUploadAsync.mockRejectedValue(new Error('Upload failed'));
+
+  await expect(
+    runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' })
+  ).resolves.toBeUndefined();
+  expect(Log.withTick).not.toHaveBeenCalled();
+});
+
+it('returns after the time limit', async () => {
+  const controller = new AbortController();
+  const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  try {
+    vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+    // The request never answers, so only the time limit can end the step.
+    mockRequestAppIconSyncAsync.mockImplementation(() => {
+      controller.abort();
+      return new Promise(() => {});
+    });
+
+    await expect(
+      runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' })
+    ).resolves.toBeUndefined();
+    expect(mockRequestAppIconSyncAsync).toHaveBeenCalled();
+    expect(timeoutSpy).toHaveBeenCalledWith(30_000);
+    expect(mockUploadAsync).not.toHaveBeenCalled();
+  } finally {
+    timeoutSpy.mockRestore();
+  }
+});
+
+it('never throws', async () => {
+  vol.fromJSON({ '/app/assets/icon.png': 'icon' });
+  mockRequestAppIconSyncAsync.mockRejectedValue(new Error('Network error'));
+
+  await expect(
+    runAsync({ name: 'My App', slug: 'my-app', icon: './assets/icon.png' })
+  ).resolves.toBeUndefined();
+  expect(Log.debug).toHaveBeenCalledWith(expect.stringContaining('Network error'));
+  expect(Log.warn).not.toHaveBeenCalled();
+});
