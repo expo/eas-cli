@@ -32,13 +32,11 @@ import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import {
   type EmulatorCaptureBackend,
   NVIDIA_EMULATOR_CAPTURE_ARGS,
-} from '../utils/emulatorCapture';
-import {
   createEmulatorCaptureInputProviders,
   enableEmulatorCaptureInHubEnv,
   parseEmulatorCaptureInputs,
   prepareEmulatorCaptureAsync,
-} from '../utils/emulatorCaptureSetup';
+} from '../utils/emulatorCapture';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 
 const ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS = [60_000, 120_000, 180_000];

@@ -9,7 +9,7 @@ import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture
 import { reserveAimAsync, startAimAsync } from '../../utils/aim/session';
 import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
-import { installEmulatorCaptureAsync } from '../../utils/emulatorCapture';
+import { prepareEmulatorCaptureAsync } from '../../utils/emulatorCapture';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import {
   readLocalEgressHandoffAsync,
@@ -47,7 +47,7 @@ jest.mock('@expo/turtle-spawn');
 jest.mock('../../utils/androidEmulatorLogs');
 jest.mock('../../utils/emulatorCapture', () => ({
   ...jest.requireActual('../../utils/emulatorCapture'),
-  installEmulatorCaptureAsync: jest.fn(),
+  prepareEmulatorCaptureAsync: jest.fn(),
 }));
 jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
@@ -1143,7 +1143,9 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
 
     beforeEach(() => {
       hostEnv = undefined;
-      jest.mocked(installEmulatorCaptureAsync).mockResolvedValue(NVIDIA_LIBRARY);
+      jest
+        .mocked(prepareEmulatorCaptureAsync)
+        .mockImplementation(async request => request && { ...request, library: NVIDIA_LIBRARY });
       jest.mocked(startAndroidEmulatorAsync).mockResolvedValue({
         serialId: 'emulator-5554' as never,
         emulatorPromise: Promise.resolve(),
@@ -1168,15 +1170,12 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         EXPO_EMULATOR_CAPTURE_BACKEND: 'stray',
       });
 
-      const nvidiaSmi = jest
-        .mocked(spawn)
-        .mock.calls.findIndex(([command]) => command === 'nvidia-smi');
-      expect(nvidiaSmi).not.toBe(-1);
-      expect(jest.mocked(spawn).mock.invocationCallOrder[nvidiaSmi]).toBeLessThan(
-        jest.mocked(installEmulatorCaptureAsync).mock.invocationCallOrder[0]
+      expect(prepareEmulatorCaptureAsync).toHaveBeenCalledWith(
+        { version: '0.2.0', backend: 'nvidia' },
+        { env: expect.any(Object), logger: expect.anything() }
       );
-      expect(installEmulatorCaptureAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ version: '0.2.0', backend: 'nvidia' })
+      expect(jest.mocked(prepareEmulatorCaptureAsync).mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(startAndroidEmulatorAsync).mock.invocationCallOrder[0]
       );
       // startAndroidEmulatorAsync adds -gpu host -feature -Vulkan for this backend.
       expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
@@ -1192,13 +1191,12 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       });
     });
 
-    it('fails before the emulator starts when nvidia-smi fails', async () => {
-      jest.mocked(spawn).mockImplementation((async (command: string) => {
-        if (command === 'nvidia-smi') {
-          throw new Error('nvidia-smi exited with non-zero code: 9');
-        }
-        return { stdout: '' };
-      }) as never);
+    it('fails before the emulator starts when the NVIDIA capture cannot be prepared', async () => {
+      jest
+        .mocked(prepareEmulatorCaptureAsync)
+        .mockRejectedValue(
+          new UserError('EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE', 'No NVIDIA GPU.')
+        );
 
       await expect(
         runStep(BuildRuntimePlatform.LINUX, NVIDIA_INPUTS, undefined, ctx, false, {
@@ -1208,7 +1206,6 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         expect.objectContaining({ errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE' })
       );
 
-      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
       expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
       expect(hostEnv).toBeUndefined();
     });
@@ -1218,8 +1215,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         DEVICE_RUN_SESSION_ID: 'session',
       });
 
-      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
-      expect(spawn).not.toHaveBeenCalledWith('nvidia-smi', expect.anything(), expect.anything());
+      expect(prepareEmulatorCaptureAsync).toHaveBeenCalledWith(undefined, expect.anything());
       expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
         expect.objectContaining({
           emulatorCaptureLibrary: undefined,
@@ -1241,7 +1237,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
 
       expect(reserveAimAsync).not.toHaveBeenCalled();
       expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
-      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
+      expect(prepareEmulatorCaptureAsync).not.toHaveBeenCalled();
     });
 
     it('warns once and starts an iOS session without the capture for the default backend', async () => {
@@ -1262,7 +1258,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         'This session runs on an iOS Simulator and starts no Android Emulator, so it runs without the experimental emulator capture.'
       );
       expect(runAgentDeviceRemoteSessionAsync).toHaveBeenCalled();
-      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
+      expect(prepareEmulatorCaptureAsync).not.toHaveBeenCalled();
       expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
     });
   });

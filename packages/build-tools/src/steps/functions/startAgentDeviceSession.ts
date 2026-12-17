@@ -22,7 +22,7 @@ import {
   parseEmulatorCaptureInputs,
   prepareEmulatorCaptureAsync,
   skipEmulatorCapture,
-} from '../utils/emulatorCaptureSetup';
+} from '../utils/emulatorCapture';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
 import { readIosApplicationIdentifierAsync } from '../utils/iosAppArtifact';
