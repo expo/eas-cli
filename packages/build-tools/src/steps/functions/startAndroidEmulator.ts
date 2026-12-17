@@ -30,15 +30,15 @@ import { resolveAndroidEmulatorLocalEgressAsync } from '../utils/androidLocalEgr
 import { ALL_ANDROID_EMULATOR_LOG_SOURCES } from '../../utils/androidEmulatorLogSources';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import {
-  EMULATOR_CAPTURE_BACKEND_ENV,
-  EMULATOR_CAPTURE_REQUESTED_ENV,
   type EmulatorCaptureBackend,
   NVIDIA_EMULATOR_CAPTURE_ARGS,
-  assertNvidiaGpuAvailableAsync,
-  installEmulatorCaptureAsync,
-  parseExperimentalEmulatorCaptureBackendInput,
-  parseExperimentalEmulatorCaptureVersionInput,
 } from '../utils/emulatorCapture';
+import {
+  createEmulatorCaptureInputProviders,
+  enableEmulatorCaptureInHubEnv,
+  parseEmulatorCaptureInputs,
+  prepareEmulatorCaptureAsync,
+} from '../utils/emulatorCaptureSetup';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 
 const ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS = [60_000, 120_000, 180_000];
@@ -280,19 +280,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         defaultValue: 1,
         allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
       }),
-      // Experimental: the expo-emulator-capture version that the emulator preloads.
-      BuildStepInput.createProvider({
-        id: 'experimental_emulator_capture_version',
-        required: false,
-        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
-      }),
-      // Experimental: `nvidia` asks for the NVIDIA capture agent and fails the step without a
-      // working NVIDIA GPU. Empty uses the default agent.
-      BuildStepInput.createProvider({
-        id: 'experimental_emulator_capture_backend',
-        required: false,
-        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
-      }),
+      ...createEmulatorCaptureInputProviders(),
     ],
     outputProviders: [
       BuildStepOutput.createProvider({
@@ -302,19 +290,11 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
     ],
     fn: async ({ logger, global }, { inputs, outputs, env }) => {
       const count = Number(inputs.count.value ?? 1);
-      const emulatorCaptureVersion = parseExperimentalEmulatorCaptureVersionInput(
-        inputs.experimental_emulator_capture_version.value
-      );
-      const emulatorCaptureBackend = parseExperimentalEmulatorCaptureBackendInput(
-        inputs.experimental_emulator_capture_backend.value
-      );
-      if (emulatorCaptureBackend && !emulatorCaptureVersion) {
-        throw new UserError(
-          'EAS_EMULATOR_CAPTURE_INVALID_INPUT',
-          'experimental_emulator_capture_backend needs experimental_emulator_capture_version. Set experimental_emulator_capture_version, or remove experimental_emulator_capture_backend.'
-        );
-      }
-      if (emulatorCaptureVersion && count > 1) {
+      const emulatorCapture = parseEmulatorCaptureInputs({
+        version: inputs.experimental_emulator_capture_version.value,
+        backend: inputs.experimental_emulator_capture_backend.value,
+      });
+      if (emulatorCapture && count > 1) {
         throw new UserError(
           'EAS_EMULATOR_CAPTURE_INVALID_INPUT',
           'experimental_emulator_capture_version supports one emulator. Remove it, or set count to 1.'
@@ -326,26 +306,10 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
       });
       const systemImagePackage = `${inputs.system_image_package.value}`;
       validateAndroidSystemImagePackage(systemImagePackage);
-      if (emulatorCaptureBackend === 'nvidia') {
-        // Without a working NVIDIA GPU, the step fails before the install and the emulator start.
-        await assertNvidiaGpuAvailableAsync(env);
-      }
-      if (emulatorCaptureVersion) {
-        // Marks the request for the session step, which rejects session types that cannot use
-        // the capture. The mark does not depend on the install, so the rejection does not either.
-        global.updateEnv({
-          ...global.env,
-          [EMULATOR_CAPTURE_REQUESTED_ENV]: emulatorCaptureVersion,
-        });
-      }
-      const emulatorCaptureLibrary = emulatorCaptureVersion
-        ? await installEmulatorCaptureAsync({
-            version: emulatorCaptureVersion,
-            backend: emulatorCaptureBackend,
-            env,
-            logger,
-          })
-        : undefined;
+      const emulatorCaptureAgent = await prepareEmulatorCaptureAsync(emulatorCapture, {
+        env,
+        logger,
+      });
 
       const logcatDirectory = await fs.promises.mkdtemp(
         path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
@@ -367,28 +331,22 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           logCapture,
           env,
           logger,
-          emulatorCaptureLibrary,
-          emulatorCaptureBackend,
+          emulatorCaptureLibrary: emulatorCaptureAgent?.library,
+          emulatorCaptureBackend: emulatorCaptureAgent?.backend,
           // When this job runs a session, the session then ends with an error.
           onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
         });
-      if (emulatorCaptureLibrary && emulatorCaptureSocketPath) {
-        // The session step starts expo-device-hub with the job env. A Hub version without the
-        // emulator capture ignores these variables. The Hub throws when the backend variable
-        // and the library select different backends, so a stray variable from the job env goes.
-        const jobEnv = { ...global.env };
-        delete jobEnv[EMULATOR_CAPTURE_BACKEND_ENV];
-        global.updateEnv({
-          ...jobEnv,
-          EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
-          EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: emulatorCaptureLibrary,
-          ...(emulatorCaptureBackend
-            ? { [EMULATOR_CAPTURE_BACKEND_ENV]: emulatorCaptureBackend }
-            : {}),
-        });
-        logger.info(
-          `${serialId} preloads expo-emulator-capture@${emulatorCaptureVersion} with the ${emulatorCaptureBackend ?? 'default'} backend, and its agent socket is ${emulatorCaptureSocketPath}. Later steps start expo-device-hub with the emulator capture on.`
-        );
+      // The session step starts expo-device-hub with the job env.
+      const jobEnv = { ...global.env };
+      if (
+        enableEmulatorCaptureInHubEnv(jobEnv, {
+          agent: emulatorCaptureAgent,
+          serialId,
+          socketPath: emulatorCaptureSocketPath,
+          logger,
+        })
+      ) {
+        global.updateEnv(jobEnv);
       }
 
       if (count > 1) {

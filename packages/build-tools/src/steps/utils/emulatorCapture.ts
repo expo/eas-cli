@@ -14,12 +14,6 @@ import { installIsolatedNpmPackageAsync } from '../../utils/installIsolatedNpmPa
 // no change in build-tools or in the backend, while the package keeps its library at this path.
 
 const PACKAGE_NAME = 'expo-emulator-capture';
-/**
- * `eas/start_android_emulator` sets this job env variable to the requested agent version. The
- * session host rejects it in every session type except web preview, the only one that runs an
- * expo-device-hub version that can use the capture for now.
- */
-export const EMULATOR_CAPTURE_REQUESTED_ENV = 'EAS_EXPERIMENTAL_EMULATOR_CAPTURE_VERSION';
 const LINUX_AGENT_LIBRARY = path.join(
   'node_modules',
   PACKAGE_NAME,
@@ -175,7 +169,7 @@ export async function installEmulatorCaptureAsync({
   return library;
 }
 
-function createNvidiaUnavailableError(problem: string, cause?: unknown): UserError {
+export function createNvidiaUnavailableError(problem: string, cause?: unknown): UserError {
   return new UserError(
     'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE',
     `${problem} experimental_emulator_capture_backend is "nvidia", so the emulator does not start without the NVIDIA emulator capture. Run the job on a Linux runner with an NVIDIA GPU and use ${PACKAGE_NAME} 0.2.0 or later, or remove experimental_emulator_capture_backend.`,

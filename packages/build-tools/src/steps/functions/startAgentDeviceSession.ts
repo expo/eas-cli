@@ -16,6 +16,13 @@ import { reserveAimAsync, startAimAsync } from '../utils/aim/session';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import { recordUnexpectedAndroidEmulatorExit } from '../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
+import {
+  createEmulatorCaptureInputProviders,
+  enableEmulatorCaptureInHubEnv,
+  parseEmulatorCaptureInputs,
+  prepareEmulatorCaptureAsync,
+  skipEmulatorCapture,
+} from '../utils/emulatorCaptureSetup';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
 import { getDeviceRunSessionWorkerApi } from '../utils/deviceRunSessionWorkerApi';
 import { readIosApplicationIdentifierAsync } from '../utils/iosAppArtifact';
@@ -119,6 +126,7 @@ export function createStartAgentDeviceSessionBuildFunction(
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
       }),
+      ...createEmulatorCaptureInputProviders(),
       // Application. Pass at most one of install_app_path, build_id and application_archive_url.
       BuildStepInput.createProvider({
         id: 'install_app_path',
@@ -176,6 +184,17 @@ export function createStartAgentDeviceSessionBuildFunction(
         }
         await validateAimWorkerAsync(runtimePlatform);
         signal?.throwIfAborted();
+      }
+      const emulatorCapture = parseEmulatorCaptureInputs({
+        version: inputs.experimental_emulator_capture_version.value,
+        backend: inputs.experimental_emulator_capture_backend.value,
+      });
+      // Only a Linux session without AIM starts its own Android Emulator.
+      if (useAim || getDeviceSessionPlatform(runtimePlatform) === 'ios') {
+        skipEmulatorCapture(emulatorCapture, {
+          device: useAim ? 'an AIM device' : 'an iOS Simulator',
+          logger,
+        });
       }
       const aim = useAim
         ? {
@@ -303,7 +322,12 @@ export function createStartAgentDeviceSessionBuildFunction(
                 path.join(os.tmpdir(), 'eas-android-emulator-logcat-')
               );
               tasks.signal.throwIfAborted();
-              await startAndroidEmulatorAsync({
+              const emulatorCaptureAgent = await prepareEmulatorCaptureAsync(emulatorCapture, {
+                env,
+                logger: taskLogger,
+              });
+              tasks.signal.throwIfAborted();
+              const { serialId, emulatorCaptureSocketPath } = await startAndroidEmulatorAsync({
                 deviceName: ANDROID_DEVICE_NAME,
                 systemImagePackage: `${inputs.system_image_package.value}`,
                 deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
@@ -314,7 +338,16 @@ export function createStartAgentDeviceSessionBuildFunction(
                 logCapture: getAndroidEmulatorLogCapture(global, env, logSources),
                 env,
                 logger: taskLogger,
+                emulatorCaptureLibrary: emulatorCaptureAgent?.library,
+                emulatorCaptureBackend: emulatorCaptureAgent?.backend,
                 onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
+              });
+              // The session host waits for this boot, then starts expo-device-hub with `env`.
+              enableEmulatorCaptureInHubEnv(env, {
+                agent: emulatorCaptureAgent,
+                serialId,
+                socketPath: emulatorCaptureSocketPath,
+                logger: taskLogger,
               });
             });
           }

@@ -595,7 +595,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       });
       expect(step.globalCtx.env).not.toHaveProperty('EXPO_EMULATOR_CAPTURE_BACKEND');
       expect(stepLogger(step).info).toHaveBeenCalledWith(
-        'emulator-5554 preloads expo-emulator-capture@0.1.0 with the default backend, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5554.sock. Later steps start expo-device-hub with the emulator capture on.'
+        'emulator-5554 preloads expo-emulator-capture@0.1.0 with the default backend, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5554.sock. The session starts expo-device-hub with the emulator capture on.'
       );
     });
 
@@ -642,7 +642,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia',
       });
       expect(stepLogger(step).info).toHaveBeenCalledWith(
-        'emulator-5556 preloads expo-emulator-capture@0.2.0 with the nvidia backend, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5556.sock. Later steps start expo-device-hub with the emulator capture on.'
+        'emulator-5556 preloads expo-emulator-capture@0.2.0 with the nvidia backend, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5556.sock. The session starts expo-device-hub with the emulator capture on.'
       );
     });
 
@@ -839,8 +839,6 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       });
       expect(mockedAndroidUtils.findFreeConsolePortAsync).not.toHaveBeenCalled();
       expect(step.globalCtx.env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE).toBeUndefined();
-      // The session step still rejects session types without the capture.
-      expect(step.globalCtx.env.EAS_EXPERIMENTAL_EMULATOR_CAPTURE_VERSION).toBe('0.1.0');
     });
 
     it('installs nothing without the input', async () => {
@@ -851,7 +849,6 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(mockedInstall).not.toHaveBeenCalled();
       expect(mockedAndroidUtils.findFreeConsolePortAsync).not.toHaveBeenCalled();
       expect(step.globalCtx.env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE).toBeUndefined();
-      expect(step.globalCtx.env.EAS_EXPERIMENTAL_EMULATOR_CAPTURE_VERSION).toBeUndefined();
     });
 
     it('rejects the capture for more than one emulator before it starts one', async () => {

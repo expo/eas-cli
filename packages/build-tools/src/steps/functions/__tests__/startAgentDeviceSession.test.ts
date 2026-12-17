@@ -9,6 +9,7 @@ import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture
 import { reserveAimAsync, startAimAsync } from '../../utils/aim/session';
 import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
+import { installEmulatorCaptureAsync } from '../../utils/emulatorCapture';
 import { IosSimulatorUtils } from '../../../utils/IosSimulatorUtils';
 import {
   readLocalEgressHandoffAsync,
@@ -44,6 +45,10 @@ jest.mock('../../utils/localEgressGuard', () => ({
 }));
 jest.mock('@expo/turtle-spawn');
 jest.mock('../../utils/androidEmulatorLogs');
+jest.mock('../../utils/emulatorCapture', () => ({
+  ...jest.requireActual('../../utils/emulatorCapture'),
+  installEmulatorCaptureAsync: jest.fn(),
+}));
 jest.mock('../../../utils/IosSimulatorUtils');
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
@@ -117,10 +122,10 @@ function runStep(
   signal?: AbortSignal,
   stepCtx: CustomBuildContext = ctx,
   warm = false,
-  env: NodeJS.ProcessEnv = {}
+  env: NodeJS.ProcessEnv = {},
+  logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() }
 ): Promise<void> {
   const buildFunction = createStartAgentDeviceSessionBuildFunction(stepCtx, { warm });
-  const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
   const global = createGlobalContextMock({
     runtimePlatform,
     staticContextContent: { job: { secrets: { robotAccessToken: 'robot-token' } } },
@@ -774,6 +779,8 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       'lcd_width',
       'lcd_height',
       'lcd_density',
+      'experimental_emulator_capture_version',
+      'experimental_emulator_capture_backend',
       'install_app_path',
       'build_id',
       'application_archive_url',
@@ -1038,12 +1045,16 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
   });
 
   it('waits for Android boot before installing the supplied local APK', async () => {
-    const boot = deferred();
-    jest.mocked(startAndroidEmulatorAsync).mockReturnValue(boot.promise as never);
+    const boot = deferred<Awaited<ReturnType<typeof startAndroidEmulatorAsync>>>();
+    jest.mocked(startAndroidEmulatorAsync).mockReturnValue(boot.promise);
     const step = runStep(BuildRuntimePlatform.LINUX, { install_app_path: '/tmp/App.apk' });
     await flushAsync();
     expect(installBuildAsync).not.toHaveBeenCalled();
-    boot.resolve();
+    boot.resolve({
+      serialId: 'emulator-5554' as never,
+      emulatorPromise: Promise.resolve(),
+      shouldAdjustAnimationScale: true,
+    });
     await step;
     expect(installBuildAsync).toHaveBeenCalledWith(
       expect.objectContaining({ artifactPath: '/tmp/App.apk' })
@@ -1118,5 +1129,141 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     metadata.resolve('dev.app');
     await failure;
     expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
+  });
+
+  describe('experimental emulator capture', () => {
+    const NVIDIA_LIBRARY = '/tmp/package/libexpo_emulator_capture_nvidia.so';
+    const SOCKET_PATH = '/tmp/expo-emulator-capture/emulator-5554.sock';
+    const NVIDIA_INPUTS = {
+      experimental_emulator_capture_version: '0.2.0',
+      experimental_emulator_capture_backend: 'nvidia',
+    };
+    /** The env that the session host gets, read when it starts after the boot. */
+    let hostEnv: NodeJS.ProcessEnv | undefined;
+
+    beforeEach(() => {
+      hostEnv = undefined;
+      jest.mocked(installEmulatorCaptureAsync).mockResolvedValue(NVIDIA_LIBRARY);
+      jest.mocked(startAndroidEmulatorAsync).mockResolvedValue({
+        serialId: 'emulator-5554' as never,
+        emulatorPromise: Promise.resolve(),
+        shouldAdjustAnimationScale: true,
+        emulatorCaptureSocketPath: SOCKET_PATH,
+      });
+      jest
+        .mocked(runAgentDeviceRemoteSessionAsync)
+        .mockImplementation(async (_ctx, { device, env, tasks }) => {
+          if ('booted' in device) {
+            await tasks.untilAborted(device.booted);
+          }
+          // The session host reads the env at this point.
+          hostEnv = { ...env };
+          await tasks.untilAborted(runDevicePreparationAsync(device));
+        });
+    });
+
+    it('preloads the NVIDIA agent and gives the session the NVIDIA capture', async () => {
+      await runStep(BuildRuntimePlatform.LINUX, NVIDIA_INPUTS, undefined, ctx, false, {
+        DEVICE_RUN_SESSION_ID: 'session',
+        EXPO_EMULATOR_CAPTURE_BACKEND: 'stray',
+      });
+
+      const nvidiaSmi = jest
+        .mocked(spawn)
+        .mock.calls.findIndex(([command]) => command === 'nvidia-smi');
+      expect(nvidiaSmi).not.toBe(-1);
+      expect(jest.mocked(spawn).mock.invocationCallOrder[nvidiaSmi]).toBeLessThan(
+        jest.mocked(installEmulatorCaptureAsync).mock.invocationCallOrder[0]
+      );
+      expect(installEmulatorCaptureAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ version: '0.2.0', backend: 'nvidia' })
+      );
+      // startAndroidEmulatorAsync adds -gpu host -feature -Vulkan for this backend.
+      expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          emulatorCaptureLibrary: NVIDIA_LIBRARY,
+          emulatorCaptureBackend: 'nvidia',
+        })
+      );
+      expect(hostEnv).toMatchObject({
+        EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
+        EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: NVIDIA_LIBRARY,
+        EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia',
+      });
+    });
+
+    it('fails before the emulator starts when nvidia-smi fails', async () => {
+      jest.mocked(spawn).mockImplementation((async (command: string) => {
+        if (command === 'nvidia-smi') {
+          throw new Error('nvidia-smi exited with non-zero code: 9');
+        }
+        return { stdout: '' };
+      }) as never);
+
+      await expect(
+        runStep(BuildRuntimePlatform.LINUX, NVIDIA_INPUTS, undefined, ctx, false, {
+          DEVICE_RUN_SESSION_ID: 'session',
+        })
+      ).rejects.toThrow(
+        expect.objectContaining({ errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE' })
+      );
+
+      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
+      expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
+      expect(hostEnv).toBeUndefined();
+    });
+
+    it('boots and starts the session as before without the inputs', async () => {
+      await runStep(BuildRuntimePlatform.LINUX, {}, undefined, ctx, false, {
+        DEVICE_RUN_SESSION_ID: 'session',
+      });
+
+      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalledWith('nvidia-smi', expect.anything(), expect.anything());
+      expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          emulatorCaptureLibrary: undefined,
+          emulatorCaptureBackend: undefined,
+        })
+      );
+      expect(hostEnv).toEqual({ DEVICE_RUN_SESSION_ID: 'session' });
+    });
+
+    it.each([
+      ['an iOS Simulator', { install_app_path: '/tmp/App.app' }],
+      ['an AIM device', { use_aim: true, aim_artifacts: testAimArtifacts }],
+    ])('fails for the NVIDIA backend on %s before it starts any work', async (_device, inputs) => {
+      await expect(
+        runStep(BuildRuntimePlatform.DARWIN, { ...inputs, ...NVIDIA_INPUTS })
+      ).rejects.toThrow(
+        expect.objectContaining({ errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE' })
+      );
+
+      expect(reserveAimAsync).not.toHaveBeenCalled();
+      expect(runAgentDeviceRemoteSessionAsync).not.toHaveBeenCalled();
+      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
+    });
+
+    it('warns once and starts an iOS session without the capture for the default backend', async () => {
+      const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+
+      await runStep(
+        BuildRuntimePlatform.DARWIN,
+        { experimental_emulator_capture_version: '0.1.0' },
+        undefined,
+        ctx,
+        false,
+        {},
+        logger
+      );
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'This session runs on an iOS Simulator and starts no Android Emulator, so it runs without the experimental emulator capture.'
+      );
+      expect(runAgentDeviceRemoteSessionAsync).toHaveBeenCalled();
+      expect(installEmulatorCaptureAsync).not.toHaveBeenCalled();
+      expect(startAndroidEmulatorAsync).not.toHaveBeenCalled();
+    });
   });
 });
