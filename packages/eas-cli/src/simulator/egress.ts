@@ -11,6 +11,7 @@ import { Duplex } from 'node:stream';
 import zlib from 'node:zlib';
 
 import {
+  ANDROID_PROXY_ONLY_EGRESS_PLATFORM,
   EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_EGRESS_FINGERPRINT,
   EAS_SIMULATOR_EGRESS_PLATFORM,
@@ -94,14 +95,16 @@ export function readLocalEgressConfigFromEnv(env: NodeJS.ProcessEnv): LocalEgres
   const allow = parseEgressAllowList(
     (env[EAS_SIMULATOR_EGRESS_ALLOW] ?? '').split(',').filter(entry => entry.trim().length > 0)
   );
+  const platform = env[EAS_SIMULATOR_EGRESS_PLATFORM];
+  const proxyOnly = platform === ANDROID_PROXY_ONLY_EGRESS_PLATFORM;
   return {
     url,
     token,
     fingerprint,
     port,
     allow,
-    platform:
-      env[EAS_SIMULATOR_EGRESS_PLATFORM] === 'android' ? AppPlatform.Android : AppPlatform.Ios,
+    platform: platform === 'android' || proxyOnly ? AppPlatform.Android : AppPlatform.Ios,
+    ...(proxyOnly ? { proxyOnly: true } : {}),
   };
 }
 
@@ -968,12 +971,14 @@ export async function runLocalEgressAsync({
   port,
   allow = [],
   platform = AppPlatform.Ios,
+  proxyOnly = false,
   localPort = 0,
   signal,
   onConnected,
   onDisconnected,
-}: Omit<LocalEgressConfig, 'allow' | 'platform'> & {
+}: Omit<LocalEgressConfig, 'allow' | 'platform' | 'proxyOnly'> & {
   platform?: AppPlatform;
+  proxyOnly?: boolean;
   /** Normalized `--egress-allow` destinations; see createEgressTargetResolver. */
   allow?: readonly string[];
   /** Defaults to an available ephemeral port; the remote worker port stays fixed. */
@@ -1040,7 +1045,7 @@ export async function runLocalEgressAsync({
     });
     signal.throwIfAborted();
     Log.debug(`[egress] proxy listening on ${LOCAL_EGRESS_PROXY_HOST}:${proxy.port}`);
-    const forwards = getLoopbackForwardPlan(allow, port, platform);
+    const forwards = getLoopbackForwardPlan(allow, port, platform, proxyOnly);
     for (const forwardPort of forwards.ports) {
       Log.debug(
         `[egress] forwarding ${LOCAL_EGRESS_PROXY_HOST}:${forwardPort} on the device host to this machine`

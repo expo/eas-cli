@@ -2795,6 +2795,41 @@ describe(Simulator, () => {
     }
   );
 
+  it('saves the proxy-only config and reports the limitation for detached AIM local egress', async () => {
+    mockByIdAsync.mockResolvedValue(
+      makeDeviceRunSession({
+        platform: AppPlatform.Android,
+        remoteConfig: {
+          __typename: 'AgentDeviceRunSessionRemoteConfig',
+          agentDeviceRemoteSessionUrl: 'https://agent.example.test',
+          agentDeviceRemoteSessionToken: 'daemon-token',
+          ...localEgressFields,
+          egressProxyOnly: true,
+        },
+      })
+    );
+    const { command } = createCommand([
+      '--platform',
+      'android',
+      '--type',
+      'agent-device',
+      '--egress',
+      'local',
+      '--egress-allow',
+      'localhost:3000',
+      '--non-interactive',
+    ]);
+    await command.runAsync();
+    expect(fs.writeFile).toHaveBeenCalledWith(
+      simulatorDotenvPath,
+      expect.stringContaining("EAS_SIMULATOR_EGRESS_PLATFORM='android-proxy-only'")
+    );
+    expect(Log.log).toHaveBeenCalledWith(
+      expect.stringContaining('AIM reaches allowed local destinations through the HTTP proxy only.')
+    );
+    expect(runLocalEgressAsync).not.toHaveBeenCalled();
+  });
+
   it.each(localEgressSessions)(
     'stops %s after an interactive egress failure and removes its interrupt handler',
     async (typeFlag, type, remoteConfig) => {

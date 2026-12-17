@@ -61,6 +61,19 @@ describe(getChiselAssetName, () => {
 });
 
 describe(createChiselAuthfileContents, () => {
+  it('only authorizes the AIM proxy reverse remote in proxy-only mode', () => {
+    expect(
+      JSON.parse(
+        createChiselAuthfileContents({
+          user: 'eas',
+          password: 'pw',
+          port: 8899,
+          proxyOnly: true,
+        })
+      )
+    ).toEqual({ 'eas:pw': ['^R:127\\.0\\.0\\.1:8899$'] });
+  });
+
   it('allows reverse remotes on the loopback proxy port and unprivileged loopback ports only', () => {
     const contents = createChiselAuthfileContents({ user: 'eas', password: 'pw', port: 8899 });
     const parsed = JSON.parse(contents) as Record<string, string[]>;

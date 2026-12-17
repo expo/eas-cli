@@ -23,6 +23,7 @@ import {
 } from '../egress';
 import { AppPlatform } from '../../graphql/generated';
 import Log from '../../log';
+import { getLocalEgressConfig, getLocalEgressEnvironmentVariables } from '../utils';
 
 jest.mock('../../log');
 jest.mock('@expo/spawn-async');
@@ -252,6 +253,9 @@ describe(readLocalEgressConfigFromEnv, () => {
     expect(
       readLocalEgressConfigFromEnv({ ...env, EAS_SIMULATOR_EGRESS_PLATFORM: 'android' }).platform
     ).toBe(AppPlatform.Android);
+    expect(
+      readLocalEgressConfigFromEnv({ ...env, EAS_SIMULATOR_EGRESS_PLATFORM: 'android-proxy-only' })
+    ).toMatchObject({ platform: AppPlatform.Android, proxyOnly: true });
   });
 
   it('explains how to start a session with egress when the variables are missing', () => {
@@ -882,42 +886,57 @@ describe(runLocalEgressAsync, () => {
     }
   });
 
-  it('opens a loopback reverse remote for each forwarded --egress-allow port', async () => {
-    jest.mocked(fs.pathExists).mockResolvedValue(true as never);
-    let child: ChildProcess | undefined;
-    jest.mocked(spawnAsync).mockImplementation(() => {
-      child = new ChildProcess();
-      const promise = new Promise<never>((_resolve, reject) => {
-        child!.kill = jest.fn(signal => {
-          Object.defineProperty(child, 'signalCode', { value: signal, configurable: true });
-          reject(new Error('terminated'));
-          return true;
+  it.each(['ordinary', 'attached AIM', 'detached AIM'] as const)(
+    'opens the appropriate reverse remotes for %s',
+    async mode => {
+      jest.mocked(fs.pathExists).mockResolvedValue(true as never);
+      let child: ChildProcess | undefined;
+      jest.mocked(spawnAsync).mockImplementation(() => {
+        child = new ChildProcess();
+        const promise = new Promise<never>((_resolve, reject) => {
+          child!.kill = jest.fn(signal => {
+            Object.defineProperty(child, 'signalCode', { value: signal, configurable: true });
+            reject(new Error('terminated'));
+            return true;
+          });
         });
+        return Object.assign(promise, { child });
       });
-      return Object.assign(promise, { child });
-    });
-    const controller = new AbortController();
-    const running = runLocalEgressAsync({
-      url: 'https://example.test',
-      token: 'pw',
-      fingerprint: 'fp',
-      port: 8899,
-      allow: ['localhost:8082', '127.0.0.1:3000', 'localhost:80', '192.168.1.20:8080'],
-      signal: controller.signal,
-    });
-    try {
-      await waitForAsync(() => child !== undefined);
-      const args = jest.mocked(spawnAsync).mock.calls[0][1] ?? [];
-      expect(args.slice(-3)).toEqual([
-        expect.stringMatching(/^R:127\.0\.0\.1:8899:127\.0\.0\.1:\d+$/),
-        'R:127.0.0.1:3000:127.0.0.1:3000',
-        'R:127.0.0.1:8082:127.0.0.1:8082',
-      ]);
-    } finally {
-      controller.abort();
-      await running;
+      const controller = new AbortController();
+      const config = getLocalEgressConfig(
+        {
+          __typename: 'AgentDeviceRunSessionRemoteConfig',
+          agentDeviceRemoteSessionUrl: 'https://agent.example.test',
+          agentDeviceRemoteSessionToken: 'daemon-token',
+          egressUrl: 'https://example.test',
+          egressToken: 'pw',
+          egressFingerprint: 'fp',
+          egressPort: 8899,
+          egressProxyOnly: mode !== 'ordinary',
+        },
+        ['localhost:8082', '127.0.0.1:3000', 'localhost:80', '192.168.1.20:8080'],
+        mode === 'ordinary' ? AppPlatform.Ios : AppPlatform.Android
+      )!;
+      const attach =
+        mode === 'detached AIM'
+          ? readLocalEgressConfigFromEnv(getLocalEgressEnvironmentVariables(config))
+          : config;
+      const running = runLocalEgressAsync({ ...attach, signal: controller.signal });
+      try {
+        await waitForAsync(() => child !== undefined);
+        const args = jest.mocked(spawnAsync).mock.calls[0][1] ?? [];
+        expect(args.filter(arg => arg.startsWith('R:'))).toEqual([
+          expect.stringMatching(/^R:127\.0\.0\.1:8899:127\.0\.0\.1:\d+$/),
+          ...(mode === 'ordinary'
+            ? ['R:127.0.0.1:3000:127.0.0.1:3000', 'R:127.0.0.1:8082:127.0.0.1:8082']
+            : []),
+        ]);
+      } finally {
+        controller.abort();
+        await running;
+      }
     }
-  });
+  );
 
   it('uses distinct ephemeral local ports and stops both proxies and children on abort', async () => {
     jest.mocked(fs.pathExists).mockResolvedValue(true as never);

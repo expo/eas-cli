@@ -47,6 +47,9 @@ export default class SimulatorEgress extends EasCommand {
         deviceRunSessionId ? ` for simulator session ${deviceRunSessionId}` : ''
       }. When connected, proxied HTTP(S) requests can use this machine's network.`
     );
+    if (egress.proxyOnly) {
+      Log.log('AIM reaches allowed local destinations through the HTTP proxy only.');
+    }
     Log.log(
       'Press Ctrl+C to stop the egress client. The simulator session keeps running; ' +
         `proxied HTTP(S) requests are unavailable until the tunnel reconnects. Stop the session with \`eas simulator:stop${deviceRunSessionId ? ` --id ${deviceRunSessionId}` : ''}\`.`

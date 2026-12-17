@@ -31,15 +31,35 @@ static eg_seen_t eg_seen;
 static int eg_overflow_reported = 0;
 static os_unfair_lock eg_lock = OS_UNFAIR_LOCK_INIT;
 
+#ifdef EG_AIM_GUARD
+// The worker checks this export before starting the guest. The Simulator
+// variant links the shared policy helpers but does not enforce AIM's policy.
+__attribute__((visibility("default"), used)) void eg_aim_proxy_only_guard_v1(void) {}
+#endif
+
 static void eg_init(void) {
   if (eg_initialized) {
     return;
   }
-  eg_mode = eg_parse_mode(getenv(EG_MODE_ENV));
   Dl_info self;
   if (dladdr((const void *)eg_init, &self)) {
     eg_own_image = self.dli_fbase;
   }
+#ifdef EG_AIM_GUARD
+  // AIM loads this library as a required dependency. Keep blocking and reporting
+  // even when a guest exec or an aimctl command starts with a fresh environment.
+  if (eg_own_image != NULL && self.dli_fname != NULL) {
+    const char *slash = strrchr(self.dli_fname, '/');
+    if (slash != NULL && (size_t)(slash - self.dli_fname) < sizeof eg_log_path) {
+      int length = snprintf(eg_log_path, sizeof eg_log_path, "%.*s/aim-egress.log",
+                            (int)(slash - self.dli_fname), self.dli_fname);
+      if (length < 0 || (size_t)length >= sizeof eg_log_path) {
+        eg_log_path[0] = '\0';
+      }
+    }
+  }
+#else
+  eg_mode = eg_parse_mode(getenv(EG_MODE_ENV));
   const char *log_path = getenv(EG_LOG_ENV);
   // The path is kept rather than an open descriptor: a process that closes
   // descriptors it does not know about (launchd_sim does) would otherwise
@@ -47,6 +67,7 @@ static void eg_init(void) {
   if (log_path != NULL && log_path[0] != '\0' && strlen(log_path) < sizeof eg_log_path) {
     strcpy(eg_log_path, log_path);
   }
+#endif
   eg_initialized = 1;
 }
 
@@ -124,12 +145,28 @@ __attribute__((noinline)) static void eg_write_event(const char *function, const
 }
 
 // Returns 1 when the call must be refused.
-__attribute__((noinline)) static int eg_handle(const char *function, const struct sockaddr *sa,
-                                              socklen_t len) {
+__attribute__((noinline)) static int eg_handle(const char *function, int fd,
+                                              const struct sockaddr *sa, socklen_t len) {
   eg_class_t cls = eg_classify(sa, len);
+#ifdef EG_AIM_GUARD
+  // The host proxy is the only IP destination shared with the Android guest.
+  // Its loopback addresses can otherwise reach unrelated Mac services.
+  if (cls == EG_PASSTHROUGH) {
+    return 0;
+  }
+  int type = 0;
+  socklen_t type_len = sizeof type;
+  if (fd >= 0 && eg_is_aim_proxy_peer(sa, len) &&
+      getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) == 0 && type == SOCK_STREAM) {
+    return 0;
+  }
+  cls = EG_REMOTE;
+#else
+  (void)fd;
   if (cls != EG_REMOTE) {
     return 0;
   }
+#endif
   eg_init();
   int deny = eg_should_deny(eg_mode, cls);
 
@@ -193,7 +230,7 @@ extern ssize_t eg_sendmsg_nocancel_original(int, const struct msghdr *, int) __a
 
 static int eg_connect_through(eg_connect_fn original, int fd, const struct sockaddr *sa,
                               socklen_t len) {
-  if (!eg_dissolves_association(fd, sa, len) && eg_handle("connect", sa, len)) {
+  if (!eg_dissolves_association(fd, sa, len) && eg_handle("connect", fd, sa, len)) {
     errno = ECONNREFUSED;
     return -1;
   }
@@ -213,7 +250,7 @@ static int eg_connectx(int s, const sa_endpoints_t *endpoints, sae_associd_t ass
                        size_t *len, sae_connid_t *connid) {
   if (endpoints != NULL && endpoints->sae_dstaddr != NULL &&
       !eg_dissolves_association(s, endpoints->sae_dstaddr, endpoints->sae_dstaddrlen) &&
-      eg_handle("connectx", endpoints->sae_dstaddr, endpoints->sae_dstaddrlen)) {
+      eg_handle("connectx", s, endpoints->sae_dstaddr, endpoints->sae_dstaddrlen)) {
     errno = ECONNREFUSED;
     return -1;
   }
@@ -222,7 +259,7 @@ static int eg_connectx(int s, const sa_endpoints_t *endpoints, sae_associd_t ass
 
 static ssize_t eg_sendto_through(eg_sendto_fn original, int fd, const void *buf, size_t n,
                                  int flags, const struct sockaddr *sa, socklen_t len) {
-  if (sa != NULL && eg_handle("sendto", sa, len)) {
+  if (sa != NULL && eg_handle("sendto", fd, sa, len)) {
     errno = ECONNREFUSED;
     return -1;
   }
@@ -242,7 +279,7 @@ static ssize_t eg_sendto_nocancel(int fd, const void *buf, size_t n, int flags,
 static ssize_t eg_sendmsg_through(eg_sendmsg_fn original, int fd, const struct msghdr *msg,
                                   int flags) {
   if (msg != NULL && msg->msg_name != NULL && msg->msg_namelen > 0 &&
-      eg_handle("sendmsg", (const struct sockaddr *)msg->msg_name, msg->msg_namelen)) {
+      eg_handle("sendmsg", fd, (const struct sockaddr *)msg->msg_name, msg->msg_namelen)) {
     errno = ECONNREFUSED;
     return -1;
   }
@@ -257,6 +294,19 @@ static ssize_t eg_sendmsg_nocancel(int fd, const struct msghdr *msg, int flags) 
   return eg_sendmsg_through(eg_sendmsg_nocancel_original, fd, msg, flags);
 }
 
+#ifdef EG_AIM_GUARD
+// The reverse proxy port is vacant until Chisel attaches. A guest listener
+// there would receive the relay's traffic while the CLI was disconnected.
+static int eg_bind(int fd, const struct sockaddr *sa, socklen_t len) {
+  if (eg_is_aim_reserved_bind(sa, len)) {
+    (void)eg_handle("bind", -1, sa, len);
+    errno = EACCES;
+    return -1;
+  }
+  return bind(fd, sa, len);
+}
+#endif
+
 // dyld applies these to every image in the process, including the shared
 // cache, which is how calls made inside CFNetwork and Network.framework are
 // caught.
@@ -264,6 +314,9 @@ __attribute__((used)) static const struct {
   const void *replacement;
   const void *original;
 } eg_interposers[] __attribute__((section("__DATA,__interpose"))) = {
+#ifdef EG_AIM_GUARD
+    {(const void *)eg_bind, (const void *)bind},
+#endif
     {(const void *)eg_connect, (const void *)connect},
     {(const void *)eg_connect_nocancel, (const void *)eg_connect_nocancel_original},
     {(const void *)eg_connectx, (const void *)connectx},

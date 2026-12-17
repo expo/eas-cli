@@ -1,0 +1,23 @@
+--- a/crates/aim-linux-abi/src/sys/net/link_udp.rs
++++ b/crates/aim-linux-abi/src/sys/net/link_udp.rs
+@@ -278,9 +278,18 @@
+     data[2..4].copy_from_slice(&src.1.to_be_bytes());
+     data[4..8].copy_from_slice(&src.0);
+     data.extend_from_slice(&udp[8..size]);
++    // Keep host-generated DHCP replies on the internal queue path. No
++    // guest-selected socket address is accepted by the guard entry point.
++    unsafe extern "C" {
++        fn eg_aim_deliver_dhcp(fd: i32, port: u16, data: *const u8, size: usize) -> isize;
++    }
+     for target in targets {
+-        if let Err(error) = sender.send_to(&data, (Ipv4Addr::LOCALHOST, target.port)) {
+-            let error = io_error(error);
++        // SAFETY: the live UDP sender and payload outlast the synchronous send.
++        let result = unsafe {
++            eg_aim_deliver_dhcp(sender.as_raw_fd(), target.port, data.as_ptr(), data.len())
++        };
++        if result < 0 {
++            let error = errno::last();
+             // Linux udp_queue_rcv_skb drops a datagram when the receive queue
+             // is full; a socket closing during delivery also drops it.
+             if !matches!(error, errno::EAGAIN | 105 | 111) {

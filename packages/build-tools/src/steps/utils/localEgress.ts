@@ -69,6 +69,8 @@ export type LocalEgressHandoff = {
   port: number;
   /** Missing means `ios`. */
   platform?: LocalEgressPlatform;
+  /** Distinguishes the native Android relay from the Linux emulator fence. */
+  runtime?: 'aim';
 };
 
 export function getChiselAssetName({
@@ -92,7 +94,7 @@ export function getChiselDownloadUrl(assetName: string): string {
   return `https://github.com/jpillora/chisel/releases/download/v${CHISEL_VERSION}/${assetName}`;
 }
 
-async function sha256FileAsync(filePath: string): Promise<string> {
+export async function sha256FileAsync(filePath: string): Promise<string> {
   const hash = createHash('sha256');
   await pipeline(fs.createReadStream(filePath), hash);
   return hash.digest('hex');
@@ -158,16 +160,18 @@ export function createChiselAuthfileContents({
   user,
   password,
   port,
+  proxyOnly = false,
 }: {
   user: string;
   password: string;
   port: number;
+  proxyOnly?: boolean;
 }): string {
   const escapedHost = LOCAL_EGRESS_PROXY_HOST.replace(/\./g, '\\.');
   return JSON.stringify({
     [`${user}:${password}`]: [
       `^R:${escapedHost}:${port}$`,
-      `^R:${escapedHost}:${UNPRIVILEGED_PORT_PATTERN}$`,
+      ...(proxyOnly ? [] : [`^R:${escapedHost}:${UNPRIVILEGED_PORT_PATTERN}$`]),
     ],
   });
 }
@@ -459,7 +463,8 @@ export async function readLocalEgressHandoffAsync(
     typeof parsed.token !== 'string' ||
     typeof parsed.fingerprint !== 'string' ||
     typeof parsed.port !== 'number' ||
-    (parsed.platform !== undefined && parsed.platform !== 'ios' && parsed.platform !== 'android')
+    (parsed.platform !== undefined && parsed.platform !== 'ios' && parsed.platform !== 'android') ||
+    (parsed.runtime !== undefined && (parsed.runtime !== 'aim' || parsed.platform !== 'android'))
   ) {
     throw new SystemError(`Local egress handoff at ${handoffPath} is malformed.`);
   }
@@ -469,13 +474,14 @@ export async function readLocalEgressHandoffAsync(
     fingerprint: parsed.fingerprint,
     port: parsed.port,
     ...(parsed.platform ? { platform: parsed.platform } : {}),
+    ...(parsed.runtime ? { runtime: parsed.runtime } : {}),
   };
 }
 
 /** remoteConfig fields the CLI needs to start the egress client. */
 export function buildEgressRemoteConfigFields(
   handoff: LocalEgressHandoff | null
-): Record<string, string | number> {
+): Record<string, string | number | boolean> {
   if (!handoff) {
     return {};
   }
@@ -484,22 +490,35 @@ export function buildEgressRemoteConfigFields(
     egressToken: handoff.token,
     egressFingerprint: handoff.fingerprint,
     egressPort: handoff.port,
+    ...(handoff.runtime === 'aim' ? { egressProxyOnly: true } : {}),
   };
 }
 
 // The egress step returns before the session ends, so the resources it created
 // are held here and released by the session step or the job's finally block.
 let activeLocalEgressResources:
-  | { stopAsync: () => Promise<void>; controller: AbortController; stopping?: Promise<void> }
+  | {
+      stopAsync: () => Promise<void>;
+      onRebind?: (logger: bunyan) => void;
+      controller: AbortController;
+      stopping?: Promise<void>;
+    }
   | undefined;
 
-export function registerLocalEgressResources(stopAsync: () => Promise<void>): AbortSignal {
+export function registerLocalEgressResources(
+  stopAsync: () => Promise<void>,
+  onRebind?: (logger: bunyan) => void
+): AbortSignal {
   if (activeLocalEgressResources) {
     throw new SystemError('Local egress resources are already registered for this job.');
   }
   const controller = new AbortController();
-  activeLocalEgressResources = { stopAsync, controller };
+  activeLocalEgressResources = { stopAsync, onRebind, controller };
   return controller.signal;
+}
+
+export function rebindLocalEgressResources(logger: bunyan): void {
+  activeLocalEgressResources?.onRebind?.(logger);
 }
 
 export async function stopLocalEgressResourcesAsync(logger: bunyan): Promise<void> {
