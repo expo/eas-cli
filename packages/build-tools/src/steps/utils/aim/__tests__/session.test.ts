@@ -75,6 +75,15 @@ it('reserves the daemon environment before downloads and publishes only the veri
     expect(downloadAimReleaseAsync).not.toHaveBeenCalled();
     expect(prepareAndroidToolsDarwin).not.toHaveBeenCalled();
     await startAimAsync(global, { ...options, reservation });
+    expect(spawn).toHaveBeenCalledWith(
+      '/bin/sh',
+      expect.arrayContaining([
+        path.join(reservation.work, 'kit/bin/aimctl'),
+        'start',
+        '--keep-awake',
+      ]),
+      expect.anything()
+    );
     expect(global.env).toMatchObject(reservation.env);
     expect(global.env.PRIVATE_VALUE).toBeUndefined();
   } finally {
@@ -135,6 +144,7 @@ it('boots the pinned guest with the Pixel 9 display and stops only the data and 
       '--adb-port',
       '5641',
       '--headless',
+      '--keep-awake',
       '--refresh-rate',
       '120',
     ]);
