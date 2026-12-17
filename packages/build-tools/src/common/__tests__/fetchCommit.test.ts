@@ -34,6 +34,7 @@ describe(fetchCommitAsync, () => {
   let baseCommit: string;
   let middleCommit: string;
   let headCommit: string;
+  let sideCommit: string;
 
   beforeEach(async () => {
     workingDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-fetch-commit-'));
@@ -46,6 +47,9 @@ describe(fetchCommitAsync, () => {
     await gitAsync(originDirectory, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
     baseCommit = await commitFileAsync(originDirectory, 'changed.txt', 'one');
     middleCommit = await commitFileAsync(originDirectory, 'changed.txt', 'two');
+    await gitAsync(originDirectory, ['checkout', '-b', 'side']);
+    sideCommit = await commitFileAsync(originDirectory, 'side.txt', 'side');
+    await gitAsync(originDirectory, ['checkout', '-']);
     headCommit = await commitFileAsync(originDirectory, 'added.txt', 'new');
 
     await shallowCloneRepositoryAsync({
@@ -93,6 +97,20 @@ describe(fetchCommitAsync, () => {
     expect(await gitAsync(repositoryDirectory, ['rev-list', '--count', 'HEAD'])).toBe('3');
     expect(await gitAsync(repositoryDirectory, ['rev-parse', '--is-shallow-repository'])).toBe(
       'false'
+    );
+  });
+
+  it('keeps a complete repository complete when it fetches a commit', async () => {
+    await fetchHeadHistoryAsync({ depth: 0, repositoryDirectory });
+
+    await fetchCommitAsync({ commit: sideCommit, ref: 'refs/eas/base', repositoryDirectory });
+
+    expect(await gitAsync(repositoryDirectory, ['rev-parse', 'refs/eas/base'])).toBe(sideCommit);
+    expect(await gitAsync(repositoryDirectory, ['rev-parse', '--is-shallow-repository'])).toBe(
+      'false'
+    );
+    expect(await gitAsync(repositoryDirectory, ['merge-base', 'refs/eas/base', 'HEAD'])).toBe(
+      middleCommit
     );
   });
 

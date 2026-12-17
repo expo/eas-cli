@@ -264,24 +264,46 @@ describe(fetchCommitAsync, () => {
   });
 
   const catFileArgs = ['cat-file', '-e', `${commit}^{commit}`];
+  const isShallowArgs = ['rev-parse', '--is-shallow-repository'];
   const missingCommitError = new Error('git exited with non-zero code: 128');
 
-  it('fetches a commit that the repository does not have at depth 1 and points the ref at it', async () => {
-    jest.mocked(spawn).mockRejectedValueOnce(missingCommitError);
+  it('fetches a commit that a shallow repository does not have at depth 1 and points the ref at it', async () => {
+    jest
+      .mocked(spawn)
+      .mockRejectedValueOnce(missingCommitError)
+      .mockResolvedValueOnce({ stdout: 'true\n' } as never);
 
     await fetchCommitAsync({ commit, ref, repositoryDirectory });
 
     expect(spawn).toHaveBeenNthCalledWith(1, 'git', catFileArgs, { cwd: repositoryDirectory });
+    expect(spawn).toHaveBeenNthCalledWith(2, 'git', isShallowArgs, { cwd: repositoryDirectory });
     expect(spawn).toHaveBeenNthCalledWith(
-      2,
+      3,
       'git',
       ['fetch', 'origin', '--depth', '1', '--no-tags', commit],
       { cwd: repositoryDirectory }
     );
-    expect(spawn).toHaveBeenNthCalledWith(3, 'git', ['update-ref', ref, commit], {
+    expect(spawn).toHaveBeenNthCalledWith(4, 'git', ['update-ref', ref, commit], {
       cwd: repositoryDirectory,
     });
-    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(spawn).toHaveBeenCalledTimes(4);
+  });
+
+  it('fetches a commit that a complete repository does not have without a depth', async () => {
+    jest
+      .mocked(spawn)
+      .mockRejectedValueOnce(missingCommitError)
+      .mockResolvedValueOnce({ stdout: 'false\n' } as never);
+
+    await fetchCommitAsync({ commit, ref, repositoryDirectory });
+
+    expect(spawn).toHaveBeenNthCalledWith(3, 'git', ['fetch', 'origin', '--no-tags', commit], {
+      cwd: repositoryDirectory,
+    });
+    expect(spawn).toHaveBeenNthCalledWith(4, 'git', ['update-ref', ref, commit], {
+      cwd: repositoryDirectory,
+    });
+    expect(spawn).toHaveBeenCalledTimes(4);
   });
 
   it('does not fetch a commit that the repository already has', async () => {
@@ -309,7 +331,11 @@ describe(fetchCommitAsync, () => {
       stderr:
         "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/expo/app.git/': The requested URL returned error: 403",
     });
-    jest.mocked(spawn).mockRejectedValueOnce(missingCommitError).mockRejectedValueOnce(gitError);
+    jest
+      .mocked(spawn)
+      .mockRejectedValueOnce(missingCommitError)
+      .mockResolvedValueOnce({ stdout: 'true\n' } as never)
+      .mockRejectedValueOnce(gitError);
 
     const promise = fetchCommitAsync({ commit, ref, repositoryDirectory });
 
@@ -321,7 +347,7 @@ describe(fetchCommitAsync, () => {
     const error = await promise.catch(err => err);
     expect(error.message).toContain(`Failed to fetch commit ${commit}`);
     expect(error.message).not.toContain('ghs_secret123');
-    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(3);
   });
 
   it('reports a ref that git cannot write separately from a failed fetch', async () => {
@@ -329,6 +355,7 @@ describe(fetchCommitAsync, () => {
     jest
       .mocked(spawn)
       .mockRejectedValueOnce(missingCommitError)
+      .mockResolvedValueOnce({ stdout: 'true\n' } as never)
       .mockResolvedValueOnce({} as Awaited<ReturnType<typeof spawn>>)
       .mockRejectedValueOnce(gitError);
 

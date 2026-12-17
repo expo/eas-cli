@@ -170,7 +170,12 @@ export async function fetchCommitAsync({
   // commit, which removes the history below it.
   if (!(await hasCommitAsync({ commit, repositoryDirectory }))) {
     try {
-      await spawn('git', ['fetch', 'origin', '--depth', '1', '--no-tags', commit], {
+      // A fetch without a depth into a shallow repository brings the full history of the commit.
+      // A depth 1 fetch into a complete repository makes it shallow.
+      const depthArgs = (await isShallowRepositoryAsync({ repositoryDirectory }))
+        ? ['--depth', '1']
+        : [];
+      await spawn('git', ['fetch', 'origin', ...depthArgs, '--no-tags', commit], {
         cwd: repositoryDirectory,
       });
     } catch (err) {
@@ -207,6 +212,17 @@ async function hasCommitAsync({
   } catch {
     return false;
   }
+}
+
+async function isShallowRepositoryAsync({
+  repositoryDirectory,
+}: {
+  repositoryDirectory: string;
+}): Promise<boolean> {
+  const { stdout } = await spawn('git', ['rev-parse', '--is-shallow-repository'], {
+    cwd: repositoryDirectory,
+  });
+  return stdout.trim() === 'true';
 }
 
 export async function stripRepositoryCredentialsAsync({
