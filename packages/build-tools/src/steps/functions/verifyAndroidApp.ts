@@ -89,6 +89,11 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      BuildStepInput.createProvider({
+        id: 'expected_build_number',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
     ],
     outputProviders: [
       BuildStepOutput.createProvider({ id: 'app_name', required: false }),
@@ -104,6 +109,7 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
       const expectedCertificateSha256 = inputs.expected_certificate_sha256.value as
         | string
         | undefined;
+      const expectedBuildNumber = inputs.expected_build_number.value as string | undefined;
 
       const artifacts: Artifact[] = [];
       for (const artifactPath of artifactPaths) {
@@ -189,6 +195,14 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
             throw new UserError('ANDROID_ARTIFACT_PARTIALLY_SIGNED', message);
           }
           stepsCtx.logger.warn(message);
+        }
+
+        if (expectedBuildNumber && artifact.info.appBuildVersion !== expectedBuildNumber) {
+          stepsCtx.logger.warn(
+            `EAS set the version code to ${expectedBuildNumber}, but the build artifact "${artifact.name}" has ${
+              artifact.info.appBuildVersion ?? 'no version code'
+            }. The build of the project does not use the number that EAS set. To use the version code that EAS set, remove the code in the Gradle build files that sets the version code of a build output, such as "versionCodeOverride". To build with the version code of the project, set "auto_increment: false".`
+          );
         }
         stepsCtx.logger.info(
           `Checked "${artifact.name}": ${artifact.info.applicationIdentifier}${
