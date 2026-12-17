@@ -98,6 +98,7 @@ export async function startAimAsync(
       '--adb-port',
       String(port),
       '--headless',
+      '--keep-awake',
       '--refresh-rate',
       AIM_REFRESH_RATE_HZ,
     ];
