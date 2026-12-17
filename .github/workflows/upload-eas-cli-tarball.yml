@@ -15,8 +15,29 @@ on:
 name: Upload an eas-cli tarball for workers
 
 jobs:
+  package:
+    name: Package eas-cli ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mise
+      - name: Package the tarball
+        run: packages/eas-cli/scripts/package-for-workers.sh eas-cli.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: eas-cli-tarball
+          path: eas-cli.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   upload:
     name: Upload eas-cli ${{ inputs.tag }}
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,14 +46,12 @@ jobs:
       TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
-      - uses: ./.github/actions/setup-mise
-      - name: Package the tarball
-        run: packages/eas-cli/scripts/package-for-workers.sh "eas-cli-${TAG#v}.tar.gz"
+          name: eas-cli-tarball
       - uses: ./.github/internal-actions/setup-gcloud
       - name: Upload the tarball
         run: |
           gcloud storage cp --no-clobber \
             --cache-control="public, max-age=31536000, immutable" \
-            "eas-cli-${TAG#v}.tar.gz" "gs://eas-build-worker-tarballs/eas-cli/eas-cli-${TAG#v}.tar.gz"
+            eas-cli.tar.gz "gs://eas-build-worker-tarballs/eas-cli/eas-cli-${TAG#v}.tar.gz"
