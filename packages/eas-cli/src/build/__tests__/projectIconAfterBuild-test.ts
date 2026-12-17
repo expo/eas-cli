@@ -166,6 +166,7 @@ it('uses its own GraphQL client when it gets authentication info', async () => {
     projectDir: '/app',
     exp: { name: 'My App', slug: 'my-app', icon: './assets/icon.png' },
     vcsClient,
+    onBuildServer: false,
     authenticationInfo,
   });
 
