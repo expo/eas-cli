@@ -30,8 +30,12 @@ import { resolveAndroidEmulatorLocalEgressAsync } from '../utils/androidLocalEgr
 import { ALL_ANDROID_EMULATOR_LOG_SOURCES } from '../../utils/androidEmulatorLogSources';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import {
+  EMULATOR_CAPTURE_BACKEND_ENV,
   EMULATOR_CAPTURE_REQUESTED_ENV,
+  type EmulatorCaptureBackend,
+  NVIDIA_EMULATOR_CAPTURE_ARGS,
   installEmulatorCaptureAsync,
+  parseExperimentalEmulatorCaptureBackendInput,
   parseExperimentalEmulatorCaptureVersionInput,
 } from '../utils/emulatorCapture';
 import { parseLogSourcesInput } from '../utils/logSourcesInput';
@@ -281,6 +285,12 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      // Experimental: `nvidia` asks for the NVIDIA capture agent. Empty uses the default agent.
+      BuildStepInput.createProvider({
+        id: 'experimental_emulator_capture_backend',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
     ],
     outputProviders: [
       BuildStepOutput.createProvider({
@@ -293,6 +303,15 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
       const emulatorCaptureVersion = parseExperimentalEmulatorCaptureVersionInput(
         inputs.experimental_emulator_capture_version.value
       );
+      const emulatorCaptureBackend = parseExperimentalEmulatorCaptureBackendInput(
+        inputs.experimental_emulator_capture_backend.value
+      );
+      if (emulatorCaptureBackend && !emulatorCaptureVersion) {
+        throw new UserError(
+          'EAS_EMULATOR_CAPTURE_INVALID_INPUT',
+          'experimental_emulator_capture_backend needs experimental_emulator_capture_version. Set experimental_emulator_capture_version, or remove experimental_emulator_capture_backend.'
+        );
+      }
       if (emulatorCaptureVersion && count > 1) {
         throw new UserError(
           'EAS_EMULATOR_CAPTURE_INVALID_INPUT',
@@ -313,8 +332,13 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           [EMULATOR_CAPTURE_REQUESTED_ENV]: emulatorCaptureVersion,
         });
       }
-      const emulatorCaptureLibrary = emulatorCaptureVersion
-        ? await installEmulatorCaptureAsync({ version: emulatorCaptureVersion, env, logger })
+      const emulatorCapture = emulatorCaptureVersion
+        ? await installEmulatorCaptureAsync({
+            version: emulatorCaptureVersion,
+            backend: emulatorCaptureBackend ?? 'default',
+            env,
+            logger,
+          })
         : undefined;
 
       const logcatDirectory = await fs.promises.mkdtemp(
@@ -337,20 +361,26 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           logCapture,
           env,
           logger,
-          emulatorCaptureLibrary,
+          emulatorCapture,
           // When this job runs a session, the session then ends with an error.
           onUnexpectedExit: exit => recordUnexpectedAndroidEmulatorExit(ctx, exit),
         });
-      if (emulatorCaptureLibrary && emulatorCaptureSocketPath) {
+      if (emulatorCapture && emulatorCaptureSocketPath) {
         // The session step starts expo-device-hub with the job env. A Hub version without the
-        // emulator capture ignores these variables.
+        // emulator capture ignores these variables. The Hub throws when the backend variable
+        // and the library select different backends, so the default library gets no variable.
+        const jobEnv = { ...global.env };
+        delete jobEnv[EMULATOR_CAPTURE_BACKEND_ENV];
         global.updateEnv({
-          ...global.env,
+          ...jobEnv,
           EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
-          EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: emulatorCaptureLibrary,
+          EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: emulatorCapture.library,
+          ...(emulatorCapture.backend === 'nvidia'
+            ? { [EMULATOR_CAPTURE_BACKEND_ENV]: 'nvidia' }
+            : {}),
         });
         logger.info(
-          `${serialId} preloads expo-emulator-capture@${emulatorCaptureVersion}, and its agent socket is ${emulatorCaptureSocketPath}. Later steps start expo-device-hub with the emulator capture on.`
+          `${serialId} preloads expo-emulator-capture@${emulatorCaptureVersion} with the ${emulatorCapture.backend} backend, and its agent socket is ${emulatorCaptureSocketPath}. Later steps start expo-device-hub with the emulator capture on.`
         );
       }
 
@@ -470,7 +500,7 @@ export async function startAndroidEmulatorAsync({
   logCapture,
   env,
   logger,
-  emulatorCaptureLibrary,
+  emulatorCapture,
   onUnexpectedExit,
 }: {
   deviceName: AndroidVirtualDeviceName;
@@ -483,8 +513,11 @@ export async function startAndroidEmulatorAsync({
   logCapture: AndroidEmulatorLogCapture;
   env: BuildStepEnv;
   logger: bunyan;
-  /** The expo-emulator-capture agent library that the emulator preloads (experimental). */
-  emulatorCaptureLibrary?: string;
+  /**
+   * The expo-emulator-capture agent library that the emulator preloads, and its backend
+   * (experimental). The `nvidia` backend also starts the emulator with the host GPU.
+   */
+  emulatorCapture?: { library: string; backend: EmulatorCaptureBackend };
   /** Called when the returned emulator exits and the worker did not stop it. */
   onUnexpectedExit?: (exit: AndroidEmulatorUnexpectedExit) => void;
 }): Promise<{
@@ -564,7 +597,7 @@ export async function startAndroidEmulatorAsync({
         logger.info(`Starting emulator device${attemptSuffix}.`);
         // expo-device-hub finds the capture agent's socket by the serial, so the console port,
         // which sets the serial, is chosen before the start, again for each attempt.
-        const consolePort = emulatorCaptureLibrary
+        const consolePort = emulatorCapture
           ? await AndroidEmulatorUtils.findFreeConsolePortAsync()
           : undefined;
         const launch =
@@ -586,12 +619,15 @@ export async function startAndroidEmulatorAsync({
             }
           },
           ...(localEgress ? { launchGate: localEgress.launchGate } : {}),
-          ...(emulatorCaptureLibrary && launch
+          ...(emulatorCapture && launch
             ? {
                 consolePort: launch.consolePort,
+                ...(emulatorCapture.backend === 'nvidia'
+                  ? { extraArgs: NVIDIA_EMULATOR_CAPTURE_ARGS }
+                  : {}),
                 extraEnv: {
                   // A library that the job already preloads stays preloaded, after the agent.
-                  LD_PRELOAD: [emulatorCaptureLibrary, env.LD_PRELOAD].filter(Boolean).join(':'),
+                  LD_PRELOAD: [emulatorCapture.library, env.LD_PRELOAD].filter(Boolean).join(':'),
                   // The agent creates the directory.
                   EXPO_EMULATOR_CAPTURE_SOCKET: launch.socketPath,
                 },

@@ -1,6 +1,7 @@
 import { UserError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { type BuildStepEnv } from '@expo/steps';
+import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,29 @@ const LINUX_AGENT_LIBRARY = path.join(
   'linux-x64',
   'libexpo_emulator_capture.so'
 );
+/** The opt-in agent that encodes with NVENC on an NVIDIA GPU, in expo-emulator-capture 0.2.0+. */
+const LINUX_NVIDIA_AGENT_LIBRARY = path.join(
+  'node_modules',
+  PACKAGE_NAME,
+  'dist',
+  'linux-x64',
+  'libexpo_emulator_capture_nvidia.so'
+);
+/**
+ * The capture agent that the emulator preloads. `default` is the x264 agent. `nvidia` is the
+ * CUDA/NVENC agent.
+ */
+export type EmulatorCaptureBackend = 'default' | 'nvidia';
+/**
+ * expo-device-hub reads this variable: `nvidia` or unset. It throws at startup when the variable
+ * and the agent library select different backends.
+ */
+export const EMULATOR_CAPTURE_BACKEND_ENV = 'EXPO_EMULATOR_CAPTURE_BACKEND';
+/**
+ * The NVIDIA agent copies frames from host GL, so the emulator renders with the host GPU and
+ * without Vulkan composition.
+ */
+export const NVIDIA_EMULATOR_CAPTURE_ARGS = ['-gpu', 'host', '-feature', '-Vulkan'];
 /**
  * An npm version, a simple range such as `0.1.x`, or a dist-tag: letters, digits, `.`, `_` and `-`.
  * It keeps out specs that install another package, such as `npm:`, `file:` or git URLs. eas-cli
@@ -34,6 +58,8 @@ const LINUX_AGENT_LIBRARY = path.join(
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$/;
 /** The registry normally answers in seconds; a stalled install must not hold the emulator. */
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
+/** A working driver answers at once; a stuck driver must not hold the emulator. */
+const NVIDIA_SMI_TIMEOUT_MS = 10_000;
 
 /** The expo-emulator-capture version to preload, or undefined when the capture is off. */
 export function parseExperimentalEmulatorCaptureVersionInput(value: unknown): string | undefined {
@@ -49,20 +75,56 @@ export function parseExperimentalEmulatorCaptureVersionInput(value: unknown): st
   return value;
 }
 
+/** The requested capture backend: `nvidia`, or undefined for the default backend. */
+export function parseExperimentalEmulatorCaptureBackendInput(value: unknown): 'nvidia' | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (value !== 'nvidia') {
+    throw new UserError(
+      'EAS_EMULATOR_CAPTURE_INVALID_BACKEND',
+      'experimental_emulator_capture_backend must be "nvidia". Remove it to use the default backend.'
+    );
+  }
+  return value;
+}
+
 /**
- * Installs the agent package and returns the path of its library. Returns undefined after a
+ * Why the NVIDIA agent cannot run on this host, or undefined when `nvidia-smi` finds a working
+ * driver.
+ */
+export async function findNvidiaDriverProblemAsync(env: BuildStepEnv): Promise<string | undefined> {
+  try {
+    await spawn('nvidia-smi', [], {
+      env,
+      signal: AbortSignal.timeout(NVIDIA_SMI_TIMEOUT_MS),
+    });
+    return undefined;
+  } catch (err) {
+    return `nvidia-smi did not find a working NVIDIA driver (${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+/**
+ * Installs the agent package and returns the path of its library and the backend that the
+ * library uses. For the `nvidia` backend, it uses the default library after a warning when the
+ * package has no NVIDIA agent or the host has no working NVIDIA driver. Returns undefined after a
  * warning when the agent cannot run on this host or the install fails. The emulator then starts
  * as it does without the capture.
  */
 export async function installEmulatorCaptureAsync({
   version,
+  backend,
   env,
   logger,
+  findNvidiaDriverProblem = findNvidiaDriverProblemAsync,
 }: {
   version: string;
+  backend: EmulatorCaptureBackend;
   env: BuildStepEnv;
   logger: bunyan;
-}): Promise<string | undefined> {
+  findNvidiaDriverProblem?: (env: BuildStepEnv) => Promise<string | undefined>;
+}): Promise<{ library: string; backend: EmulatorCaptureBackend } | undefined> {
   if (process.platform !== 'linux' || process.arch !== 'x64') {
     logger.warn(
       `The experimental emulator capture runs only on Linux x86-64 hosts. The emulator starts without ${PACKAGE_NAME}.`
@@ -88,6 +150,16 @@ export async function installEmulatorCaptureAsync({
     );
     return undefined;
   }
+  if (backend === 'nvidia') {
+    const nvidiaLibrary = path.join(directory, LINUX_NVIDIA_AGENT_LIBRARY);
+    const problem = fs.existsSync(nvidiaLibrary)
+      ? await findNvidiaDriverProblem(env)
+      : `${PACKAGE_NAME}@${version} has no NVIDIA agent at ${nvidiaLibrary}`;
+    if (!problem) {
+      return { library: nvidiaLibrary, backend: 'nvidia' };
+    }
+    logger.warn(`${problem}. The emulator capture uses the default backend.`);
+  }
   const library = path.join(directory, LINUX_AGENT_LIBRARY);
   if (!fs.existsSync(library)) {
     logger.warn(
@@ -95,5 +167,5 @@ export async function installEmulatorCaptureAsync({
     );
     return undefined;
   }
-  return library;
+  return { library, backend: 'default' };
 }

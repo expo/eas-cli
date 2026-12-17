@@ -1494,6 +1494,31 @@ it('passes the emulator capture that the emulator start turned on to expo-device
   await host.finishAsync();
 });
 
+it('passes the NVIDIA capture backend that the emulator start selected to expo-device-hub', async () => {
+  const host = await startDeviceSessionHostAsync(ctx, {
+    preview: { baseDomain, authtoken },
+    runtimePlatform: BuildRuntimePlatform.LINUX,
+    env: {
+      ...env,
+      EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
+      EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: '/tmp/package/libexpo_emulator_capture_nvidia.so',
+      EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia',
+      EAS_EXPERIMENTAL_EMULATOR_CAPTURE_VERSION: '0.2.0',
+    },
+    logger,
+    separateLogPhase: true,
+    timeoutMs: 10_000,
+    emulatorCapture: true,
+  });
+  const options = jest.mocked(spawnDetached).mock.calls[0][0];
+  expect(options.env).toMatchObject({
+    EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
+    EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: '/tmp/package/libexpo_emulator_capture_nvidia.so',
+    EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia',
+  });
+  await host.finishAsync();
+});
+
 it.each([
   ['the turtle-v2 copy by default', undefined, 'https://storage.googleapis.com/turtle-v2/scrcpy'],
   ['the step env value when it is set', 'https://mirror.test/scrcpy', 'https://mirror.test/scrcpy'],
