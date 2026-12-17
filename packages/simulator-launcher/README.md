@@ -62,16 +62,18 @@ serializes updates; an abandoned lock fails closed. State is scoped to the curre
 it reads `agentDeviceVersion` from the daemon after runner preparation, including when Bun resolves
 a tag or range. An early claim can arrive before that version is available.
 
-Build-tools resolves the job's agent-device selection (default `latest`) once and passes the exact
-version to `claim` in `EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION`. The launcher acknowledges it
-as `requestedAgentDeviceVersion`. When the version or device changes, the launcher stops the old
-runner and daemon and prepares the requested version after adoption on the same serve-sim server.
-Build-tools verifies the daemon before use. Older launchers that do not acknowledge the request
-can only be reused if the recorded version matches.
+When the job omits `--package-version`, build-tools uses the warm pool's agent-device version
+without querying npm. This preserves a pool pin during a rollback, including on older launchers.
 
-Agent-device registry checks use a fresh npm cache so an outage cannot silently select a stale tag.
-If a job omitted the version and the lookup fails, build-tools stops warmup and uses the ordinary
-cold installation path. An explicit version lookup failure still fails the job.
+For an explicit selection such as `--package-version latest` or a range, build-tools resolves
+the version once and passes it to `claim` in `EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION`.
+The launcher acknowledges it as `requestedAgentDeviceVersion`. When the version or device
+changes, the launcher stops the old runner and daemon and prepares the requested version after
+adoption on the same serve-sim server. Build-tools verifies the daemon before use. Older launchers
+require an exact recorded match for explicit requests. A cold retry uses the same resolved version.
+
+Agent-device registry checks use a fresh npm cache. If an explicit selection cannot be resolved,
+the job fails.
 
 ## Environment
 

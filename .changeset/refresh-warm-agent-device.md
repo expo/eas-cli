@@ -1,6 +1,7 @@
 ---
 '@expo/build-tools': patch
 '@expo/simulator-launcher': patch
+'eas-cli': patch
 ---
 
-Refresh stale agent-device daemons on warm iOS Simulators without restarting the Simulator or serve-sim.
+Warm iOS Simulators keep the EAS-managed agent-device version by default. Use `--package-version latest` or specify a version to refresh agent-device without restarting the Simulator or serve-sim.

@@ -416,6 +416,18 @@ it('reuses the default runner after adoption without preparing it twice', async 
   await session.stopAsync();
 });
 
+it('rejects an hourly refresh after a job has claimed the runner', async () => {
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'agent-device' });
+  await expect(
+    session.refreshAgentDeviceAsync('0.21.37', new AbortController().signal)
+  ).rejects.toThrow('Only an idle warm Simulator can refresh agent-device.');
+  expect(await session.prepareToolsAsync()).toMatchObject({ agentDeviceVersion: '0.21.36' });
+  expect(starts('prepare')).toHaveLength(1);
+  await session.stopAsync();
+});
+
 it.each(['initial', 'hourly'])(
   'cancels a pending %s pin when the job requests a different version',
   async phase => {

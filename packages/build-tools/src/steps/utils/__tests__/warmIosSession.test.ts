@@ -1,4 +1,5 @@
 import { type bunyan } from '@expo/logger';
+import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { runOnWarmIosSimulatorAsync } from '../warmDeviceSessionHost';
 import { followWarmLog } from '../warmLogReader';
 import { tryClaimWarmIosSessionAsync } from '../warmIosSession';
 
+jest.mock('@expo/turtle-spawn');
 jest.mock('../../../utils/warmSimulator');
 jest.mock('../localEgress');
 jest.mock('../warmLogReader');
@@ -282,6 +284,61 @@ it('accepts a resolved prerelease pin for matching warm adoption', async () => {
     })
   ).resolves.toMatchObject({ serveSimVersion: '0.13.4-beta.1+build.2' });
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+});
+
+describe('agent-device with an older launcher pinned below npm latest', () => {
+  const request = { engine: 'agent-device' as const, env, logger };
+  const pin = '0.21.48';
+  const latest = '0.22.5';
+
+  beforeEach(() => {
+    jest.mocked(spawn).mockResolvedValue({ stdout: JSON.stringify(latest) } as never);
+    jest
+      .mocked(runSimulatorLauncherAsync)
+      .mockResolvedValueOnce(JSON.stringify({ ...claim, agentDeviceVersion: pin }));
+  });
+
+  it('keeps the managed pin without an npm lookup when the job omits the version', async () => {
+    const run = jest.fn();
+    await runOnWarmIosSimulatorAsync(
+      {
+        ...request,
+        env: { ...env, EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION: latest },
+      },
+      run
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(runSimulatorLauncherAsync).toHaveBeenCalledWith(['claim', 'agent-device'], {
+      env,
+      signal: undefined,
+    });
+    expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ agentDeviceVersion: pin }),
+      undefined
+    );
+  });
+
+  it.each(['latest', '^0.22.0'])(
+    'uses the exact version resolved from %s for the cold retry',
+    async packageVersion => {
+      const run = jest.fn();
+      await runOnWarmIosSimulatorAsync({ ...request, packageVersion }, run);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(spawn).toHaveBeenCalledWith(
+        'npm',
+        expect.arrayContaining(['view', `agent-device@${packageVersion}`]),
+        expect.anything()
+      );
+      expect(runSimulatorLauncherAsync).toHaveBeenCalledWith(['claim', 'agent-device'], {
+        env: { ...env, EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION: latest },
+        signal: undefined,
+      });
+      expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run).toHaveBeenCalledWith(undefined, latest);
+    }
+  );
 });
 
 it('preserves exact build metadata through job resolution and warm claim', async () => {

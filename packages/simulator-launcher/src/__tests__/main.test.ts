@@ -465,62 +465,77 @@ test('a claim cancels an hourly lookup and keeps the existing runner', async () 
   expect(await completion).toBeUndefined();
 });
 
-test('a job arriving during hourly retirement starts only its requested version after adoption', async () => {
-  const [completion] = await beginSession();
-  await waitForAgentDeviceAsync();
-  const retirement = deferred();
-  const stop = jest.mocked(processes.stopProcessAndDescendantsAsync);
-  stop.mockReturnValueOnce(retirement.promise);
-  jest.mocked(commands.runAsync).mockResolvedValueOnce('"0.13.5"');
-  const now = Date.now;
-  jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
-  try {
-    await until(() => stop.mock.calls.length > 0);
+test.each([undefined, '0.13.3'])(
+  'a claim during hourly retirement starts only the selected version after adoption (requested %s)',
+  async requested => {
+    const [completion] = await beginSession();
+    await waitForAgentDeviceAsync();
+    const retirement = deferred();
+    const stop = jest.mocked(processes.stopProcessAndDescendantsAsync);
+    stop.mockReturnValueOnce(retirement.promise);
+    jest.mocked(commands.runAsync).mockResolvedValueOnce('"0.13.5"');
+    const now = Date.now;
+    jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+    try {
+      await until(() => stop.mock.calls.length > 0);
+      jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+      if (requested) {
+        process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = requested;
+      }
+      const claiming = claimAsync(boot, 'agent-device');
+      await status('claiming');
+      retirement.resolve();
+      await claiming;
+      expect(runnerStarts()).toEqual(['agent-device@latest']);
+      await prepareToolsAsync(boot);
+      expect(runnerStarts()).toEqual([
+        'agent-device@latest',
+        `agent-device@${requested ?? '0.13.5'}`,
+      ]);
+      await stopAsync(boot);
+      expect(await completion).toBeUndefined();
+    } finally {
+      retirement.resolve();
+    }
+  }
+);
+
+test.each([undefined, '0.13.5'])(
+  'a failed idle runner start is drained and retried on demand (requested %s)',
+  async requested => {
+    const [completion] = await beginSession();
+    await waitForAgentDeviceAsync();
+    const warning = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+    jest.mocked(commands.runAsync).mockResolvedValueOnce('"0.13.5"');
+    jest.mocked(commands.start).mockImplementationOnce(() => {
+      throw new Error('install failed');
+    });
+    const now = Date.now;
+    jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+    await until(() =>
+      warning.mock.calls.some(([line]) => String(line).includes('retry on demand'))
+    );
     jest.spyOn(process.stdout, 'write').mockReturnValue(true);
-    process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = '0.13.3';
-    const claiming = claimAsync(boot, 'agent-device');
-    await status('claiming');
-    retirement.resolve();
-    await claiming;
-    expect(runnerStarts()).toEqual(['agent-device@latest']);
+    if (requested) {
+      process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = requested;
+    }
+    await claimAsync(boot, 'agent-device');
     await prepareToolsAsync(boot);
-    expect(runnerStarts()).toEqual(['agent-device@latest', 'agent-device@0.13.3']);
+    expect(runnerStarts()).toEqual([
+      'agent-device@latest',
+      'agent-device@0.13.5',
+      'agent-device@0.13.5',
+    ]);
+    expect(await readLauncherStateAsync(boot)).toMatchObject({
+      toolsReady: true,
+      agentDeviceVersion: '0.13.5',
+    });
     await stopAsync(boot);
     expect(await completion).toBeUndefined();
-  } finally {
-    retirement.resolve();
   }
-});
+);
 
-test('a failed idle runner start is drained and retried on demand', async () => {
-  const [completion] = await beginSession();
-  await waitForAgentDeviceAsync();
-  const warning = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
-  jest.mocked(commands.runAsync).mockResolvedValueOnce('"0.13.5"');
-  jest.mocked(commands.start).mockImplementationOnce(() => {
-    throw new Error('install failed');
-  });
-  const now = Date.now;
-  jest.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
-  await until(() => warning.mock.calls.some(([line]) => String(line).includes('retry on demand')));
-  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
-  process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION = '0.13.5';
-  await claimAsync(boot, 'agent-device');
-  await prepareToolsAsync(boot);
-  expect(runnerStarts()).toEqual([
-    'agent-device@latest',
-    'agent-device@0.13.5',
-    'agent-device@0.13.5',
-  ]);
-  expect(await readLauncherStateAsync(boot)).toMatchObject({
-    toolsReady: true,
-    agentDeviceVersion: '0.13.5',
-  });
-  await stopAsync(boot);
-  expect(await completion).toBeUndefined();
-});
-
-test('a configured pin skips hourly checks', async () => {
+test('a configured pin skips hourly checks and survives a claim without an override', async () => {
   process.env.AGENT_DEVICE_VERSION = '0.13.3';
   const [completion] = await beginSession();
   await waitForAgentDeviceAsync();
@@ -530,6 +545,9 @@ test('a configured pin skips hourly checks', async () => {
   const reads = jest.mocked(fs.readFile);
   const before = reads.mock.calls.length;
   await until(() => reads.mock.calls.length >= before + 4);
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await claimAsync(boot, 'agent-device');
+  await prepareToolsAsync(boot);
   expect(commands.runAsync).not.toHaveBeenCalledWith('npm', expect.anything(), expect.anything());
   expect(runnerStarts()).toEqual(['agent-device@0.13.3']);
   await stopAsync(boot);

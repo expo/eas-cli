@@ -6,7 +6,6 @@ import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackag
 import { stopWarmSimulatorAsync } from '../../utils/warmSimulator';
 import { IosSimulatorRecordingUtils } from './IosSimulatorRecordingUtils';
 import { type DeviceSessionServer } from './deviceSessionHost';
-import { readLocalEgressHandoffAsync } from './localEgress';
 import { fetchWebPreviewTurnArgsAsync } from './remoteDeviceRunSession';
 import { type WarmIosSession, tryClaimWarmIosSessionAsync } from './warmIosSession';
 
@@ -76,16 +75,15 @@ export async function runOnWarmIosSimulatorAsync<T>(
   claim: Parameters<typeof tryClaimWarmIosSessionAsync>[0],
   run: (warm?: WarmIosSession, packageVersion?: string) => Promise<T>
 ): Promise<T> {
+  // Omission keeps the warm pool's version, including rollback pins. Explicit "latest" still resolves.
   let packageVersion = claim.packageVersion;
-  if (claim.env.EAS_USE_WARM_SIMULATOR === '1') {
+  if (packageVersion !== undefined && claim.env.EAS_USE_WARM_SIMULATOR === '1') {
     try {
-      if (packageVersion !== undefined) {
-        packageVersion = await resolveSimulatorPackageVersionAsync(
-          claim.engine,
-          packageVersion,
-          claim
-        );
-      }
+      packageVersion = await resolveSimulatorPackageVersionAsync(
+        claim.engine,
+        packageVersion,
+        claim
+      );
     } catch (error) {
       try {
         await stopWarmSimulatorAsync(claim.env);
@@ -96,27 +94,6 @@ export async function runOnWarmIosSimulatorAsync<T>(
         );
       }
       throw error;
-    }
-    try {
-      const setting = Object.keys(claim.env).find(
-        name => name === 'SERVE_SIM_ADDITIONAL_DYLIBS' || name.startsWith('SIMCTL_CHILD_')
-      );
-      if (setting) {
-        throw new Error(`${setting} needs a cold start.`);
-      }
-      if (await readLocalEgressHandoffAsync()) {
-        throw new Error('A local egress session needs a cold start.');
-      }
-      // Only a warm daemon can predate the job. Keep the resolved version for a cold
-      // retry, but allow ordinary cold setup when an implicit lookup fails.
-      if (claim.engine === 'agent-device' && packageVersion === undefined) {
-        packageVersion = await resolveSimulatorPackageVersionAsync(claim.engine, 'latest', claim);
-      }
-    } catch (error) {
-      claim.logger.warn({ err: error }, 'Could not use the warm Simulator. Starting cold.');
-      await stopWarmSimulatorAsync(claim.env);
-      claim.signal?.throwIfAborted();
-      return await run(undefined, packageVersion);
     }
   }
   const warm = await tryClaimWarmIosSessionAsync({ ...claim, packageVersion });

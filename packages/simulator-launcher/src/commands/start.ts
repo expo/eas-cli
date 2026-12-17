@@ -507,11 +507,12 @@ export function createWarmSimulatorSession({
       await started.stopAsync();
       startedTools.delete(agentDevice);
       await throwIfStoppingAsync();
-      // If a job arrived during retirement, let prepare-tools select the version and device.
+      // Keep the hourly selection for a claim that arrived during retirement. An explicit
+      // job version can still override it after adoption.
+      agentDevice.targetVersion = version;
       if (idleSignal.aborted) {
         return;
       }
-      agentDevice.targetVersion = version;
       startedTools.set(
         agentDevice,
         startTool(agentDevice, info.device.udid, Promise.resolve(), signal, () => {
@@ -624,18 +625,25 @@ export function createWarmSimulatorSession({
       let tools: ToolServer | void = undefined;
       if (tool) {
         let started = startedTools.get(tool);
-        if (tool === agentDevice && request.requestedAgentDeviceVersion) {
-          // An early claim may have arrived before the daemon published its version.
+        if (tool === agentDevice) {
+          const requested = request.requestedAgentDeviceVersion;
           if (started) {
-            // A failed idle refresh still owns its processes. Drain it before retrying.
-            await started.ready.catch(() => signal.throwIfAborted());
-            if (agentDevice.version !== request.requestedAgentDeviceVersion) {
+            // An early claim can precede version discovery. A failed idle refresh still
+            // owns its processes and needs cleanup even when the job accepts the pool default.
+            const [result] = await Promise.allSettled([started.ready]);
+            signal.throwIfAborted();
+            if (
+              result.status === 'rejected' ||
+              (requested !== undefined && agentDevice.version !== requested)
+            ) {
               await started.stopAsync();
               await throwIfStoppingAsync();
               started = undefined;
             }
           }
-          agentDevice.targetVersion = request.requestedAgentDeviceVersion;
+          if (requested !== undefined) {
+            agentDevice.targetVersion = requested;
+          }
         }
         if (!started) {
           started = startTool(
