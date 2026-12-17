@@ -944,8 +944,8 @@ async function startDeviceSessionHostInternalAsync(
         ...env,
         ...bootEnv,
         // The emulator start turns the experimental emulator capture on in the session env, in
-        // every session type. Otherwise keep it off, so a Hub build with the capture on by default does not try to attach the
-        // agent with a debugger.
+        // every session type. Otherwise keep it off, so a Hub build with the capture on by default
+        // does not try to attach the agent with a debugger.
         ...(isAndroid && env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE === undefined
           ? { EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '0' }
           : {}),
