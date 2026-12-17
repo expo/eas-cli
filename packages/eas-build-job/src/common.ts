@@ -469,7 +469,6 @@ export const BuilderJobForbiddenKeys = {
   developmentClient: Joi.forbidden(),
   version: Joi.forbidden(),
   buildArtifactPaths: Joi.forbidden(),
-  applicationArchivePath: Joi.forbidden(),
   username: Joi.forbidden(),
   customBuildConfig: Joi.forbidden(),
   steps: Joi.forbidden(),
