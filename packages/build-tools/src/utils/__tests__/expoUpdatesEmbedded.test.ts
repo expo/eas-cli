@@ -210,6 +210,32 @@ describe('uploadEmbeddedBundleAsync', () => {
     );
   });
 
+  it('ignores app extension bundles and manifests in iOS IPA archives', async () => {
+    jest.mocked(artifacts.findArtifacts).mockResolvedValue(['/tmp/App.ipa']);
+    mockZipEntries.mockResolvedValue(
+      zipEntryMap({
+        'Payload/App.app/PlugIns/MyExtension.appex/EXUpdates.bundle/app.manifest': true,
+        'Payload/App.app/PlugIns/MyExtension.appex/main.jsbundle': true,
+        'Payload/App.app/EXUpdates.bundle/app.manifest': true,
+        'Payload/App.app/main.jsbundle': true,
+      })
+    );
+    const args = makeArgs({ platform: Platform.IOS, channel: 'production' });
+
+    const { status } = await uploadEmbeddedBundleAsync(args);
+
+    expect(status).toBe('uploaded');
+    expect(mockZipExtract).toHaveBeenCalledTimes(2);
+    expect(mockZipExtract).toHaveBeenCalledWith(
+      'Payload/App.app/main.jsbundle',
+      expect.stringContaining('main.jsbundle')
+    );
+    expect(mockZipExtract).toHaveBeenCalledWith(
+      'Payload/App.app/EXUpdates.bundle/app.manifest',
+      expect.stringContaining('app.manifest')
+    );
+  });
+
   it('skips simulator builds', async () => {
     const args = makeArgs({ platform: Platform.IOS, simulator: true, channel: 'preview' });
 
