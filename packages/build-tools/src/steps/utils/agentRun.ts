@@ -35,6 +35,7 @@ export async function runAgentAsync({
   agentKind,
   agentRunId,
   appId,
+  additionalInstructions,
   prompt,
   model,
   effort,
@@ -52,6 +53,7 @@ export async function runAgentAsync({
   agentKind: AgentKind;
   agentRunId: string;
   appId: string;
+  additionalInstructions?: string;
   prompt: string;
   model?: string;
   effort?: string;
@@ -121,7 +123,11 @@ export async function runAgentAsync({
         addBuildLogMask(secret);
       }
     }
-    const systemPrompt = createProjectContextPrompt(appId);
+    const projectContextPrompt = createProjectContextPrompt(appId);
+    const systemPrompt =
+      additionalInstructions !== undefined
+        ? `${projectContextPrompt}\n\n${additionalInstructions}`
+        : projectContextPrompt;
     logger.info('Starting the agent.');
     for (let isResuming = false; ; isResuming = true) {
       signal.throwIfAborted();

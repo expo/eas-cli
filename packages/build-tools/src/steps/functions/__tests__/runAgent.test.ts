@@ -47,6 +47,7 @@ const inputs = {
   prompt: { value: 'Fix the failing test.' },
   model: { value: undefined as string | undefined },
   effort: { value: undefined as string | undefined },
+  additional_instructions: { value: undefined as unknown },
 };
 const env = {
   PATH: '/usr/local/bin:/usr/bin',
@@ -140,6 +141,48 @@ describe(createRunAgentBuildFunction, () => {
     expect(agentArgs[agentArgs.indexOf('--append-system-prompt') + 1]).toContain(
       `the Expo project with ID ${appId}.`
     );
+  });
+
+  it('adds the additional instructions to the system prompt of the agent', async () => {
+    mockSuccessfulRun();
+
+    await runAsync({
+      inputs: { ...inputs, additional_instructions: { value: 'Read the changes first.' } },
+    });
+
+    const agentArgs = spawnMock.mock.calls[0][1];
+    expect(agentArgs[agentArgs.indexOf('--append-system-prompt') + 1]).toMatch(
+      /\n\nRead the changes first\.$/
+    );
+  });
+
+  it('accepts additional instructions of the maximum length', async () => {
+    mockSuccessfulRun();
+
+    await runAsync({
+      inputs: { ...inputs, additional_instructions: { value: 'a'.repeat(8192) } },
+    });
+
+    expect(spawnMock).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['empty additional instructions', ''],
+    ['additional instructions that are not a string', { text: 'Read the changes first.' }],
+    ['additional instructions over the maximum length', 'a'.repeat(8193)],
+  ])('rejects %s', async (_name, additionalInstructions) => {
+    await expect(
+      runAsync({
+        inputs: { ...inputs, additional_instructions: { value: additionalInstructions } },
+      })
+    ).rejects.toThrow(
+      new SystemError(
+        'The "additional_instructions" input must be a non-empty string of at most 8192 characters.'
+      )
+    );
+
+    expect(leaseMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it('hands the build log secrets filter to the agent run', async () => {

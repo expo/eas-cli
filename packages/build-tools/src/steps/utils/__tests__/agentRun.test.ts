@@ -37,6 +37,7 @@ const killProcessGroupMock = jest.mocked(killProcessGroup);
 const agentRunId = '0199b0a0-1111-7222-8333-444455556666';
 const appId = '5d2f1c9e-7a3b-4e68-9b0c-2f4a6d8e1c35';
 const projectContext = `This agent run belongs to the Expo project with ID ${appId}. When an Expo MCP tool takes \`appId\` or \`appFullName\`, pass this ID as \`appId\`, unless the task names a different project.`;
+const additionalInstructions = 'This agent run is for a pull request.\nRead the changes first.';
 const anthropicLease: AgentRunProviderCredentials = {
   provider: 'anthropic',
   accessToken: 'anthropic-access-token',
@@ -555,6 +556,35 @@ describe(runAgentAsync, () => {
     );
     const [stdoutLogger] = jest.mocked(logger.child).mock.results.map(result => result.value);
     expect(stdoutLogger.info.mock.calls).toEqual([['Agent: Still here.']]);
+  });
+
+  it('adds the additional instructions to the system prompt of Claude Code', async () => {
+    leaseMock.mockResolvedValue(anthropicLease);
+    const invocations = mockSpawn({ onAgent: agent => agent.exit(0) });
+
+    await runAgentAsync(createOptions({ additionalInstructions }));
+
+    const [agent] = invocations;
+    expect(agent.args[agent.args.indexOf('--append-system-prompt') + 1]).toBe(
+      `${projectContext}\n\n${additionalInstructions}`
+    );
+  });
+
+  it('adds the additional instructions to the developer instructions of Codex', async () => {
+    leaseMock.mockResolvedValue(openaiLease);
+    let config: string | undefined;
+    mockSpawn({
+      onAgent: agent => {
+        config = agent.readHomeFile('.codex/config.toml').content;
+        agent.exit(0);
+      },
+    });
+
+    await runAgentAsync(createOptions({ agentKind: 'codex', additionalInstructions }));
+
+    expect(config).toContain(
+      `developer_instructions = ${JSON.stringify(`${projectContext}\n\n${additionalInstructions}`)}\n`
+    );
   });
 
   it('runs Codex with its shell tool off and the credentials in a private home', async () => {
