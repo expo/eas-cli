@@ -115,6 +115,8 @@ export default class Submit extends EasCommand {
     }),
   };
 
+  static override showsAgentSetupTip = true;
+
   static override contextDefinition = {
     ...this.ContextOptions.LoggedIn,
     ...this.ContextOptions.ProjectConfig,
