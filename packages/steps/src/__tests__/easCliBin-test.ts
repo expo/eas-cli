@@ -149,6 +149,26 @@ describe('eas-cli', () => {
     expect(lines).toEqual(['']);
   });
 
+  it('keeps stdout output from NODE_OPTIONS preloads out of the eas-cli command', async () => {
+    writeResolution({ version: '28.3.1' });
+    const loggingPreload = path.join(tempDir, 'logging-preload.js');
+    fs.writeFileSync(loggingPreload, "console.log('preload log');\n");
+
+    const { status, lines, stderr } = await runEasCliAsync(['deploy'], {
+      NODE_OPTIONS: `--require ${loggingPreload}`,
+    });
+
+    expect(status).toBe(3);
+    expect(lines).toEqual([
+      'tool=npx',
+      'NPM_CONFIG_MIN_RELEASE_AGE=0',
+      'arg=-y',
+      'arg=eas-cli@28.3.1',
+      'arg=deploy',
+    ]);
+    expect(stderr).toContain('preload log');
+  });
+
   it('passes arguments through unchanged', async () => {
     writeResolution({ version: '28.3.1' });
 
