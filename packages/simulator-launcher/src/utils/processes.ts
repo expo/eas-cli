@@ -17,6 +17,7 @@ const MAX_SIGKILL_DRAIN_MS = 5_000;
 export const PS_PROBE_TIMEOUT_MS = 5_000;
 
 let commandCloseDrainError: Error | undefined;
+const childCloseDrainErrors = new WeakMap<ChildProcess, Error>();
 const retiredProcessGroups = new WeakSet<ChildProcessHandle>();
 const unconfirmedTreeStopErrors = new WeakMap<ChildProcessHandle, unknown>();
 
@@ -41,8 +42,22 @@ async function runOwnedCommandAsync(
   signal.throwIfAborted();
   const handle = commands.start(file, args, { detached: true, captureStdout: true, env });
   let stopping: Promise<void> | undefined;
+  let rejectAbortDrain: ((error: unknown) => void) | undefined;
+  const abortDrainFailed = new Promise<never>((_resolve, reject) => {
+    rejectAbortDrain = reject;
+  });
+  void abortDrainFailed.catch(() => {});
   const stop = (): void => {
-    stopping ??= terminateProcessGroupAsync(handle);
+    stopping ??= terminateProcessGroupAsync(handle).catch(error => {
+      const drainError = new Error('Tool preparation cleanup could not be confirmed.', {
+        cause: error,
+      });
+      commandCloseDrainError ||= drainError;
+      handle.child.stdout?.destroy();
+      handle.child.unref();
+      rejectAbortDrain?.(error);
+      throw error;
+    });
     void stopping.catch(() => {}); // Joined below, including when the child fails first.
   };
   signal.addEventListener('abort', stop, { once: true });
@@ -50,18 +65,13 @@ async function runOwnedCommandAsync(
     stop();
   }
   try {
-    return await handle.resultPromise;
+    return await Promise.race([handle.resultPromise, abortDrainFailed]);
   } finally {
     signal.removeEventListener('abort', stop);
     // Also drain descendants after a successful or failed wrapper exit.
     if (handle.child.pid) {
       stop();
-      await stopping?.catch(error => {
-        commandCloseDrainError ||= new Error('Tool preparation cleanup could not be confirmed.', {
-          cause: error,
-        });
-        throw error;
-      });
+      await stopping;
     }
     signal.throwIfAborted();
   }
@@ -132,12 +142,14 @@ export const commands = {
     const resultPromise = new Promise<string>((resolve, reject) => {
       const startCloseDrainTimeout = (): void => {
         closeDrainTimer ??= setTimeout(() => {
-          commandCloseDrainError ||= new Error(
+          const drainError = new Error(
             `${file} did not finish closing within 130 seconds after exit or error; Simulator cleanup could not be confirmed.`,
             {
               cause: error,
             }
           );
+          childCloseDrainErrors.set(child, drainError);
+          commandCloseDrainError ||= drainError;
           try {
             child.kill('SIGKILL');
           } catch {
@@ -145,7 +157,7 @@ export const commands = {
           }
           child.stdout?.destroy();
           child.unref();
-          reject(error ?? commandCloseDrainError);
+          reject(error ?? drainError);
         }, 130_000);
       };
       const startAbortKillTimeout = (): void => {
@@ -389,6 +401,7 @@ type StopTreeContext = {
   groupId: number;
   graceMs: number;
   needsGroupKill: boolean;
+  deferredDescendants: { pid: number; startTime?: string }[];
 };
 
 async function stopProcessTreeAsync(
@@ -495,12 +508,14 @@ async function stopProcessTreeAsync(
           return;
         }
         // Only defer to process-group SIGKILL if this stubborn descendant belongs to the exclusive
-        // process group; a descendant that detached into another group must still fail closed.
+        // process group; record its identity so cleanup re-verifies exit after group SIGKILL in
+        // case it calls setsid() during its parent's grace window.
         const pgidOutput = await commands
           .runAsync(
             'ps',
-            ['-p', String(pid), '-o', 'pgid='],
-            AbortSignal.timeout(PS_PROBE_TIMEOUT_MS)
+            ['-p', String(pid), '-o', 'pgid=', '-o', 'lstart='],
+            AbortSignal.timeout(PS_PROBE_TIMEOUT_MS),
+            { env: getNormalizedPsEnv() }
           )
           .catch(error => {
             if (error.code === 1 && !isProcessRunning(pid)) {
@@ -508,12 +523,16 @@ async function stopProcessTreeAsync(
             }
             throw error;
           });
-        const pgid = pgidOutput.trim();
-        if (!pgid || !isProcessRunning(pid)) {
+        const pgidMatch = pgidOutput.trim().match(/^(\d+)(?:\s+(.+))?$/);
+        if (!pgidMatch || !isProcessRunning(pid)) {
           return;
         }
-        if (Number(pgid) === stopIntent.groupId) {
+        if (Number(pgidMatch[1]) === stopIntent.groupId) {
           stopIntent.needsGroupKill = true;
+          stopIntent.deferredDescendants.push({
+            pid,
+            startTime: pgidMatch[2]?.trim() || undefined,
+          });
           return;
         }
       }
@@ -546,8 +565,10 @@ export async function stopProcessAndDescendantsAsync(
     sigtermGraceMs ??
     (groupId === undefined ? FOREGROUND_SIGTERM_GRACE_MS : DETACHED_SIGTERM_GRACE_MS);
   if (child.pid && child.exitCode == null && child.signalCode == null) {
-    const stopIntent =
-      groupId === undefined ? undefined : { groupId, graceMs, needsGroupKill: false };
+    const stopIntent: StopTreeContext | undefined =
+      groupId === undefined
+        ? undefined
+        : { groupId, graceMs, needsGroupKill: false, deferredDescendants: [] };
     const deadlineMs = Date.now() + graceMs;
     try {
       await stopProcessTreeAsync(child.pid, deadlineMs, child, stopIntent);
@@ -574,6 +595,15 @@ export async function stopProcessAndDescendantsAsync(
           : Math.max(MAX_SIGKILL_DRAIN_MS, deadlineMs - Date.now()),
         stopIntent?.needsGroupKill ? ['SIGKILL'] : undefined
       );
+      for (const descendant of stopIntent?.deferredDescendants ?? []) {
+        if (await isProcessRunningWithStartTimeAsync(descendant.pid, descendant.startTime)) {
+          const escapedError = new Error(
+            `Simulator service process ${descendant.pid} escaped its process group and is still running; cleanup could not be confirmed.`
+          );
+          unconfirmedTreeStopErrors.set(processHandle, escapedError);
+          throw escapedError;
+        }
+      }
     }
   } else if (groupId !== undefined) {
     if (!retiredProcessGroups.has(processHandle)) {
@@ -588,7 +618,10 @@ export async function stopProcessAndDescendantsAsync(
     );
   }
   await processHandle.resultPromise.catch(() => {});
-  commands.throwIfCommandCloseTimedOut();
+  const closeDrainError = childCloseDrainErrors.get(child);
+  if (closeDrainError) {
+    throw closeDrainError;
+  }
 }
 
 /**
@@ -606,17 +639,28 @@ export async function terminateProcessGroupAsync(
     throw new Error('A Simulator service has no process group; cleanup could not be confirmed.');
   }
   if (!retiredProcessGroups.has(processHandle)) {
+    let groupEmpty = false;
     for (const signal of signals) {
       if (!(await isProcessGroupRunningAsync(groupId)) || !signalProcess(-groupId, signal)) {
+        groupEmpty = true;
+        retiredProcessGroups.add(processHandle);
         break;
       }
       const waitMs = signal === 'SIGKILL' ? Math.min(graceMs, MAX_SIGKILL_DRAIN_MS) : graceMs;
       const deadline = Date.now() + waitMs;
-      while ((await isProcessGroupRunningAsync(groupId)) && Date.now() < deadline) {
+      while (Date.now() < deadline) {
+        if (!(await isProcessGroupRunningAsync(groupId))) {
+          groupEmpty = true;
+          retiredProcessGroups.add(processHandle);
+          break;
+        }
         await sleepAsync(100);
       }
+      if (groupEmpty) {
+        break;
+      }
     }
-    if (await isProcessGroupRunningAsync(groupId)) {
+    if (!groupEmpty && (await isProcessGroupRunningAsync(groupId))) {
       throw new Error(
         `Simulator service process group ${groupId} is still running; cleanup could not be confirmed.`
       );
@@ -624,5 +668,8 @@ export async function terminateProcessGroupAsync(
     retiredProcessGroups.add(processHandle);
   }
   await processHandle.resultPromise.catch(() => {});
-  commands.throwIfCommandCloseTimedOut();
+  const closeDrainError = childCloseDrainErrors.get(processHandle.child);
+  if (closeDrainError) {
+    throw closeDrainError;
+  }
 }

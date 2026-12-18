@@ -689,7 +689,7 @@ it('stop joins a pending manifest read and never starts a late native process', 
   expect(startServeSim).not.toHaveBeenCalled();
 });
 
-it('uses the default grace period for unadopted stops and the extended grace period after prepare-tools', async () => {
+it('uses the default grace period for unadopted stops and the extended grace period once prepare-tools begins', async () => {
   const unadopted = createSession();
   await unadopted.prepareAsync();
   await unadopted.claimAsync({ engine: 'serve-sim' });
@@ -697,13 +697,13 @@ it('uses the default grace period for unadopted stops and the extended grace per
   expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server);
 
   jest.mocked(stopProcessAndDescendantsAsync).mockClear();
-  const failedAdopt = createSession();
-  await failedAdopt.prepareAsync();
-  await failedAdopt.claimAsync({ engine: 'serve-sim' });
-  jest.mocked(waitForServeSimReadyAsync).mockRejectedValueOnce(new Error('adoption timed out'));
-  await expect(failedAdopt.prepareToolsAsync()).rejects.toThrow('adoption timed out');
-  await failedAdopt.stopAsync();
-  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server);
+  const interruptedAdopt = createSession();
+  await interruptedAdopt.prepareAsync();
+  await interruptedAdopt.claimAsync({ engine: 'serve-sim' });
+  jest.mocked(waitForServeSimReadyAsync).mockRejectedValueOnce(new Error('adoption interrupted'));
+  await expect(interruptedAdopt.prepareToolsAsync()).rejects.toThrow('adoption interrupted');
+  await interruptedAdopt.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 130_000);
 
   jest.mocked(stopProcessAndDescendantsAsync).mockClear();
   const adopted = createSession();
@@ -712,6 +712,44 @@ it('uses the default grace period for unadopted stops and the extended grace per
   await adopted.prepareToolsAsync();
   await adopted.stopAsync();
   expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 130_000);
+});
+
+it('retains verified serve-sim identity before launcher cache priming finishes', async () => {
+  const priming = deferred<string>();
+  const run = jest.mocked(commands.runAsync).getMockImplementation()!;
+  jest.mocked(commands.runAsync).mockImplementation(async (file, args, signal) => {
+    if (file === 'bun') {
+      return await priming.promise;
+    }
+    return await run(file, args, signal);
+  });
+  const session = createSession();
+  const preparing = session.prepareAsync().catch(error => error);
+  await until(() => jest.mocked(commands.runAsync).mock.calls.some(([file]) => file === 'bun'));
+  Object.assign(server.child, { exitCode: 1 });
+  jest.mocked(isProcessRunningWithStartTimeAsync).mockResolvedValueOnce(true);
+  priming.reject(new Error('priming cancelled'));
+  const stopping = session.stopAsync();
+  await expect(stopping).rejects.toThrow(
+    /Warm serve-sim process 10 is still running outside its launcher process group/
+  );
+  await preparing;
+});
+
+it('triggers unexpected failure immediately when serve-sim wrapper exits after readiness', async () => {
+  const { EventEmitter } = await import('node:events');
+  const emitterChild = Object.assign(new EventEmitter(), {
+    pid: 10,
+    exitCode: null,
+    signalCode: null,
+  }) as unknown as ChildProcess;
+  const emitterServer = { child: emitterChild, resultPromise: new Promise<string>(() => {}) };
+  jest.mocked(startServeSim).mockReturnValueOnce(emitterServer);
+  const session = createSession();
+  await session.prepareAsync();
+  emitterChild.emit('exit', 1, null);
+  expect(onPreparationFailure).toHaveBeenCalledWith(new Error('serve-sim exited unexpectedly.'));
+  await session.stopAsync();
 });
 
 it('fails closed when known serve-sim PID survives outside its launcher process group', async () => {

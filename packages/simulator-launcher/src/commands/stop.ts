@@ -7,7 +7,7 @@ import {
 
 const DEFAULT_STOP_TIMEOUT_MS = 140_000;
 // Adopted sessions allow serve-sim up to 130s to finalize video recordings plus drain and shutdown.
-const ADOPTED_STOP_TIMEOUT_MS = 180_000;
+const ADOPTED_STOP_TIMEOUT_MS = 210_000;
 
 export async function stopAsync(bootUuid: string): Promise<number> {
   const state = await updateLauncherStateAsync(bootUuid, current =>

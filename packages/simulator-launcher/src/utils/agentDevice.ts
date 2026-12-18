@@ -11,10 +11,20 @@ import {
 } from './processes';
 import { type WarmTool, untilAbortedAsync } from './tools';
 
+// agent-device daemon stop only inspects registration/lock files (never historical daemon.log).
+const AGENT_DEVICE_DAEMON_STATE_FILES = new Set([
+  'daemon.json',
+  'daemon.lock',
+  'daemon.pid',
+  'daemon.sock',
+]);
+// agent-device's graceful daemon teardown allows up to 75s + 2s SIGKILL; leave margin for bunx.
+const AGENT_DEVICE_DAEMON_STOP_TIMEOUT_MS = 85_000;
+
 async function hasAgentDeviceDaemonStateAsync(stateDir: string): Promise<boolean> {
   try {
     const entries = await fs.readdir(stateDir);
-    return entries.some(entry => entry.startsWith('daemon'));
+    return entries.some(entry => AGENT_DEVICE_DAEMON_STATE_FILES.has(entry));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return false;
@@ -71,22 +81,15 @@ export function createAgentDeviceTool(): WarmTool {
     },
     async stopAsync() {
       const errors: unknown[] = [];
-      const failedBeforeStop =
-        prepareProcess !== undefined &&
-        prepareProcess.child.exitCode != null &&
-        prepareProcess.child.exitCode !== 0;
       if (prepareProcess) {
         await stopProcessAndDescendantsAsync(prepareProcess, /* allowCompletedProcess */ true).then(
           () => (prepareProcess = undefined),
           error => errors.push(error)
         );
       }
-      if (
-        daemonNeedsStop &&
-        !prepareProcess &&
-        failedBeforeStop &&
-        !(await hasAgentDeviceDaemonStateAsync(stateDir))
-      ) {
+      // Once prepareProcess and its group are confirmed drained, daemon stop has nothing to stop
+      // if stateDir has no registration or lock files (avoiding registry-404 loops on bunx).
+      if (daemonNeedsStop && !prepareProcess && !(await hasAgentDeviceDaemonStateAsync(stateDir))) {
         daemonNeedsStop = false;
       }
       if (daemonNeedsStop) {
@@ -96,7 +99,7 @@ export function createAgentDeviceTool(): WarmTool {
           .runAsync(
             'bunx',
             [agentDevicePackageSpec(), 'daemon', 'stop', '--clean', '--state-dir', stateDir],
-            AbortSignal.timeout(15_000)
+            AbortSignal.timeout(AGENT_DEVICE_DAEMON_STOP_TIMEOUT_MS)
           )
           .then(
             () => {

@@ -49,22 +49,19 @@ export async function claimAsync(
         throw new Error('The Simulator launcher returned a different session or engine.');
       }
       controller = state;
-      if (state.status === 'starting') {
-        const { running } = await readyControllerLiveness.checkAsync(
-          state.controllerPid,
-          state.controllerStartTime,
-          remainingMs
+      const { running } = await readyControllerLiveness.checkAsync(
+        state.controllerPid,
+        state.controllerStartTime,
+        remainingMs
+      );
+      if (!running) {
+        const latest = await readLauncherStateAsync(bootUuid);
+        const detail = latest?.error;
+        throw new Error(
+          `Simulator preparation was interrupted; cleanup may still be running.${detail ? ` ${detail}` : ` The Simulator launcher controller (PID ${state.controllerPid}) exited unexpectedly.`}`
         );
-        if (!running) {
-          const latest = await readLauncherStateAsync(bootUuid);
-          if (latest?.status === 'ready') {
-            return false;
-          }
-          const detail = latest?.error;
-          throw new Error(
-            `Simulator preparation was interrupted; cleanup may still be running.${detail ? ` ${detail}` : ` The Simulator launcher controller (PID ${state.controllerPid}) exited unexpectedly.`}`
-          );
-        }
+      }
+      if (state.status === 'starting') {
         const now = Date.now();
         if (lastWaitLogAt === undefined || now - lastWaitLogAt >= 30_000) {
           process.stderr.write(
@@ -117,9 +114,6 @@ export async function claimAsync(
       ) {
         throw new Error('The Simulator launcher returned a different session or engine.');
       }
-      if (state.status === 'claimed') {
-        return true;
-      }
       if (acquired.controllerPid !== undefined) {
         const { running } = await claimControllerLiveness.checkAsync(
           acquired.controllerPid,
@@ -128,16 +122,13 @@ export async function claimAsync(
         );
         if (!running) {
           const latest = await readLauncherStateAsync(bootUuid);
-          if (latest?.status === 'claimed') {
-            return false;
-          }
           const detail = latest?.error;
           throw new Error(
             `Simulator preparation was interrupted; cleanup may still be running.${detail ? ` ${detail}` : ` The Simulator launcher controller (PID ${acquired.controllerPid}) exited unexpectedly.`}`
           );
         }
       }
-      return false;
+      return state.status === 'claimed';
     },
     Math.max(0, deadline - Date.now())
   );
@@ -178,9 +169,6 @@ export async function prepareToolsAsync(bootUuid: string): Promise<number> {
           'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
         );
       }
-      if (state.toolsReady === true) {
-        return true;
-      }
       if (acquired.controllerPid !== undefined) {
         const { running } = await toolsControllerLiveness.checkAsync(
           acquired.controllerPid,
@@ -188,16 +176,12 @@ export async function prepareToolsAsync(bootUuid: string): Promise<number> {
           remainingMs
         );
         if (!running) {
-          const latest = await readLauncherStateAsync(bootUuid);
-          if (latest?.toolsReady === true) {
-            return false;
-          }
           throw new Error(
             'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
           );
         }
       }
-      return false;
+      return state.toolsReady === true;
     },
     420_000
   );

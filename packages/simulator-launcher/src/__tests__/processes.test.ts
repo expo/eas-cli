@@ -1066,3 +1066,139 @@ describe('isProcessRunningWithStartTimeAsync', () => {
     await expect(isProcessRunningWithStartTimeAsync(90001)).rejects.toThrow('ps unavailable');
   });
 });
+
+test('terminateProcessGroupAsync retires handle on first ESRCH during SIGTERM wait and never signals a reused PGID', async () => {
+  const job = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
+  Object.assign(child, { exitCode: 0 });
+  child.emit('exit', 0, null);
+  child.emit('close', 0, null);
+  let phase: 'live' | 'gone' | 'reused' = 'live';
+  const signals: (string | number | undefined)[] = [];
+  jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    expect(pid).toBe(-90001);
+    if (signal === 0) {
+      if (phase === 'gone') {
+        // Immediately simulate another unrelated process reusing PGID 90001 after this ESRCH.
+        phase = 'reused';
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      }
+      return true;
+    }
+    signals.push(signal);
+    if (signal === 'SIGTERM') {
+      phase = 'gone';
+    }
+    return true;
+  });
+  await expect(terminateProcessGroupAsync(job)).resolves.toBeUndefined();
+  expect(signals).toEqual(['SIGTERM']);
+});
+
+test('catches a deferred stubborn descendant that escapes its process group during parent SIGTERM grace', async () => {
+  const job = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
+  let groupAlive = true;
+  let descendantAlive = true;
+  jest.mocked(child.kill).mockImplementation(() => true);
+  jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === -90001) {
+      if (!groupAlive) {
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      }
+      if (signal === 'SIGKILL') {
+        groupAlive = false;
+        Object.assign(child, { signalCode: 'SIGKILL' });
+        child.emit('exit', null, 'SIGKILL');
+        child.emit('close', null, 'SIGKILL');
+      }
+      return true;
+    }
+    if (pid === 90002) {
+      if (!descendantAlive) {
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      }
+      return true;
+    }
+    if (!groupAlive) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    return true;
+  });
+  jest.spyOn(commands, 'runAsync').mockImplementation(async (file, args) => {
+    if (file === 'pgrep') {
+      return args[1] === '90001' ? '90002' : '';
+    }
+    if (file === 'ps' && args.includes('pgid=')) {
+      return '90001 Fri Dec 18 11:00:00 2026\n';
+    }
+    if (file === 'ps' && args.includes('state=,lstart=')) {
+      return 'Ss+  Fri Dec 18 11:00:00 2026\n';
+    }
+    return 'S\n';
+  });
+  const stopping = stopProcessAndDescendantsAsync(job).catch(error => error);
+  await jest.advanceTimersByTimeAsync(13_000);
+  expect((await stopping).message).toContain('90002 escaped its process group');
+  // Retrying after the wrapper exited and its group is empty must preserve the latched failure.
+  descendantAlive = false;
+  await expect(stopProcessAndDescendantsAsync(job)).rejects.toThrow(
+    '90002 escaped its process group'
+  );
+});
+
+test('global close-drain error from one command does not sabotage cleanup of another process group', async () => {
+  const stuckChild = child;
+  const first = commands.start('stuck-cmd', [], { captureStdout: true });
+  Object.assign(stuckChild, { exitCode: 0 });
+  stuckChild.emit('exit', 0, null);
+  await jest.advanceTimersByTimeAsync(130_000);
+  await expect(first.resultPromise).rejects.toThrow('did not finish closing within 130 seconds');
+  expect(() => commands.throwIfCommandCloseTimedOut()).toThrow('did not finish closing');
+
+  const secondChild = Object.assign(new EventEmitter(), {
+    pid: 90005,
+    exitCode: 1,
+    signalCode: null,
+    stdout: new PassThrough(),
+    kill: jest.fn().mockReturnValue(true),
+    unref: jest.fn(),
+  }) as unknown as ChildProcess;
+  jest.mocked(spawn).mockReturnValueOnce(secondChild);
+  const second = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
+  secondChild.emit('exit', 1, null);
+  secondChild.emit('close', 1, null);
+  jest.spyOn(process, 'kill').mockImplementation(pid => {
+    expect(pid).toBe(-90005);
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  });
+  // Second handle's group cleanup still succeeds without being poisoned by the first handle.
+  await expect(stopProcessAndDescendantsAsync(second)).resolves.toBeUndefined();
+});
+
+test('aborted runAsync surfaces failed group drain promptly instead of hanging on resultPromise', async () => {
+  const abortController = new AbortController();
+  jest.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('eperm'), { code: 'EPERM' });
+  });
+  // Make the ps EPERM fallback report the group is still alive on every poll.
+  jest.spyOn(commands, 'runAsync').mockImplementationOnce(async (file, args, signal, options) => {
+    // Let the outer call execute the real runAsync implementation.
+    jest.mocked(commands.runAsync).mockRestore();
+    const orig = commands.runAsync.bind(commands);
+    jest.spyOn(commands, 'runAsync').mockImplementation(async (f, a) => {
+      if (f === 'ps' && a.includes('pgid=,stat=')) {
+        return '90001 S\n';
+      }
+      return '';
+    });
+    return await orig(file, args, signal, options);
+  });
+  const running = commands
+    .runAsync('bunx', ['agent-device', 'daemon', 'stop'], abortController.signal)
+    .catch(error => error);
+  abortController.abort(new Error('timed out'));
+  await jest.advanceTimersByTimeAsync(11_000);
+  expect((await running).message).toContain('process group 90001 is still running');
+  expect(() => commands.throwIfCommandCloseTimedOut()).toThrow(
+    'Tool preparation cleanup could not be confirmed.'
+  );
+});

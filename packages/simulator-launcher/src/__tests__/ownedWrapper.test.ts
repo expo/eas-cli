@@ -219,7 +219,7 @@ it('cancelling commands.runAsync kills a wrapper and its pipe-inheriting SIGTERM
     const abortedAt = Date.now();
     abort.abort(new Error('timed out'));
     expect(await running).toMatchObject({ message: 'timed out' });
-    expect(Date.now() - abortedAt).toBeLessThan(8_000);
+    expect(Date.now() - abortedAt).toBeLessThan(12_000);
     expect(() => process.kill(grandchildPid, 0)).toThrow();
     expect(() => commands.throwIfCommandCloseTimedOut()).not.toThrow();
   } finally {

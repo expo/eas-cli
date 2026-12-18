@@ -246,7 +246,9 @@ it('normalizes ps env, uses SIGKILL on timeout, and detects zombie controllers',
   }
 });
 
-it('treats unexpected ps errors as inconclusive, throttles live identity checks, and re-reads disabled at deadline', async () => {
+it('treats unexpected ps errors as inconclusive and throttles live identity checks', async () => {
+  let now = 1_000;
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
   await writeStateAsync({
     status: 'stopping',
     controllerPid: 99991,
@@ -266,9 +268,12 @@ it('treats unexpected ps errors as inconclusive, throttles live identity checks,
   }) as never);
   const waiting = waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 5_000, pollMs: 5 });
   await new Promise(resolve => setTimeout(resolve, 30));
-  // Throttled: only the initial identity check ran while subsequent polls used kill(pid, 0).
+  // Throttled under deterministic clock: only the initial ps identity check ran within < 1s.
   expect(psCalls).toBe(1);
   expect(processes.isProcessRunning).toHaveBeenCalled();
+  now += 1_100;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(psCalls).toBeGreaterThanOrEqual(2);
   await writeStateAsync({ status: 'disabled' });
   await expect(waiting).resolves.toBeUndefined();
 });

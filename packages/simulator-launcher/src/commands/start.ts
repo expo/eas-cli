@@ -30,6 +30,7 @@ import {
   type PreinstalledApp,
   type SimulatorDevice,
   type ToolServer,
+  type WarmServer,
   type WarmSessionInfo,
   readLauncherStateAsync,
   updateLauncherStateAsync,
@@ -38,7 +39,7 @@ import { type StartedTool, type WarmTool, startTool } from '../utils/tools';
 
 const LAUNCHER_VERSION: string = require('../../package.json').version;
 // Match build-tools' SERVE_SIM_STOP_GRACE_PERIOD_MS (120s recording finalization + 10s margin).
-// Adopted stops get a matching 180s budget in stop.ts for SIGKILL drain and Simulator shutdown.
+// Adopted stops get a matching 210s budget in stop.ts for SIGKILL drain and Simulator shutdown.
 const ADOPTED_SERVER_SIGTERM_GRACE_MS = 130_000;
 
 type WarmSimulatorSession = {
@@ -307,6 +308,7 @@ export function createWarmSimulatorSession({
   const simulatorSetups = new Map<string, Promise<void>>();
   let preparation: Promise<WarmSessionInfo> | undefined;
   let server: ChildProcessHandle | undefined;
+  let verifiedServer: WarmServer | undefined;
   let info: WarmSessionInfo;
   let availableDevices: SimulatorDevice[];
   let warmDevices: SimulatorDevice[] = [];
@@ -423,10 +425,20 @@ export function createWarmSimulatorSession({
       warmDevices.map(device => device.udid),
       signal
     );
+    if (typeof server.child.once === 'function') {
+      server.child.once('exit', () => {
+        if (verifiedServer && !stopping && !signal.aborted) {
+          onPreparationFailure(new Error('serve-sim exited unexpectedly.'));
+        }
+      });
+    }
     for (const device of warmDevices) {
       ownedDevices.add(device.udid);
     }
-    const ready = waitForServeSimReadyAsync(first.udid, server, signal);
+    const ready = waitForServeSimReadyAsync(first.udid, server, signal).then(serverInfo => {
+      verifiedServer = serverInfo;
+      return serverInfo;
+    });
     void ready.catch(() => {});
     if (process.env.EXPO_SIMULATOR_PREINSTALL_EXPO_GO !== '0') {
       expoGo = startExpoGoPreinstall(signal, preparedExpoGo, warmup);
@@ -528,6 +540,9 @@ export function createWarmSimulatorSession({
       if (!request || stopping || !server) {
         throw new Error('Claim a warm Simulator session before preparing its tools.');
       }
+      // build-tools invokes prepare-tools right after `--adopt` succeeds, so recording may already
+      // be active on serve-sim even if prepare-tools is interrupted before finishing.
+      adoptedToolsPrepared = true;
       const { engine } = request;
       // This phase cannot start a runner against the old device before private adoption finishes.
       const adopted = await waitForServeSimReadyAsync(
@@ -544,7 +559,7 @@ export function createWarmSimulatorSession({
       ) {
         throw new Error('The adopted serve-sim process does not match the claimed warm server.');
       }
-      adoptedToolsPrepared = true;
+      verifiedServer = adopted;
       // A device outside the warm list still needs its setup. A started setup is reused. This
       // runs in the background but is joined before teardown.
       startSimulatorsSetupAsync([info.device.udid], Promise.resolve()).catch(() => {});
@@ -611,7 +626,7 @@ export function createWarmSimulatorSession({
             .map(tool => attemptAsync(tool.stopAsync())),
         ]);
       })();
-      const knownServer = info?.server;
+      const knownServer = verifiedServer ?? info?.server;
       const currentServer = server;
       const stopServer = currentServer
         ? attemptAsync(
