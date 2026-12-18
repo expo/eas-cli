@@ -11,7 +11,14 @@ export async function claimAsync(
   engine?: string,
   requestedDevice?: string
 ): Promise<number> {
-  const input = ClaimInputSchema.safeParse({ engine, requestedDevice });
+  const input = ClaimInputSchema.safeParse({
+    engine,
+    requestedDevice,
+    requestedAgentDeviceVersion:
+      engine === 'agent-device'
+        ? process.env.EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION
+        : undefined,
+  });
   if (!input.success) {
     throw new Error(
       `Invalid Simulator session request. Choose ${ClaimInputSchema.shape.engine.options.join(', ')} and an optional device name or UDID.`

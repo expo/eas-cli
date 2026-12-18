@@ -1,5 +1,8 @@
 import { type BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import semver from 'semver';
 import { z } from 'zod';
 
@@ -16,7 +19,7 @@ const LOCAL_PATH_PREFIX = /^(?:\.|\/|~\/|[a-zA-Z]:[/\\])/;
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const ARCHIVE_EXTENSION = /\.(?:tgz|tar\.gz|tar)$/i;
 
-/** Resolve an explicit request once, so comparison and installation use the same version. */
+/** Resolve a request once, so comparison and installation use the same version. */
 export async function resolveSimulatorPackageVersionAsync(
   engine: keyof typeof PackageNames,
   requested: string,
@@ -33,21 +36,35 @@ export async function resolveSimulatorPackageVersionAsync(
   if (isNonRegistrySpec(requested)) {
     return requested;
   }
-  // Use npm's configured registry and revalidate metadata instead of trusting a cached dist-tag.
-  const { stdout } = await spawn(
-    'npm',
-    [
-      'view',
-      `${PackageNames[engine]}@${requested}`,
-      'version',
-      '--json',
-      '--prefer-online',
-      '--prefer-offline=false',
-      '--offline=false',
-      '--fetch-retries=0',
-    ],
-    { env, signal, stdio: 'pipe', timeout: 30_000 }
-  );
+  // With --prefer-online npm can still serve stale metadata on network failure.
+  // A stale tag here could downgrade the VM's running agent-device daemon.
+  const cache =
+    engine === 'agent-device'
+      ? await fs.mkdtemp(path.join(os.tmpdir(), 'agent-device-version-'))
+      : undefined;
+  let stdout: string;
+  try {
+    signal?.throwIfAborted();
+    ({ stdout } = await spawn(
+      'npm',
+      [
+        'view',
+        `${PackageNames[engine]}@${requested}`,
+        'version',
+        '--json',
+        '--prefer-online',
+        '--prefer-offline=false',
+        '--offline=false',
+        '--fetch-retries=0',
+        ...(cache ? [`--cache=${cache}`] : []),
+      ],
+      { env, signal, stdio: 'pipe', timeout: 30_000 }
+    ));
+  } finally {
+    if (cache) {
+      await fs.rm(cache, { recursive: true, force: true });
+    }
+  }
   signal?.throwIfAborted();
   const version = z.string().refine(value => semver.valid(value) !== null);
   const versions = z.union([version, z.array(version)]).parse(JSON.parse(stdout));

@@ -16,6 +16,7 @@ const PackageVersionSchema = z.string().refine(version => semver.valid(version) 
 const ClaimSchema = z.object({
   serveSimVersion: PackageVersionSchema.optional(),
   agentDeviceVersion: PackageVersionSchema.optional(),
+  requestedAgentDeviceVersion: PackageVersionSchema.optional(),
   argentVersion: PackageVersionSchema.optional(),
   device: z.object({ udid: z.string(), name: z.string() }),
   server: ServiceSchema,
@@ -78,8 +79,12 @@ export async function tryClaimWarmIosSessionAsync({
     }
     logger.info('Waiting for the warm Simulator launcher.');
     const claimArgs = ['claim', engine, ...(requestedDevice ? [requestedDevice] : [])];
+    const claimEnv =
+      engine === 'agent-device'
+        ? { ...env, EXPO_SIMULATOR_REQUESTED_AGENT_DEVICE_VERSION: packageVersion }
+        : env;
     const claim = ClaimSchema.parse(
-      JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
+      JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env: claimEnv, signal }))
     );
     const claimedAtMs = Date.now();
     const selectedVersion = {
@@ -88,7 +93,13 @@ export async function tryClaimWarmIosSessionAsync({
       argent: claim.argentVersion,
       appium: undefined,
     }[engine];
-    if (packageVersion !== undefined && selectedVersion !== packageVersion) {
+    // Older launchers ignore the request. Only defer a mismatch when the controller
+    // acknowledged this exact version and will prepare it after adoption.
+    if (
+      packageVersion !== undefined &&
+      selectedVersion !== packageVersion &&
+      !(engine === 'agent-device' && claim.requestedAgentDeviceVersion === packageVersion)
+    ) {
       throw new Error('The warm tool does not match the requested package version.');
     }
     logger.info(`Claimed the warm Simulator ${claim.device.name} (${claim.device.udid}).`);
@@ -149,8 +160,19 @@ export async function tryClaimWarmIosSessionAsync({
         session.preinstalledExpoGo = prepared.preinstalledExpoGo ?? session.preinstalledExpoGo;
         if (engine === 'agent-device') {
           const daemon = z
-            .object({ pid: z.number(), httpPort: z.number(), token: z.string() })
+            .object({
+              pid: z.number(),
+              httpPort: z.number(),
+              token: z.string(),
+              version: PackageVersionSchema.optional(),
+            })
             .parse(await readJsonAsync(path.join(claim.agentDeviceStateDir, 'daemon.json')));
+          if (packageVersion !== undefined && daemon.version !== packageVersion) {
+            throw new Error(
+              'The prepared agent-device daemon does not match the requested version.'
+            );
+          }
+          session.agentDeviceVersion = daemon.version;
           session.tools = { pid: daemon.pid, port: daemon.httpPort, token: daemon.token };
         } else if (engine === 'argent') {
           session.tools = ServiceSchema.parse(prepared.tools);

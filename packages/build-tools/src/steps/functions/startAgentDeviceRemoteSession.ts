@@ -141,8 +141,9 @@ export async function runAgentDeviceRemoteSessionAsync(
   signal?.throwIfAborted();
   tasks.signal.throwIfAborted();
 
+  const defaultVersion = warm ? (warm.agentDeviceVersion ?? 'managed') : 'latest';
   logger.info(
-    `Starting agent-device remote session (version: ${packageVersion ?? 'latest'}, runtime: ${runtimePlatform}).`
+    `Starting agent-device remote session (version: ${packageVersion ?? defaultVersion}, runtime: ${runtimePlatform}).`
   );
 
   let daemonProcess: DetachedProcessHandle | undefined;
