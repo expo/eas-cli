@@ -3,6 +3,7 @@ import { type bunyan } from '@expo/logger';
 import { type BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
+import semver from 'semver';
 
 import {
   type IosSimulatorName,
@@ -11,6 +12,13 @@ import {
 } from '../../utils/IosSimulatorUtils';
 import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
+import { probeResidentEgressAsync } from './residentEgressSupport';
+import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
+import {
+  MISSING_IOS_EGRESS_SETUP,
+  buildLocalEgressSimulatorEnvironment,
+  readLocalEgressHandoffAsync,
+} from './localEgress';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
@@ -26,6 +34,7 @@ export type IosSessionStartup = {
   iosSimulatorUdid: string;
   installAppPath?: string;
   bootEnv?: Record<string, string>;
+  residentEgressVersion?: string;
 };
 
 /**
@@ -63,6 +72,7 @@ export async function resolveIosSessionStartupAsync({
   logger,
   signal,
   resolveBootLibrariesAsync,
+  serveSimPackageVersion,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -82,6 +92,7 @@ export async function resolveIosSessionStartupAsync({
    * not reach new processes: a library that must load into apps goes here.
    */
   resolveBootLibrariesAsync?: () => Promise<string[]>;
+  serveSimPackageVersion?: string;
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if (
@@ -127,15 +138,36 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
-  let bootEnv = await resolveLocalEgressServeSimBootEnvironmentAsync();
+  const handoff = await readLocalEgressHandoffAsync();
   signal?.throwIfAborted();
-  if (bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS && resolveBootLibrariesAsync) {
+  const localEgress = handoff?.platform !== 'android' ? handoff : null;
+  const residentEgressVersion = localEgress
+    ? await tryResolveServeSimVersionForLocalEgressAsync(serveSimPackageVersion ?? 'latest', {
+        env,
+        logger,
+        signal,
+      })
+    : undefined;
+  const bootEnv =
+    residentEgressVersion && localEgress
+      ? Object.fromEntries(
+          Object.entries(buildLocalEgressSimulatorEnvironment(localEgress.port)).map(
+            ([name, value]) => [`SIMCTL_CHILD_${name}`, value]
+          )
+        )
+      : await resolveLocalEgressServeSimBootEnvironmentAsync();
+  signal?.throwIfAborted();
+  if (localEgress && !bootEnv) {
+    throw new Error(MISSING_IOS_EGRESS_SETUP);
+  }
+  if (bootEnv && resolveBootLibrariesAsync) {
     const libraries = await resolveBootLibrariesAsync();
     signal?.throwIfAborted();
-    bootEnv = {
-      ...bootEnv,
-      SERVE_SIM_ADDITIONAL_DYLIBS: [bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries].join(':'),
-    };
+    if (libraries.length) {
+      bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS = [bootEnv.SERVE_SIM_ADDITIONAL_DYLIBS, ...libraries]
+        .filter(Boolean)
+        .join(':');
+    }
   }
   if (bootEnv) {
     const device = await IosSimulatorUtils.getDeviceAsync({ udid: iosSimulatorUdid, env });
@@ -150,11 +182,45 @@ export async function resolveIosSessionStartupAsync({
       }
     }
     signal?.throwIfAborted();
-    await startLocalEgressGuardRelayAsync({ logger });
+    if (!residentEgressVersion) {
+      await startLocalEgressGuardRelayAsync({ logger });
+    }
   }
   signal?.throwIfAborted();
   return {
     launch,
-    iosStartup: { iosSimulatorUdid, installAppPath, bootEnv: bootEnv ?? undefined },
+    iosStartup: {
+      iosSimulatorUdid,
+      installAppPath,
+      bootEnv: bootEnv ?? undefined,
+      ...(residentEgressVersion ? { residentEgressVersion } : {}),
+    },
   };
+}
+
+/** Query the selected serve-sim CLI so older releases can use the legacy guard. */
+async function tryResolveServeSimVersionForLocalEgressAsync(
+  selector: string,
+  { env, logger, signal }: { env: BuildStepEnv; logger: bunyan; signal?: AbortSignal }
+): Promise<string | undefined> {
+  let version: string;
+  try {
+    version = await resolveSimulatorPackageVersionAsync('serve-sim', selector, { env, signal });
+  } catch {
+    signal?.throwIfAborted();
+    logger.warn(
+      'Using the legacy iOS egress guard because npm could not resolve the serve-sim version.'
+    );
+    return undefined;
+  }
+
+  // A non-registry spec can contain credentials.
+  const release = semver.valid(version) ? `serve-sim@${version}` : 'the selected serve-sim package';
+  const support = await probeResidentEgressAsync(version, { env, signal });
+  if (!support.supported) {
+    logger.warn(`Using the legacy iOS egress guard for ${release}. ${support.reason}`);
+    return undefined;
+  }
+  logger.info(`Using the resident iOS egress guard from ${release}.`);
+  return version;
 }
