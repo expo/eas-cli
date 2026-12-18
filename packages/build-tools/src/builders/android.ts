@@ -5,6 +5,7 @@ import path from 'path';
 import { runBuilderWithHooksAsync } from './common';
 import { runCustomBuildAsync } from './custom';
 import { runGradleBuildAsync } from './gradle';
+import { prepareCacheSeedAsync } from '../android/cacheSeed';
 import { restoreCredentials } from '../android/credentials';
 import {
   ensureLFLineEndingsInGradlewScript,
@@ -194,6 +195,7 @@ async function buildInnerAsync(
 
   await ctx.runBuildPhase(BuildPhase.RUN_GRADLEW, async () => {
     const gradleCommand = resolveGradleCommand(ctx.job);
+    await prepareCacheSeedAsync(ctx, gradleCommand);
     await runGradleCommand(ctx, {
       logger: ctx.logger,
       gradleCommand,
