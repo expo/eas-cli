@@ -29,6 +29,7 @@ import { createInstallPodsBuildFunction } from './functions/installPods';
 import { createLaunchApplicationFunction } from './functions/launchApplication';
 import { createPrebuildBuildFunction } from './functions/prebuild';
 import { createReadAppConfigBuildFunction } from './functions/readAppConfig';
+import { createPushSandboxBranchFunction } from './functions/pushSandboxBranch';
 import { createReadIpaInfoBuildFunction } from './functions/readIpaInfo';
 import { createReadAndroidAppInfoBuildFunction } from './functions/readAndroidAppInfo';
 import { createSubmitToGooglePlayBuildFunction } from './functions/submitToGooglePlay';
@@ -100,6 +101,7 @@ export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
     createDownloadBuildFunction(ctx),
     createDownloadSubmissionArchiveFunction(ctx),
     createDownloadSandboxArtifactFunction(ctx),
+    createPushSandboxBranchFunction(ctx),
     createInstallBuildFunction(),
     createLaunchApplicationFunction(),
     createEasExportBuildFunction(),
