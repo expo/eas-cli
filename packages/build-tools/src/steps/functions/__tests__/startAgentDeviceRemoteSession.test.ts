@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { Sentry } from '../../../sentry';
+import { killProcessGroup } from '../../../utils/processes';
 import { spawnDetached } from '../../utils/remoteDeviceRunSession';
 import {
   startAgentDeviceDaemonAsync,
@@ -12,6 +13,7 @@ import {
 
 jest.mock('../../utils/endDeviceApps');
 jest.mock('../../../sentry');
+jest.mock('../../../utils/processes');
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
@@ -20,7 +22,15 @@ jest.mock('../../utils/remoteDeviceRunSession', () => ({
 
 const logger = { info: jest.fn(), warn: jest.fn() } as unknown as bunyan;
 
-async function writeDaemonEntry(cwd: string): Promise<string> {
+function mockInstall(version: string): void {
+  jest
+    .mocked(spawn)
+    .mockImplementationOnce(
+      (_command, _args, options) => writeDaemonEntry(options!.cwd as string, version) as never
+    );
+}
+
+async function writeDaemonEntry(cwd: string, version = '1.2.3'): Promise<void> {
   const daemonPath = path.join(
     cwd,
     'node_modules',
@@ -31,8 +41,11 @@ async function writeDaemonEntry(cwd: string): Promise<string> {
     'daemon.js'
   );
   await fs.promises.mkdir(path.dirname(daemonPath), { recursive: true });
+  await fs.promises.writeFile(
+    path.join(cwd, 'node_modules/agent-device/package.json'),
+    JSON.stringify({ version })
+  );
   await fs.promises.writeFile(daemonPath, '');
-  return daemonPath;
 }
 
 describe(stopAgentDeviceEventCollectionSafelyAsync, () => {
@@ -87,7 +100,7 @@ describe(startAgentDeviceDaemonAsync, () => {
       if (command === 'bun' && args[0] === '--version') {
         return { stdout: '1.3.11\n' };
       }
-      if (typeof options?.cwd === 'string' && command !== 'git') {
+      if (typeof options?.cwd === 'string' && command !== 'git' && command !== 'node') {
         await writeDaemonEntry(options.cwd);
       }
       return { stdout: '' };
@@ -158,6 +171,98 @@ describe(startAgentDeviceDaemonAsync, () => {
 
     await expect(handle.stopAsync()).rejects.toBe(stopError);
     await expect(fs.promises.access(addCwd)).rejects.toThrow();
+  });
+
+  it.each<[string | undefined, string]>([
+    [undefined, '0.22.5'],
+    ['latest', '0.22.4'],
+    ['^0.22.0', '0.22.3'],
+    ['v0.22.0', '0.22.0'],
+    ['nightly', '0.22.5-nightly.20261216.478'],
+  ])(
+    'installs both plugins for the resolved release of %s before starting the daemon',
+    async (packageVersion, version) => {
+      const env = { AGENT_DEVICE_HOME: '/unrelated', AGENT_DEVICE_STATE_DIR: '/state' };
+      mockInstall(version);
+      const handle = await startAgentDeviceDaemonAsync({ packageVersion, env, logger });
+      const installDir = jest.mocked(spawn).mock.calls[0][2]!.cwd as string;
+      const cli = path.join(installDir, 'node_modules/agent-device/bin/agent-device.mjs');
+      const home = path.join(installDir, 'home');
+      const pluginEnv = expect.objectContaining({ ...env, AGENT_DEVICE_HOME: home });
+      expect(jest.mocked(spawn).mock.calls.slice(1)).toEqual(
+        ['replay', 'maestro'].map(name => [
+          'node',
+          [cli, 'plugins', 'add', `@agent-device/${name}@${version}`, '--json'],
+          expect.objectContaining({ cwd: installDir, env: pluginEnv, detached: true }),
+        ])
+      );
+      expect(jest.mocked(spawn).mock.invocationCallOrder.at(-1)).toBeLessThan(
+        jest.mocked(spawnDetached).mock.invocationCallOrder[0]
+      );
+      expect(spawnDetached).toHaveBeenCalledWith(expect.objectContaining({ env: pluginEnv }));
+      expect(env.AGENT_DEVICE_HOME).toBe('/unrelated');
+      await handle.stopAsync();
+      await expect(fs.promises.access(installDir)).rejects.toThrow();
+    }
+  );
+
+  it('leaves built-in replay and the existing home alone on 0.21', async () => {
+    mockInstall('0.21.48');
+    const handle = await startAgentDeviceDaemonAsync({ packageVersion: '0.21.x', env: {}, logger });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(spawnDetached).mock.calls[0][0].env.AGENT_DEVICE_HOME).toBeUndefined();
+    await handle.stopAsync();
+  });
+
+  it('keeps the published daemon and tries Maestro when native replay installation fails', async () => {
+    mockInstall('0.22.5');
+    jest.mocked(spawn).mockRejectedValueOnce(new Error('private registry output'));
+    const handle = await startAgentDeviceDaemonAsync({
+      packageVersion: undefined,
+      env: {},
+      logger,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('@agent-device/replay@0.22.5')
+    );
+    expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain(
+      'private registry output'
+    );
+    expect(spawn).toHaveBeenLastCalledWith(
+      'node',
+      expect.arrayContaining(['@agent-device/maestro@0.22.5']),
+      expect.anything()
+    );
+    expect(spawnDetached).toHaveBeenCalledWith(expect.objectContaining({ command: 'node' }));
+    expect(Sentry.capture).not.toHaveBeenCalled();
+    await handle.stopAsync();
+  });
+
+  it('stops the plugin installer and npm on cancellation without launching or falling back', async () => {
+    const controller = new AbortController();
+    const child = { pid: 42 };
+    const stopped = new Error('session stopped');
+    mockInstall('0.22.5');
+    jest.mocked(spawn).mockImplementationOnce(() => {
+      const task = new Promise((_, reject) => {
+        jest.mocked(killProcessGroup).mockImplementationOnce(() => reject(new Error('killed')));
+        queueMicrotask(() => controller.abort(stopped));
+      });
+      return Object.assign(task, { child }) as never;
+    });
+    await expect(
+      startAgentDeviceDaemonAsync({
+        packageVersion: undefined,
+        env: {},
+        logger,
+        signal: controller.signal,
+      })
+    ).rejects.toBe(stopped);
+    expect(killProcessGroup).toHaveBeenCalledWith(child, 'SIGKILL');
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawnDetached).not.toHaveBeenCalled();
+    const installDir = jest.mocked(spawn).mock.calls[0][2]!.cwd as string;
+    await expect(fs.promises.access(installDir)).rejects.toThrow();
   });
 
   it('installs with npm when EAS_OVERRIDE_PACKAGE_MANAGER is npm', async () => {
