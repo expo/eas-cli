@@ -65,6 +65,24 @@ describe(getCodeSigningInfoAsync, () => {
     ).resolves.toBeUndefined();
   });
 
+  it.each(['rsa-v1_5-sha256', 'ml-dsa-87'])(
+    'throws when codeSigningMetadata with alg %s is specified without codeSigningCertificate',
+    async alg => {
+      await expect(
+        getCodeSigningInfoAsync(
+          {
+            name: 'wat',
+            slug: 'test',
+            updates: { codeSigningMetadata: { alg, keyid: 'main' } },
+          } as ExpoConfig,
+          undefined
+        )
+      ).rejects.toThrow(
+        'updates.codeSigningMetadata is set in the resolved app config, but updates.codeSigningCertificate is not, so code signing is off'
+      );
+    }
+  );
+
   it('throws when private key path is specified without codeSigningCertificate', async () => {
     await expect(
       getCodeSigningInfoAsync(

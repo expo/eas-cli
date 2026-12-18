@@ -91,6 +91,14 @@ export async function getCodeSigningInfoAsync(
         '--private-key-path was specified, but updates.codeSigningCertificate is not set in the resolved app config. Code signing requires both the certificate in app config and the private key. Ensure codeSigningCertificate (and codeSigningMetadata) are present for this publish, or omit --private-key-path if you do not intend to sign.\nLearn more: https://docs.expo.dev/eas-update/code-signing/'
       );
     }
+    // Without the certificate, apps built from this config do not verify updates, and the
+    // metadata has no effect. Publishing unsigned here would hide that from a developer who
+    // believes that code signing is on.
+    if (config.updates?.codeSigningMetadata) {
+      throw new Error(
+        'updates.codeSigningMetadata is set in the resolved app config, but updates.codeSigningCertificate is not, so code signing is off: apps built from this config do not verify updates, and this update would be published unsigned. The certificate path was probably removed or is not set for this environment. To use code signing, set updates.codeSigningCertificate and pass --private-key-path. To publish without code signing, remove updates.codeSigningMetadata.\nLearn more: https://docs.expo.dev/eas-update/code-signing/'
+      );
+    }
     return undefined;
   }
 
