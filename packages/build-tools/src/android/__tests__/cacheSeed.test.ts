@@ -144,3 +144,24 @@ it('does not probe a modified Core prebuilt or forced source build', async () =>
   await prepareCacheSeedAsync(ctx, task);
   expect(api).not.toHaveBeenCalled();
 });
+
+it('runs normally on a miss or unavailable API without leaking response errors', async () => {
+  const ctx = context('1');
+  fixture(ctx.getReactNativeProjectDirectory());
+  const files = vol.toJSON();
+  respond({ target: null, reason: 'No matching native packages' });
+  expect(await prepareCacheSeedAsync(ctx, task)).toBeUndefined();
+  expect(log).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ outcome: 'miss' })
+  );
+  api.mockRejectedValueOnce(new Error('credential-value'));
+  expect(await prepareCacheSeedAsync(ctx, task)).toBeUndefined();
+  expect(log).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ outcome: 'error', reason: 'select' })
+  );
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(log.mock.calls)).not.toContain('credential-value');
+  expect(vol.toJSON()).toEqual(files);
+});

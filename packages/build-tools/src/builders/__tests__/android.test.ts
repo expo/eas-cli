@@ -1,6 +1,10 @@
 import { Android, BuildPhase, BuildPhaseResult } from '@expo/eas-build-job';
 import { vol } from 'memfs';
 
+import { prepareCacheSeedAsync } from '../../android/cacheSeed';
+import { runGradleCommand } from '../../android/gradle';
+import { cacheStatsAsync, restoreCcacheAsync } from '../../steps/functions/restoreBuildCache';
+import { saveCcacheAsync } from '../../steps/functions/saveBuildCache';
 import { createTestAndroidJob } from '../../__tests__/utils/job';
 import { createMockLogger } from '../../__tests__/utils/logger';
 import { BuildContext } from '../../context';
@@ -24,6 +28,7 @@ jest.mock('../common', () => ({
 jest.mock('../custom', () => ({
   runCustomBuildAsync: jest.fn(),
 }));
+jest.mock('../../android/cacheSeed');
 jest.mock('../../android/credentials');
 jest.mock('../../android/gradle', () => ({
   ensureLFLineEndingsInGradlewScript: jest.fn(),
@@ -43,9 +48,11 @@ jest.mock('../../common/setup', () => ({
 jest.mock('../../steps/functions/restoreBuildCache', () => ({
   cacheStatsAsync: jest.fn(),
   restoreCcacheAsync: jest.fn(),
+  restoreGradleCacheAsync: jest.fn(),
 }));
 jest.mock('../../steps/functions/saveBuildCache', () => ({
   saveCcacheAsync: jest.fn(),
+  saveGradleCacheAsync: jest.fn(),
 }));
 jest.mock('../../steps/utils/android/gradleConfig', () => ({
   ...jest.requireActual('../../steps/utils/android/gradleConfig'),
@@ -89,6 +96,50 @@ describe(androidBuilder, () => {
       },
       '/'
     );
+  });
+
+  it('applies the selected seed only to Gradle and compiler stats, leaving private saves disabled', async () => {
+    const ctx = new BuildContext(createTestAndroidJob(), {
+      workingdir: '/workingdir',
+      logger: createMockLogger(),
+      uploadArtifact: jest.fn(),
+      logBuffer: { getLogs: () => [], getPhaseLogs: () => [] },
+      env: {
+        __API_SERVER_URL: 'http://api.expo.test',
+        EAS_BUILD_RUNNER: 'eas-build',
+        EAS_USE_PUBLIC_CACHE: '1',
+        EAS_USE_CACHE: '0',
+      },
+    });
+    const seeded = {
+      CCACHE_DIR: '/home/expo/.cache/ccache',
+      GRADLE_RO_DEP_CACHE: '/tmp/seed/deps',
+    };
+    jest
+      .mocked(prepareCacheSeedAsync)
+      .mockResolvedValueOnce({ args: ' --build-cache', env: seeded });
+    await androidBuilder(ctx);
+    expect(restoreCcacheAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ EAS_USE_PUBLIC_CACHE: '0' }),
+      })
+    );
+    expect(prepareCacheSeedAsync).toHaveBeenCalledWith(ctx, ':app:bundleRelease');
+    expect(runGradleCommand).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({
+        gradleCommand: ':app:bundleRelease --build-cache',
+        extraEnv: expect.objectContaining(seeded),
+      })
+    );
+    expect(cacheStatsAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ ...seeded, EAS_RESTORE_CACHE: '1' }),
+      })
+    );
+    expect(saveCcacheAsync).toHaveBeenCalledWith(expect.objectContaining({ env: ctx.env }));
+    expect(ctx.env.CCACHE_DIR).toBeUndefined();
+    expect(ctx.env.EAS_USE_CACHE).toBe('0');
   });
 
   it('passes a hooks ref to setupAsync', async () => {

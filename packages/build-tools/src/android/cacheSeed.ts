@@ -1,6 +1,8 @@
-import { Android, Workflow } from '@expo/eas-build-job';
+import { Android, Env, Workflow } from '@expo/eas-build-job';
 import { z } from 'zod';
 
+import { archiveSchema } from './cacheSeedArchive';
+import { restoreCacheSeedAsync } from './cacheSeedRestore';
 import { collectCacheSeedInputsAsync } from './cacheSeedInputs';
 import { BuildContext } from '../context';
 import { Datadog } from '../datadog';
@@ -12,6 +14,7 @@ const decision = z.union([
     target: z.string().max(160),
     matched: z.array(z.string()),
     bytes: z.int().positive(),
+    archives: z.array(archiveSchema).min(4).max(6).optional(),
   }),
 ]);
 
@@ -20,11 +23,11 @@ const decision = z.union([
 export async function prepareCacheSeedAsync(
   ctx: BuildContext<Android.Job>,
   task: string
-): Promise<void> {
+): Promise<{ args: string; env: Env } | undefined> {
   const { job, env } = ctx;
   const mode = env.EAS_USE_PUBLIC_CACHE;
   if (
-    mode !== 'shadow' ||
+    (mode !== 'shadow' && mode !== '1') ||
     ctx.isLocal ||
     job.cache?.disabled ||
     job.cache?.clear ||
@@ -94,7 +97,32 @@ export async function prepareCacheSeedAsync(
     tags.target = result.target;
     tags.bytes = String(result.bytes);
     tags.matched_packages = String(result.matched.length);
-    report('match');
+    if (mode === 'shadow') {
+      report('match');
+      return;
+    }
+    step = 'restore';
+    if (
+      !result.archives ||
+      result.archives.reduce((total, item) => total + item.size, 0) !== result.bytes
+    ) {
+      report('error', 'invalid_plan');
+      return;
+    }
+    const restored = await restoreCacheSeedAsync(
+      result.archives,
+      env,
+      inputs.toolchain.gradle,
+      tags.variant === 'release',
+      ctx.expoApiV2BaseUrl,
+      token
+    );
+    if (!restored) {
+      report('skipped', 'existing_cache_or_configuration');
+      return;
+    }
+    report('restored');
+    return restored;
   } catch {
     report('error', step);
   }

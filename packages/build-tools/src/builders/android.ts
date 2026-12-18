@@ -112,7 +112,8 @@ async function buildInnerAsync(
       logger: ctx.logger,
       workingDirectory,
       target: { platform: ctx.job.platform },
-      env: ctx.env,
+      // This builder selects public seeds after post-install. Disable the old prefix fallback here.
+      env: { ...ctx.env, EAS_USE_PUBLIC_CACHE: '0' },
       secrets: ctx.job.secrets,
     });
     await restoreGradleCacheAsync({
@@ -193,22 +194,24 @@ async function buildInnerAsync(
     });
   }
 
-  await ctx.runBuildPhase(BuildPhase.RUN_GRADLEW, async () => {
+  const seedEnv = await ctx.runBuildPhase(BuildPhase.RUN_GRADLEW, async () => {
     const gradleCommand = resolveGradleCommand(ctx.job);
-    await prepareCacheSeedAsync(ctx, gradleCommand);
+    const seed = await prepareCacheSeedAsync(ctx, gradleCommand);
     await runGradleCommand(ctx, {
       logger: ctx.logger,
-      gradleCommand,
+      gradleCommand: gradleCommand + (seed?.args ?? ''),
       androidDir: path.join(ctx.getReactNativeProjectDirectory(), 'android'),
-      ...(resolvedExpoUpdatesRuntimeVersion?.runtimeVersion
-        ? {
-            extraEnv: {
+      extraEnv: {
+        ...seed?.env,
+        ...(resolvedExpoUpdatesRuntimeVersion?.runtimeVersion
+          ? {
               EXPO_UPDATES_FINGERPRINT_OVERRIDE: resolvedExpoUpdatesRuntimeVersion.runtimeVersion,
               EXPO_UPDATES_WORKFLOW_OVERRIDE: ctx.job.type,
-            },
-          }
-        : null),
+            }
+          : null),
+      },
     });
+    return seed?.env;
   });
 
   await ctx.runBuildPhase(BuildPhase.GRADLE_BUILD_PROFILE, async () => {
@@ -298,7 +301,8 @@ async function buildInnerAsync(
   await ctx.runBuildPhase(BuildPhase.CACHE_STATS, async () => {
     await cacheStatsAsync({
       logger: ctx.logger,
-      env: ctx.env,
+      // Report compiler hits for shared restores without enabling private cache saves.
+      env: seedEnv ? { ...ctx.env, ...seedEnv, EAS_RESTORE_CACHE: '1' } : ctx.env,
       secrets: ctx.job.secrets,
     });
   });

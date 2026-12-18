@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 const execAsync = promisify(execFile);
 
-// Never send a project's dependency tree, package names or lockfile to the selector.
+// Only report installed versions for packages in the v1 compatibility contract.
 const packages = [
   'expo',
   'react',
