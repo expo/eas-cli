@@ -61,7 +61,7 @@ export default class BuildInternal extends EasCommand {
     enableJsonOutput();
 
     const {
-      loggedIn: { actor, graphqlClient },
+      loggedIn: { actor, graphqlClient, authenticationInfo },
       getDynamicPrivateProjectConfigAsync,
       projectDir,
       analytics,
@@ -102,6 +102,7 @@ export default class BuildInternal extends EasCommand {
       },
       actor,
       getDynamicPrivateProjectConfigAsync,
+      authenticationInfo,
     });
   }
 }
