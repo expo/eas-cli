@@ -143,10 +143,20 @@ export default class Keychain {
     teamId: string;
     fingerprint: string;
   }): Promise<void> {
-    const identities = await this.findIdentitiesByTeamId(teamId);
+    const identities = await this.findIdentitiesByTeamId(teamId, { validOnly: true });
     if (!identities.includes(fingerprint)) {
+      const invalidReason = await this.findInvalidIdentityReasonAsync(teamId, fingerprint);
+      if (invalidReason === 'CSSMERR_TP_CERT_REVOKED') {
+        throw new errors.UserError(
+          'EAS_BUILD_DISTRIBUTION_CERTIFICATE_REVOKED',
+          `Apple revoked the distribution certificate with fingerprint ${fingerprint}, so it can no longer sign builds. Someone on the Apple Developer team revoked it, or Apple did. Run "eas credentials" to remove it and set up a new distribution certificate, then start the build again.`,
+          { docsUrl: 'https://docs.expo.dev/app-signing/managed-credentials/' }
+        );
+      }
       throw new Error(
-        `Distribution certificate with fingerprint ${fingerprint} hasn't been imported successfully`
+        `Distribution certificate with fingerprint ${fingerprint} hasn't been imported successfully${
+          invalidReason ? ` (macOS reported ${invalidReason})` : ''
+        }`
       );
     }
   }
@@ -190,10 +200,31 @@ export default class Keychain {
     }
   }
 
-  private async findIdentitiesByTeamId(teamId: string): Promise<string> {
+  /**
+   * `security find-identity` without `-v` also lists identities macOS rejects, with the reason in
+   * parentheses after the name, for example:
+   * `1) 0123ABCD "iPhone Distribution: Example (TEAMID)" (CSSMERR_TP_CERT_REVOKED)`
+   */
+  private async findInvalidIdentityReasonAsync(
+    teamId: string,
+    fingerprint: string
+  ): Promise<string | null> {
+    try {
+      const identities = await this.findIdentitiesByTeamId(teamId, { validOnly: false });
+      const identityLine = identities.split('\n').find(line => line.includes(fingerprint));
+      return identityLine?.match(/\((CSSMERR_[A-Z_]+)\)\s*$/)?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async findIdentitiesByTeamId(
+    teamId: string,
+    { validOnly }: { validOnly: boolean }
+  ): Promise<string> {
     const { output } = await spawn(
       'security',
-      ['find-identity', '-v', '-s', `(${teamId})`, this.keychainPath],
+      ['find-identity', ...(validOnly ? ['-v'] : []), '-s', `(${teamId})`, this.keychainPath],
       {
         stdio: 'pipe',
       }

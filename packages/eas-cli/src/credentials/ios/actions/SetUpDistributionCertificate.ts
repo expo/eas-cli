@@ -2,7 +2,10 @@ import assert from 'assert';
 
 import { resolveAppleTeamIfAuthenticatedAsync } from './AppleTeamUtils';
 import { CreateDistributionCertificate } from './CreateDistributionCertificate';
-import { formatDistributionCertificate } from './DistributionCertificateUtils';
+import {
+  formatDistributionCertificate,
+  formatRevokedDistributionCertificateMessage,
+} from './DistributionCertificateUtils';
 import {
   AppleDistributionCertificate,
   AppleDistributionCertificateFragment,
@@ -12,7 +15,10 @@ import Log from '../../../log';
 import { confirmAsync, promptAsync } from '../../../prompts';
 import sortBy from '../../../utils/expodash/sortBy';
 import { CredentialsContext } from '../../context';
-import { MissingCredentialsNonInteractiveError } from '../../errors';
+import {
+  MissingCredentialsNonInteractiveError,
+  RevokedDistributionCertificateNonInteractiveError,
+} from '../../errors';
 import { AppleDistributionCertificateMutationResult } from '../api/graphql/mutations/AppleDistributionCertificateMutation';
 import { AppLookupParams } from '../api/graphql/types/AppLookupParams';
 import { getValidCertSerialNumbers } from '../appstore/CredentialsUtils';
@@ -60,6 +66,11 @@ export class SetUpDistributionCertificate {
     if (!currentCertificate) {
       throw new MissingCredentialsNonInteractiveError();
     }
+    if (currentCertificate.revokedAt) {
+      throw new RevokedDistributionCertificateNonInteractiveError(
+        formatRevokedDistributionCertificateMessage(currentCertificate)
+      );
+    }
     return currentCertificate;
   }
 
@@ -83,6 +94,11 @@ export class SetUpDistributionCertificate {
     currentCertificate: AppleDistributionCertificateFragment | null
   ): Promise<boolean> {
     if (!currentCertificate) {
+      return false;
+    }
+
+    if (currentCertificate.revokedAt) {
+      Log.warn(formatRevokedDistributionCertificateMessage(currentCertificate));
       return false;
     }
 
@@ -196,7 +212,7 @@ export class SetUpDistributionCertificate {
     });
 
     const validDistCerts = distCertsForAppleTeam.filter(distCert => {
-      return validDistCertSerialNumberSet.has(distCert.serialNumber);
+      return !distCert.revokedAt && validDistCertSerialNumberSet.has(distCert.serialNumber);
     });
     this.validDistCerts = sortBy(validDistCerts, 'validityNotAfter', 'desc');
     return this.validDistCerts;

@@ -42371,6 +42371,42 @@
             "deprecationReason": null
           },
           {
+            "name": "revocationCheckedAt",
+            "description": "When the certificate's revocation status was last checked with Apple.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "DateTime",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "revocationReason",
+            "description": "The reason Apple gave for revoking the certificate, such as \"superseded\" or \"keyCompromise\".",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "String",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "revokedAt",
+            "description": "When Apple revoked the certificate. Null if the certificate is not known to be revoked.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "DateTime",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "serialNumber",
             "description": null,
             "args": [],
