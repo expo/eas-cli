@@ -87,6 +87,28 @@ describe(createPushSandboxBranchFunction, () => {
     expect(step.outputById.branch.value).toBe(`eas-agent/${artifactId}`);
   });
 
+  it('passes `allowed_paths` to the push, and no limit when it is not set', async () => {
+    await createStep({ artifact_id: artifactId, allowed_paths: ['src/**', '*.md'] }).executeAsync();
+    await createStep({ artifact_id: artifactId }).executeAsync();
+
+    expect(jest.mocked(pushSandboxBundleBranchAsync).mock.calls.map(([args]) => args)).toEqual([
+      expect.objectContaining({ allowedPaths: ['src/**', '*.md'] }),
+      expect.objectContaining({ allowedPaths: undefined }),
+    ]);
+  });
+
+  it.each([[[]], [['src/**', '']], [['src/**', 1]], [{ paths: ['src/**'] }], [['src/\0']]])(
+    'rejects the `allowed_paths` value %j before the download',
+    async allowedPaths => {
+      await expect(
+        createStep({ artifact_id: artifactId, allowed_paths: allowedPaths }).executeAsync()
+      ).rejects.toMatchObject({ errorCode: 'EAS_PUSH_SANDBOX_BRANCH_INVALID_ALLOWED_PATHS' });
+
+      expect(downloadSandboxArtifactAsync).not.toHaveBeenCalled();
+      expect(pushSandboxBundleBranchAsync).not.toHaveBeenCalled();
+    }
+  );
+
   it('deletes the downloaded bundle, also when the push fails', async () => {
     jest.mocked(pushSandboxBundleBranchAsync).mockRejectedValue(new Error('push failed'));
 

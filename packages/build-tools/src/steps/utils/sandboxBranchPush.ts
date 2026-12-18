@@ -30,6 +30,9 @@ type GitOptions = { cwd: string; signal?: AbortSignal };
  * The bundle is untrusted. It is only read into a new bare repository: nothing from it is checked
  * out or executed, its ref names never reach the remote, and the push cannot change a branch that
  * already exists.
+ *
+ * `allowedPaths` are git glob patterns relative to the root of the repository. When it is set,
+ * each file that the commits change must match one of them.
  */
 export async function pushSandboxBundleBranchAsync({
   logger,
@@ -38,6 +41,7 @@ export async function pushSandboxBundleBranchAsync({
   baseCommitHash,
   ref,
   branch,
+  allowedPaths,
   signal,
 }: {
   logger: bunyan;
@@ -46,6 +50,7 @@ export async function pushSandboxBundleBranchAsync({
   baseCommitHash: string;
   ref?: string;
   branch: string;
+  allowedPaths?: string[];
   signal?: AbortSignal;
 }): Promise<{ commitSha: string; operation: SandboxBranchPushOperation }> {
   if (!OBJECT_ID_REGEX.test(baseCommitHash)) {
@@ -64,7 +69,7 @@ export async function pushSandboxBundleBranchAsync({
     await fetchBaseCommitAsync({ repositoryUrl, baseCommitHash, git });
 
     const commitSha = await fetchBundleHeadAsync({ bundlePath, baseCommitHash, ref, git, logger });
-    await assertBundleHeadCanBePushedAsync({ commitSha, baseCommitHash, git });
+    await assertBundleHeadCanBePushedAsync({ commitSha, baseCommitHash, allowedPaths, git });
 
     logger.info(`Pushing commit ${commitSha} to the branch ${JSON.stringify(branch)}...`);
     const operation = await pushBranchAsync({ repositoryUrl, commitSha, branch, git });
@@ -264,10 +269,12 @@ async function isBundleHeadSafeForRefspecAsync(
 async function assertBundleHeadCanBePushedAsync({
   commitSha,
   baseCommitHash,
+  allowedPaths,
   git,
 }: {
   commitSha: string;
   baseCommitHash: string;
+  allowedPaths: string[] | undefined;
   git: GitOptions;
 }): Promise<void> {
   if (commitSha === baseCommitHash) {
@@ -323,22 +330,66 @@ async function assertBundleHeadCanBePushedAsync({
         'agent job again.'
     );
   }
+
+  if (allowedPaths === undefined) {
+    return;
+  }
+  const disallowedFiles = await listChangedFilesAsync({
+    commitSha,
+    baseCommitHash,
+    git,
+    excludedPatterns: allowedPaths,
+  });
+  if (disallowedFiles.length > 0) {
+    throw new UserError(
+      'EAS_PUSH_SANDBOX_BRANCH_FILES_NOT_ALLOWED',
+      'The commits in the bundle change files that `allowed_paths` does not allow: ' +
+        `${describeItems(disallowedFiles)}. Add a pattern for those files to \`allowed_paths\`, ` +
+        'or remove those changes from the commits and run the agent job again. A pattern is ' +
+        'relative to the root of the repository: `*` matches in one directory, and `**` matches ' +
+        'in all directories below.'
+    );
+  }
 }
 
+/**
+ * Lists the files that the commits after the base change. With `excludedPatterns`, it lists only
+ * the files that match none of those git glob patterns.
+ */
 async function listChangedFilesAsync({
   commitSha,
   baseCommitHash,
   git,
+  excludedPatterns,
 }: {
   commitSha: string;
   baseCommitHash: string;
   git: GitOptions;
+  excludedPatterns?: string[];
 }): Promise<string[]> {
+  // The long form of pathspec magic makes git read the rest of the argument as the pattern only,
+  // so a pattern cannot add magic of its own. A pattern that git does not support matches no
+  // file, so it allows nothing.
+  const pathspecs =
+    excludedPatterns === undefined
+      ? []
+      : [':(top,glob)**', ...excludedPatterns.map(pattern => `:(top,glob,exclude)${pattern}`)];
   // Every commit counts, not only the difference between the base and the head: the push
   // publishes each commit, and GitHub also rejects a push in which a later commit reverts the
   // workflow change of an earlier one.
   const { stdout } = await runGitOrThrowAsync(
-    ['log', '-m', '--format=', '--name-only', '-z', `${baseCommitHash}..${commitSha}`],
+    [
+      'log',
+      // Without this option, git leaves out commits when it limits the history to pathspecs.
+      '--full-history',
+      '-m',
+      '--format=',
+      '--name-only',
+      '-z',
+      `${baseCommitHash}..${commitSha}`,
+      '--',
+      ...pathspecs,
+    ],
     git,
     'list the files that the bundle changes'
   );
