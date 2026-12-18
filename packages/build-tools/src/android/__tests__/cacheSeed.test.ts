@@ -165,3 +165,33 @@ it('runs normally on a miss or unavailable API without leaking response errors',
   expect(JSON.stringify(log.mock.calls)).not.toContain('credential-value');
   expect(vol.toJSON()).toEqual(files);
 });
+
+it('hashes only the unambiguous installed pnpm peer snapshot', async () => {
+  const ctx = context();
+  const project = ctx.getReactNativeProjectDirectory();
+  const modules = project + '/node_modules';
+  fixture(project);
+  const store = modules + '/.pnpm';
+  const linked = store + '/expo@58/node_modules';
+  const rn = store + '/react-native@0.88.1/node_modules/react-native';
+  vol.mkdirSync(linked, { recursive: true });
+  vol.mkdirSync(store + '/react-native@0.88.1/node_modules', { recursive: true });
+  for (const name of ['expo', 'expo-modules-core']) {
+    vol.renameSync(modules + '/' + name, linked + '/' + name);
+  }
+  vol.symlinkSync(linked + '/expo', modules + '/expo');
+  vol.renameSync(modules + '/react-native', rn);
+  vol.symlinkSync(rn, modules + '/react-native');
+  const snapshot = '  react-native@0.88.1(react@19.3.0):';
+  vol.writeFileSync(store + '/lock.yaml', "lockfileVersion: '9.0'\nsnapshots:\n" + snapshot + '\n');
+  respond({ target: null, reason: 'No compatible seed' });
+  await prepareCacheSeedAsync(ctx, ':app:assembleDebug');
+  expect(api.mock.calls[0]?.[2].json).toMatchObject({
+    layout: 'pnpm-isolated',
+    pnpmPeers: createHash('sha256').update(snapshot).digest('hex'),
+  });
+  vol.appendFileSync(store + '/lock.yaml', '  react-native@0.88.1(react@19.2.0):\n');
+  respond({ target: null, reason: 'Missing or ambiguous pnpm peer resolution' });
+  await prepareCacheSeedAsync(ctx, task);
+  expect(api.mock.calls[1]?.[2].json).toMatchObject({ pnpmPeers: null });
+});

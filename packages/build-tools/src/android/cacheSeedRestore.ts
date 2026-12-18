@@ -6,41 +6,32 @@ import { SeedArchive, downloadSeedArchiveAsync } from './cacheSeedArchive';
 import { seedCompilerEnv } from './cacheSeedInputs';
 import { getCcachePath } from '../utils/cacheKey';
 
-// Leave the app and node_modules untouched. Defer until Reanimated has created
-// its target and scope this flag to the Gradle invocation using the seed.
+// Passing extra -D arguments changes AGP's .cxx directory and invalidates
+// Reanimated's PCH. Use CMake's environment launcher to apply the same target
+// link option as the producer without changing compiler paths or project files.
 async function configureThinLtoAsync(root: string): Promise<string> {
-  const init = path.join(root, 'thinlto.gradle');
-  const cmake = path.join(root, 'thinlto.cmake');
+  const launcher = path.join(root, 'link-reanimated');
   await fs.writeFile(
-    cmake,
-    [
-      'function(eas_reanimated_link_options)',
-      '  if(TARGET reanimated)',
-      '    target_link_options(reanimated PRIVATE "-Wl,--thinlto-cache-dir=' +
-        root +
-        '/thinlto/${ANDROID_ABI}")',
-      '  endif()',
-      'endfunction()',
-      'cmake_language(DEFER CALL eas_reanimated_link_options)',
-    ].join('\n')
+    launcher,
+    `#!/bin/sh
+set -eu
+case "$PWD" in
+  */react-native-reanimated/android/.cxx/*)
+    cache="\${0%/*}/thinlto/\${PWD##*/}"
+    if [ -d "$cache" ]; then
+      for arg in "$@"; do
+        case "$arg" in
+          */libreanimated.so|libreanimated.so) exec "$@" "-Wl,--thinlto-cache-dir=$cache" ;;
+        esac
+      done
+    fi
+    ;;
+esac
+exec "$@"
+`,
+    { mode: 0o700, flag: 'wx' }
   );
-  await fs.writeFile(
-    init,
-    [
-      'gradle.beforeProject { project ->',
-      "  if (project.name == 'react-native-reanimated') {",
-      "    project.pluginManager.withPlugin('com.android.library') {",
-      '      project.androidComponents.finalizeDsl { android ->',
-      "        android.defaultConfig.externalNativeBuild.cmake.arguments('-DCMAKE_PROJECT_Reanimated_INCLUDE=" +
-        cmake +
-        "')",
-      '      }',
-      '    }',
-      '  }',
-      '}',
-    ].join('\n')
-  );
-  return ' --init-script ' + init;
+  return launcher;
 }
 
 async function isFreshAsync(directory: string): Promise<boolean> {
@@ -138,16 +129,17 @@ export async function restoreCacheSeedAsync(
       throw new Error('Seed download failed');
     }
 
-    const args = ' --build-cache' + (release ? await configureThinLtoAsync(root) : '');
+    const linker = release ? await configureThinLtoAsync(root) : undefined;
     // All layers must pass validation before anything becomes visible to Gradle.
     for (const [source, dest] of destinations) {
       await fs.rename(path.join(root, source), dest);
       activated.set(dest, path.join(root, source));
     }
     return {
-      args,
+      args: ' --build-cache',
       env: {
         ...seedCompilerEnv,
+        ...(linker ? { CMAKE_CXX_LINKER_LAUNCHER: linker } : {}),
         CCACHE_DIR: compiler,
         ANDROID_CCACHE: env.ANDROID_CCACHE ?? '/usr/bin/ccache',
         GRADLE_RO_DEP_CACHE: path.join(root, 'deps'),

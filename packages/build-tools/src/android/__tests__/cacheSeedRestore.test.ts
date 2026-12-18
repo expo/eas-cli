@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -115,7 +116,17 @@ it('configures ThinLTO for release and keeps the base ccache on an overlapping e
     await pack('ccache', 'a/b/keyR', 'extension')
   );
   const result = await restore(archives, true);
-  expect(result?.args).toContain('--init-script');
+  expect(result?.args).toBe(' --build-cache');
+  const linker = result!.env.CMAKE_CXX_LINKER_LAUNCHER!;
+  const cwd = path.join(home, 'react-native-reanimated/android/.cxx/Release/hash/arm64-v8a');
+  await fs.mkdir(cwd, { recursive: true });
+  const run = (target: string, dir = cwd): string =>
+    execFileSync(linker, ['echo', '-o', target], { cwd: dir, encoding: 'utf8' }).trim();
+  expect(run('out/libreanimated.so')).toBe(
+    '-o out/libreanimated.so -Wl,--thinlto-cache-dir=' + path.dirname(linker) + '/thinlto/arm64-v8a'
+  );
+  expect(run('other.so')).toBe('-o other.so');
+  expect(run('libreanimated.so', home)).toBe('-o libreanimated.so');
   expect(await fs.readFile(home + '/.cache/ccache/a/b/keyR', 'utf8')).toBe('seed');
   expect(
     await fs.readFile(
