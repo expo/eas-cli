@@ -26,6 +26,7 @@ import { deferred, until } from './helpers';
 jest.mock('../utils/expoGo');
 jest.mock('../utils/argent');
 const boot = 'boot-one';
+const realStopProcessAndDescendantsAsync = processes.stopProcessAndDescendantsAsync;
 let root: string;
 let environment: NodeJS.ProcessEnv;
 let active: Promise<unknown>[];
@@ -108,6 +109,9 @@ beforeEach(async () => {
   jest.spyOn(commands, 'runAsync').mockImplementation(async (file, args) => {
     if (file === '/usr/sbin/sysctl') {
       return boot;
+    }
+    if (args.includes('state=,lstart=')) {
+      return 'S Thu Oct 22 10:00:00 2026';
     }
     if (args.includes('lstart=')) {
       return 'Thu Oct 22 10:00:00 2026';
@@ -593,7 +597,7 @@ test('stop waits on a versionless active state', async () => {
   await updateLauncherStateAsync(boot, () => ({
     bootUuid: boot,
     status: 'ready',
-    controllerPid: 9000,
+    controllerPid: process.pid,
   }));
   const stopping = stopAsync(boot);
   await status('stopping');
@@ -765,4 +769,171 @@ test('warmup refreshes archive metadata while runtime overrides ignore legacy CL
     true
   );
   expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
+});
+
+test('detached serve-sim exiting immediately during startup drains its group and publishes disabled for cold fallback', async () => {
+  jest
+    .spyOn(processes, 'stopProcessAndDescendantsAsync')
+    .mockImplementation(realStopProcessAndDescendantsAsync);
+  jest.spyOn(commands, 'start').mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 90000,
+      exitCode: 1,
+      signalCode: null,
+      kill: jest.fn(),
+    }) as unknown as ChildProcess;
+    const resultPromise = Promise.reject(
+      Object.assign(new Error('bunx exited with 1.'), { code: 1 })
+    );
+    void resultPromise.catch(() => {});
+    return {
+      child,
+      resultPromise,
+      processGroupId: 90000,
+    };
+  });
+  jest
+    .spyOn(serveSim, 'waitForServeSimReadyAsync')
+    .mockRejectedValueOnce(new Error('serve-sim exited before PHONE became ready.'));
+  const kill = jest.spyOn(process, 'kill').mockImplementation(pid => {
+    if (pid === -90000) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    throw new Error(`Unexpected positive PID probe ${pid}`);
+  });
+  const [completion] = await beginSession();
+  expect(((await completion) as Error).message).toBe('serve-sim exited before PHONE became ready.');
+  expect(kill).toHaveBeenCalledWith(-90000, 0);
+  expect(
+    jest.mocked(commands.runAsync).mock.calls.some(([, args]) => args.includes('daemon'))
+  ).toBe(false);
+  expect(await readLauncherStateAsync(boot)).toMatchObject({
+    status: 'disabled',
+    controllerPid: process.pid,
+    controllerStartTime: 'Thu Oct 22 10:00:00 2026',
+    error: 'serve-sim exited before PHONE became ready.',
+  });
+  await expect(claimAsync(boot, 'serve-sim')).rejects.toThrow(
+    'serve-sim exited before PHONE became ready.'
+  );
+  await expect(stopAsync(boot)).resolves.toBe(0);
+});
+
+test('stop fails fast with the cleanup cause when the controller exited leaving stopping state', async () => {
+  const [completion] = await beginSession();
+  await status('ready');
+  jest
+    .mocked(processes.stopProcessAndDescendantsAsync)
+    .mockRejectedValue(new Error('child not drained'));
+  process.emit('SIGTERM', 'SIGTERM');
+  expect(await completion).toBeInstanceOf(AggregateError);
+  expect(await readLauncherStateAsync(boot)).toMatchObject({
+    status: 'stopping',
+    controllerPid: process.pid,
+    controllerStartTime: 'Thu Oct 22 10:00:00 2026',
+    error: expect.stringContaining('child not drained'),
+  });
+  // Simulate the controller process having exited after writing stopping.
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValueOnce(false);
+  await expect(stopAsync(boot)).rejects.toThrow(
+    /exited before cleanup could be confirmed.*child not drained/
+  );
+  expect((await readLauncherStateAsync(boot))?.status).toBe('stopping');
+});
+
+test('version-mismatch stop after claim escalates a SIGTERM-ignoring detached tool to SIGKILL and publishes disabled', async () => {
+  jest
+    .spyOn(processes, 'stopProcessAndDescendantsAsync')
+    .mockImplementation((handle, allowCompleted) =>
+      // Use a short grace period so this end-to-end test completes quickly under real timers.
+      realStopProcessAndDescendantsAsync(handle, allowCompleted, 50)
+    );
+  const realArgentChild = Object.assign(new EventEmitter(), {
+    pid: 90050,
+    exitCode: null,
+    signalCode: null,
+    kill: jest.fn().mockReturnValue(true),
+  }) as unknown as ChildProcess;
+  let argentGroupAlive = true;
+  let argentClosed!: () => void;
+  const argentHandle: ChildProcessHandle = {
+    child: realArgentChild,
+    resultPromise: new Promise<string>(resolve => {
+      argentClosed = () => resolve('');
+    }),
+    processGroupId: 90050,
+  };
+  jest.mocked(createArgentTool).mockImplementation(() => ({
+    name: 'argent',
+    startAsync: async () => {},
+    stopAsync: async () => {
+      await processes.stopProcessAndDescendantsAsync(argentHandle);
+    },
+  }));
+  const defaultRun = jest.mocked(commands.runAsync).getMockImplementation()!;
+  jest.mocked(commands.runAsync).mockImplementation(async (file, args, signal) => {
+    if (file === 'pgrep') {
+      return args[1] === '90050' ? '90051' : '';
+    }
+    if (file === 'ps' && args.includes('pgid=')) {
+      return '90050\n';
+    }
+    if (file === 'ps' && args.includes('state=')) {
+      return 'S\n';
+    }
+    return await defaultRun(file, args, signal);
+  });
+  jest.spyOn(commands, 'start').mockImplementation((_file, args) => {
+    const pid = 90000 + jobs.length;
+    const job: ChildProcessHandle = {
+      child: Object.assign(new EventEmitter(), {
+        pid,
+        exitCode: args.includes('prepare') ? 0 : null,
+        signalCode: null,
+        kill: jest.fn().mockImplementation(function (this: ChildProcess) {
+          Object.assign(this, { signalCode: 'SIGTERM' });
+          return true;
+        }),
+      }) as unknown as ChildProcess,
+      resultPromise: Promise.resolve(''),
+      processGroupId: pid,
+    };
+    jobs.push(job);
+    return job;
+  });
+  const realKill = process.kill.bind(process);
+  const kill = jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === process.pid) {
+      return realKill(pid, signal);
+    }
+    if (pid === -90050) {
+      if (!argentGroupAlive) {
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      }
+      if (signal === 'SIGKILL') {
+        argentGroupAlive = false;
+        Object.assign(realArgentChild, { signalCode: 'SIGKILL' });
+        argentClosed();
+      }
+      return true;
+    }
+    if (pid === 90051 || pid === 90050) {
+      if (!argentGroupAlive) {
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      }
+      return true;
+    }
+    if (pid < 0) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  });
+  const [completion] = await beginSession();
+  await status('ready');
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await claimAsync(boot, 'serve-sim');
+  await expect(stopAsync(boot)).resolves.toBe(0);
+  await completion;
+  expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
+  expect(kill).toHaveBeenCalledWith(-90050, 'SIGKILL');
 });

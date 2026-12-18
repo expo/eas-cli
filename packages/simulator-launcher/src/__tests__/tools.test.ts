@@ -160,3 +160,33 @@ it('drains independent tool preparation after serve-sim readiness rejects', asyn
   expect(tool.startAsync).not.toHaveBeenCalled();
   expect(tool.stopAsync).toHaveBeenCalledTimes(1);
 });
+
+it('does not invoke agent-device daemon stop when startAsync never ran', async () => {
+  const tool = createAgentDeviceTool();
+  await tool.stopAsync();
+  expect(stopProcessAndDescendantsAsync).not.toHaveBeenCalled();
+  expect(commands.runAsync).not.toHaveBeenCalled();
+});
+
+it('does not re-run agent-device daemon stop after a prior stop already succeeded', async () => {
+  const prepare = { child: { pid: 11 } as ChildProcess, resultPromise: Promise.resolve('') };
+  jest.mocked(commands.start).mockReturnValue(prepare);
+  const tool = createAgentDeviceTool();
+  await tool.startAsync('PHONE', new AbortController().signal);
+  await tool.stopAsync();
+  await tool.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledTimes(1);
+  expect(commands.runAsync).toHaveBeenCalledTimes(1);
+});
+
+it('retries agent-device daemon stop after a previous daemon stop failure', async () => {
+  const prepare = { child: { pid: 11 } as ChildProcess, resultPromise: Promise.resolve('') };
+  jest.mocked(commands.start).mockReturnValue(prepare);
+  jest.mocked(commands.runAsync).mockRejectedValueOnce(new Error('daemon busy'));
+  const tool = createAgentDeviceTool();
+  await tool.startAsync('PHONE', new AbortController().signal);
+  await expect(tool.stopAsync()).rejects.toThrow('daemon busy');
+  await expect(tool.stopAsync()).resolves.toBeUndefined();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledTimes(1);
+  expect(commands.runAsync).toHaveBeenCalledTimes(2);
+});

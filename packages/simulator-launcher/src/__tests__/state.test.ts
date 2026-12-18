@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { claimAsync } from '../commands/claim';
 import { stopAsync } from '../commands/stop';
+import * as processes from '../utils/processes';
 import * as launcherState from '../utils/state';
 import {
   LAUNCHER_STATE_FILE,
@@ -131,6 +132,8 @@ test('cancellation after the temporary write cannot publish the next state', asy
 test.each(['ready', 'claimed'] as const)(
   'a pending %s writer publishes complete JSON before a stop, which cannot be overwritten',
   async publication => {
+    jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValue(true);
+    jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
     await updateLauncherStateAsync(boot, () => ({
       bootUuid: boot,
       status: publication === 'ready' ? 'starting' : 'claiming',
@@ -512,4 +515,37 @@ test('stopping is not cleanup completion and polling stays bounded', async () =>
 test('the single state record keeps server credentials private to its OS user', async () => {
   await updateLauncherStateAsync(boot, () => ({ bootUuid: boot, status: 'ready', ...info }));
   expect((await fs.stat(LAUNCHER_STATE_FILE)).mode & 0o777).toBe(0o600);
+});
+
+test('stop fails fast when controllerPid is dead without waiting for timeout or publishing disabled', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'stopping',
+    controllerPid: 9000,
+    controllerStartTime: info.controllerStartTime,
+    error: 'Warm Simulator cleanup could not be confirmed.',
+  }));
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValue(false);
+  await expect(stopAsync(boot)).rejects.toThrow(
+    'The Simulator launcher controller (PID 9000) exited before cleanup could be confirmed. Warm Simulator cleanup could not be confirmed.'
+  );
+  expect(await readLauncherStateAsync(boot)).toMatchObject({
+    status: 'stopping',
+    error: 'Warm Simulator cleanup could not be confirmed.',
+  });
+});
+
+test('stop succeeds if the controller publishes disabled and exits right before the liveness check resolves', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'stopping',
+    controllerPid: 9000,
+    controllerStartTime: info.controllerStartTime,
+  }));
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockImplementationOnce(async () => {
+    await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'disabled' }));
+    return false;
+  });
+  await expect(stopAsync(boot)).resolves.toBe(0);
+  expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
 });

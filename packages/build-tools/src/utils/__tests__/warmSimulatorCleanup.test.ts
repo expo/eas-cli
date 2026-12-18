@@ -1,6 +1,7 @@
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
 
+import * as processes from '../processes';
 import { waitForWarmSimulatorCleanupAsync } from '../warmSimulatorCleanup';
 
 const STATE_FILE = '/tmp/expo-simulator-startup.json';
@@ -18,6 +19,7 @@ beforeEach(() => {
   jest.mocked(spawn).mockResolvedValue({ stdout: 'current-boot\n' } as never);
 });
 afterEach(() => {
+  jest.restoreAllMocks();
   Object.defineProperty(process, 'platform', platform);
 });
 
@@ -122,4 +124,78 @@ it('does nothing outside macOS', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   await writeStateAsync({ status: 'ready' });
   await expect(waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 0 })).resolves.toBeUndefined();
+});
+
+it('fails fast when stopping state has a dead controller for the current boot', async () => {
+  await writeStateAsync({
+    status: 'stopping',
+    controllerPid: 99991,
+    controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+    error: 'cleanup could not be confirmed',
+  });
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(false);
+  await expect(
+    waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 150_000, pollMs: 5 })
+  ).rejects.toThrow(
+    'Warm Simulator cleanup did not finish (cleanup could not be confirmed); the Simulator cannot be used.'
+  );
+});
+
+it('fails fast when the controller PID was reused with a different start time', async () => {
+  await writeStateAsync({
+    status: 'stopping',
+    controllerPid: 99991,
+    controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+    error: 'cleanup could not be confirmed',
+  });
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
+  jest.mocked(spawn).mockImplementation((async (file: string) => {
+    if (file === '/usr/sbin/sysctl') {
+      return { stdout: 'current-boot\n' };
+    }
+    return { stdout: 'Ss+ Fri Dec 18 12:30:00 2026\n' };
+  }) as never);
+  await expect(
+    waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 150_000, pollMs: 5 })
+  ).rejects.toThrow(
+    'Warm Simulator cleanup did not finish (cleanup could not be confirmed); the Simulator cannot be used.'
+  );
+});
+
+it('ignores a dead controller from a previous boot and waits for the current boot disabled record', async () => {
+  await writeStateAsync({
+    bootUuid: 'old-boot',
+    status: 'stopping',
+    controllerPid: 99991,
+    error: 'old cleanup error',
+  });
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(false);
+  let finished = false;
+  const waiting = waitForWarmSimulatorCleanupAsync({}, { pollMs: 5 }).then(() => {
+    finished = true;
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(finished).toBe(false);
+  await writeStateAsync({ status: 'disabled' });
+  await waiting;
+  expect(finished).toBe(true);
+});
+
+it('succeeds when the controller publishes disabled and exits right before the liveness check resolves', async () => {
+  await writeStateAsync({
+    status: 'stopping',
+    controllerPid: 99991,
+    controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+  });
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
+  jest.mocked(spawn).mockImplementation((async (file: string) => {
+    if (file === '/usr/sbin/sysctl') {
+      return { stdout: 'current-boot\n' };
+    }
+    await writeStateAsync({ status: 'disabled' });
+    throw Object.assign(new Error('ps exited 1'), { status: 1 });
+  }) as never);
+  await expect(
+    waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 150_000, pollMs: 5 })
+  ).resolves.toBeUndefined();
 });

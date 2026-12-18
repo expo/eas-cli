@@ -16,10 +16,12 @@ export function createAgentDeviceTool(): WarmTool {
   process.env.AGENT_DEVICE_IOS_RUNNER_IDLE_STOP_MS ||= '0';
   process.env.AGENT_DEVICE_IOS_RUNNER_DETACH ||= '0';
   let prepareProcess: ChildProcessHandle | undefined;
+  let daemonNeedsStop = false;
   return {
     name: 'agent-device',
     async startAsync(udid, signal) {
       signal.throwIfAborted();
+      daemonNeedsStop = true;
       prepareProcess = commands.start(
         'bunx',
         [
@@ -50,15 +52,25 @@ export function createAgentDeviceTool(): WarmTool {
           error => errors.push(error)
         );
       }
-      // The daemon outlives the prepare process, so it stops even if the prepare stop failed.
-      // A stop that cannot finish fails instead of blocking cleanup forever.
-      await commands
-        .runAsync(
-          'bunx',
-          [agentDevicePackageSpec(), 'daemon', 'stop', '--clean', '--state-dir', stateDir],
-          AbortSignal.timeout(120_000)
-        )
-        .catch(error => errors.push(error));
+      if (daemonNeedsStop) {
+        // The daemon outlives the prepare process, so it stops even if the prepare stop failed.
+        // A stop that cannot finish fails instead of blocking cleanup forever.
+        await commands
+          .runAsync(
+            'bunx',
+            [agentDevicePackageSpec(), 'daemon', 'stop', '--clean', '--state-dir', stateDir],
+            AbortSignal.timeout(30_000)
+          )
+          .then(
+            () => {
+              // Keep daemon stop pending if prepareProcess is still alive and could spawn one.
+              if (!prepareProcess) {
+                daemonNeedsStop = false;
+              }
+            },
+            error => errors.push(error)
+          );
+      }
       if (errors.length > 1) {
         throw new AggregateError(errors, 'agent-device could not be stopped.');
       }

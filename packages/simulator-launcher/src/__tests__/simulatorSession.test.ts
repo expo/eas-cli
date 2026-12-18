@@ -687,3 +687,57 @@ it('stop joins a pending manifest read and never starts a late native process', 
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(startServeSim).not.toHaveBeenCalled();
 });
+
+it('uses the default grace period for unadopted stops and the extended grace period after prepare-tools', async () => {
+  const unadopted = createSession();
+  await unadopted.prepareAsync();
+  await unadopted.claimAsync({ engine: 'serve-sim' });
+  await unadopted.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server);
+
+  jest.mocked(stopProcessAndDescendantsAsync).mockClear();
+  const adopted = createSession();
+  await adopted.prepareAsync();
+  await adopted.claimAsync({ engine: 'serve-sim' });
+  await adopted.prepareToolsAsync();
+  await adopted.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 110_000);
+});
+
+it('stops serve-sim while Expo Go preinstall is still draining, then shuts down Simulators after both finish', async () => {
+  const preinstallDrain = deferred();
+  const preinstall = startExpoGoPreinstall(controller.signal);
+  jest.mocked(preinstall.stopAsync).mockReturnValue(preinstallDrain.promise);
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'serve-sim' });
+  let stopped = false;
+  const stopping = session.stopAsync().then(() => {
+    stopped = true;
+  });
+  try {
+    await until(() =>
+      jest.mocked(stopProcessAndDescendantsAsync).mock.calls.some(([handle]) => handle === server)
+    );
+    expect(stopped).toBe(false);
+    expect(shutdownSimulatorAsync).not.toHaveBeenCalled();
+    preinstallDrain.resolve();
+    await stopping;
+    expect(shutdownSimulatorAsync).toHaveBeenCalledWith('DUO');
+    expect(shutdownSimulatorAsync).toHaveBeenCalledWith('PHONE18');
+  } finally {
+    preinstallDrain.resolve();
+    await stopping;
+  }
+});
+
+it('includes underlying error messages in the cleanup AggregateError', async () => {
+  jest
+    .mocked(stopProcessAndDescendantsAsync)
+    .mockRejectedValueOnce(new Error('argent process group still running'));
+  const session = createSession();
+  await session.prepareAsync();
+  await expect(session.stopAsync()).rejects.toThrow(
+    /cleanup could not be confirmed.*argent process group still running/
+  );
+});

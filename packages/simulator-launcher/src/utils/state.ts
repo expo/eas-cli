@@ -131,18 +131,18 @@ export async function updateLauncherStateAsync(
 
 export async function waitForLauncherStateAsync(
   bootUuid: string,
-  isComplete: (state: LauncherState | undefined) => boolean,
+  isComplete: (state: LauncherState | undefined) => boolean | Promise<boolean>,
   timeoutMs: number
 ): Promise<LauncherState | undefined> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const state = await readLauncherStateAsync(bootUuid);
-    if (isComplete(state)) {
+    if (await isComplete(state)) {
       return state;
     }
     if (Date.now() >= deadline) {
       throw new Error(
-        'Timed out waiting for the Simulator launcher; cleanup may still be running.'
+        `Timed out waiting for the Simulator launcher; cleanup may still be running.${state?.error ? ` ${state.error}` : ''}`
       );
     }
     await sleepAsync(100);
