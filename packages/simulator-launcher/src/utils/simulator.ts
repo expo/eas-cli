@@ -91,6 +91,19 @@ export async function waitForSimulatorBootAsync(udid: string, signal: AbortSigna
   throw new Error(`Timed out waiting for serve-sim to boot Simulator ${udid}.`);
 }
 
+/** The Simulator's state, such as `Booted` or `Shutdown`, or undefined when it is not listed. */
+export async function getSimulatorStateAsync(
+  udid: string,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  const { devices } = SimulatorStatesSchema.parse(
+    JSON.parse(await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal))
+  );
+  return Object.values(devices)
+    .flat()
+    .find(device => device.udid === udid)?.state;
+}
+
 /** `simctl shutdown` fails for a device that is already shut down; that device is done. */
 export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   // A shutdown that cannot finish fails instead of blocking cleanup forever.
@@ -98,14 +111,7 @@ export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   try {
     await commands.runAsync('xcrun', ['simctl', 'shutdown', udid], signal);
   } catch (error) {
-    const { devices } = SimulatorStatesSchema.parse(
-      JSON.parse(await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal))
-    );
-    if (
-      Object.values(devices)
-        .flat()
-        .find(device => device.udid === udid)?.state !== 'Shutdown'
-    ) {
+    if ((await getSimulatorStateAsync(udid, signal)) !== 'Shutdown') {
       throw error;
     }
   }
