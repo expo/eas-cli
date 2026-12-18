@@ -3,6 +3,7 @@ import { type bunyan } from '@expo/logger';
 import { type BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { minBy } from 'lodash';
+import semver from 'semver';
 
 import {
   type IosSimulatorName,
@@ -11,13 +12,13 @@ import {
 } from '../../utils/IosSimulatorUtils';
 import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
-import {
-  PackageManager,
-  resolveConfiguredPackageManager,
-  resolvePackageExec,
-} from '../../utils/packageManager';
+import { probeResidentEgressAsync } from './residentEgressSupport';
 import { resolveSimulatorPackageVersionAsync } from '../../utils/simulatorPackageVersion';
-import { buildLocalEgressSimulatorEnvironment, readLocalEgressHandoffAsync } from './localEgress';
+import {
+  MISSING_IOS_EGRESS_SETUP,
+  buildLocalEgressSimulatorEnvironment,
+  readLocalEgressHandoffAsync,
+} from './localEgress';
 import {
   resolveLocalEgressServeSimBootEnvironmentAsync,
   startLocalEgressGuardRelayAsync,
@@ -143,6 +144,7 @@ export async function resolveIosSessionStartupAsync({
   const residentEgressVersion = localEgress
     ? await tryResolveServeSimVersionForLocalEgressAsync(serveSimPackageVersion ?? 'latest', {
         env,
+        logger,
         signal,
       })
     : undefined;
@@ -156,9 +158,7 @@ export async function resolveIosSessionStartupAsync({
       : await resolveLocalEgressServeSimBootEnvironmentAsync();
   signal?.throwIfAborted();
   if (localEgress && !bootEnv) {
-    throw new Error(
-      'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.'
-    );
+    throw new Error(MISSING_IOS_EGRESS_SETUP);
   }
   if (bootEnv && resolveBootLibrariesAsync) {
     const libraries = await resolveBootLibrariesAsync();
@@ -201,22 +201,26 @@ export async function resolveIosSessionStartupAsync({
 /** Query the selected serve-sim CLI so older releases can use the legacy guard. */
 async function tryResolveServeSimVersionForLocalEgressAsync(
   selector: string,
-  { env, signal }: { env: BuildStepEnv; signal?: AbortSignal }
+  { env, logger, signal }: { env: BuildStepEnv; logger: bunyan; signal?: AbortSignal }
 ): Promise<string | undefined> {
+  let version: string;
   try {
-    const version = await resolveSimulatorPackageVersionAsync('serve-sim', selector, {
-      env,
-      signal,
-    });
-    const { command, args } = resolvePackageExec(
-      resolveConfiguredPackageManager(env, PackageManager.NPM),
-      [`@expo/serve-sim@${version}`, '--egress-guard-support']
-    );
-    const { stdout } = await spawn(command, args, { env, signal, stdio: 'pipe', timeout: 30_000 });
-    signal?.throwIfAborted();
-    return stdout.trim() === 'resident-egress-v1' ? version : undefined;
+    version = await resolveSimulatorPackageVersionAsync('serve-sim', selector, { env, signal });
   } catch {
     signal?.throwIfAborted();
+    logger.warn(
+      'Using the legacy iOS egress guard because npm could not resolve the serve-sim version.'
+    );
     return undefined;
   }
+
+  // A non-registry spec can contain credentials.
+  const release = semver.valid(version) ? `serve-sim@${version}` : 'the selected serve-sim package';
+  const support = await probeResidentEgressAsync(version, { env, signal });
+  if (!support.supported) {
+    logger.warn(`Using the legacy iOS egress guard for ${release}. ${support.reason}`);
+    return undefined;
+  }
+  logger.info(`Using the resident iOS egress guard from ${release}.`);
+  return version;
 }

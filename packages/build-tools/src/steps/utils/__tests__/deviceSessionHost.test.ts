@@ -617,6 +617,22 @@ it('rejects Simulator boot options for Android before acquiring host resources',
   expect(spawnDetached).not.toHaveBeenCalled();
 });
 
+it('rejects resident iOS egress for an Android session on macOS', async () => {
+  await expect(
+    startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env: { ...env, EAS_AIM_SERIAL: 'emulator-5554' },
+      logger,
+      timeoutMs: 10_000,
+      iosSimulatorUdid: 'emulator-5554',
+      residentEgressVersion: '0.15.2',
+    })
+  ).rejects.toThrow('Simulator boot options require an explicit iOS Simulator');
+  expect(fetchWebPreviewTurnArgsAsync).not.toHaveBeenCalled();
+  expect(spawnDetached).not.toHaveBeenCalled();
+});
+
 it('rejects boot options without an explicit Simulator before acquiring host resources', async () => {
   await expect(
     startDeviceSessionHostAsync(ctx, {

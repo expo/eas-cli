@@ -165,6 +165,9 @@ describe('serve-sim Simulator preparation', () => {
         ['--yes', '@expo/serve-sim@0.20.0', '--egress-guard-support'],
         expect.anything()
       );
+      expect(hostOptions.logger.info).toHaveBeenCalledWith(
+        'Using the resident iOS egress guard from serve-sim@0.20.0.'
+      );
       expect(resolveLocalEgressServeSimBootEnvironmentAsync).not.toHaveBeenCalled();
       expect(startLocalEgressGuardRelayAsync).not.toHaveBeenCalled();
       if (state === 'Shutdown') {
@@ -182,7 +185,11 @@ describe('serve-sim Simulator preparation', () => {
 
   it('keeps legacy injection when the requested release lacks resident support', async () => {
     jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
-    mockedSpawn.mockRejectedValueOnce(new Error('Unknown option'));
+    mockedSpawn.mockRejectedValueOnce(
+      Object.assign(new Error('CLI failed'), {
+        stderr: "error: unknown option '--egress-guard-support'",
+      })
+    );
     jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue({
       SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib',
     });
@@ -198,9 +205,65 @@ describe('serve-sim Simulator preparation', () => {
       ['--yes', '@expo/serve-sim@0.14.7', '--egress-guard-support'],
       expect.anything()
     );
+    expect(hostOptions.logger.warn).toHaveBeenCalledWith(
+      'Using the legacy iOS egress guard for serve-sim@0.14.7. This release does not recognize --egress-guard-support.'
+    );
     expect(iosStartup?.residentEgressVersion).toBeUndefined();
     expect(iosStartup?.bootEnv?.SERVE_SIM_ADDITIONAL_DYLIBS).toBe('/guard.dylib');
     expect(startLocalEgressGuardRelayAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['latest', 'npm could not resolve the serve-sim version'],
+    ['https://private.invalid/serve-sim.tgz', 'The serve-sim support check failed'],
+  ])(
+    'explains a failed lookup or probe without logging credentials (%s)',
+    async (selector, reason) => {
+      jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
+      mockedSpawn.mockRejectedValueOnce(new Error('private registry details'));
+      jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue({
+        SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib',
+      });
+      mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
+      const { iosStartup } = await resolveIosSessionStartupAsync({
+        ...hostOptions,
+        bootSimulator: true,
+        serveSimPackageVersion: selector,
+      });
+      expect(iosStartup?.residentEgressVersion).toBeUndefined();
+      expect(hostOptions.logger.warn).toHaveBeenCalledWith(expect.stringContaining(reason));
+      expect(JSON.stringify(jest.mocked(hostOptions.logger.warn).mock.calls)).not.toContain(
+        'private'
+      );
+    }
+  );
+
+  it('distinguishes a support timeout from a cancelled job', async () => {
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
+    jest.mocked(resolveLocalEgressServeSimBootEnvironmentAsync).mockResolvedValue({
+      SERVE_SIM_ADDITIONAL_DYLIBS: '/guard.dylib',
+    });
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
+    const options = { ...hostOptions, bootSimulator: true, serveSimPackageVersion: '0.15.2' };
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
+    try {
+      mockedSpawn.mockRejectedValueOnce(new Error('aborted'));
+      await resolveIosSessionStartupAsync(options);
+      expect(hostOptions.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('timed out after 30 seconds')
+      );
+    } finally {
+      timeout.mockRestore();
+    }
+    const controller = new AbortController();
+    mockedSpawn.mockImplementationOnce(() => {
+      controller.abort(new Error('job cancelled'));
+      throw new Error('aborted');
+    });
+    await expect(
+      resolveIosSessionStartupAsync({ ...options, signal: controller.signal })
+    ).rejects.toThrow('job cancelled');
+    expect(resolveLocalEgressServeSimBootEnvironmentAsync).toHaveBeenCalledTimes(1);
   });
 
   it('inserts the boot libraries after the libraries the boot already inserts', async () => {

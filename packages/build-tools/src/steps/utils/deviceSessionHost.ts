@@ -48,7 +48,11 @@ import {
   spawnDetached,
   startNgrokTunnelAsync,
 } from './remoteDeviceRunSession';
-import { LOCAL_EGRESS_PROXY_HOST, readLocalEgressHandoffAsync } from './localEgress';
+import {
+  LOCAL_EGRESS_PROXY_HOST,
+  MISSING_IOS_EGRESS_SETUP,
+  readLocalEgressHandoffAsync,
+} from './localEgress';
 import {
   DeviceRunSessionTimeoutError,
   withDeviceRunSessionTimeoutAsync,
@@ -914,9 +918,7 @@ async function startDeviceSessionHostInternalAsync(
     const turnArgs = (await turnArgsResult).enforceValue();
     const localEgress = !isAndroid ? await readLocalEgressHandoffAsync() : null;
     if (residentEgressVersion && (!localEgress || localEgress.platform === 'android')) {
-      throw new Error(
-        'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.'
-      );
+      throw new Error(MISSING_IOS_EGRESS_SETUP);
     }
     const previewExec = resolvePackageExec(
       resolveConfiguredPackageManager(env, PackageManager.NPM),
@@ -1120,6 +1122,7 @@ async function startDeviceSessionHostInternalAsync(
       });
       previewToken = token;
       secrets.push(token);
+      // With --enable egressGuard, serve-sim verifies the policy before reporting readiness.
       if (!residentEgressVersion && Object.keys(bootEnv).length > 0) {
         await startup.untilAborted(
           verifyLocalEgressGuardAsync({ udid: iosSimulatorUdid as IosSimulatorUuid, env, logger })
