@@ -113,7 +113,12 @@ export async function isEmulatorBootedAsync(emulatorPid: string): Promise<boolea
   }
 }
 
+/**
+ * Waits until the emulator of the named AVD is booted, ignoring any other emulator that is
+ * already running.
+ */
 export async function waitForEmulatorToBeBootedAsync(
+  avdName: string,
   maxWaitTimeMs: number,
   intervalMs: number
 ): Promise<AndroidEmulator> {
@@ -122,7 +127,7 @@ export async function waitForEmulatorToBeBootedAsync(
 
   const startTime = Date.now();
   while (Date.now() - startTime < maxWaitTimeMs) {
-    const emulator = await getFirstRunningEmulatorAsync();
+    const emulator = (await getRunningEmulatorsAsync()).find(running => running.name === avdName);
     if (emulator?.pid && (await isEmulatorBootedAsync(emulator.pid))) {
       return emulator;
     }

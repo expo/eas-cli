@@ -270,6 +270,38 @@ function validateAndroidLaunchArgs(launchArgs: string[]): void {
   }
 }
 
+const IOS_URL_SCHEME_APPROVAL_DOMAIN = 'com.apple.launchservices.schemeapproval';
+const IOS_URL_SCHEME_APPROVAL_KEY_PREFIX = 'com.apple.CoreSimulator.CoreSimulatorBridge-->';
+
+/**
+ * A Simulator asks the user to confirm before `simctl openurl` opens a custom URL scheme in an
+ * app. Returns the command to run on the Simulator (`simctl spawn <device> ...`) that approves
+ * the scheme of `openUrl` for the app, or null for http and https, which need no approval.
+ */
+export function getIosUrlSchemeApprovalCommand({
+  applicationIdentifier,
+  openUrl,
+}: {
+  applicationIdentifier: string;
+  openUrl: string;
+}): { urlScheme: string; command: string[] } | null {
+  const urlScheme = new URL(openUrl).protocol.slice(0, -1);
+  if (urlScheme === 'http' || urlScheme === 'https') {
+    return null;
+  }
+  return {
+    urlScheme,
+    command: [
+      'defaults',
+      'write',
+      IOS_URL_SCHEME_APPROVAL_DOMAIN,
+      `${IOS_URL_SCHEME_APPROVAL_KEY_PREFIX}${urlScheme}`,
+      '-string',
+      applicationIdentifier,
+    ],
+  };
+}
+
 /**
  * `adb shell` joins its arguments with spaces and the device shell parses the result again, so
  * each argument is quoted to reach the command as one literal word.
