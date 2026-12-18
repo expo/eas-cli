@@ -3018,8 +3018,16 @@ export type AppObserveCustomEventPropertyFilter = {
 /** Debug symbols that EAS Observe uses to symbolicate native stack traces. */
 export type AppObserveDebugSymbols = {
   __typename?: 'AppObserveDebugSymbols';
+  /** An uploaded debug symbols archive of this app, or null if the app has no upload with this ID. */
+  upload?: Maybe<AppDebugSymbolsUpload>;
   /** Uploaded debug symbols archives, newest first. */
   uploads: AppObserveDebugSymbolsUploadsConnection;
+};
+
+
+/** Debug symbols that EAS Observe uses to symbolicate native stack traces. */
+export type AppObserveDebugSymbols_UploadArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -16965,6 +16973,19 @@ export type CreateLocalBuildMutation = { __typename?: 'RootMutation', build: { _
           | { __typename: 'User', id: string, displayName: string }
          | null, app: { __typename: 'App', id: string, name: string, slug: string, ownerAccount: { __typename?: 'Account', id: string, name: string } }, updateChannel?: { __typename?: 'UpdateChannel', id: string, name: string } | null, runtime?: { __typename?: 'Runtime', id: string, version: string } | null, metrics?: { __typename?: 'BuildMetrics', buildWaitTime?: number | null, buildQueueTime?: number | null, buildDuration?: number | null } | null } } } };
 
+export type RegisterObserveDebugSymbolsUploadMutationVariables = Exact<{
+  appId: Scalars['ID']['input'];
+  input: RegisterObserveDebugSymbolsUploadInput;
+}>;
+
+
+export type RegisterObserveDebugSymbolsUploadMutation = { __typename?: 'RootMutation', observeDebugSymbols: { __typename?: 'ObserveDebugSymbolsMutation', registerObserveDebugSymbolsUpload: { __typename?: 'AppDebugSymbolsUpload', id: string, filename: string, sizeBytes: any, source: AppDebugSymbolsUploadSource, status: AppDebugSymbolsUploadStatus, errorMessage?: string | null, symbolCount?: number | null, createdAt: any, updatedAt: any, build?: { __typename?: 'Build', id: string } | null, uploadedBy?:
+        | { __typename?: 'PartnerActor', id: string, displayName: string }
+        | { __typename?: 'Robot', id: string, displayName: string }
+        | { __typename?: 'SSOUser', id: string, displayName: string }
+        | { __typename?: 'User', id: string, displayName: string }
+       | null } } };
+
 export type SetObserveFeedbackReportStatusMutationVariables = Exact<{
   appId: Scalars['ID']['input'];
   reportId: Scalars['ID']['input'];
@@ -17976,6 +17997,32 @@ export type AppObserveFeedbackReportByIdQuery = { __typename?: 'RootQuery', app:
               | { __typename: 'User', id: string, displayName: string }
              | null, properties: Array<{ __typename?: 'AppObserveEventProperty', key: string, value: string, type: AppObservePropertyType }> } | null } } } } };
 
+export type AppObserveDebugSymbolsUploadsQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+  first?: InputMaybe<Scalars['Int']['input']>;
+}>;
+
+
+export type AppObserveDebugSymbolsUploadsQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, observe: { __typename?: 'AppObserve', debugSymbols: { __typename?: 'AppObserveDebugSymbols', uploads: { __typename?: 'AppObserveDebugSymbolsUploadsConnection', edges: Array<{ __typename?: 'AppObserveDebugSymbolsUploadEdge', node: { __typename?: 'AppDebugSymbolsUpload', id: string, filename: string, sizeBytes: any, source: AppDebugSymbolsUploadSource, status: AppDebugSymbolsUploadStatus, errorMessage?: string | null, symbolCount?: number | null, createdAt: any, updatedAt: any, build?: { __typename?: 'Build', id: string } | null, uploadedBy?:
+                  | { __typename?: 'PartnerActor', id: string, displayName: string }
+                  | { __typename?: 'Robot', id: string, displayName: string }
+                  | { __typename?: 'SSOUser', id: string, displayName: string }
+                  | { __typename?: 'User', id: string, displayName: string }
+                 | null } }> } } } } } };
+
+export type AppObserveDebugSymbolsUploadQueryVariables = Exact<{
+  appId: Scalars['String']['input'];
+  id: Scalars['ID']['input'];
+}>;
+
+
+export type AppObserveDebugSymbolsUploadQuery = { __typename?: 'RootQuery', app: { __typename?: 'AppQuery', byId: { __typename?: 'App', id: string, observe: { __typename?: 'AppObserve', debugSymbols: { __typename?: 'AppObserveDebugSymbols', upload?: { __typename?: 'AppDebugSymbolsUpload', id: string, filename: string, sizeBytes: any, source: AppDebugSymbolsUploadSource, status: AppDebugSymbolsUploadStatus, errorMessage?: string | null, symbolCount?: number | null, createdAt: any, updatedAt: any, build?: { __typename?: 'Build', id: string } | null, uploadedBy?:
+              | { __typename?: 'PartnerActor', id: string, displayName: string }
+              | { __typename?: 'Robot', id: string, displayName: string }
+              | { __typename?: 'SSOUser', id: string, displayName: string }
+              | { __typename?: 'User', id: string, displayName: string }
+             | null } | null } } } } };
+
 export type PostHogOrganizationConnectionByAccountIdQueryVariables = Exact<{
   accountId: Scalars['String']['input'];
 }>;
@@ -18499,6 +18546,13 @@ export type AppObserveFeedbackReportFragment = { __typename?: 'AppObserveFeedbac
     | { __typename: 'SSOUser', id: string, displayName: string }
     | { __typename: 'User', id: string, displayName: string }
    | null, properties: Array<{ __typename?: 'AppObserveEventProperty', key: string, value: string, type: AppObservePropertyType }> };
+
+export type AppDebugSymbolsUploadFragment = { __typename?: 'AppDebugSymbolsUpload', id: string, filename: string, sizeBytes: any, source: AppDebugSymbolsUploadSource, status: AppDebugSymbolsUploadStatus, errorMessage?: string | null, symbolCount?: number | null, createdAt: any, updatedAt: any, build?: { __typename?: 'Build', id: string } | null, uploadedBy?:
+    | { __typename?: 'PartnerActor', id: string, displayName: string }
+    | { __typename?: 'Robot', id: string, displayName: string }
+    | { __typename?: 'SSOUser', id: string, displayName: string }
+    | { __typename?: 'User', id: string, displayName: string }
+   | null };
 
 export type PostHogOrganizationConnectionFragment = { __typename?: 'PostHogOrganizationConnection', id: string, posthogOrganizationIdentifier: string, posthogOrganizationName: string, posthogRegion: PostHogRegion, createdAt: any, updatedAt: any };
 
