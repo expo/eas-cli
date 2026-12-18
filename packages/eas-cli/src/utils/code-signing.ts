@@ -137,6 +137,40 @@ async function readFileAsync(path: string, errorMessage: string): Promise<string
   }
 }
 
+const PEM_CERTIFICATE_BEGIN_LINE = '-----BEGIN CERTIFICATE-----';
+const PEM_CERTIFICATE_END_LINE = '-----END CERTIFICATE-----';
+
+/**
+ * Checks that a certificate file has the form that expo-updates reads on a device: one
+ * certificate, with the BEGIN and END markers on their own lines and only Base64 between them.
+ *
+ * EAS CLI reads more forms than that, for example a file with other PEM labels or with everything
+ * on one line. Without this check, an update could be signed here and then rejected by every app,
+ * because the app could not read the certificate it was built with.
+ */
+export function assertCertificatePEMIsReadableByDevices(
+  certificatePEM: string,
+  certificatePath: string
+): void {
+  const lines = certificatePEM.split(/\r\n|\r|\n/);
+  const beginLineIndex = lines.indexOf(PEM_CERTIFICATE_BEGIN_LINE);
+  const endLineIndex = lines.indexOf(PEM_CERTIFICATE_END_LINE);
+  const isSingleCertificate =
+    certificatePEM.split(PEM_CERTIFICATE_BEGIN_LINE).length === 2 &&
+    certificatePEM.split(PEM_CERTIFICATE_END_LINE).length === 2;
+  const hasMarkersOnTheirOwnLines = beginLineIndex !== -1 && endLineIndex > beginLineIndex;
+  const hasOnlyBase64BetweenMarkers =
+    hasMarkersOnTheirOwnLines &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(lines.slice(beginLineIndex + 1, endLineIndex).join(''));
+  if (isSingleCertificate && hasOnlyBase64BetweenMarkers) {
+    return;
+  }
+
+  throw new Error(
+    `The code signing certificate at ${certificatePath} is not in the form that apps can read, so apps built with it would reject every update. The file must contain exactly one certificate, with "${PEM_CERTIFICATE_BEGIN_LINE}" and "${PEM_CERTIFICATE_END_LINE}" each on their own line and only Base64 lines between them. Generate the certificate again with "npx expo-updates codesigning:generate", or rewrite the file in that form, then rebuild the app.`
+  );
+}
+
 export async function getKeyAndCertificateFromPathsAsync({
   codeSigningCertificatePath,
   privateKeyPath,
@@ -157,6 +191,11 @@ export async function getKeyAndCertificateFromPathsAsync({
 
   const privateKey = convertPrivateKeyPEMToPrivateKey(privateKeyPEM);
   const certificate = convertCertificatePEMToCertificate(codeSigningCertificatePEM);
+  // The Node.js types may not list every key type that this version of EAS CLI supports.
+  const certificateKeyType: string | undefined = certificate.publicKey.asymmetricKeyType;
+  if (certificateKeyType === 'ml-dsa-87') {
+    assertCertificatePEMIsReadableByDevices(codeSigningCertificatePEM, codeSigningCertificatePath);
+  }
   validateSelfSignedCertificate(certificate, {
     publicKey: certificate.publicKey,
     privateKey,
@@ -214,11 +253,25 @@ function assertAssetParity(
   }
 }
 
+const DIRECTIVE_KEYS_NOT_ALLOWED_IN_MANIFEST = ['type', 'parameters'];
+
 export function checkManifestBodyAgainstUpdateInfoGroup(
   manifestResponseBody: string,
   partialManifest: PartialManifest
 ): void {
   const manifestResponseBodyJSON = JSON.parse(manifestResponseBody);
+
+  // The signature covers the body and not its part name, and an app reads a part named
+  // "directive" by these fields alone. A signed manifest that also has them could be served to
+  // apps as a directive that the developer never signed, for example a roll back to the embedded
+  // update.
+  for (const directiveKey of DIRECTIVE_KEYS_NOT_ALLOWED_IN_MANIFEST) {
+    if (directiveKey in manifestResponseBodyJSON) {
+      throw new Error(
+        `Code signing manifest integrity error: The manifest being signed contains the field "${directiveKey}", which belongs to a directive and not to a manifest`
+      );
+    }
+  }
 
   // Assert expoClient config is equal. We do not want to sign the manifest if the
   // server has compromised the integrity of the manifest.

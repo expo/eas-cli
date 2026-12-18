@@ -2,11 +2,14 @@ import { isMLDSA87Supported } from '@expo/code-signing-certificates';
 import { ExpoConfig } from '@expo/config';
 import crypto from 'crypto';
 import FormData from 'form-data';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 import { Headers, Response } from '../../fetch';
 import { PartialManifest } from '../../graphql/generated';
 import {
+  assertCertificatePEMIsReadableByDevices,
   checkManifestBodyAgainstUpdateInfoGroup,
   getCodeSigningInfoAsync,
   getKeyAndCertificateFromPathsAsync,
@@ -147,6 +150,25 @@ describe(getCodeSigningInfoAsync, () => {
       ).toBe(true);
     });
 
+    it('throws when apps cannot read the form of the certificate file', async () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'eas-cli-code-signing-'));
+      const singleLineCertificatePath = path.join(directory, 'certificate.pem');
+      fs.writeFileSync(
+        singleLineCertificatePath,
+        fs.readFileSync(mldsa87CertificatePath, 'utf8').replace(/\n/g, '')
+      );
+      try {
+        await expect(
+          getKeyAndCertificateFromPathsAsync({
+            codeSigningCertificatePath: singleLineCertificatePath,
+            privateKeyPath: mldsa87PrivateKeyPath,
+          })
+        ).rejects.toThrow('is not in the form that apps can read');
+      } finally {
+        fs.rmSync(directory, { recursive: true });
+      }
+    });
+
     it('throws when the algorithm is rsa-v1_5-sha256', async () => {
       await expect(
         getCodeSigningInfoAsync(
@@ -219,6 +241,63 @@ describe(getKeyAndCertificateFromPathsAsync, () => {
   });
 });
 
+describe(assertCertificatePEMIsReadableByDevices, () => {
+  const certificatePEM = fs.readFileSync(mldsa87CertificatePath, 'utf8');
+  const base64 = certificatePEM
+    .split('\n')
+    .filter(line => line && !line.startsWith('-----'))
+    .join('');
+  const error = `The code signing certificate at certificate.pem is not in the form that apps can read`;
+
+  it('accepts a certificate from codesigning:generate', () => {
+    expect(() => {
+      assertCertificatePEMIsReadableByDevices(certificatePEM, 'certificate.pem');
+    }).not.toThrow();
+  });
+
+  it('accepts Windows line endings', () => {
+    expect(() => {
+      assertCertificatePEMIsReadableByDevices(
+        certificatePEM.replace(/\n/g, '\r\n'),
+        'certificate.pem'
+      );
+    }).not.toThrow();
+  });
+
+  it('throws when the certificate is on one line', () => {
+    expect(() => {
+      assertCertificatePEMIsReadableByDevices(
+        `-----BEGIN CERTIFICATE-----${base64}-----END CERTIFICATE-----`,
+        'certificate.pem'
+      );
+    }).toThrow(error);
+  });
+
+  it('throws when the PEM label is not CERTIFICATE', () => {
+    expect(() => {
+      assertCertificatePEMIsReadableByDevices(
+        certificatePEM.replace(/CERTIFICATE-----/g, 'X509 CERTIFICATE-----'),
+        'certificate.pem'
+      );
+    }).toThrow(error);
+  });
+
+  it('throws when the file contains two certificates', () => {
+    expect(() => {
+      assertCertificatePEMIsReadableByDevices(certificatePEM + certificatePEM, 'certificate.pem');
+    }).toThrow(error);
+  });
+
+  it('throws when a line has trailing whitespace', () => {
+    expect(() => {
+      assertCertificatePEMIsReadableByDevices(
+        certificatePEM.replace('-----BEGIN CERTIFICATE-----\n', '-----BEGIN CERTIFICATE----- \n'),
+        'certificate.pem'
+      );
+    }).toThrow(error);
+  });
+});
+
 describe(getManifestBodyAsync, () => {
   it('gets multipart manifest body', async () => {
     const stringifiedManifest = JSON.stringify({ hello: 'world' });
@@ -280,6 +359,31 @@ describe(checkManifestBodyAgainstUpdateInfoGroup, () => {
     expect(() => {
       checkManifestBodyAgainstUpdateInfoGroup(manifestResponseBodyJSON, partialManifest);
     }).not.toThrow();
+  });
+
+  it.each(['type', 'parameters'])('throws when the manifest has the directive field %s', key => {
+    const manifestResponseBodyJSON = JSON.stringify({
+      extra: { expoClient: { test: 'wat' } },
+      launchAsset: { hash: '1', contentType: 'test/hex', key: '1' },
+      assets: [],
+      type: key === 'type' ? 'rollBackToEmbedded' : undefined,
+      parameters: key === 'parameters' ? { commitTime: '2099-01-01T00:00:00.000Z' } : undefined,
+    });
+    const partialManifest: PartialManifest = {
+      extra: { expoClient: { test: 'wat' } },
+      launchAsset: {
+        fileSHA256: '1',
+        contentType: 'test/hex',
+        bundleKey: '1',
+        storageKey: 'wat',
+      },
+      assets: [],
+    };
+    expect(() => {
+      checkManifestBodyAgainstUpdateInfoGroup(manifestResponseBodyJSON, partialManifest);
+    }).toThrow(
+      `Code signing manifest integrity error: The manifest being signed contains the field "${key}", which belongs to a directive and not to a manifest`
+    );
   });
 
   it('throws when extra.expoClient is tampered with', () => {
