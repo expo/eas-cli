@@ -146,12 +146,14 @@ export const DeviceRunSessionQuery = {
                       egressToken
                       egressFingerprint
                       egressPort
+                      egressProxyOnly
                     }
                     ... on ArgentRunSessionRemoteConfig {
                       egressUrl
                       egressToken
                       egressFingerprint
                       egressPort
+                      egressProxyOnly
                       toolsUrl
                       toolsAuthToken
                       webPreviewUrl
@@ -163,6 +165,7 @@ export const DeviceRunSessionQuery = {
                       egressToken
                       egressFingerprint
                       egressPort
+                      egressProxyOnly
                       appiumUrl
                       capabilities
                       webPreviewUrl
@@ -174,6 +177,7 @@ export const DeviceRunSessionQuery = {
                       egressToken
                       egressFingerprint
                       egressPort
+                      egressProxyOnly
                       previewUrl
                       previewToken
                       previewApiUrl
@@ -183,6 +187,7 @@ export const DeviceRunSessionQuery = {
                       egressToken
                       egressFingerprint
                       egressPort
+                      egressProxyOnly
                       previewUrl: webPreviewUrl
                       previewToken: webPreviewToken
                       previewApiUrl

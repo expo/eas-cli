@@ -1,3 +1,4 @@
+import { SystemError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import type { BuildStepEnv, BuildStepGlobalContext } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
@@ -15,6 +16,7 @@ import {
 import { withDeviceRunSessionTimeoutAsync } from '../deviceRunSessionTimeout';
 import { findAvailablePortAsync } from '../remoteDeviceRunSession';
 import { type AimArtifacts, downloadAimReleaseAsync } from './artifacts';
+import { configureAimEgressAsync, prepareAimEgressGuardAsync } from './localEgress';
 import { prepareAndroidToolsDarwin, resolveAndroidSdkDarwinAsync } from './sdk';
 
 // Android SDK pixel_9 display. Android uses density for layout and xdpi/ydpi for physical units.
@@ -32,6 +34,7 @@ type BootOptions = {
   signal: AbortSignal;
   logger: bunyan;
   logCapture: AndroidEmulatorLogCapture;
+  localEgress?: boolean;
   reservation?: AimReservation;
 };
 
@@ -46,6 +49,9 @@ export async function startAimAsync(
   options: BootOptions
 ): Promise<void> {
   options.signal.throwIfAborted();
+  if (options.localEgress && !options.artifacts.runtime.sha256) {
+    throw new SystemError('AIM local egress requires the guarded runtime archive and its SHA-256.');
+  }
   const reservation = options.reservation ?? (await reserveAimAsync(global, options.env));
   const { session, work, port } = reservation;
   const startupSignal = AbortSignal.any([options.signal, session.lifetime.signal]);
@@ -68,6 +74,9 @@ export async function startAimAsync(
       timeout: 60_000,
     });
     await fs.rm(runtimeArchive);
+    if (options.localEgress) {
+      await prepareAimEgressGuardAsync({ bin, env: launchEnv, signal });
+    }
 
     // Check cancellation between commands. Interrupting attach or start can leave
     // a mounted volume or a background controller behind.
@@ -117,6 +126,9 @@ export async function startAimAsync(
         }
       }
     );
+    if (options.localEgress) {
+      await configureAimEgressAsync({ ...device, signal });
+    }
     return device;
   });
 

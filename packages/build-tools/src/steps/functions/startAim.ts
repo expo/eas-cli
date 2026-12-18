@@ -12,10 +12,13 @@ import { AimArtifactsSchema } from '../utils/aim/artifacts';
 import { startAimAsync } from '../utils/aim/session';
 import { getAndroidEmulatorLogCapture } from '../utils/androidEmulatorLogs';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
-import { readLocalEgressHandoffAsync } from '../utils/localEgress';
+import { LOCAL_EGRESS_PROXY_PORT, readLocalEgressHandoffAsync } from '../utils/localEgress';
 import { getDeviceRunSessionIdOrThrow } from '../utils/remoteDeviceRunSession';
 
-export async function validateAimWorkerAsync(runtimePlatform: BuildRuntimePlatform): Promise<void> {
+export async function validateAimWorkerAsync(
+  runtimePlatform: BuildRuntimePlatform,
+  localEgress: boolean
+): Promise<void> {
   // Platform-restricted steps are skipped on the wrong host. Fail the job here so a
   // scheduling mistake cannot run subsequent session steps against a different device.
   if (runtimePlatform !== BuildRuntimePlatform.DARWIN) {
@@ -23,10 +26,19 @@ export async function validateAimWorkerAsync(runtimePlatform: BuildRuntimePlatfo
       'AIM requires an Apple Silicon macOS worker. Check the session worker image and resource class.'
     );
   }
-  if (await readLocalEgressHandoffAsync()) {
+  const handoff = await readLocalEgressHandoffAsync();
+  if (
+    localEgress &&
+    (handoff?.runtime !== 'aim' ||
+      handoff.platform !== 'android' ||
+      handoff.port !== LOCAL_EGRESS_PROXY_PORT)
+  ) {
+    throw new UserError('EAS_AIM_LOCAL_EGRESS', 'AIM local egress requires the AIM relay handoff.');
+  }
+  if (!localEgress && handoff) {
     throw new UserError(
       'EAS_AIM_LOCAL_EGRESS',
-      'Local egress requires the standard Android emulator. Omit local egress for a native Android session.'
+      'AIM received a local egress handoff without the local_egress boot input.'
     );
   }
 }
@@ -44,13 +56,19 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
       BuildStepInput.createProvider({
+        id: 'local_egress',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+      }),
+      BuildStepInput.createProvider({
         id: 'log_sources',
         required: true,
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
     ],
     fn: async ({ global, logger }, { inputs, env, signal }) => {
-      await validateAimWorkerAsync(global.runtimePlatform);
+      const localEgress = inputs.local_egress?.value === true;
+      await validateAimWorkerAsync(global.runtimePlatform, localEgress);
       const sessionId = getDeviceRunSessionIdOrThrow(env);
       const artifacts = AimArtifactsSchema.parse(inputs.aim_artifacts.value);
       const sources = AndroidEmulatorLogSourcesSchema.parse(inputs.log_sources.value);
@@ -68,6 +86,7 @@ export function createStartAimBuildFunction(ctx: CustomBuildContext): BuildFunct
       try {
         await startAimAsync(global, {
           artifacts,
+          localEgress,
           logCapture: getAndroidEmulatorLogCapture(global, env, sources),
           env,
           logger,

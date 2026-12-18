@@ -43,6 +43,33 @@ describe('egress exceptions across simulator controllers', () => {
     jest.mocked(fs.writeFile).mockResolvedValue(undefined as never);
   });
 
+  it.each([
+    ['android', AppPlatform.Android],
+    ['ios', AppPlatform.Ios],
+  ] as const)(
+    'uses the %s policy when earlier CLI exports replace AIM exports',
+    (marker, platform) => {
+      const egressAllow = ['localhost:3000'];
+      const remoteConfig = { ...configs[0], ...egressFields, egressProxyOnly: true };
+      const aimEnv = getRemoteSessionEnvironmentVariables(remoteConfig, {
+        platform: AppPlatform.Android,
+        egressAllow,
+      });
+      expect(aimEnv.EAS_SIMULATOR_EGRESS_PLATFORM).toBe('android-proxy-only');
+      expect(readLocalEgressConfigFromEnv(aimEnv)).toMatchObject({
+        platform: AppPlatform.Android,
+        proxyOnly: true,
+      });
+      const regular = readLocalEgressConfigFromEnv({
+        ...aimEnv,
+        EAS_SIMULATOR_EGRESS_FINGERPRINT: 'next-session',
+        EAS_SIMULATOR_EGRESS_PLATFORM: marker,
+      });
+      expect(regular.platform).toBe(platform);
+      expect(regular.proxyOnly).toBeUndefined();
+    }
+  );
+
   it.each(configs)('persists only the requested exceptions for $__typename', async config => {
     const remoteConfig = { ...config, ...egressFields };
     const egressAllow = ['localhost:3000', '[::1]:4000'];

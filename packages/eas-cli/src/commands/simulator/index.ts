@@ -246,12 +246,12 @@ With local egress, actions wait for the connection and require interactive mode.
     })(),
     egress: Flags.option({
       description:
-        '[EXPERIMENTAL] With "local", the simulator\'s network traffic exits from this machine and fails while the egress client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of the session.',
+        '[EXPERIMENTAL] With "local", proxied traffic exits from this machine and fails while the egress client is disconnected. On iOS and native Android (AIM), HTTP(S) and WebSocket requests that honor the system proxy use this machine. On iOS, clients that read proxy environment variables (gRPC, libcurl) also use it. The guard refuses direct outbound connections on iOS and AIM and reports them in the Logs section of the session page on expo.dev. On the standard Android emulator, all TCP traffic goes through the emulator proxy. The emulator fence refuses traffic such as UDP and reports it in the same Logs section. DNS for apps on the standard emulator that ignore the system proxy resolves on the device host. The egress client must keep running for the life of the session.',
       options: EGRESS_FLAG_VALUES,
     })(),
     'egress-allow': Flags.string({
       description:
-        'Destination on this machine or its network that the simulator may reach through local egress, as an exact host:port (for example localhost:3000). Repeat for multiple destinations. A localhost or 127.0.0.1 entry also forwards that port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work. On Android, such an entry also covers 10.0.2.2 on the same port. Requires --egress local.',
+        'Destination on this machine or its network that the simulator may reach through local egress, as an exact host:port (for example localhost:3000). Repeat for multiple destinations. On iOS and the standard Android emulator, a localhost or 127.0.0.1 entry also forwards that port from the simulator host to this machine, so dev server URLs that use 127.0.0.1 work. AIM reaches allowed local destinations through the HTTP proxy only. For proxied Android requests, localhost, 127.0.0.1, and 10.0.2.2 match one another on the same port. Requires --egress local.',
       multiple: true,
       dependsOn: ['egress'],
     }),
