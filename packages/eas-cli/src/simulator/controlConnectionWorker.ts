@@ -29,6 +29,8 @@ const Request = z.strictObject({
   id: z.number().int().positive(),
   action: z.string().min(1).max(200),
   params: z.record(z.string(), z.json()),
+  expectBinary: z.boolean().optional(),
+  waitForMetadata: z.boolean().optional(),
 });
 
 export async function serveControlConnectionAsync(
@@ -175,7 +177,13 @@ export async function serveControlConnectionAsync(
         }
         let result: HostActionResult;
         try {
-          result = await remote.requestAsync(request.action, request.params);
+          result =
+            request.expectBinary || request.waitForMetadata
+              ? await remote.requestAsync(request.action, request.params, {
+                  expectBinary: request.expectBinary,
+                  waitForMetadata: request.waitForMetadata,
+                })
+              : await remote.requestAsync(request.action, request.params);
         } catch (error) {
           remote.signal.throwIfAborted();
           await channel.writeAsync({
@@ -186,7 +194,14 @@ export async function serveControlConnectionAsync(
         } finally {
           limitCleanup();
         }
-        await channel.writeAsync({ id: request.id, ...result });
+        await channel.writeAsync({
+          id: request.id,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          exitCode: result.exitCode,
+          ...(result.binary ? { binaryBase64: result.binary.toString('base64') } : {}),
+          ...(result.metadata ? { metadata: result.metadata } : {}),
+        });
       }
     } finally {
       clearTimeout(cleanupTimer);
