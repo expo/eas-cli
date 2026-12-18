@@ -75,10 +75,18 @@ jobs:
         run: gh release edit "v$EAS_CLI_VERSION" --draft=false -F /tmp/current-changelog
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  upload-eas-cli-tarball:
+    name: Upload the eas-cli tarball for workers
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/upload-eas-cli-tarball.yml
+    with:
+      tag: ${{ github.ref_name }}
   bump-cli-versions:
     name: Gate on npm and bump cli-versions.json
     runs-on: ubuntu-latest
-    needs: release-changelog
+    needs: [release-changelog, upload-eas-cli-tarball]
     permissions:
       contents: write
     steps:
