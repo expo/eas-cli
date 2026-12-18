@@ -3154,6 +3154,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@expo/steps@workspace:packages/steps"
   dependencies:
+    "@expo/downloader": "npm:28.5.0"
     "@expo/eas-build-job": "npm:28.5.0"
     "@expo/logger": "npm:28.5.0"
     "@expo/spawn-async": "npm:^1.7.2"
