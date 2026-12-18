@@ -11,9 +11,61 @@ export type ChildProcessHandle = {
 };
 const FOREGROUND_SIGTERM_GRACE_MS = 130_000;
 const DETACHED_SIGTERM_GRACE_MS = 10_000;
+const INTERMEDIATE_PARENT_SIGTERM_GRACE_MS = 2_000;
 const ABORT_SIGKILL_GRACE_MS = 5_000;
+const MAX_SIGKILL_DRAIN_MS = 5_000;
+export const PS_PROBE_TIMEOUT_MS = 5_000;
 
 let commandCloseDrainError: Error | undefined;
+const retiredProcessGroups = new WeakSet<ChildProcessHandle>();
+const unconfirmedTreeStopErrors = new WeakMap<ChildProcessHandle, unknown>();
+
+/**
+ * Normalizes `ps` formatting to `/etc/localtime` + `C` locale so job `TZ`/`LC_*` overrides do not
+ * change `lstart` strings relative to the system LaunchAgent that started the controller.
+ */
+export function getNormalizedPsEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' };
+  delete env.TZ;
+  delete env.LC_TIME;
+  delete env.LANG;
+  return env;
+}
+
+async function runOwnedCommandAsync(
+  file: string,
+  args: string[],
+  signal: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<string> {
+  signal.throwIfAborted();
+  const handle = commands.start(file, args, { detached: true, captureStdout: true, env });
+  let stopping: Promise<void> | undefined;
+  const stop = (): void => {
+    stopping ??= terminateProcessGroupAsync(handle);
+    void stopping.catch(() => {}); // Joined below, including when the child fails first.
+  };
+  signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) {
+    stop();
+  }
+  try {
+    return await handle.resultPromise;
+  } finally {
+    signal.removeEventListener('abort', stop);
+    // Also drain descendants after a successful or failed wrapper exit.
+    if (handle.child.pid) {
+      stop();
+      await stopping?.catch(error => {
+        commandCloseDrainError ||= new Error('Tool preparation cleanup could not be confirmed.', {
+          cause: error,
+        });
+        throw error;
+      });
+    }
+    signal.throwIfAborted();
+  }
+}
 
 export const commands = {
   start(
@@ -24,6 +76,7 @@ export const commands = {
       captureStdout = false,
       detached = false,
       logPath,
+      env,
     }: {
       signal?: AbortSignal;
       captureStdout?: boolean;
@@ -31,6 +84,7 @@ export const commands = {
       detached?: boolean;
       /** Private console output for a service that a worker adopts later. */
       logPath?: string;
+      env?: NodeJS.ProcessEnv;
     } = {}
   ): ChildProcessHandle {
     let logFd: number | undefined;
@@ -64,6 +118,7 @@ export const commands = {
             : ['ignore', logFd, logFd],
         signal,
         detached,
+        ...(env ? { env } : {}),
       });
     } finally {
       if (logFd !== undefined) {
@@ -137,38 +192,23 @@ export const commands = {
       ...(detached && child.pid ? { processGroupId: child.pid } : {}),
     };
   },
-  async runAsync(file: string, args: string[], signal?: AbortSignal): Promise<string> {
-    return await commands.start(file, args, { signal, captureStdout: true }).resultPromise;
+  async runAsync(
+    file: string,
+    args: string[],
+    signal?: AbortSignal,
+    options?: { env?: NodeJS.ProcessEnv }
+  ): Promise<string> {
+    if (signal) {
+      return await runOwnedCommandAsync(file, args, signal, options?.env);
+    }
+    return await commands.start(file, args, {
+      captureStdout: true,
+      env: options?.env,
+    }).resultPromise;
   },
   /** Finite tool preparation: cancellation stops the whole owned group before returning. */
   async runOwnedAsync(file: string, args: string[], signal: AbortSignal): Promise<string> {
-    signal.throwIfAborted();
-    const handle = commands.start(file, args, { detached: true, captureStdout: true });
-    let stopping: Promise<void> | undefined;
-    const stop = (): void => {
-      stopping ??= terminateProcessGroupAsync(handle);
-      void stopping.catch(() => {}); // Joined below, including when the child fails first.
-    };
-    signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) {
-      stop();
-    }
-    try {
-      return await handle.resultPromise;
-    } finally {
-      signal.removeEventListener('abort', stop);
-      // Also drain descendants after a successful or failed wrapper exit.
-      if (handle.child.pid) {
-        stop();
-        await stopping?.catch(error => {
-          commandCloseDrainError ||= new Error('Tool preparation cleanup could not be confirmed.', {
-            cause: error,
-          });
-          throw error;
-        });
-      }
-      signal.throwIfAborted();
-    }
+    return await runOwnedCommandAsync(file, args, signal);
   },
   throwIfCommandCloseTimedOut(): void {
     if (commandCloseDrainError) {
@@ -238,13 +278,21 @@ export function isProcessRunning(pid: number): boolean {
  */
 export async function isProcessRunningWithStartTimeAsync(
   pid: number,
-  expectedStartTime?: string
+  expectedStartTime?: string,
+  signal?: AbortSignal
 ): Promise<boolean> {
   if (!Number.isSafeInteger(pid) || pid <= 1 || !isProcessRunning(pid)) {
     return false;
   }
   const output = await commands
-    .runAsync('ps', ['-p', String(pid), '-o', 'state=,lstart='])
+    .runAsync(
+      'ps',
+      ['-p', String(pid), '-o', 'state=,lstart='],
+      signal ?? AbortSignal.timeout(PS_PROBE_TIMEOUT_MS),
+      {
+        env: getNormalizedPsEnv(),
+      }
+    )
     .catch(error => {
       if ((error as { code?: unknown }).code === 1) {
         return '';
@@ -267,6 +315,27 @@ export async function isProcessRunningWithStartTimeAsync(
     return false;
   }
   return true;
+}
+
+/**
+ * Permanently retires a completed detached handle once its process group is observed empty,
+ * preventing later cleanup from probing or signalling a numeric PGID after OS PID reuse.
+ */
+export async function retireIfProcessGroupEmptyAsync(
+  processHandle: ChildProcessHandle
+): Promise<boolean> {
+  const groupId = processHandle.processGroupId;
+  if (groupId === undefined || groupId !== processHandle.child.pid) {
+    return false;
+  }
+  if (retiredProcessGroups.has(processHandle)) {
+    return true;
+  }
+  if (!(await isProcessGroupRunningAsync(groupId))) {
+    retiredProcessGroups.add(processHandle);
+    return true;
+  }
+  return false;
 }
 
 /** Signals a process; false when it is gone, true when it was signalled or cannot be. */
@@ -302,7 +371,11 @@ async function isProcessGroupRunningAsync(groupId: number): Promise<boolean> {
       throw error;
     }
   }
-  const members = await commands.runAsync('ps', ['-A', '-o', 'pgid=,stat=']);
+  const members = await commands.runAsync(
+    'ps',
+    ['-A', '-o', 'pgid=,stat='],
+    AbortSignal.timeout(PS_PROBE_TIMEOUT_MS)
+  );
   return members
     .trim()
     .split('\n')
@@ -314,6 +387,7 @@ async function isProcessGroupRunningAsync(groupId: number): Promise<boolean> {
 
 type StopTreeContext = {
   groupId: number;
+  graceMs: number;
   needsGroupKill: boolean;
 };
 
@@ -323,12 +397,14 @@ async function stopProcessTreeAsync(
   ownedChildProcess?: ChildProcess,
   stopIntent?: StopTreeContext
 ): Promise<void> {
-  const children = await commands.runAsync('pgrep', ['-P', String(pid)]).catch(error => {
-    if (error.code !== 1) {
-      throw error;
-    }
-    return '';
-  });
+  const children = await commands
+    .runAsync('pgrep', ['-P', String(pid)], AbortSignal.timeout(PS_PROBE_TIMEOUT_MS))
+    .catch(error => {
+      if (error.code !== 1) {
+        throw error;
+      }
+      return '';
+    });
   if (
     ownedChildProcess &&
     (ownedChildProcess.exitCode != null || ownedChildProcess.signalCode != null)
@@ -392,9 +468,17 @@ async function stopProcessTreeAsync(
   const hasExited = (): boolean =>
     ownedChildProcess !== undefined &&
     (ownedChildProcess.exitCode != null || ownedChildProcess.signalCode != null);
+  // If a stubborn descendant already consumed the shared deadline, still give its parent a brief
+  // window to handle SIGTERM before escalating the process group to SIGKILL.
+  const nodeDeadlineMs = stopIntent?.needsGroupKill
+    ? Math.max(
+        deadlineMs,
+        Date.now() + Math.min(stopIntent.graceMs, INTERMEDIATE_PARENT_SIGTERM_GRACE_MS)
+      )
+    : deadlineMs;
   while (!hasExited() && isProcessRunning(pid)) {
     const state = await commands
-      .runAsync('ps', ['-p', String(pid), '-o', 'state='])
+      .runAsync('ps', ['-p', String(pid), '-o', 'state='], AbortSignal.timeout(PS_PROBE_TIMEOUT_MS))
       .catch(error => {
         if (error.code === 1 && (hasExited() || !isProcessRunning(pid))) {
           return '';
@@ -404,7 +488,7 @@ async function stopProcessTreeAsync(
     if (hasExited() || state.trim().startsWith('Z') || !isProcessRunning(pid)) {
       return;
     }
-    if (Date.now() >= deadlineMs) {
+    if (Date.now() >= nodeDeadlineMs) {
       if (stopIntent) {
         if (ownedChildProcess !== undefined) {
           stopIntent.needsGroupKill = true;
@@ -413,7 +497,11 @@ async function stopProcessTreeAsync(
         // Only defer to process-group SIGKILL if this stubborn descendant belongs to the exclusive
         // process group; a descendant that detached into another group must still fail closed.
         const pgidOutput = await commands
-          .runAsync('ps', ['-p', String(pid), '-o', 'pgid='])
+          .runAsync(
+            'ps',
+            ['-p', String(pid), '-o', 'pgid='],
+            AbortSignal.timeout(PS_PROBE_TIMEOUT_MS)
+          )
           .catch(error => {
             if (error.code === 1 && !isProcessRunning(pid)) {
               return '';
@@ -447,18 +535,32 @@ export async function stopProcessAndDescendantsAsync(
   if (groupId !== undefined && groupId !== child.pid) {
     throw new Error('The Simulator service process group does not belong to its owned launcher.');
   }
+  const previousTreeError = unconfirmedTreeStopErrors.get(processHandle);
+  if (previousTreeError !== undefined) {
+    if (groupId !== undefined && !retiredProcessGroups.has(processHandle)) {
+      await terminateProcessGroupAsync(processHandle).catch(() => {});
+    }
+    throw previousTreeError;
+  }
+  const graceMs =
+    sigtermGraceMs ??
+    (groupId === undefined ? FOREGROUND_SIGTERM_GRACE_MS : DETACHED_SIGTERM_GRACE_MS);
   if (child.pid && child.exitCode == null && child.signalCode == null) {
-    const stopIntent = groupId === undefined ? undefined : { groupId, needsGroupKill: false };
-    const graceMs =
-      sigtermGraceMs ??
-      (groupId === undefined ? FOREGROUND_SIGTERM_GRACE_MS : DETACHED_SIGTERM_GRACE_MS);
+    const stopIntent =
+      groupId === undefined ? undefined : { groupId, graceMs, needsGroupKill: false };
+    const deadlineMs = Date.now() + graceMs;
     try {
-      await stopProcessTreeAsync(child.pid, Date.now() + graceMs, child, stopIntent);
+      await stopProcessTreeAsync(child.pid, deadlineMs, child, stopIntent);
     } catch (error) {
       if (groupId !== undefined) {
-        // Still drain the owned group before failing closed on a tree-stop error (e.g. an escaped
-        // descendant or ps failure) so owned members are not left running.
-        await terminateProcessGroupAsync(processHandle).catch(() => {});
+        // Latch the tree-stop failure before draining the wrapper's group so a later retry cannot
+        // mistake the newly emptied wrapper group for confirmation that an escaped child exited.
+        unconfirmedTreeStopErrors.set(processHandle, error);
+        await terminateProcessGroupAsync(
+          processHandle,
+          Math.min(graceMs, MAX_SIGKILL_DRAIN_MS),
+          stopIntent?.needsGroupKill ? ['SIGKILL'] : undefined
+        ).catch(() => {});
       }
       throw error;
     }
@@ -467,14 +569,18 @@ export async function stopProcessAndDescendantsAsync(
       // also be empty; draining only the children we discovered is not sufficient.
       await terminateProcessGroupAsync(
         processHandle,
-        undefined,
+        stopIntent?.needsGroupKill
+          ? MAX_SIGKILL_DRAIN_MS
+          : Math.max(MAX_SIGKILL_DRAIN_MS, deadlineMs - Date.now()),
         stopIntent?.needsGroupKill ? ['SIGKILL'] : undefined
       );
     }
   } else if (groupId !== undefined) {
-    // An exited detached launcher still owns its exclusive process group until every member exits;
-    // drain that group without probing the possibly reused wrapper PID.
-    await terminateProcessGroupAsync(processHandle);
+    if (!retiredProcessGroups.has(processHandle)) {
+      // An exited detached launcher still owns its exclusive process group until every member
+      // exits; drain that group without probing the possibly reused wrapper PID.
+      await terminateProcessGroupAsync(processHandle, sigtermGraceMs ?? MAX_SIGKILL_DRAIN_MS);
+    }
   } else if (child.pid && !allowCompletedProcess) {
     // Never inspect a reused wrapper PID or infer that its descendants have also exited.
     throw new Error(
@@ -499,19 +605,23 @@ export async function terminateProcessGroupAsync(
   if (!groupId) {
     throw new Error('A Simulator service has no process group; cleanup could not be confirmed.');
   }
-  for (const signal of signals) {
-    if (!(await isProcessGroupRunningAsync(groupId)) || !signalProcess(-groupId, signal)) {
-      break;
+  if (!retiredProcessGroups.has(processHandle)) {
+    for (const signal of signals) {
+      if (!(await isProcessGroupRunningAsync(groupId)) || !signalProcess(-groupId, signal)) {
+        break;
+      }
+      const waitMs = signal === 'SIGKILL' ? Math.min(graceMs, MAX_SIGKILL_DRAIN_MS) : graceMs;
+      const deadline = Date.now() + waitMs;
+      while ((await isProcessGroupRunningAsync(groupId)) && Date.now() < deadline) {
+        await sleepAsync(100);
+      }
     }
-    const deadline = Date.now() + graceMs;
-    while ((await isProcessGroupRunningAsync(groupId)) && Date.now() < deadline) {
-      await sleepAsync(100);
+    if (await isProcessGroupRunningAsync(groupId)) {
+      throw new Error(
+        `Simulator service process group ${groupId} is still running; cleanup could not be confirmed.`
+      );
     }
-  }
-  if (await isProcessGroupRunningAsync(groupId)) {
-    throw new Error(
-      `Simulator service process group ${groupId} is still running; cleanup could not be confirmed.`
-    );
+    retiredProcessGroups.add(processHandle);
   }
   await processHandle.resultPromise.catch(() => {});
   commands.throwIfCommandCloseTimedOut();

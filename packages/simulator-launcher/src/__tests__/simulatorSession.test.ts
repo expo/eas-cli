@@ -8,6 +8,7 @@ import { getConfiguredToolVersions } from '../utils/packageSpecs';
 import {
   type ChildProcessHandle,
   commands,
+  isProcessRunningWithStartTimeAsync,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
 import { startServeSim, waitForServeSimReadyAsync } from '../utils/serveSim';
@@ -696,12 +697,58 @@ it('uses the default grace period for unadopted stops and the extended grace per
   expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server);
 
   jest.mocked(stopProcessAndDescendantsAsync).mockClear();
+  const failedAdopt = createSession();
+  await failedAdopt.prepareAsync();
+  await failedAdopt.claimAsync({ engine: 'serve-sim' });
+  jest.mocked(waitForServeSimReadyAsync).mockRejectedValueOnce(new Error('adoption timed out'));
+  await expect(failedAdopt.prepareToolsAsync()).rejects.toThrow('adoption timed out');
+  await failedAdopt.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server);
+
+  jest.mocked(stopProcessAndDescendantsAsync).mockClear();
   const adopted = createSession();
   await adopted.prepareAsync();
   await adopted.claimAsync({ engine: 'serve-sim' });
   await adopted.prepareToolsAsync();
   await adopted.stopAsync();
-  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 110_000);
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 130_000);
+});
+
+it('fails closed when known serve-sim PID survives outside its launcher process group', async () => {
+  const session = createSession();
+  await session.prepareAsync();
+  Object.assign(server.child, { exitCode: 1 });
+  jest.mocked(isProcessRunningWithStartTimeAsync).mockResolvedValueOnce(true);
+  await expect(session.stopAsync()).rejects.toThrow(
+    /Warm serve-sim process 10 is still running outside its launcher process group/
+  );
+});
+
+it('stops serve-sim in parallel with tools and still retries failed retired tools after server clears', async () => {
+  const argentStop = deferred();
+  let argentStops = 0;
+  jest.mocked(createArgentTool).mockImplementation(() => ({
+    name: 'argent',
+    startAsync: jest.fn(async () => undefined),
+    stopAsync: jest.fn(async () => {
+      argentStops++;
+      if (argentStops === 1) {
+        await argentStop.promise;
+        throw new Error('retirement failed');
+      }
+    }),
+  }));
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'serve-sim' });
+  const stopping = session.stopAsync();
+  await until(() =>
+    jest.mocked(stopProcessAndDescendantsAsync).mock.calls.some(([handle]) => handle === server)
+  );
+  // Server stop already started and finished while argent retirement is still pending.
+  argentStop.resolve();
+  await stopping;
+  expect(argentStops).toBe(2);
 });
 
 it('stops serve-sim while Expo Go preinstall is still draining, then shuts down Simulators after both finish', async () => {

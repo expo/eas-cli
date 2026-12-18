@@ -1,9 +1,28 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { agentDevicePackageSpec } from './packageSpecs';
-import { type ChildProcessHandle, commands, stopProcessAndDescendantsAsync } from './processes';
+import {
+  type ChildProcessHandle,
+  commands,
+  retireIfProcessGroupEmptyAsync,
+  stopProcessAndDescendantsAsync,
+} from './processes';
 import { type WarmTool, untilAbortedAsync } from './tools';
+
+async function hasAgentDeviceDaemonStateAsync(stateDir: string): Promise<boolean> {
+  try {
+    const entries = await fs.readdir(stateDir);
+    return entries.some(entry => entry.startsWith('daemon'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false;
+    }
+    // Fail closed when stateDir cannot be inspected.
+    return true;
+  }
+}
 
 /** `prepare ios-runner` builds and starts the runner and its daemon; it exits once both are up. */
 export function createAgentDeviceTool(): WarmTool {
@@ -22,7 +41,7 @@ export function createAgentDeviceTool(): WarmTool {
     async startAsync(udid, signal) {
       signal.throwIfAborted();
       daemonNeedsStop = true;
-      prepareProcess = commands.start(
+      const started = commands.start(
         'bunx',
         [
           agentDevicePackageSpec(),
@@ -42,15 +61,33 @@ export function createAgentDeviceTool(): WarmTool {
         ],
         { detached: true }
       );
-      await untilAbortedAsync(prepareProcess.resultPromise, signal);
+      prepareProcess = started;
+      await untilAbortedAsync(started.resultPromise, signal);
+      // Retire an already-empty process group right after prepare finishes so a long-lived
+      // session never retains a stale PGID that macOS could later reuse for an unrelated process.
+      if (prepareProcess === started && (await retireIfProcessGroupEmptyAsync(started))) {
+        prepareProcess = undefined;
+      }
     },
     async stopAsync() {
       const errors: unknown[] = [];
+      const failedBeforeStop =
+        prepareProcess !== undefined &&
+        prepareProcess.child.exitCode != null &&
+        prepareProcess.child.exitCode !== 0;
       if (prepareProcess) {
         await stopProcessAndDescendantsAsync(prepareProcess, /* allowCompletedProcess */ true).then(
           () => (prepareProcess = undefined),
           error => errors.push(error)
         );
+      }
+      if (
+        daemonNeedsStop &&
+        !prepareProcess &&
+        failedBeforeStop &&
+        !(await hasAgentDeviceDaemonStateAsync(stateDir))
+      ) {
+        daemonNeedsStop = false;
       }
       if (daemonNeedsStop) {
         // The daemon outlives the prepare process, so it stops even if the prepare stop failed.
@@ -59,7 +96,7 @@ export function createAgentDeviceTool(): WarmTool {
           .runAsync(
             'bunx',
             [agentDevicePackageSpec(), 'daemon', 'stop', '--clean', '--state-dir', stateDir],
-            AbortSignal.timeout(30_000)
+            AbortSignal.timeout(15_000)
           )
           .then(
             () => {

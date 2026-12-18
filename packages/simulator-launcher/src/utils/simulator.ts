@@ -94,7 +94,7 @@ export async function waitForSimulatorBootAsync(udid: string, signal: AbortSigna
 /** `simctl shutdown` fails for a device that is already shut down; that device is done. */
 export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   // A shutdown that cannot finish fails instead of blocking cleanup forever.
-  const signal = AbortSignal.timeout(60_000);
+  const signal = AbortSignal.timeout(30_000);
   try {
     await commands.runAsync('xcrun', ['simctl', 'shutdown', udid], signal);
   } catch (error) {
@@ -103,7 +103,7 @@ export async function shutdownSimulatorAsync(udid: string): Promise<void> {
         await commands.runAsync(
           'xcrun',
           ['simctl', 'list', 'devices', '--json'],
-          AbortSignal.timeout(10_000)
+          AbortSignal.timeout(5_000)
         )
       )
     );

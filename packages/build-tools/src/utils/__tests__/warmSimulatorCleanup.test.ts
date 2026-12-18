@@ -174,11 +174,125 @@ it('ignores a dead controller from a previous boot and waits for the current boo
   const waiting = waitForWarmSimulatorCleanupAsync({}, { pollMs: 5 }).then(() => {
     finished = true;
   });
-  await new Promise(resolve => setTimeout(resolve, 30));
+  const pollDeadline = Date.now() + 2_000;
+  while (jest.mocked(spawn).mock.calls.length === 0) {
+    if (Date.now() >= pollDeadline) {
+      throw new Error('Expected sysctl boot ID check to run while polling old-boot state.');
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await new Promise(resolve => setTimeout(resolve, 15));
   expect(finished).toBe(false);
+  expect(processes.isProcessRunning).not.toHaveBeenCalled();
   await writeStateAsync({ status: 'disabled' });
   await waiting;
   expect(finished).toBe(true);
+});
+
+it.each(['ready', 'starting'] as const)(
+  'fails fast when a current-boot %s record has a dead controller',
+  async status => {
+    await writeStateAsync({
+      status,
+      controllerPid: 99991,
+      controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+    });
+    jest.spyOn(processes, 'isProcessRunning').mockReturnValue(false);
+    await expect(
+      waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 150_000, pollMs: 5 })
+    ).rejects.toThrow('Warm Simulator cleanup did not finish; the Simulator cannot be used.');
+  }
+);
+
+it('normalizes ps env, uses SIGKILL on timeout, and detects zombie controllers', async () => {
+  const prevTz = process.env.TZ;
+  const prevLcAll = process.env.LC_ALL;
+  process.env.TZ = 'Asia/Tokyo';
+  process.env.LC_ALL = 'fr_FR.UTF-8';
+  try {
+    await writeStateAsync({
+      status: 'stopping',
+      controllerPid: 99991,
+      controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+    });
+    jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
+    jest.mocked(spawn).mockImplementation((async (file: string) => {
+      if (file === '/usr/sbin/sysctl') {
+        return { stdout: 'current-boot\n' };
+      }
+      return { stdout: 'Z+ Fri Dec 18 11:00:00 2026\n' };
+    }) as never);
+    await expect(
+      waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 150_000, pollMs: 5 })
+    ).rejects.toThrow('Warm Simulator cleanup did not finish; the Simulator cannot be used.');
+    const psCall = jest.mocked(spawn).mock.calls.find(([file]) => file === '/bin/ps');
+    expect(psCall).toBeDefined();
+    expect(psCall?.[2]).toMatchObject({ killSignal: 'SIGKILL' });
+    expect(psCall?.[2]?.env?.LC_ALL).toBe('C');
+    expect(psCall?.[2]?.env?.TZ).toBeUndefined();
+    expect(psCall?.[2]?.env?.LC_TIME).toBeUndefined();
+    expect(psCall?.[2]?.env?.LANG).toBeUndefined();
+  } finally {
+    if (prevTz === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = prevTz;
+    }
+    if (prevLcAll === undefined) {
+      delete process.env.LC_ALL;
+    } else {
+      process.env.LC_ALL = prevLcAll;
+    }
+  }
+});
+
+it('treats unexpected ps errors as inconclusive, throttles live identity checks, and re-reads disabled at deadline', async () => {
+  await writeStateAsync({
+    status: 'stopping',
+    controllerPid: 99991,
+    controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+  });
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
+  let psCalls = 0;
+  jest.mocked(spawn).mockImplementation((async (file: string) => {
+    if (file === '/usr/sbin/sysctl') {
+      return { stdout: 'current-boot\n' };
+    }
+    psCalls++;
+    if (psCalls === 1) {
+      throw new Error('ps EAGAIN');
+    }
+    return { stdout: 'Ss+ Fri Dec 18 11:00:00 2026\n' };
+  }) as never);
+  const waiting = waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 5_000, pollMs: 5 });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  // Throttled: only the initial identity check ran while subsequent polls used kill(pid, 0).
+  expect(psCalls).toBe(1);
+  expect(processes.isProcessRunning).toHaveBeenCalled();
+  await writeStateAsync({ status: 'disabled' });
+  await expect(waiting).resolves.toBeUndefined();
+});
+
+it('succeeds when disabled is published while a slow ps probe consumes the remaining deadline', async () => {
+  let now = 0;
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  await writeStateAsync({
+    status: 'stopping',
+    controllerPid: 99991,
+    controllerStartTime: 'Fri Dec 18 11:00:00 2026',
+  });
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
+  jest.mocked(spawn).mockImplementation((async (file: string) => {
+    if (file === '/usr/sbin/sysctl') {
+      return { stdout: 'current-boot\n' };
+    }
+    now = 160_000;
+    await writeStateAsync({ status: 'disabled' });
+    return { stdout: 'Ss+ Fri Dec 18 11:00:00 2026\n' };
+  }) as never);
+  await expect(
+    waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 150_000, pollMs: 5 })
+  ).resolves.toBeUndefined();
 });
 
 it('succeeds when the controller publishes disabled and exits right before the liveness check resolves', async () => {

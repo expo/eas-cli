@@ -1,11 +1,13 @@
-import { isProcessRunning, isProcessRunningWithStartTimeAsync } from '../utils/processes';
 import {
+  createControllerLivenessChecker,
   readLauncherStateAsync,
   updateLauncherStateAsync,
   waitForLauncherStateAsync,
 } from '../utils/state';
 
-const CONTROLLER_IDENTITY_CHECK_INTERVAL_MS = 1_000;
+const DEFAULT_STOP_TIMEOUT_MS = 140_000;
+// Adopted sessions allow serve-sim up to 130s to finalize video recordings plus drain and shutdown.
+const ADOPTED_STOP_TIMEOUT_MS = 180_000;
 
 export async function stopAsync(bootUuid: string): Promise<number> {
   const state = await updateLauncherStateAsync(bootUuid, current =>
@@ -14,35 +16,24 @@ export async function stopAsync(bootUuid: string): Promise<number> {
       : { ...current, status: 'stopping' }
   );
   if (state.status !== 'disabled') {
-    let lastIdentityCheckAt: number | undefined;
-    let lastCheckedPid: number | undefined;
-    let lastCheckedStartTime: string | undefined;
+    const controllerLiveness = createControllerLivenessChecker();
+    const timeoutMs =
+      state.prepareToolsRequested || state.toolsReady
+        ? ADOPTED_STOP_TIMEOUT_MS
+        : DEFAULT_STOP_TIMEOUT_MS;
     await waitForLauncherStateAsync(
       bootUuid,
-      async current => {
+      async (current, remainingMs) => {
         if (current?.status === 'disabled') {
           return true;
         }
         if (current?.controllerPid !== undefined) {
-          const now = Date.now();
-          const shouldVerifyIdentity =
-            lastIdentityCheckAt === undefined ||
-            current.controllerPid !== lastCheckedPid ||
-            current.controllerStartTime !== lastCheckedStartTime ||
-            now - lastIdentityCheckAt >= CONTROLLER_IDENTITY_CHECK_INTERVAL_MS;
-          let controllerRunning: boolean;
-          if (shouldVerifyIdentity) {
-            lastIdentityCheckAt = now;
-            lastCheckedPid = current.controllerPid;
-            lastCheckedStartTime = current.controllerStartTime;
-            controllerRunning = await isProcessRunningWithStartTimeAsync(
-              current.controllerPid,
-              current.controllerStartTime
-            );
-          } else {
-            controllerRunning = isProcessRunning(current.controllerPid);
-          }
-          if (!controllerRunning) {
+          const { running, checkedIdentity } = await controllerLiveness.checkAsync(
+            current.controllerPid,
+            current.controllerStartTime,
+            remainingMs
+          );
+          if (!running) {
             // Recheck state after observing controller exit so a final disabled write is not missed.
             const latest = await readLauncherStateAsync(bootUuid);
             if (latest?.status === 'disabled') {
@@ -53,10 +44,17 @@ export async function stopAsync(bootUuid: string): Promise<number> {
               `The Simulator launcher controller (PID ${current.controllerPid}) exited before cleanup could be confirmed.${detail ? ` ${detail}` : ''}`
             );
           }
+          if (checkedIdentity) {
+            // Re-read after an async probe so a disabled write completed during ps is not missed.
+            const latest = await readLauncherStateAsync(bootUuid);
+            if (latest?.status === 'disabled') {
+              return true;
+            }
+          }
         }
         return false;
       },
-      140_000
+      timeoutMs
     );
   }
   return 0;

@@ -937,3 +937,60 @@ test('version-mismatch stop after claim escalates a SIGTERM-ignoring detached to
   expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
   expect(kill).toHaveBeenCalledWith(-90050, 'SIGKILL');
 });
+
+test('bunx agent-device exiting 1 on registry 404 after serve-sim ready skips daemon stop and publishes disabled', async () => {
+  jest
+    .spyOn(processes, 'stopProcessAndDescendantsAsync')
+    .mockImplementation(realStopProcessAndDescendantsAsync);
+  jest.spyOn(commands, 'start').mockImplementation((_file, args) => {
+    const isAgentDevice = args.includes('prepare');
+    const pid = isAgentDevice ? 90061 : 90060;
+    const child = Object.assign(new EventEmitter(), {
+      pid,
+      exitCode: isAgentDevice ? 1 : null,
+      signalCode: null,
+      kill: jest.fn().mockImplementation(function (this: ChildProcess) {
+        Object.assign(this, { signalCode: 'SIGTERM' });
+        return true;
+      }),
+    }) as unknown as ChildProcess;
+    const resultPromise = isAgentDevice
+      ? Promise.reject(Object.assign(new Error('bunx agent-device 404'), { code: 1 }))
+      : Promise.resolve('');
+    void resultPromise.catch(() => {});
+    return {
+      child,
+      resultPromise,
+      processGroupId: pid,
+    };
+  });
+  const defaultRun = jest.mocked(commands.runAsync).getMockImplementation()!;
+  jest.mocked(commands.runAsync).mockImplementation(async (file, args, signal) => {
+    if (file === 'bunx' && args.includes('daemon')) {
+      throw Object.assign(new Error('bunx agent-device 404'), { code: 1 });
+    }
+    if (file === 'pgrep') {
+      return '';
+    }
+    return await defaultRun(file, args, signal);
+  });
+  const realKill = process.kill.bind(process);
+  jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === process.pid) {
+      return realKill(pid, signal);
+    }
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  });
+  const [completion] = await beginSession();
+  expect(((await completion) as Error).message).toBe('bunx agent-device 404');
+  expect(
+    jest
+      .mocked(commands.runAsync)
+      .mock.calls.some(([file, args]) => file === 'bunx' && args.includes('daemon'))
+  ).toBe(false);
+  expect(await readLauncherStateAsync(boot)).toMatchObject({
+    status: 'disabled',
+    error: 'bunx agent-device 404',
+  });
+  await expect(stopAsync(boot)).resolves.toBe(0);
+});

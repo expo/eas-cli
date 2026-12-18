@@ -4,8 +4,12 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
 jest.mock('node:child_process', () => ({ spawn: jest.fn() }));
+jest.mock('node:timers/promises', () => ({
+  setTimeout: (ms?: number) => new Promise(resolve => globalThis.setTimeout(resolve, ms)),
+}));
 let commands: typeof import('../utils/processes').commands;
 let isProcessRunningWithStartTimeAsync: typeof import('../utils/processes').isProcessRunningWithStartTimeAsync;
+let retireIfProcessGroupEmptyAsync: typeof import('../utils/processes').retireIfProcessGroupEmptyAsync;
 let stopProcessAndDescendantsAsync: typeof import('../utils/processes').stopProcessAndDescendantsAsync;
 let terminateProcessGroupAsync: typeof import('../utils/processes').terminateProcessGroupAsync;
 let child: ChildProcess;
@@ -16,6 +20,7 @@ beforeEach(() => {
     ({
       commands,
       isProcessRunningWithStartTimeAsync,
+      retireIfProcessGroupEmptyAsync,
       stopProcessAndDescendantsAsync,
       terminateProcessGroupAsync,
     } = require('../utils/processes'));
@@ -765,9 +770,6 @@ test('already-exited detached service with an empty group resolves immediately',
 });
 
 test('already-exited detached service still fails closed when a group member survives SIGKILL', async () => {
-  jest.useRealTimers();
-  let now = 0;
-  jest.spyOn(Date, 'now').mockImplementation(() => now);
   const job = commands.start('bunx', ['@expo/serve-sim@0.15.2'], { detached: true });
   Object.assign(child, { exitCode: 1 });
   child.emit('exit', 1, null);
@@ -775,16 +777,14 @@ test('already-exited detached service still fails closed when a group member sur
   const signals: (string | number | undefined)[] = [];
   jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
     expect(pid).toBe(-90001);
-    if (signal === 0) {
-      now += 6_000;
-    } else if (signal) {
+    if (signal && signal !== 0) {
       signals.push(signal);
     }
     return true;
   });
-  await expect(stopProcessAndDescendantsAsync(job)).rejects.toThrow(
-    'process group 90001 is still running'
-  );
+  const stopping = stopProcessAndDescendantsAsync(job).catch(error => error);
+  await jest.advanceTimersByTimeAsync(11_000);
+  expect((await stopping).message).toContain('process group 90001 is still running');
   expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
 });
 
@@ -820,18 +820,20 @@ test('detached service escalates a SIGTERM-ignoring descendant in its own group 
   await jest.advanceTimersByTimeAsync(9_500);
   expect(settled).toBe(false);
   expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([]);
-  await jest.advanceTimersByTimeAsync(1_000);
+  // Leaf hits the 10s deadline, parent gets 2s SIGTERM grace, then group SIGKILL drains.
+  await jest.advanceTimersByTimeAsync(3_000);
   await stopping;
   expect(settled).toBe(true);
   expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGTERM')).toEqual([
     [90002, 'SIGTERM'],
   ]);
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([
     [-90001, 'SIGKILL'],
   ]);
 });
 
-test('detached service fails closed when a SIGTERM-ignoring descendant escaped its process group', async () => {
+test('detached service fails closed on both initial stop and retries when a descendant escaped its process group', async () => {
   const job = commands.start('bunx', ['agent-device', 'prepare'], { detached: true });
   let groupAlive = true;
   const kill = jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
@@ -864,6 +866,60 @@ test('detached service fails closed when a SIGTERM-ignoring descendant escaped i
   expect(kill.mock.calls.filter(([pid, signal]) => pid === -90001 && signal === 'SIGTERM')).toEqual(
     [[-90001, 'SIGTERM']]
   );
+  // Retrying after the wrapper exited and its original group is empty must preserve the failure.
+  await expect(stopProcessAndDescendantsAsync(job)).rejects.toThrow('90002 is still running');
+});
+
+test('retireIfProcessGroupEmptyAsync prevents signalling a reused PGID on later cleanup', async () => {
+  const job = commands.start('bunx', ['agent-device', 'prepare'], { detached: true });
+  Object.assign(child, { exitCode: 0 });
+  child.emit('exit', 0, null);
+  child.emit('close', 0, null);
+  let pgidReused = false;
+  const kill = jest.spyOn(process, 'kill').mockImplementation(pid => {
+    expect(pid).toBe(-90001);
+    if (!pgidReused) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    return true;
+  });
+  await expect(retireIfProcessGroupEmptyAsync(job)).resolves.toBe(true);
+  // Simulate another service reusing numeric PGID 90001 later in the session.
+  pgidReused = true;
+  kill.mockClear();
+  await expect(stopProcessAndDescendantsAsync(job, true)).resolves.toBeUndefined();
+  expect(kill).not.toHaveBeenCalled();
+});
+
+test('custom sigtermGraceMs is respected for both live and early-exited wrappers while capping SIGKILL drain at 5s', async () => {
+  const job = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
+  Object.assign(child, { exitCode: 1 });
+  child.emit('exit', 1, null);
+  child.emit('close', 1, null);
+  let alive = true;
+  const kill = jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    expect(pid).toBe(-90001);
+    if (!alive) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    if (signal === 'SIGKILL') {
+      alive = false;
+    }
+    return true;
+  });
+  let settled = false;
+  const stopping = stopProcessAndDescendantsAsync(job, false, 130_000).then(() => {
+    settled = true;
+  });
+  await jest.advanceTimersByTimeAsync(120_000);
+  expect(settled).toBe(false);
+  expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([]);
+  await jest.advanceTimersByTimeAsync(10_500);
+  await stopping;
+  expect(settled).toBe(true);
+  expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([
+    [-90001, 'SIGKILL'],
+  ]);
 });
 
 test('custom sigtermGraceMs delays group SIGKILL escalation until the configured grace period', async () => {
@@ -884,18 +940,21 @@ test('custom sigtermGraceMs delays group SIGKILL escalation until the configured
   });
   jest.spyOn(commands, 'runAsync').mockImplementation(async (file, args) => {
     if (file === 'pgrep') {
-      return '';
+      return args[1] === '90001' ? '90002' : '';
+    }
+    if (file === 'ps' && args.includes('pgid=')) {
+      return '90001\n';
     }
     return 'S\n';
   });
   let settled = false;
-  const stopping = stopProcessAndDescendantsAsync(job, false, 110_000).then(() => {
+  const stopping = stopProcessAndDescendantsAsync(job, false, 130_000).then(() => {
     settled = true;
   });
-  await jest.advanceTimersByTimeAsync(60_000);
+  await jest.advanceTimersByTimeAsync(120_000);
   expect(settled).toBe(false);
   expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([]);
-  await jest.advanceTimersByTimeAsync(50_500);
+  await jest.advanceTimersByTimeAsync(12_500);
   await stopping;
   expect(settled).toBe(true);
   expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([
@@ -962,6 +1021,43 @@ describe('isProcessRunningWithStartTimeAsync', () => {
       isProcessRunningWithStartTimeAsync(90001, 'Fri Dec 18 11:00:00 2026')
     ).resolves.toBe(false);
     expect(run).toHaveBeenCalledTimes(4);
+  });
+
+  it('normalizes ps env, handles EPERM zombies, and returns false for invalid PIDs', async () => {
+    const prevTz = process.env.TZ;
+    const prevLcAll = process.env.LC_ALL;
+    process.env.TZ = 'Asia/Tokyo';
+    process.env.LC_ALL = 'fr_FR.UTF-8';
+    try {
+      await expect(isProcessRunningWithStartTimeAsync(0)).resolves.toBe(false);
+      await expect(isProcessRunningWithStartTimeAsync(1)).resolves.toBe(false);
+      jest.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('eperm'), { code: 'EPERM' });
+      });
+      const run = jest
+        .spyOn(commands, 'runAsync')
+        .mockResolvedValueOnce('Z\n')
+        .mockResolvedValueOnce('S\n');
+      await expect(isProcessRunningWithStartTimeAsync(90001)).resolves.toBe(false);
+      await expect(isProcessRunningWithStartTimeAsync(90001)).resolves.toBe(true);
+      const env = run.mock.calls[0][3]?.env;
+      expect(env?.LC_ALL).toBe('C');
+      expect(env?.TZ).toBeUndefined();
+      expect(env?.LC_TIME).toBeUndefined();
+      expect(env?.LANG).toBeUndefined();
+      expect(run.mock.calls[0][2]).toBeInstanceOf(AbortSignal);
+    } finally {
+      if (prevTz === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = prevTz;
+      }
+      if (prevLcAll === undefined) {
+        delete process.env.LC_ALL;
+      } else {
+        process.env.LC_ALL = prevLcAll;
+      }
+    }
   });
 
   it('propagates unexpected ps errors', async () => {

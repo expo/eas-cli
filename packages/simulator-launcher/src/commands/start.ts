@@ -10,6 +10,8 @@ import { getConfiguredToolVersions } from '../utils/packageSpecs';
 import {
   type ChildProcessHandle,
   commands,
+  getNormalizedPsEnv,
+  isProcessRunningWithStartTimeAsync,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
 import { getServeSimLogPath, startServeSim, waitForServeSimReadyAsync } from '../utils/serveSim';
@@ -35,9 +37,9 @@ import {
 import { type StartedTool, type WarmTool, startTool } from '../utils/tools';
 
 const LAUNCHER_VERSION: string = require('../../package.json').version;
-// Leave room inside stop's 140s timeout for SIGKILL escalation and Simulator shutdown while still
-// giving an adopted serve-sim time to finalize an active video recording.
-const ADOPTED_SERVER_SIGTERM_GRACE_MS = 110_000;
+// Match build-tools' SERVE_SIM_STOP_GRACE_PERIOD_MS (120s recording finalization + 10s margin).
+// Adopted stops get a matching 180s budget in stop.ts for SIGKILL drain and Simulator shutdown.
+const ADOPTED_SERVER_SIGTERM_GRACE_MS = 130_000;
 
 type WarmSimulatorSession = {
   prepareAsync(): Promise<WarmSessionInfo>;
@@ -403,7 +405,9 @@ export function createWarmSimulatorSession({
     signal.throwIfAborted();
     warmDevices = selectWarmupSimulators(availableDevices, process.env.EXPO_SIMULATOR_DEVICE);
     const controllerStartTime = (
-      await commands.runAsync('ps', ['-p', String(process.pid), '-o', 'lstart='], signal)
+      await commands.runAsync('ps', ['-p', String(process.pid), '-o', 'lstart='], signal, {
+        env: getNormalizedPsEnv(),
+      })
     ).trim();
     signal.throwIfAborted();
     if (!controllerStartTime) {
@@ -524,7 +528,6 @@ export function createWarmSimulatorSession({
       if (!request || stopping || !server) {
         throw new Error('Claim a warm Simulator session before preparing its tools.');
       }
-      adoptedToolsPrepared = true;
       const { engine } = request;
       // This phase cannot start a runner against the old device before private adoption finishes.
       const adopted = await waitForServeSimReadyAsync(
@@ -541,6 +544,7 @@ export function createWarmSimulatorSession({
       ) {
         throw new Error('The adopted serve-sim process does not match the claimed warm server.');
       }
+      adoptedToolsPrepared = true;
       // A device outside the warm list still needs its setup. A started setup is reused. This
       // runs in the background but is joined before teardown.
       startSimulatorsSetupAsync([info.device.udid], Promise.resolve()).catch(() => {});
@@ -593,28 +597,49 @@ export function createWarmSimulatorSession({
       const attemptAsync = async (operation: Promise<void>) => {
         await operation.catch(error => errors.push(error));
       };
-      // Keep handles after failure so terminal cleanup never mistakes wrapper exit for drain.
-      const stopStartedTools = Promise.all(
-        [...startedTools.values()].map(started => attemptAsync(started.stopAsync()))
-      );
-      await toolRetirement;
-      await Promise.all([
-        stopStartedTools,
-        ...warmTools
-          .filter(tool => !startedTools.has(tool) && server)
-          .map(tool => attemptAsync(tool.stopAsync())),
-      ]);
-      if (server) {
-        const currentServer = server;
-        await attemptAsync(
-          (adoptedToolsPrepared
-            ? stopProcessAndDescendantsAsync(currentServer, false, ADOPTED_SERVER_SIGTERM_GRACE_MS)
-            : stopProcessAndDescendantsAsync(currentServer)
-          ).then(() => {
-            server = undefined;
-          })
+      const hadServer = server !== undefined;
+      const stopTools = (async () => {
+        // Keep handles after failure so terminal cleanup never mistakes wrapper exit for drain.
+        const stopStartedTools = Promise.all(
+          [...startedTools.values()].map(started => attemptAsync(started.stopAsync()))
         );
-      }
+        await toolRetirement;
+        await Promise.all([
+          stopStartedTools,
+          ...warmTools
+            .filter(tool => !startedTools.has(tool) && hadServer)
+            .map(tool => attemptAsync(tool.stopAsync())),
+        ]);
+      })();
+      const knownServer = info?.server;
+      const currentServer = server;
+      const stopServer = currentServer
+        ? attemptAsync(
+            (adoptedToolsPrepared
+              ? stopProcessAndDescendantsAsync(
+                  currentServer,
+                  false,
+                  ADOPTED_SERVER_SIGTERM_GRACE_MS
+                )
+              : stopProcessAndDescendantsAsync(currentServer)
+            ).then(async () => {
+              if (
+                knownServer &&
+                (currentServer.child.exitCode != null || currentServer.child.signalCode != null) &&
+                (await isProcessRunningWithStartTimeAsync(
+                  knownServer.pid,
+                  knownServer.nativeStartTime
+                ))
+              ) {
+                throw new Error(
+                  `Warm serve-sim process ${knownServer.pid} is still running outside its launcher process group; cleanup could not be confirmed.`
+                );
+              }
+              server = undefined;
+            })
+          )
+        : Promise.resolve();
+      await Promise.all([stopTools, stopServer]);
       for (const result of await preinstall) {
         if (result.status === 'rejected') {
           errors.push(result.reason);

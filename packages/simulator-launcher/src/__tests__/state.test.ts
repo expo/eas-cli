@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { claimAsync } from '../commands/claim';
+import { claimAsync, prepareToolsAsync } from '../commands/claim';
 import { stopAsync } from '../commands/stop';
 import * as processes from '../utils/processes';
 import * as launcherState from '../utils/state';
@@ -50,6 +50,8 @@ const remap = (file: unknown): unknown =>
 
 beforeEach(async () => {
   jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValue(true);
+  jest.spyOn(processes, 'isProcessRunning').mockReturnValue(true);
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'launcher-state-'));
   jest.spyOn(os, 'homedir').mockReturnValue(root);
   await fs.mkdir(path.join(root, 'control'));
@@ -214,8 +216,8 @@ async function beginStartingClaimAsync(engine = 'serve-sim') {
     .mockImplementationOnce((bootUuid, isComplete, timeoutMs) =>
       pollLauncherStateAsync(
         bootUuid,
-        state => {
-          const complete = isComplete(state);
+        (state, remainingMs) => {
+          const complete = isComplete(state, remainingMs);
           observedStarting ||= state?.status === 'starting';
           return complete;
         },
@@ -549,3 +551,101 @@ test('stop succeeds if the controller publishes disabled and exits right before 
   await expect(stopAsync(boot)).resolves.toBe(0);
   expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
 });
+
+test('stop treats transient ps probe failures as inconclusive and succeeds once disabled is written', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'stopping',
+    controllerPid: 9000,
+    controllerStartTime: info.controllerStartTime,
+  }));
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockImplementationOnce(async () => {
+    throw new Error('ps EAGAIN');
+  });
+  const stopping = stopAsync(boot);
+  await until(
+    () => jest.mocked(processes.isProcessRunningWithStartTimeAsync).mock.calls.length === 1
+  );
+  await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'disabled' }));
+  await expect(stopping).resolves.toBe(0);
+});
+
+test('stop re-reads disabled written while a slow ps probe consumes the remaining deadline', async () => {
+  let now = 0;
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'stopping',
+    controllerPid: 9000,
+    controllerStartTime: info.controllerStartTime,
+  }));
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockImplementationOnce(async () => {
+    now = 150_000;
+    await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'disabled' }));
+    return true;
+  });
+  await expect(stopAsync(boot)).resolves.toBe(0);
+});
+
+test('stop grants adopted sessions a 180s wait budget and unadopted sessions a 140s budget', async () => {
+  const waitSpy = jest
+    .spyOn(launcherState, 'waitForLauncherStateAsync')
+    .mockResolvedValue(undefined);
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'claimed',
+    ...info,
+  }));
+  await stopAsync(boot);
+  expect(waitSpy).toHaveBeenLastCalledWith(boot, expect.any(Function), 140_000);
+
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'claimed',
+    ...info,
+    prepareToolsRequested: true,
+  }));
+  await stopAsync(boot);
+  expect(waitSpy).toHaveBeenLastCalledWith(boot, expect.any(Function), 180_000);
+});
+
+test.each(['starting', 'claiming', 'prepare-tools'] as const)(
+  'claim/prepare-tools fails fast when the controller dies during %s',
+  async phase => {
+    if (phase === 'starting') {
+      await updateLauncherStateAsync(boot, () => ({
+        bootUuid: boot,
+        status: 'starting',
+        controllerPid: info.controllerPid,
+        controllerStartTime: info.controllerStartTime,
+      }));
+      jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValueOnce(false);
+      await expect(claimAsync(boot, 'serve-sim')).rejects.toThrow(
+        /controller \(PID 9000\) exited unexpectedly/
+      );
+      return;
+    }
+    if (phase === 'claiming') {
+      await updateLauncherStateAsync(boot, () => ({
+        bootUuid: boot,
+        status: 'ready',
+        ...info,
+      }));
+      jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValueOnce(false);
+      await expect(claimAsync(boot, 'serve-sim')).rejects.toThrow(
+        /controller \(PID 9000\) exited unexpectedly/
+      );
+      return;
+    }
+    await updateLauncherStateAsync(boot, () => ({
+      bootUuid: boot,
+      status: 'claimed',
+      engine: 'serve-sim',
+      ...info,
+    }));
+    jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockResolvedValueOnce(false);
+    await expect(prepareToolsAsync(boot)).rejects.toThrow(
+      'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
+    );
+  }
+);

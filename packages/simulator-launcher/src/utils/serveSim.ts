@@ -5,7 +5,12 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { serveSimPackageSpec } from './packageSpecs';
-import { type ChildProcessHandle, commands, isProcessOwnedByServiceAsync } from './processes';
+import {
+  type ChildProcessHandle,
+  commands,
+  getNormalizedPsEnv,
+  isProcessOwnedByServiceAsync,
+} from './processes';
 import { type WarmServer } from './state';
 
 const SERVE_SIM_READY_TIMEOUT_MS = 120_000;
@@ -125,7 +130,9 @@ export async function waitForServeSimReadyAsync(
       signal.throwIfAborted();
       throwIfExited();
       const nativeStartTime = (
-        await commands.runAsync('ps', ['-p', String(state.pid), '-o', 'lstart='], signal)
+        await commands.runAsync('ps', ['-p', String(state.pid), '-o', 'lstart='], signal, {
+          env: getNormalizedPsEnv(),
+        })
       ).trim();
       signal.throwIfAborted();
       throwIfExited();

@@ -31,6 +31,14 @@ async function readBootUuidAsync(deadline: number, signal?: AbortSignal): Promis
   return bootUuid;
 }
 
+function getNormalizedPsEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' };
+  delete env.TZ;
+  delete env.LC_TIME;
+  delete env.LANG;
+  return env;
+}
+
 async function isControllerRunningAsync(
   pid: number,
   expectedStartTime: string | undefined,
@@ -41,9 +49,11 @@ async function isControllerRunningAsync(
     return false;
   }
   try {
-    const { stdout } = await spawn('ps', ['-p', String(pid), '-o', 'state=,lstart='], {
+    const { stdout } = await spawn('/bin/ps', ['-p', String(pid), '-o', 'state=,lstart='], {
+      env: getNormalizedPsEnv(),
       signal,
       timeout: Math.min(5_000, Math.max(1, deadline - Date.now())),
+      killSignal: 'SIGKILL',
     });
     const trimmed = stdout.trim();
     if (!trimmed) {
@@ -110,7 +120,8 @@ export async function waitForWarmSimulatorCleanupAsync(
       }
     }
     if (
-      state.status === 'stopping' &&
+      typeof state.status === 'string' &&
+      state.status !== 'disabled' &&
       typeof state.bootUuid === 'string' &&
       typeof state.controllerPid === 'number' &&
       Number.isSafeInteger(state.controllerPid) &&
@@ -158,6 +169,16 @@ export async function waitForWarmSimulatorCleanupAsync(
           throw new SystemError(
             `Warm Simulator cleanup did not finish${detail ? ` (${detail})` : ''}; the Simulator cannot be used.`
           );
+        }
+        if (shouldVerifyIdentity && Date.now() >= deadline) {
+          // Re-read if ps consumed the remaining budget so a completed disabled write is not missed.
+          let latest: WarmSimulatorState = {};
+          try {
+            latest = JSON.parse(await fs.readFile(LAUNCHER_STATE_FILE, 'utf8'));
+          } catch {}
+          if (latest.status === 'disabled' && latest.bootUuid === bootUuid) {
+            return;
+          }
         }
       }
     }

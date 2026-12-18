@@ -1,7 +1,14 @@
 import { type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 import { createAgentDeviceTool } from '../utils/agentDevice';
-import { commands, stopProcessAndDescendantsAsync } from '../utils/processes';
+import {
+  commands,
+  retireIfProcessGroupEmptyAsync,
+  stopProcessAndDescendantsAsync,
+} from '../utils/processes';
 import { type WarmTool, startTool } from '../utils/tools';
 import { deferred } from './helpers';
 
@@ -189,4 +196,68 @@ it('retries agent-device daemon stop after a previous daemon stop failure', asyn
   await expect(tool.stopAsync()).resolves.toBeUndefined();
   expect(stopProcessAndDescendantsAsync).toHaveBeenCalledTimes(1);
   expect(commands.runAsync).toHaveBeenCalledTimes(2);
+});
+
+it('retires an empty completed agent-device prepare process group immediately so later stop skips stale PGID', async () => {
+  const prepare = {
+    child: { pid: 11, exitCode: 0 } as ChildProcess,
+    resultPromise: Promise.resolve(''),
+    processGroupId: 11,
+  };
+  jest.mocked(commands.start).mockReturnValue(prepare);
+  jest.mocked(retireIfProcessGroupEmptyAsync).mockResolvedValueOnce(true);
+  const tool = createAgentDeviceTool();
+  await tool.startAsync('PHONE', new AbortController().signal);
+  expect(retireIfProcessGroupEmptyAsync).toHaveBeenCalledWith(prepare);
+  await tool.stopAsync();
+  expect(stopProcessAndDescendantsAsync).not.toHaveBeenCalled();
+  expect(commands.runAsync).toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining(['daemon', 'stop']),
+    expect.any(AbortSignal)
+  );
+});
+
+it('skips agent-device daemon stop when prepare failed before creating daemon state, but still stops when state exists', async () => {
+  const prevStateDir = process.env.AGENT_DEVICE_STATE_DIR;
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-device-state-'));
+  process.env.AGENT_DEVICE_STATE_DIR = path.join(stateDir, 'missing');
+  try {
+    const failedPrepare = {
+      child: { pid: 11, exitCode: 1 } as ChildProcess,
+      resultPromise: Promise.reject(Object.assign(new Error('bunx 404'), { code: 1 })),
+      processGroupId: 11,
+    };
+    void failedPrepare.resultPromise.catch(() => {});
+    jest.mocked(commands.start).mockReturnValueOnce(failedPrepare);
+    const tool = createAgentDeviceTool();
+    await expect(tool.startAsync('PHONE', new AbortController().signal)).rejects.toThrow(
+      'bunx 404'
+    );
+    await tool.stopAsync();
+    expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(failedPrepare, true);
+    expect(commands.runAsync).not.toHaveBeenCalled();
+
+    // If a daemon state file exists, daemon stop must still run even after a failed prepare.
+    process.env.AGENT_DEVICE_STATE_DIR = stateDir;
+    await fs.writeFile(path.join(stateDir, 'daemon.json'), '{}');
+    jest.mocked(commands.start).mockReturnValueOnce(failedPrepare);
+    const toolWithDaemon = createAgentDeviceTool();
+    await expect(toolWithDaemon.startAsync('PHONE', new AbortController().signal)).rejects.toThrow(
+      'bunx 404'
+    );
+    await toolWithDaemon.stopAsync();
+    expect(commands.runAsync).toHaveBeenCalledWith(
+      'bunx',
+      expect.arrayContaining(['daemon', 'stop']),
+      expect.any(AbortSignal)
+    );
+  } finally {
+    if (prevStateDir === undefined) {
+      delete process.env.AGENT_DEVICE_STATE_DIR;
+    } else {
+      process.env.AGENT_DEVICE_STATE_DIR = prevStateDir;
+    }
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
 });
