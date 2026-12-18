@@ -120,6 +120,17 @@ export async function getCodeSigningInfoAsync(
       'Must specify keyid and alg in the codeSigningMetadata field under the "updates" field of your app config file to use EAS code signing'
     );
   }
+  if (
+    typeof keyid !== 'string' ||
+    !keyid.trim() ||
+    /[^\x20-\x7E]/.test(keyid) ||
+    keyid === 'expo-root' ||
+    keyid === 'expo-go'
+  ) {
+    throw new Error(
+      'Invalid updates.codeSigningMetadata.keyid. Use a nonblank printable ASCII string such as "main". The IDs "expo-root" and "expo-go" are reserved for Expo Go.'
+    );
+  }
   getCodeSigningAlgorithm(alg);
 
   const keyAndCertificate = await getKeyAndCertificateFromPathsAsync({

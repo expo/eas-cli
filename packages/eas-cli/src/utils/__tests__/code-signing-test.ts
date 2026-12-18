@@ -53,6 +53,15 @@ function generateMultipartBody(stringifiedManifest: string): FormData {
 }
 
 describe(getCodeSigningInfoAsync, () => {
+  it.each(['expo-root', 'expo-go', '  ', 'bad\nkey'])(
+    'rejects invalid project key ID %j before signing',
+    async keyid => {
+      const config = createConfig(rsaCertificatePath, 'rsa-v1_5-sha256');
+      config.updates!.codeSigningMetadata!.keyid = keyid;
+      await expect(getCodeSigningInfoAsync(config, rsaPrivateKeyPath)).rejects.toThrow('keyid');
+    }
+  );
+
   it('returns undefined when codeSigningCertificate and private key path are not specified', async () => {
     await expect(
       getCodeSigningInfoAsync(
