@@ -137,6 +137,19 @@ describe(resolveEasCliAsync, () => {
     }
   );
 
+  it('uses the install of the same version that another call already moved into place', async () => {
+    const existingBinPath = path.join(easCliDir, '28.3.1', EAS_CLI_BIN_PATH_IN_TARBALL);
+    await fs.mkdir(path.dirname(existingBinPath), { recursive: true });
+    await fs.writeFile(existingBinPath, FAKE_EAS_CLI);
+    server.files.set(PRODUCTION_TARBALL_PATH, tarball);
+    mockFetchedVersions(VERSIONS);
+
+    const resolution = await resolveEasCliAsync({ env: getEnv() });
+
+    expect(resolution).toEqual({ binPath: existingBinPath, version: '28.3.1' });
+    expect(await listEasCliDirAsync()).toEqual(['28.3.1', 'resolution.json']);
+  });
+
   it('reuses the first resolution without fetching or downloading again', async () => {
     server.files.set(PRODUCTION_TARBALL_PATH, tarball);
     mockFetchedVersions(VERSIONS);
@@ -148,6 +161,47 @@ describe(resolveEasCliAsync, () => {
     expect(resolution).toEqual(firstResolution);
     expect(fetchEasCliVersionsAsync).toHaveBeenCalledTimes(1);
     expect(server.requestedPaths).toEqual([PRODUCTION_TARBALL_PATH]);
+  });
+
+  it('publishes the resolution only once it is complete, so callers during a slow write agree', async () => {
+    jest
+      .mocked(fetchEasCliVersionsAsync)
+      .mockResolvedValueOnce({ ...VERSIONS, PRODUCTION: '28.1.0' })
+      .mockResolvedValueOnce({ ...VERSIONS, PRODUCTION: '28.2.0' })
+      .mockResolvedValue({ ...VERSIONS, PRODUCTION: '28.3.0' });
+    let onPaused!: () => void;
+    const paused = new Promise<void>(resolve => (onPaused = resolve));
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    const writeFileSpy = jest
+      .spyOn(fs, 'writeFile')
+      .mockImplementationOnce(async (file, data, options) => {
+        const flag = typeof options === 'object' && options?.flag ? String(options.flag) : 'w';
+        const text = String(data);
+        const handle = await fs.open(file as string, flag);
+        await handle.write(text.slice(0, text.length / 2));
+        onPaused();
+        await released;
+        await handle.write(text.slice(text.length / 2));
+        await handle.close();
+      });
+    const env = { [EAS_CLI_DIR_ENV]: easCliDir };
+
+    try {
+      const firstCall = resolveEasCliAsync({ env });
+      await paused;
+      const second = await resolveEasCliAsync({ env });
+      const third = await resolveEasCliAsync({ env });
+      release();
+
+      expect(await firstCall).toEqual({ version: '28.2.0' });
+      expect(second).toEqual({ version: '28.2.0' });
+      expect(third).toEqual({ version: '28.2.0' });
+      expect(fetchEasCliVersionsAsync).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      writeFileSpy.mockRestore();
+    }
   });
 
   it('runs the latest eas-cli with npx without downloading when the fetch fails', async () => {

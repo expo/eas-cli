@@ -67,17 +67,19 @@ async function tryWriteCacheAsync(
   cacheFile: string,
   resolution: EasCliResolution
 ): Promise<EasCliResolution> {
+  let tmpDir: string | undefined;
   try {
     await fs.mkdir(path.dirname(cacheFile), { recursive: true });
-    await fs.writeFile(cacheFile, JSON.stringify(resolution), { flag: 'wx' });
+    tmpDir = await fs.mkdtemp(`${cacheFile}.`);
+    const tmpCacheFile = path.join(tmpDir, path.basename(cacheFile));
+    await fs.writeFile(tmpCacheFile, JSON.stringify(resolution));
+    await fs.link(tmpCacheFile, cacheFile);
     return resolution;
-  } catch (error: any) {
-    if (error.code === 'EEXIST') {
-      const cachedResolution = await readCacheAsync(cacheFile);
-      if (cachedResolution) {
-        return cachedResolution;
-      }
+  } catch {
+    return (await readCacheAsync(cacheFile)) ?? resolution;
+  } finally {
+    if (tmpDir) {
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   }
-  return resolution;
 }
