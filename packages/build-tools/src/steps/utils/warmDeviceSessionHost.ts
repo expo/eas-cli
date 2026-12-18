@@ -1,5 +1,6 @@
 import type { bunyan } from '@expo/logger';
 import spawn from '@expo/turtle-spawn';
+import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import type { IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
@@ -23,18 +24,25 @@ export class WarmSessionAdoptionError extends Error {
   }
 }
 
-/** serve-sim --quiet reports this when the private adoption preflight finds no guard. */
-function refusedUnenrolledWarmBoot(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    error.status === 1 &&
-    'stdout' in error &&
-    typeof error.stdout === 'string' &&
-    error.stdout.trim() ===
-      JSON.stringify({ error: 'No compatible resident egress enrollment; use a cold start' })
-  );
+// Only serve-sim's preflight advises a cold start. Once configure consumes
+// the claim, a timeout, lost reply or configuration error must end the job.
+const AdoptionExit = z.object({
+  status: z.literal(1),
+  stdout: z.string(),
+  signal: z.null().optional(),
+});
+const PreclaimRefusal = z.strictObject({ error: z.string().endsWith('; use a cold start') });
+
+function refusedBeforeClaim(error: unknown): boolean {
+  const exit = AdoptionExit.safeParse(error);
+  if (!exit.success) {
+    return false;
+  }
+  try {
+    return PreclaimRefusal.safeParse(JSON.parse(exit.data.stdout)).success;
+  } catch {
+    return false;
+  }
 }
 
 /** A session server that adopts the warm serve-sim for the job's device instead of launching one. */
@@ -79,7 +87,7 @@ export function createWarmDeviceSessionServer(
         );
       } catch (error) {
         signal?.throwIfAborted();
-        throw new WarmSessionAdoptionError(undefined, refusedUnenrolledWarmBoot(error));
+        throw new WarmSessionAdoptionError(undefined, refusedBeforeClaim(error));
       }
       if (warm.localEgress) {
         await configureRequiredSimulatorProxyEnvironmentAsync({

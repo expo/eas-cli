@@ -328,10 +328,9 @@ export function buildNetworksetupProxyArgs({
 }
 
 /**
- * Point the macOS system HTTP and HTTPS proxy at the loopback egress port. The
- * simulator reads these settings when it boots, so this must run before
- * `start_ios_simulator`. Existing bypass and automatic proxy settings are left
- * unchanged. Requests that bypass this proxy can leave from this host's address.
+ * Point the macOS system HTTP and HTTPS proxy at the loopback egress port
+ * before starting or adopting the session. Existing bypass and automatic proxy
+ * settings stay in place. Requests that bypass this proxy can leave from the host's address.
  */
 export async function configureSystemProxyAsync({
   env,

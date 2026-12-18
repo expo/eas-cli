@@ -133,12 +133,47 @@ describe('serve-sim Simulator preparation', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it('boots with the guard on warm fallback even without boot_simulator or a device input', async () => {
+    jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
+    mockedUtils.getDeviceAsync.mockResolvedValue({ state: 'Shutdown' } as never);
+    mockedSpawn.mockResolvedValueOnce({ stdout: 'resident-egress-v1' } as never);
+    const { iosStartup } = await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      warmStart: 'fallback',
+      serveSimPackageVersion: '0.15.2',
+    });
+    expect(iosStartup).toMatchObject({
+      iosSimulatorUdid: 'SELECTED-UDID',
+      residentEgressVersion: '0.15.2',
+      bootEnv: { SIMCTL_CHILD_HTTP_PROXY: 'http://127.0.0.1:8899' },
+    });
+  });
+
+  it('skips device setup for an ordinary warm fallback without boot inputs', async () => {
+    const { iosStartup } = await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      warmStart: 'fallback',
+    });
+    expect(iosStartup).toBeUndefined();
+    expect(mockedUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
+  });
+
+  it('skips iOS fallback on an Android session hosted on macOS', async () => {
+    const { iosStartup } = await resolveIosSessionStartupAsync({
+      ...hostOptions,
+      env: { EAS_AIM_SERIAL: 'emulator-5554' },
+      warmStart: 'fallback',
+    });
+    expect(iosStartup).toBeUndefined();
+    expect(readLocalEgressHandoffAsync).not.toHaveBeenCalled();
+  });
+
   it('does not run cold preparation for a warm adoption', async () => {
     jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(handoff);
     const { iosStartup } = await resolveIosSessionStartupAsync({
       ...hostOptions,
       bootSimulator: true,
-      adoptWarmSimulator: true,
+      warmStart: 'adopt',
     });
     expect(iosStartup?.iosSimulatorUdid).toBe('SELECTED-UDID');
     expect(iosStartup?.bootEnv).toBeUndefined();

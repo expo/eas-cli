@@ -20,7 +20,6 @@ import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
 } from '../utils/localEgressSession';
-import { readLocalEgressHandoffAsync } from '../utils/localEgress';
 import { type DeviceSessionHost, startDeviceSessionHostAsync } from '../utils/deviceSessionHost';
 import {
   createWarmDeviceSessionServer,
@@ -192,18 +191,12 @@ export function createStartArgentRemoteSessionBuildFunction(
           }
           return [argentInstall.bootstrapPath];
         };
-        const fallbackHandoff =
-          warm && !warmSession && isIos ? await readLocalEgressHandoffAsync() : null;
-        const requiresLocalEgressBoot = Boolean(
-          fallbackHandoff && fallbackHandoff.platform !== 'android'
-        );
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
           // A warm Simulator is already booted, so its boot insert list is fixed.
           resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
-          bootSimulator:
-            requiresLocalEgressBoot || (inputs.boot_simulator?.value as boolean | undefined),
-          adoptWarmSimulator: warmSession !== undefined,
+          bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
+          warmStart: warmSession ? 'adopt' : warm ? 'fallback' : undefined,
           deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,

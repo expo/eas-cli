@@ -194,6 +194,16 @@ it('uses the existing launcher claim for local egress on the prepared device', a
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
 });
 
+it('rejects a different job version before probing the warm package', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
+  jest.mocked(runSimulatorLauncherAsync).mockResolvedValueOnce(JSON.stringify(pinnedClaim));
+  await expect(
+    tryClaimWarmIosSessionAsync({ engine: 'serve-sim', packageVersion: '0.19.0', env, logger })
+  ).resolves.toBeUndefined();
+  expect(probeResidentEgressAsync).not.toHaveBeenCalled();
+  expect(stopWarmSimulatorAsync).toHaveBeenCalledTimes(1);
+});
+
 it('uses cold startup for local egress if the launcher selected a different device', async () => {
   jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue(localEgress);
   jest

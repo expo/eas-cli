@@ -216,6 +216,21 @@ describe(runOnWarmIosSimulatorAsync, () => {
   it.each([
     [1, '{"error":"No compatible resident egress enrollment; use a cold start"}\n', true],
     [1, '{"error":"Prepared serve-sim rejected adoption: session_configuration_failed"}\n', false],
+    [1, '{"error":"Simulator boot changed since orphan warmup; use a cold start"}', true],
+    [
+      1,
+      '{"error":"No compatible resident egress enrollment for this Simulator boot; use a cold start"}',
+      true,
+    ],
+    [
+      1,
+      '{"error":"Prepared serve-sim identity or startup environment is incompatible; use a cold start"}',
+      true,
+    ],
+    [1, '{"error":"session_configuration_failed"}', false],
+    [1, '{"error":"Refused; use a cold start","claimed":true}', false],
+    [1, 'use a cold start', false],
+    [1, '{"error":null}', false],
     [1, 'missing or invalid CLI output', false],
     [null, '{"error":"No compatible resident egress enrollment; use a cold start"}\n', false],
   ])(

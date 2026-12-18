@@ -88,6 +88,15 @@ export async function tryClaimWarmIosSessionAsync({
       JSON.parse(await runSimulatorLauncherAsync(claimArgs, { env, signal }))
     );
     const claimedAtMs = Date.now();
+    const selectedVersion = {
+      'serve-sim': claim.serveSimVersion,
+      'agent-device': claim.agentDeviceVersion,
+      argent: claim.argentVersion,
+      appium: undefined,
+    }[engine];
+    if (packageVersion !== undefined && selectedVersion !== packageVersion) {
+      throw new Error('The warm tool does not match the requested package version.');
+    }
     if (localEgress) {
       if (!claim.serveSimVersion) {
         throw new Error(
@@ -103,15 +112,6 @@ export async function tryClaimWarmIosSessionAsync({
           `Cannot use warm serve-sim@${claim.serveSimVersion} for local egress. ${support.reason}`
         );
       }
-    }
-    const selectedVersion = {
-      'serve-sim': claim.serveSimVersion,
-      'agent-device': claim.agentDeviceVersion,
-      argent: claim.argentVersion,
-      appium: undefined,
-    }[engine];
-    if (packageVersion !== undefined && selectedVersion !== packageVersion) {
-      throw new Error('The warm tool does not match the requested package version.');
     }
     logger.info(`Claimed the warm Simulator ${claim.device.name} (${claim.device.udid}).`);
     const logSecrets = [claim.server.token];
