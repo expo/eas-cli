@@ -6,6 +6,13 @@ import path from 'path';
 
 export const EAS_CLI_BIN_PATH_IN_TARBALL = 'node_modules/eas-cli/bin/run';
 
+export const FAKE_NPM = `#!/usr/bin/env bash
+if [ "$1 $2" != "view eas-cli@latest" ] || [ -z "$FAKE_LATEST_VERSION" ]; then
+  exit 1
+fi
+echo "\\"$FAKE_LATEST_VERSION\\""
+`;
+
 export function createNodeModulesTarball({
   workDir,
   files,

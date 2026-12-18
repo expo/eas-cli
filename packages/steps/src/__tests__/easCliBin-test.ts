@@ -5,6 +5,7 @@ import path from 'path';
 
 import {
   EAS_CLI_BIN_PATH_IN_TARBALL,
+  FAKE_NPM,
   FileServer,
   createNodeModulesTarball,
   startFileServerAsync,
@@ -49,6 +50,7 @@ describe('eas-cli', () => {
     tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'eas-cli-bin-')));
     fs.mkdirSync(path.join(tempDir, 'tools'));
     fs.writeFileSync(path.join(tempDir, 'tools', 'npx'), FAKE_NPX, { mode: 0o755 });
+    fs.writeFileSync(path.join(tempDir, 'tools', 'npm'), FAKE_NPM, { mode: 0o755 });
     fs.writeFileSync(path.join(tempDir, 'fake-cli-versions-fetch.js'), FAKE_CLI_VERSIONS_FETCH);
     easCliDir = path.join(tempDir, 'eas-cli');
     server = await startFileServerAsync();
@@ -124,15 +126,15 @@ describe('eas-cli', () => {
     ]);
   });
 
-  it('runs the latest eas-cli with npx when cli-versions.json cannot be fetched', async () => {
-    const { status, lines } = await runEasCliAsync(['update']);
+  it('runs the version that latest points to with npx when cli-versions.json cannot be fetched', async () => {
+    const { status, lines } = await runEasCliAsync(['update'], { FAKE_LATEST_VERSION: '28.6.0' });
 
     expect(status).toBe(3);
     expect(lines).toEqual([
       'tool=npx',
       'NPM_CONFIG_MIN_RELEASE_AGE=0',
       'arg=-y',
-      'arg=eas-cli@latest',
+      'arg=eas-cli@28.6.0',
       'arg=update',
     ]);
   });

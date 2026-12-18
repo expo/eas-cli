@@ -8,6 +8,7 @@ import path from 'path';
 
 import {
   EAS_CLI_BIN_PATH_IN_TARBALL,
+  FAKE_NPM,
   FileServer,
   createNodeModulesTarball,
   startCloseDelimitedServerAsync,
@@ -28,6 +29,7 @@ const FAKE_EAS_CLI = 'console.log("eas-cli");\n';
 describe(resolveEasCliAsync, () => {
   let tempDir: string;
   let easCliDir: string;
+  let toolsDir: string;
   let server: FileServer;
   let tarball: Buffer;
 
@@ -35,6 +37,9 @@ describe(resolveEasCliAsync, () => {
     jest.mocked(fetchEasCliVersionsAsync).mockReset();
     tempDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eas-cli-resolver-')));
     easCliDir = path.join(tempDir, 'eas-cli');
+    toolsDir = path.join(tempDir, 'tools');
+    await fs.mkdir(toolsDir);
+    await fs.writeFile(path.join(toolsDir, 'npm'), FAKE_NPM, { mode: 0o755 });
     tarball = createNodeModulesTarball({
       workDir: tempDir,
       files: { [EAS_CLI_BIN_PATH_IN_TARBALL]: FAKE_EAS_CLI },
@@ -52,7 +57,11 @@ describe(resolveEasCliAsync, () => {
   }
 
   function getEnv(baseUrl = server.baseUrl): Record<string, string> {
-    return { [EAS_CLI_DIR_ENV]: easCliDir, [EAS_CLI_TARBALL_BASE_URL_ENV]: baseUrl };
+    return {
+      PATH: `${toolsDir}:${process.env.PATH}`,
+      [EAS_CLI_DIR_ENV]: easCliDir,
+      [EAS_CLI_TARBALL_BASE_URL_ENV]: baseUrl,
+    };
   }
 
   async function getRefusedBaseUrlAsync(): Promise<string> {
@@ -204,7 +213,22 @@ describe(resolveEasCliAsync, () => {
     }
   });
 
-  it('runs the latest eas-cli with npx without downloading when the fetch fails', async () => {
+  it('downloads the tarball of the version that latest points to when the fetch fails', async () => {
+    server.files.set('/eas-cli/eas-cli-28.6.0.tar.gz', tarball);
+    jest.mocked(fetchEasCliVersionsAsync).mockRejectedValue(new Error('fetch failed'));
+
+    const resolution = await resolveEasCliAsync({
+      env: { ...getEnv(), FAKE_LATEST_VERSION: '28.6.0' },
+    });
+
+    expect(resolution).toEqual({
+      binPath: path.join(easCliDir, '28.6.0', EAS_CLI_BIN_PATH_IN_TARBALL),
+      version: '28.6.0',
+    });
+    expect(server.requestedPaths).toEqual(['/eas-cli/eas-cli-28.6.0.tar.gz']);
+  });
+
+  it('runs the latest eas-cli with npx without downloading when the fetch and the npm lookup fail', async () => {
     server.files.set(PRODUCTION_TARBALL_PATH, tarball);
     jest.mocked(fetchEasCliVersionsAsync).mockRejectedValue(new Error('fetch failed'));
 

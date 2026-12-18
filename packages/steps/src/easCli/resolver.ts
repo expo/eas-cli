@@ -5,6 +5,9 @@ import { z } from 'zod';
 
 import { EAS_CLI_DIR_ENV, EAS_CLI_TARBALL_BASE_URL_ENV } from './envVars';
 import { installEasCliTarballAsync } from './tarball';
+import { spawnAsync } from '../utils/shell/spawn';
+
+const NPM_VIEW_TIMEOUT_MS = 30_000;
 
 const EasCliResolutionZ = z.object({ binPath: z.string().optional(), version: z.string() });
 type EasCliResolution = z.infer<typeof EasCliResolutionZ>;
@@ -26,7 +29,8 @@ export async function resolveEasCliAsync({ env }: { env: Env }): Promise<EasCliR
 }
 
 async function resolveWithoutCacheAsync(env: Env): Promise<EasCliResolution> {
-  const version = await tryFetchChannelVersionAsync(env);
+  const version =
+    (await tryFetchChannelVersionAsync(env)) ?? (await tryFetchLatestVersionAsync(env));
   if (!version) {
     return { version: 'latest' };
   }
@@ -50,6 +54,19 @@ async function tryFetchChannelVersionAsync(env: Env): Promise<string | undefined
     env.EXPO_STAGING || env.EXPO_LOCAL ? 'STAGING' : 'PRODUCTION';
   try {
     return (await fetchEasCliVersionsAsync())[channel];
+  } catch {
+    return undefined;
+  }
+}
+
+async function tryFetchLatestVersionAsync(env: Env): Promise<string | undefined> {
+  try {
+    const { stdout } = await spawnAsync('npm', ['view', 'eas-cli@latest', 'version', '--json'], {
+      env,
+      stdio: 'pipe',
+      timeout: NPM_VIEW_TIMEOUT_MS,
+    });
+    return z.string().parse(JSON.parse(stdout));
   } catch {
     return undefined;
   }
