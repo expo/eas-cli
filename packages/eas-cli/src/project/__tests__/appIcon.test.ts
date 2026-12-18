@@ -27,6 +27,38 @@ describe(findAppIconAsync, () => {
     ).resolves.toEqual({ field: 'android.icon', path: '/app/assets/android.png' });
   });
 
+  it('uses the adaptive icon with its background', async () => {
+    vol.fromJSON({ '/app/fg.png': 'fg', '/app/bg.png': 'bg' });
+
+    await expect(
+      findAppIconAsync(projectDir, {
+        ...baseExp,
+        android: { adaptiveIcon: { foregroundImage: './fg.png', backgroundImage: './bg.png' } },
+      } as ExpoConfig)
+    ).resolves.toEqual({
+      field: 'android.adaptiveIcon',
+      path: '/app/fg.png',
+      adaptiveIcon: { backgroundImagePath: '/app/bg.png', backgroundColor: null },
+    });
+  });
+
+  it('uses only PNG layers for an adaptive icon', async () => {
+    vol.fromJSON({ '/app/fg.webp': 'fg', '/app/fg.png': 'fg', '/app/bg.jpg': 'bg' });
+
+    await expect(
+      findAppIconAsync(projectDir, {
+        ...baseExp,
+        android: { adaptiveIcon: { foregroundImage: './fg.webp' } },
+      } as ExpoConfig)
+    ).resolves.toBeNull();
+    await expect(
+      findAppIconAsync(projectDir, {
+        ...baseExp,
+        android: { adaptiveIcon: { foregroundImage: './fg.png', backgroundImage: './bg.jpg' } },
+      } as ExpoConfig)
+    ).resolves.toBeNull();
+  });
+
   it('uses the light variant of ios.icon', async () => {
     vol.fromJSON({ '/app/assets/light.png': 'light' });
 
@@ -92,5 +124,36 @@ describe(getAppIconSourceAsync, () => {
         },
       ],
     });
+  });
+
+  it('changes the fingerprint when the adaptive icon background color changes', async () => {
+    vol.fromJSON({ '/app/fg.png': 'fg' });
+    const icon = (backgroundColor: string): Parameters<typeof getAppIconSourceAsync>[0] => ({
+      field: 'android.adaptiveIcon',
+      path: '/app/fg.png',
+      adaptiveIcon: { backgroundImagePath: null, backgroundColor },
+    });
+
+    const red = await getAppIconSourceAsync(icon('#FF0000'));
+    const blue = await getAppIconSourceAsync(icon('#0000FF'));
+
+    expect(red.sourceFiles).toEqual(blue.sourceFiles);
+    expect(red.fingerprint).not.toEqual(blue.fingerprint);
+  });
+
+  it('gives the same fingerprint for colors that draw the same', async () => {
+    vol.fromJSON({ '/app/fg.png': 'fg' });
+    const fingerprintOfAsync = async (backgroundColor: string | null): Promise<string> =>
+      (
+        await getAppIconSourceAsync({
+          field: 'android.adaptiveIcon',
+          path: '/app/fg.png',
+          adaptiveIcon: { backgroundImagePath: null, backgroundColor },
+        })
+      ).fingerprint;
+
+    const white = await fingerprintOfAsync('#FFFFFF');
+    await expect(fingerprintOfAsync('#fff')).resolves.toBe(white);
+    await expect(fingerprintOfAsync(null)).resolves.toBe(white);
   });
 });
