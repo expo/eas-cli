@@ -30,6 +30,7 @@ export default class ProjectIconSet extends EasCommand {
 
   static override contextDefinition = {
     ...this.ContextOptions.ProjectId,
+    ...this.ContextOptions.ProjectDir,
     ...this.ContextOptions.LoggedIn,
   };
 
@@ -40,7 +41,8 @@ export default class ProjectIconSet extends EasCommand {
     } = await this.parse(ProjectIconSet);
     const {
       projectId,
-      loggedIn: { graphqlClient },
+      projectDir,
+      loggedIn: { graphqlClient, authenticationInfo },
     } = await this.getContextAsync(ProjectIconSet, {
       nonInteractive: flags['non-interactive'],
     });
@@ -56,7 +58,12 @@ export default class ProjectIconSet extends EasCommand {
 
     const spinner = ora('Uploading project icon').start();
     try {
-      await uploadProjectIconAsync(graphqlClient, { projectId, imagePath });
+      await uploadProjectIconAsync(graphqlClient, {
+        projectId,
+        imagePath,
+        projectDir,
+        authenticationInfo,
+      });
 
       // The icon is processed asynchronously (resized and assigned to the
       // project by the server), so poll until the icon URL changes.

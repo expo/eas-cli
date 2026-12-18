@@ -8,6 +8,7 @@ import {
 } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppMutation } from '../../graphql/mutations/AppMutation';
 import Log from '../../log';
+import { exportIconComposerImageAsync, getIctoolPathAsync } from '../../project/iconComposer';
 import { uploadFileToSignedUrlAsync } from '../../uploads';
 import { Client as VcsClient } from '../../vcs/vcs';
 import { maybeUpdateProjectIconAfterBuildAsync } from '../projectIconAfterBuild';
@@ -16,6 +17,11 @@ jest.mock('fs');
 jest.mock('../../commandUtils/context/contextUtils/createGraphqlClient');
 jest.mock('../../graphql/mutations/AppMutation');
 jest.mock('../../log');
+jest.mock('../../project/iconComposer', () => ({
+  ...jest.requireActual('../../project/iconComposer'),
+  getIctoolPathAsync: jest.fn(),
+  exportIconComposerImageAsync: jest.fn(),
+}));
 jest.mock('../../uploads');
 
 const mockRequestAppIconSyncAsync = jest.mocked(AppMutation.requestAppIconSyncAsync);
@@ -41,12 +47,13 @@ function pngBytes(): Buffer {
   return PNG.sync.write(image);
 }
 
-async function runAsync(exp: ExpoConfig): Promise<void> {
+async function runAsync(exp: ExpoConfig, { onBuildServer = false } = {}): Promise<void> {
   await maybeUpdateProjectIconAfterBuildAsync(graphqlClient, {
     projectId,
     projectDir: '/app',
     exp,
     vcsClient,
+    onBuildServer,
   });
 }
 
@@ -159,6 +166,7 @@ it('uses its own GraphQL client when it gets authentication info', async () => {
     projectDir: '/app',
     exp: { name: 'My App', slug: 'my-app', icon: './assets/icon.png' },
     vcsClient,
+    onBuildServer: false,
     authenticationInfo,
   });
 
@@ -176,6 +184,80 @@ it('skips icons that builds do not include', async () => {
 
   expect(mockIsFileIgnoredAsync).toHaveBeenCalledWith('assets/icon.png');
   expect(mockRequestAppIconSyncAsync).not.toHaveBeenCalled();
+});
+
+describe('Xcode .icon files without Icon Composer', () => {
+  const exp = { name: 'My App', slug: 'my-app', ios: { icon: './assets/app.icon' } } as ExpoConfig;
+
+  beforeEach(() => {
+    vol.fromJSON({
+      '/app/assets/app.icon/icon.json': '{}',
+      '/app/assets/app.icon/Assets/logo.png': 'logo',
+    });
+    jest.mocked(getIctoolPathAsync).mockResolvedValue(null);
+    mockRequestAppIconSyncAsync.mockResolvedValue({
+      needed: true,
+      skipReason: null,
+      uploadSession,
+    });
+  });
+
+  it('sends the layer hashes and tells how to set the icon by hand', async () => {
+    await runAsync(exp);
+
+    expect(mockRequestAppIconSyncAsync.mock.calls[0][1].sourceFiles).toEqual([
+      { role: 'ICON_COMPOSER_ASSET', sha256: expect.any(String) },
+    ]);
+    expect(mockUploadAsync).not.toHaveBeenCalled();
+    expect(Log.log).toHaveBeenCalledWith(expect.stringContaining('eas project:icon:set'));
+  });
+
+  it('only logs a debug message on a build server', async () => {
+    await runAsync(exp, { onBuildServer: true });
+
+    expect(Log.log).not.toHaveBeenCalled();
+    expect(Log.debug).toHaveBeenCalled();
+  });
+});
+
+it('exports a .icon file, uploads it, and removes the exported image', async () => {
+  vol.fromJSON({
+    '/app/assets/app.icon/icon.json': '{}',
+    '/app/assets/app.icon/Assets/logo.png': 'logo',
+  });
+  jest.mocked(getIctoolPathAsync).mockResolvedValue('/usr/bin/ictool');
+  jest.mocked(exportIconComposerImageAsync).mockImplementation(async (_, { outputPath }) => {
+    vol.writeFileSync(outputPath, 'exported');
+  });
+  mockRequestAppIconSyncAsync.mockResolvedValue({ needed: true, skipReason: null, uploadSession });
+
+  await runAsync({ name: 'My App', slug: 'my-app', ios: { icon: './assets/app.icon' } });
+
+  const uploadedPath = mockUploadAsync.mock.calls[0][0];
+  expect(uploadedPath).toBe(
+    jest.mocked(exportIconComposerImageAsync).mock.calls[0][1].outputPath
+  );
+  expect(vol.existsSync(uploadedPath)).toBe(false);
+  expect(Log.withTick).toHaveBeenCalledWith(expect.stringContaining('your Xcode icon'));
+});
+
+it('removes the image when Icon Composer fails', async () => {
+  vol.fromJSON({
+    '/app/assets/app.icon/icon.json': '{}',
+    '/app/assets/app.icon/Assets/logo.png': 'logo',
+  });
+  jest.mocked(getIctoolPathAsync).mockResolvedValue('/usr/bin/ictool');
+  jest.mocked(exportIconComposerImageAsync).mockImplementation(async (_, { outputPath }) => {
+    vol.writeFileSync(outputPath, 'partial');
+    throw new Error('ictool failed');
+  });
+  mockRequestAppIconSyncAsync.mockResolvedValue({ needed: true, skipReason: null, uploadSession });
+
+  await runAsync({ name: 'My App', slug: 'my-app', ios: { icon: './assets/app.icon' } });
+
+  const outputPath = jest.mocked(exportIconComposerImageAsync).mock.calls[0][1].outputPath;
+  expect(vol.existsSync(outputPath)).toBe(false);
+  expect(mockUploadAsync).not.toHaveBeenCalled();
 });
 
 it('never throws, even for a rejection that is not an Error', async () => {
