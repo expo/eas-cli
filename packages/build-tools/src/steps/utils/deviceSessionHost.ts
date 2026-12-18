@@ -53,7 +53,6 @@ import {
   DeviceRunSessionTimeoutError,
   withDeviceRunSessionTimeoutAsync,
 } from './deviceRunSessionTimeout';
-import { EMULATOR_CAPTURE_REQUESTED_ENV } from './emulatorCapture';
 import {
   IosSimulatorRecordingUtils,
   SERVE_SIM_STOP_GRACE_PERIOD_MS,
@@ -502,11 +501,6 @@ export type DeviceSessionHostOptions = {
   networkCapture?: boolean;
   networkCaptureFields?: string[];
   /**
-   * This session type runs an expo-device-hub that can use the experimental emulator capture.
-   * Only web preview sets it; the host rejects a capture request from any other session type.
-   */
-  emulatorCapture?: boolean;
-  /**
    * The session owner's screenshot copy queue, shared with its other screenshot producers. The
    * owner closes it. Without it, the host makes and closes its own queue.
    */
@@ -680,7 +674,6 @@ async function startDeviceSessionHostInternalAsync(
     networkCaptureFields = [],
     bootEnv = {},
     preview,
-    emulatorCapture = false,
     thumbnails,
     jobSignal,
   }: DeviceSessionHostOptions,
@@ -692,15 +685,6 @@ async function startDeviceSessionHostInternalAsync(
 ): Promise<DeviceSessionHost> {
   signal?.throwIfAborted();
   const isAndroid = getDeviceSessionPlatform(runtimePlatform, env) === 'android';
-  const requestedEmulatorCapture = env[EMULATOR_CAPTURE_REQUESTED_ENV];
-  if (isAndroid && requestedEmulatorCapture && !emulatorCapture) {
-    // Other session types run the latest expo-device-hub, which ignores the capture, so the
-    // session would start without the capture that it asked for.
-    throw new UserError(
-      'EAS_EMULATOR_CAPTURE_UNSUPPORTED_SESSION',
-      `The experimental emulator capture (expo-emulator-capture@${requestedEmulatorCapture}) works only in web preview sessions for now. Remove experimental_emulator_capture_version from eas/start_android_emulator, or start a web preview session.`
-    );
-  }
   if (Object.keys(bootEnv).length > 0 && (isAndroid || !iosSimulatorUdid)) {
     throw new UserError(
       'EAS_IOS_SIMULATOR_BOOT_INVALID_INPUT',
@@ -959,9 +943,9 @@ async function startDeviceSessionHostInternalAsync(
       env: {
         ...env,
         ...bootEnv,
-        // The emulator start turns the experimental emulator capture on in the job env. Otherwise
-        // keep it off, so a Hub build with the capture on by default does not try to attach the
-        // agent with a debugger.
+        // The emulator start turns the experimental emulator capture on in the session env, in
+        // every session type. Otherwise keep it off, so a Hub build with the capture on by default
+        // does not try to attach the agent with a debugger.
         ...(isAndroid && env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE === undefined
           ? { EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '0' }
           : {}),

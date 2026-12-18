@@ -255,14 +255,6 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
     expect(options.signal).not.toBe(job.signal);
   });
 
-  it('lets the session host use the experimental emulator capture', async () => {
-    await runAsync(BuildRuntimePlatform.LINUX);
-    expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
-      ctx,
-      expect.objectContaining({ emulatorCapture: true })
-    );
-  });
-
   it.each([BuildRuntimePlatform.DARWIN, BuildRuntimePlatform.LINUX])(
     'uses preview activity to reset the configured idle timeout on %s',
     async runtimePlatform => {
@@ -525,7 +517,6 @@ describe(createStartWebPreviewRemoteSessionBuildFunction, () => {
           }
         : {}),
       packageVersion: '1.2.3',
-      emulatorCapture: true,
       disableShare: false,
       frameAncestors: [],
       corsOrigins: [],

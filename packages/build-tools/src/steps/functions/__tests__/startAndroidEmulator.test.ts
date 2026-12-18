@@ -16,7 +16,7 @@ import { resolveAndroidEmulatorLocalEgressAsync } from '../../utils/androidLocal
 import { AndroidEmulatorLogRing } from '../../../utils/androidEmulatorLogCapture';
 import { watchUnexpectedAndroidEmulatorExit } from '../../utils/androidEmulatorExits';
 import { getAndroidEmulatorLogCapture } from '../../utils/androidEmulatorLogs';
-import { installEmulatorCaptureAsync } from '../../utils/emulatorCapture';
+import { prepareEmulatorCaptureAsync } from '../../utils/emulatorCapture';
 import {
   createStartAndroidEmulatorBuildFunction,
   validateAndroidSystemImagePackage,
@@ -39,7 +39,7 @@ jest.mock('../../utils/androidEmulatorLogs');
 
 jest.mock('../../utils/emulatorCapture', () => ({
   ...jest.requireActual('../../utils/emulatorCapture'),
-  installEmulatorCaptureAsync: jest.fn(),
+  prepareEmulatorCaptureAsync: jest.fn(),
 }));
 
 jest.mock('../../../utils/AndroidEmulatorUtils', () => ({
@@ -546,7 +546,13 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
 
   describe('experimental emulator capture', () => {
     const LIBRARY = '/tmp/package/libexpo_emulator_capture.so';
-    const mockedInstall = jest.mocked(installEmulatorCaptureAsync);
+    const NVIDIA_LIBRARY = '/tmp/package/libexpo_emulator_capture_nvidia.so';
+    const mockedPrepare = jest.mocked(prepareEmulatorCaptureAsync);
+
+    /** Makes the mocked prepare return an agent with this library for every request. */
+    function prepareAgent(library: string): void {
+      mockedPrepare.mockImplementation(async request => request && { ...request, library });
+    }
 
     function captureStart(port: number) {
       return {
@@ -565,7 +571,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     }
 
     beforeEach(() => {
-      mockedInstall.mockReset().mockResolvedValue(LIBRARY);
+      mockedPrepare.mockReset();
+      prepareAgent(LIBRARY);
       mockedAndroidUtils.findFreeConsolePortAsync
         .mockReset()
         .mockResolvedValueOnce(5554)
@@ -581,18 +588,150 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
 
       await step.executeAsync();
 
-      expect(mockedInstall).toHaveBeenCalledWith({
-        version: '0.1.0',
-        env: expect.any(Object),
-        logger: expect.anything(),
-      });
+      expect(mockedPrepare).toHaveBeenCalledWith(
+        { version: '0.1.0', backend: undefined },
+        { env: expect.any(Object), logger: expect.anything() }
+      );
+      expect(mockedPrepare.mock.invocationCallOrder[0]).toBeLessThan(
+        mockedAndroidUtils.startAsync.mock.invocationCallOrder[0]
+      );
       expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith(captureStart(5554));
       expect(step.globalCtx.env).toMatchObject({
         EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
         EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: LIBRARY,
       });
+      expect(step.globalCtx.env).not.toHaveProperty('EXPO_EMULATOR_CAPTURE_BACKEND');
       expect(stepLogger(step).info).toHaveBeenCalledWith(
-        'emulator-5554 preloads expo-emulator-capture@0.1.0, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5554.sock. Later steps start expo-device-hub with the emulator capture on.'
+        'emulator-5554 preloads expo-emulator-capture@0.1.0 with the default backend, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5554.sock. The session starts expo-device-hub with the emulator capture on.'
+      );
+    });
+
+    it('starts the NVIDIA agent with the host GPU and selects the NVIDIA backend for expo-device-hub', async () => {
+      prepareAgent(NVIDIA_LIBRARY);
+      mockedAndroidUtils.startAsync
+        .mockRejectedValueOnce(new Error('emulator did not start'))
+        .mockResolvedValue(createStartResult('emulator-5556'));
+      const step = createStep(
+        {
+          experimental_emulator_capture_version: '0.2.0',
+          experimental_emulator_capture_backend: 'nvidia',
+        },
+        { TMPDIR: '/tmp/job' }
+      );
+
+      await step.executeAsync();
+
+      expect(mockedPrepare).toHaveBeenCalledWith(
+        { version: '0.2.0', backend: 'nvidia' },
+        { env: expect.any(Object), logger: expect.anything() }
+      );
+      // Every start attempt gets the same renderer arguments.
+      for (const port of [5554, 5556]) {
+        expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith({
+          ...captureStart(port),
+          extraArgs: ['-gpu', 'host', '-feature', '-Vulkan'],
+          extraEnv: {
+            LD_PRELOAD: NVIDIA_LIBRARY,
+            EXPO_EMULATOR_CAPTURE_SOCKET: `/tmp/job/expo-emulator-capture/emulator-${port}.sock`,
+          },
+        });
+      }
+      expect(step.globalCtx.env).toMatchObject({
+        EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
+        EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: NVIDIA_LIBRARY,
+        EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia',
+      });
+      expect(stepLogger(step).info).toHaveBeenCalledWith(
+        'emulator-5556 preloads expo-emulator-capture@0.2.0 with the nvidia backend, and its agent socket is /tmp/job/expo-emulator-capture/emulator-5556.sock. The session starts expo-device-hub with the emulator capture on.'
+      );
+    });
+
+    it('fails without starting the emulator when the NVIDIA capture cannot be prepared', async () => {
+      mockedPrepare.mockRejectedValue(
+        new UserError('EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE', 'No NVIDIA GPU.')
+      );
+      const step = createStep({
+        experimental_emulator_capture_version: '0.2.0',
+        experimental_emulator_capture_backend: 'nvidia',
+      });
+
+      await expect(step.executeAsync()).rejects.toThrow(
+        expect.objectContaining({ errorCode: 'EAS_EMULATOR_CAPTURE_NVIDIA_UNAVAILABLE' })
+      );
+
+      expect(mockedAndroidUtils.createAsync).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
+      expect(step.globalCtx.env).not.toHaveProperty('EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY');
+    });
+
+    it('removes a backend variable from the job env for the default backend', async () => {
+      const step = createStep(
+        { experimental_emulator_capture_version: '0.1.0' },
+        { TMPDIR: '/tmp/job', EXPO_EMULATOR_CAPTURE_BACKEND: 'nvidia' }
+      );
+
+      await step.executeAsync();
+
+      expect(mockedAndroidUtils.startAsync).toHaveBeenCalledWith(captureStart(5554));
+      expect(step.globalCtx.env).toMatchObject({
+        EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE: '1',
+        EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY: LIBRARY,
+      });
+      // expo-device-hub throws when the variable and the library select different backends.
+      expect(step.globalCtx.env).not.toHaveProperty('EXPO_EMULATOR_CAPTURE_BACKEND');
+    });
+
+    it('sets no capture variables for the NVIDIA backend on another console port', async () => {
+      prepareAgent(NVIDIA_LIBRARY);
+      mockedAndroidUtils.startAsync.mockResolvedValue(createStartResult('emulator-5560'));
+      const step = createStep(
+        {
+          experimental_emulator_capture_version: '0.2.0',
+          experimental_emulator_capture_backend: 'nvidia',
+        },
+        { TMPDIR: '/tmp/job' }
+      );
+
+      await step.executeAsync();
+
+      expect(step.globalCtx.env).not.toHaveProperty(
+        'EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE'
+      );
+      expect(step.globalCtx.env).not.toHaveProperty('EXPO_DEVICE_HUB_EMULATOR_CAPTURE_LIBRARY');
+      expect(step.globalCtx.env).not.toHaveProperty('EXPO_EMULATOR_CAPTURE_BACKEND');
+    });
+
+    it('rejects a backend without a capture version before it starts an emulator', async () => {
+      await expect(
+        createStep({ experimental_emulator_capture_backend: 'nvidia' }).executeAsync()
+      ).rejects.toThrow(
+        'experimental_emulator_capture_backend needs experimental_emulator_capture_version'
+      );
+
+      expect(mockedPrepare).not.toHaveBeenCalled();
+      expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
+    });
+
+    it('rejects a backend other than nvidia', async () => {
+      await expect(
+        createStep({
+          experimental_emulator_capture_version: '0.2.0',
+          experimental_emulator_capture_backend: 'amd',
+        }).executeAsync()
+      ).rejects.toThrow('experimental_emulator_capture_backend must be "nvidia"');
+
+      expect(mockedPrepare).not.toHaveBeenCalled();
+    });
+
+    it('uses the default backend for an empty backend input', async () => {
+      await createStep({
+        experimental_emulator_capture_version: '0.1.0',
+        experimental_emulator_capture_backend: '',
+      }).executeAsync();
+
+      expect(mockedPrepare).toHaveBeenCalledWith(
+        { version: '0.1.0', backend: undefined },
+        expect.anything()
       );
     });
 
@@ -664,8 +803,8 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       expect(mockedAndroidUtils.startAsync).toHaveBeenNthCalledWith(2, captureStart(5556));
     });
 
-    it('starts the emulator as without the input when the install fails', async () => {
-      mockedInstall.mockResolvedValue(undefined);
+    it('starts the emulator as without the input when no agent is prepared', async () => {
+      mockedPrepare.mockResolvedValue(undefined);
       const step = createStep({ experimental_emulator_capture_version: '0.1.0' });
 
       await step.executeAsync();
@@ -680,19 +819,16 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
       });
       expect(mockedAndroidUtils.findFreeConsolePortAsync).not.toHaveBeenCalled();
       expect(step.globalCtx.env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE).toBeUndefined();
-      // The session step still rejects session types without the capture.
-      expect(step.globalCtx.env.EAS_EXPERIMENTAL_EMULATOR_CAPTURE_VERSION).toBe('0.1.0');
     });
 
-    it('installs nothing without the input', async () => {
+    it('prepares no agent without the input', async () => {
       const step = createStep();
 
       await step.executeAsync();
 
-      expect(mockedInstall).not.toHaveBeenCalled();
+      expect(mockedPrepare).toHaveBeenCalledWith(undefined, expect.anything());
       expect(mockedAndroidUtils.findFreeConsolePortAsync).not.toHaveBeenCalled();
       expect(step.globalCtx.env.EXPO_DEVICE_HUB_EXPERIMENTAL_EMULATOR_CAPTURE).toBeUndefined();
-      expect(step.globalCtx.env.EAS_EXPERIMENTAL_EMULATOR_CAPTURE_VERSION).toBeUndefined();
     });
 
     it('rejects the capture for more than one emulator before it starts one', async () => {
@@ -700,7 +836,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         createStep({ experimental_emulator_capture_version: '0.1.0', count: 2 }).executeAsync()
       ).rejects.toThrow('experimental_emulator_capture_version supports one emulator');
 
-      expect(mockedInstall).not.toHaveBeenCalled();
+      expect(mockedPrepare).not.toHaveBeenCalled();
       expect(mockedAndroidUtils.startAsync).not.toHaveBeenCalled();
     });
 
@@ -709,7 +845,7 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
         createStep({ experimental_emulator_capture_version: 'npm:other@1.0.0' }).executeAsync()
       ).rejects.toThrow('must be an npm version or dist-tag of expo-emulator-capture');
 
-      expect(mockedInstall).not.toHaveBeenCalled();
+      expect(mockedPrepare).not.toHaveBeenCalled();
     });
   });
 

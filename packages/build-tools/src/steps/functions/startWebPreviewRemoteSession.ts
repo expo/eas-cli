@@ -145,7 +145,6 @@ export function createStartWebPreviewRemoteSessionBuildFunction(
             ...(signal ? { jobSignal: signal } : {}),
             onStartupError: error => startupAbortController.abort(error),
             packageVersion: resolvedPackageVersion,
-            emulatorCapture: true,
             disableShare: inputs.public_preview?.value === false,
             privatePreviewUrl: inputs.private_preview_url?.value as string | undefined,
             frameAncestors: parseFrameAncestorsInput(inputs.frame_ancestors?.value),
