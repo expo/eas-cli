@@ -15,7 +15,10 @@ async function writeStateAsync(state: object): Promise<void> {
 
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
-  jest.mocked(spawn).mockResolvedValue({ stdout: 'current-boot\n' } as never);
+  jest
+    .mocked(spawn)
+    .mockReset()
+    .mockResolvedValue({ stdout: 'current-boot\n' } as never);
 });
 afterEach(() => {
   Object.defineProperty(process, 'platform', platform);
@@ -109,6 +112,77 @@ it('stops waiting when the job is cancelled', async () => {
   const waiting = waitForWarmSimulatorCleanupAsync({}, { pollMs: 5, signal: controller.signal });
   controller.abort(new Error('cancelled'));
   await expect(waiting).rejects.toThrow('cancelled');
+});
+
+it('rejects immediately when already aborted', async () => {
+  await writeStateAsync({ status: 'disabled' });
+  const controller = new AbortController();
+  controller.abort(new Error('already cancelled'));
+  await expect(
+    waitForWarmSimulatorCleanupAsync({}, { pollMs: 5, signal: controller.signal })
+  ).rejects.toThrow('already cancelled');
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it('stops waiting mid-poll when cancelled', async () => {
+  await writeStateAsync({ status: 'stopping' });
+  const controller = new AbortController();
+  const waiting = waitForWarmSimulatorCleanupAsync(
+    {},
+    { timeoutMs: 10_000, pollMs: 5_000, signal: controller.signal }
+  );
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort(new Error('cancelled mid-poll'));
+  await expect(waiting).rejects.toThrow('cancelled mid-poll');
+});
+
+it('returns unconfirmed once an unclaimed forced stop is recorded for the current boot', async () => {
+  await writeStateAsync({ status: 'stopping' });
+  let settled = false;
+  let result: unknown;
+  const waiting = waitForWarmSimulatorCleanupAsync({}, { pollMs: 5 }).then(value => {
+    settled = true;
+    result = value;
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(settled).toBe(false);
+  await writeStateAsync({
+    status: 'stopping',
+    forcedStopAttempted: true,
+    error: 'Graceful warm Simulator cleanup timed out after 30 seconds.',
+  });
+  await waiting;
+  expect(result).toBe('unconfirmed');
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+it('ignores an unclaimed forced stop from an earlier boot', async () => {
+  await writeStateAsync({
+    status: 'stopping',
+    forcedStopAttempted: true,
+    bootUuid: 'old-boot',
+  });
+  let settled = false;
+  const waiting = waitForWarmSimulatorCleanupAsync({}, { pollMs: 5 }).then(value => {
+    settled = true;
+    return value;
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(settled).toBe(false);
+  await writeStateAsync({ status: 'stopping', forcedStopAttempted: true });
+  await expect(waiting).resolves.toBe('unconfirmed');
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { status: 'stopping', forcedStopAttempted: true, engine: 'serve-sim' },
+  { status: 'ready', forcedStopAttempted: true },
+  { status: 'stopping', error: 'cleanup stalled' },
+])('fails closed when state is %j instead of disabled or unclaimed forced stop', async state => {
+  await writeStateAsync(state);
+  await expect(waitForWarmSimulatorCleanupAsync({}, { timeoutMs: 20, pollMs: 5 })).rejects.toThrow(
+    'Warm Simulator cleanup did not finish'
+  );
 });
 
 it('does not wait for a job that uses the warm Simulator', async () => {
