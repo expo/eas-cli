@@ -10841,7 +10841,7 @@ __metadata:
     form-data: "npm:^4.0.4"
     fs-extra: "npm:11.2.0"
     getenv: "npm:1.0.0"
-    gradle-to-js: "npm:3.0.3"
+    gradle-to-js: "npm:3.0.4"
     graphql: "npm:16.15.0"
     graphql-tag: "npm:2.12.6"
     https-proxy-agent: "npm:7.0.6"
@@ -12344,12 +12344,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"gradle-to-js@npm:3.0.3":
-  version: 3.0.3
-  resolution: "gradle-to-js@npm:3.0.3"
+"gradle-to-js@npm:3.0.4":
+  version: 3.0.4
+  resolution: "gradle-to-js@npm:3.0.4"
   bin:
     gradle-to-js: cli.js
-  checksum: 10c0/201125fe85e776b77336b16cba0f59d9e7ebef3f008c2cdf445ada56ea148c1f7ec3d173af7fc86766e469ad8533f12e01a0d6c04c4088dfb13810acf6d98461
+  checksum: 10c0/e6ac8bbe7ccb55ad9f96b50ad8772cdc0ce861c3a127ef9851d4034b6a0b8ff1536217b0f0d42d361c815fd8f0c39ce4ac9bb142d2c3754d3052dc56a638e3f1
   languageName: node
   linkType: hard
 
