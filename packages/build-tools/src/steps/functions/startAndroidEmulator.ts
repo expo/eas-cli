@@ -582,11 +582,13 @@ export async function startAndroidEmulatorAsync({
   let serialId = null;
   // Set by the attempt that starts; the cast keeps the type wide after the retry callback.
   let captureLaunch = undefined as { consolePort: number; socketPath: string } | undefined;
+  // No retry in snapshot mode: a failed start can leave an emulator process that the
+  // worker cannot wait for, and the next attempt must not start the same AVD before it exits.
+  const maxAttempts = snapshotDeviceName ? 1 : ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS.length;
   await retryAsync(
     async attemptCount => {
       const timeoutMs = ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS[attemptCount];
       const attempt = attemptCount + 1;
-      const maxAttempts = ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS.length;
       const attemptSuffix = attempt > 1 ? ` (attempt ${attempt}/${maxAttempts})` : '';
       let attemptSerialId = null;
       // An exit during a start attempt fails that attempt, which is cleaned up and retried, so
@@ -704,9 +706,7 @@ export async function startAndroidEmulatorAsync({
     {
       logger,
       retryOptions: {
-        // No retry in snapshot mode: a failed start can leave an emulator process that the
-        // worker cannot wait for, and the next attempt must not start the same AVD before it exits.
-        retries: snapshotDeviceName ? 0 : ANDROID_STARTUP_RETRIES_COUNT,
+        retries: maxAttempts - 1,
         retryIntervalMs: 1_000,
       },
       shouldRetry: isRetryableEmulatorStartupError,

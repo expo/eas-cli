@@ -285,11 +285,14 @@ describe(createStartAndroidEmulatorBuildFunction, () => {
     it('makes one attempt and stops only the emulator that the attempt started', async () => {
       mockedAndroidUtils.startAsync.mockResolvedValueOnce(createStartResult('emulator-5554'));
       mockedAndroidUtils.waitForReadyAsync.mockRejectedValueOnce(new Error('boot timed out'));
+      const step = createStep({ snapshot_device_name: 'ExpoMediumPhone' });
 
-      await expect(
-        createStep({ snapshot_device_name: 'ExpoMediumPhone' }).executeAsync()
-      ).rejects.toThrow('boot timed out');
+      await expect(step.executeAsync()).rejects.toThrow('boot timed out');
 
+      expect(stepLogger(step).warn).toHaveBeenCalledWith(
+        expect.anything(),
+        'ExpoMediumPhone failed to start on attempt 1/1.'
+      );
       expect(mockedAndroidUtils.startAsync).toHaveBeenCalledTimes(1);
       expect(mockedAndroidUtils.stopAsync).toHaveBeenCalledTimes(1);
       expect(mockedAndroidUtils.stopAsync).toHaveBeenCalledWith({
