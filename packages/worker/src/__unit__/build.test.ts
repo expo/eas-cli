@@ -86,4 +86,23 @@ describe(build, () => {
       expect.objectContaining({ reason: 'failed with **************' })
     );
   });
+
+  it.each([
+    ['reports', 'a build job with a builder and steps', { builder: Builder.XCODE }, 1],
+    ['does not report', 'an Expo build with steps', {}, 0],
+  ])('%s the failure of %s to analytics', async (_verb, _description, jobOverrides, callCount) => {
+    jest.mocked(Builders.iosBuilder).mockRejectedValueOnce(new Error('A step failed.'));
+
+    await expect(
+      build({
+        ctx: createContext({ platform: Platform.IOS, mode: BuildMode.CUSTOM, ...jobOverrides }),
+        buildId: 'id',
+        analytics,
+      })
+    ).rejects.toThrow('A step failed.');
+
+    expect(
+      analytics.logEvent.mock.calls.filter(([event]: [string]) => event === 'fail')
+    ).toHaveLength(callCount);
+  });
 });

@@ -145,6 +145,11 @@ export const EnvironmentSecretZ = z.object({
   type: z.nativeEnum(EnvironmentSecretType),
 });
 
+const StepsSchema = Joi.array()
+  .items(Joi.any())
+  .required()
+  .custom(steps => validateSteps(steps), 'steps validation');
+
 export type Hooks = Record<string, Step[]>;
 export const HooksSchema = Joi.object().pattern(
   Joi.string(),
@@ -450,10 +455,7 @@ export const CustomBuildConfigSchema = Joi.object().when('.mode', {
     }),
     otherwise: Joi.object({
       customBuildConfig: Joi.any().strip(),
-      steps: Joi.array()
-        .items(Joi.any())
-        .required()
-        .custom(steps => validateSteps(steps), 'steps validation'),
+      steps: StepsSchema,
     }),
   }),
   otherwise: Joi.object({
@@ -471,10 +473,22 @@ export const BuilderJobForbiddenKeys = {
   buildArtifactPaths: Joi.forbidden(),
   username: Joi.forbidden(),
   customBuildConfig: Joi.forbidden(),
-  steps: Joi.forbidden(),
-  outputs: Joi.forbidden(),
   experimental: Joi.forbidden(),
   githubTriggerOptions: Joi.forbidden(),
+};
+
+export const BuilderJobModeKeys = {
+  mode: Joi.string().valid(BuildMode.BUILD, BuildMode.CUSTOM).default(BuildMode.BUILD),
+  steps: Joi.when('mode', {
+    is: BuildMode.CUSTOM,
+    then: StepsSchema,
+    otherwise: Joi.forbidden(),
+  }),
+  outputs: Joi.when('mode', {
+    is: BuildMode.CUSTOM,
+    then: JobOutputsSchema,
+    otherwise: Joi.forbidden(),
+  }),
 };
 
 export enum EasCliNpmTags {
