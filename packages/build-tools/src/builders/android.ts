@@ -2,9 +2,9 @@ import { Android, BuildMode, BuildPhase, Workflow } from '@expo/eas-build-job';
 import nullthrows from 'nullthrows';
 import path from 'path';
 
+import { runBuilderWorkflowAsync } from './builderWorkflow';
 import { runBuilderWithHooksAsync } from './common';
 import { runCustomBuildAsync } from './custom';
-import { runGradleBuildAsync } from './gradle';
 import { restoreCredentials } from '../android/credentials';
 import {
   ensureLFLineEndingsInGradlewScript,
@@ -47,7 +47,7 @@ import { prepareExecutableAsync } from '../utils/prepareBuildExecutable';
 
 export default async function androidBuilder(ctx: BuildContext<Android.Job>): Promise<Artifacts> {
   if (ctx.job.builder !== undefined) {
-    return await runGradleBuildAsync(ctx);
+    return await runBuilderWorkflowAsync(ctx);
   }
   if (ctx.job.mode === BuildMode.BUILD) {
     await prepareExecutableAsync(ctx);

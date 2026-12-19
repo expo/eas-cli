@@ -1,4 +1,4 @@
-import { Android, UserError } from '@expo/eas-build-job';
+import { Android, BuildJob, UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
@@ -20,7 +20,7 @@ import { resolveStoredAndroidKeystoreAsync } from '../../utils/android/credentia
 const KEYSTORE_PASSWORD_ENV = 'EAS_KEYSTORE_PASSWORD';
 
 export function createConfigureGradleSigningBuildFunction(
-  ctx: CustomBuildContext<Android.Job>
+  ctx: CustomBuildContext<BuildJob>
 ): BuildFunction {
   return new BuildFunction({
     namespace: 'eas',

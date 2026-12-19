@@ -1,20 +1,13 @@
-import { Ios, Step } from '@expo/eas-build-job';
-import {
-  BuildStepGlobalContext,
-  BuildWorkflow,
-  StepsConfigParser,
-  createLocalCompositeFunctionLoader,
-} from '@expo/steps';
-import path from 'node:path';
+import { BuildJob, Platform } from '@expo/eas-build-job';
+import { BuildStep, BuildStepGlobalContext } from '@expo/steps';
+import assert from 'node:assert';
 
-import { runBuilderWorkflowAsync } from './builderWorkflow';
-import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
-import { findAndUploadXcodeBuildLogsAsync } from '../ios/xcodeBuildLogs';
-import { getEasFunctions } from '../steps/easFunctions';
+import { createCheckoutBuildFunction } from '../steps/functions/checkout';
 import { createIncrementRemoteBuildNumberBuildFunction } from '../steps/functions/incrementRemoteBuildNumber';
 import { createPrepareIosCredentialsBuildFunction } from '../steps/functions/prepareIosCredentials';
 import { createUpdateRemoteBuildMetadataBuildFunction } from '../steps/functions/updateRemoteBuildMetadata';
+import { createUploadArtifactBuildFunction } from '../steps/functions/uploadArtifact';
 import { createVerifyIosAppBuildFunction } from '../steps/functions/verifyIosApp';
 import { createBuildXcodeProjectBuildFunction } from '../steps/functions/xcode/buildXcodeProject';
 import { createConfigureXcodeSigningBuildFunction } from '../steps/functions/xcode/configureXcodeSigning';
@@ -22,61 +15,56 @@ import { createDetectXcodeProjectBuildFunction } from '../steps/functions/xcode/
 import { createInstallXcodePodsBuildFunction } from '../steps/functions/xcode/installXcodePods';
 import { createSetXcodeBuildNumberBuildFunction } from '../steps/functions/xcode/setXcodeBuildNumber';
 
-export async function runXcodeBuildAsync(ctx: BuildContext<Ios.Job>): Promise<Artifacts> {
-  return await runBuilderWorkflowAsync(ctx, createXcodeWorkflowAsync, async () => {
-    await findAndUploadXcodeBuildLogsAsync(ctx, { logger: ctx.logger });
-  });
-}
-
-export async function createXcodeWorkflowAsync(
-  globalContext: BuildStepGlobalContext,
-  customBuildCtx: CustomBuildContext<Ios.Job>,
-  hooks: Ios.Job['hooks']
-): Promise<BuildWorkflow> {
-  const { job } = customBuildCtx;
-  const steps: Step[] = [
-    { uses: 'eas/checkout' },
-    { uses: 'eas/install_xcode_pods', working_directory: job.projectDirectory },
-    {
+export function createXcodeBuildSteps(
+  globalCtx: BuildStepGlobalContext,
+  ctx: CustomBuildContext<BuildJob>
+): BuildStep[] {
+  const { job } = ctx;
+  assert(job.platform === Platform.IOS, 'The Xcode builder builds iOS jobs only.');
+  return [
+    createCheckoutBuildFunction().createBuildStepFromFunctionCall(globalCtx),
+    createInstallXcodePodsBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
+      workingDirectory: job.projectDirectory,
+    }),
+    createDetectXcodeProjectBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
       id: 'detect_xcode_project',
-      uses: 'eas/detect_xcode_project',
-      working_directory: job.projectDirectory,
-      with: {
+      workingDirectory: job.projectDirectory,
+      callInputs: {
         project_file: job.projectFile,
         scheme: job.scheme,
         build_configuration: job.buildConfiguration,
         expected_identifier: job.appIdentifier,
         read_version: job.autoIncrement,
       },
-    },
+    }),
     ...(job.simulator
       ? []
       : [
-          {
+          createPrepareIosCredentialsBuildFunction(ctx).createBuildStepFromFunctionCall(globalCtx, {
             id: 'prepare_ios_credentials',
-            uses: 'eas/prepare_ios_credentials',
-            with: {
+            callInputs: {
               targets: '${{ steps.detect_xcode_project.outputs.targets }}',
               distribution: job.distribution,
               enterprise_provisioning: job.enterpriseProvisioning,
             },
-          },
+          }),
         ]),
     ...(job.autoIncrement
       ? [
-          {
-            id: 'increment_remote_build_number',
-            uses: 'eas/increment_remote_build_number',
-            with: {
-              application_identifier:
-                '${{ steps.detect_xcode_project.outputs.application_identifier }}',
-              current_build_number: '${{ steps.detect_xcode_project.outputs.build_number }}',
-              app_version: '${{ steps.detect_xcode_project.outputs.app_version }}',
-            },
-          },
-          {
-            uses: 'eas/set_xcode_build_number',
-            with: {
+          createIncrementRemoteBuildNumberBuildFunction(ctx).createBuildStepFromFunctionCall(
+            globalCtx,
+            {
+              id: 'increment_remote_build_number',
+              callInputs: {
+                application_identifier:
+                  '${{ steps.detect_xcode_project.outputs.application_identifier }}',
+                current_build_number: '${{ steps.detect_xcode_project.outputs.build_number }}',
+                app_version: '${{ steps.detect_xcode_project.outputs.app_version }}',
+              },
+            }
+          ),
+          createSetXcodeBuildNumberBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
+            callInputs: {
               xcodeproj_path: '${{ steps.detect_xcode_project.outputs.xcodeproj_path }}',
               build_configuration: '${{ steps.detect_xcode_project.outputs.build_configuration }}',
               targets: '${{ steps.detect_xcode_project.outputs.targets }}',
@@ -84,16 +72,15 @@ export async function createXcodeWorkflowAsync(
                 '${{ steps.detect_xcode_project.outputs.editable_info_plist_paths }}',
               build_number: '${{ steps.increment_remote_build_number.outputs.build_number }}',
             },
-          },
+          }),
         ]
       : []),
     ...(job.simulator
       ? []
       : [
-          {
+          createConfigureXcodeSigningBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
             id: 'configure_xcode_signing',
-            uses: 'eas/configure_xcode_signing',
-            with: {
+            callInputs: {
               xcodeproj_path: '${{ steps.detect_xcode_project.outputs.xcodeproj_path }}',
               build_configuration: '${{ steps.detect_xcode_project.outputs.build_configuration }}',
               sdk: '${{ steps.detect_xcode_project.outputs.sdk }}',
@@ -101,13 +88,12 @@ export async function createXcodeWorkflowAsync(
               installed_credentials:
                 '${{ steps.prepare_ios_credentials.outputs.installed_credentials }}',
             },
-          },
+          }),
         ]),
-    {
+    createBuildXcodeProjectBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
       id: 'build_xcode_project',
-      uses: 'eas/build_xcode_project',
-      working_directory: job.projectDirectory,
-      with: {
+      workingDirectory: job.projectDirectory,
+      callInputs: {
         project_file: '${{ steps.detect_xcode_project.outputs.project_file }}',
         scheme: '${{ steps.detect_xcode_project.outputs.scheme }}',
         build_configuration: '${{ steps.detect_xcode_project.outputs.build_configuration }}',
@@ -121,11 +107,10 @@ export async function createXcodeWorkflowAsync(
               entitlements_path: '${{ steps.configure_xcode_signing.outputs.entitlements_path }}',
             }),
       },
-    },
-    {
+    }),
+    createVerifyIosAppBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
       id: 'verify_ios_app',
-      uses: 'eas/verify_ios_app',
-      with: {
+      callInputs: {
         archive_path: '${{ steps.build_xcode_project.outputs.archive_path }}',
         expected_sdk: '${{ steps.detect_xcode_project.outputs.sdk }}',
         expected_identifier: job.appIdentifier,
@@ -133,43 +118,20 @@ export async function createXcodeWorkflowAsync(
           ? '${{ steps.increment_remote_build_number.outputs.build_number }}'
           : undefined,
       },
-    },
-    {
-      uses: 'eas/update_remote_build_metadata',
-      with: {
+    }),
+    createUpdateRemoteBuildMetadataBuildFunction(ctx).createBuildStepFromFunctionCall(globalCtx, {
+      callInputs: {
         app_name: '${{ steps.verify_ios_app.outputs.app_name }}',
         application_identifier: '${{ steps.verify_ios_app.outputs.application_identifier }}',
         app_version: '${{ steps.verify_ios_app.outputs.app_version }}',
         build_number: '${{ steps.verify_ios_app.outputs.build_number }}',
       },
-    },
-    {
-      uses: 'eas/upload_artifact',
-      with: {
+    }),
+    createUploadArtifactBuildFunction(ctx).createBuildStepFromFunctionCall(globalCtx, {
+      callInputs: {
         type: 'application-archive',
         path: '${{ steps.build_xcode_project.outputs.archive_path }}',
       },
-    },
+    }),
   ];
-
-  return await new StepsConfigParser(globalContext, {
-    steps,
-    hooks,
-    externalFunctions: [
-      ...getEasFunctions(customBuildCtx),
-      createInstallXcodePodsBuildFunction(),
-      createDetectXcodeProjectBuildFunction(),
-      createPrepareIosCredentialsBuildFunction(customBuildCtx),
-      createIncrementRemoteBuildNumberBuildFunction(customBuildCtx),
-      createSetXcodeBuildNumberBuildFunction(),
-      createConfigureXcodeSigningBuildFunction(),
-      createBuildXcodeProjectBuildFunction(),
-      createVerifyIosAppBuildFunction(),
-      createUpdateRemoteBuildMetadataBuildFunction(customBuildCtx),
-    ],
-    loadCompositeFunction: createLocalCompositeFunctionLoader(
-      path.join(customBuildCtx.projectSourceDirectory, job.projectRootDirectory ?? '.'),
-      { logger: customBuildCtx.logger }
-    ),
-  }).parseAsync();
 }

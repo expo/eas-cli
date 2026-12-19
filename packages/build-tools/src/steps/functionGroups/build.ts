@@ -5,9 +5,11 @@ import {
   BuildStepGlobalContext,
   BuildStepInput,
   BuildStepInputValueTypeName,
+  errors,
 } from '@expo/steps';
 import path from 'path';
 
+import { createStepsByBuilder } from '../../builders/builderSteps';
 import { shouldUseEagerBundle } from '../../common/eagerBundle';
 import { CustomBuildContext } from '../../customBuildContext';
 import { shouldUploadEmbeddedBundle } from '../../utils/expoUpdatesEmbedded';
@@ -57,6 +59,16 @@ export function createEasBuildBuildFunctionGroup(
       }),
     ],
     createBuildStepsFromFunctionGroupCall: (globalCtx, { inputs }) => {
+      const { builder } = buildToolsContext.job;
+      if (builder !== undefined) {
+        if (inputs.working_directory?.rawValue !== undefined) {
+          throw new errors.BuildConfigError(
+            '"eas/build" does not take "working_directory" in a build job with "builder". Set "project_directory" in the "params" of the job.'
+          );
+        }
+        return createStepsByBuilder[builder](globalCtx, buildToolsContext);
+      }
+
       const workingDirectory = inputs.working_directory?.getValue({
         interpolationContext: globalCtx.getInterpolationContext(),
       }) as string | undefined;
