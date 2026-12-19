@@ -98,8 +98,11 @@ async function waitForLauncherStateFileAsync(signal?: AbortSignal): Promise<stri
 }
 
 /** Stops warmup; resolves only after the launcher confirms cleanup. */
-export async function stopWarmSimulatorAsync(env: BuildStepEnv): Promise<void> {
+export async function stopWarmSimulatorAsync(
+  env: BuildStepEnv,
+  { adopted = false }: { adopted?: boolean } = {}
+): Promise<void> {
   if (process.platform === 'darwin') {
-    await runSimulatorLauncherAsync(['stop'], { env });
+    await runSimulatorLauncherAsync(adopted ? ['stop', '--adopted'] : ['stop'], { env });
   }
 }

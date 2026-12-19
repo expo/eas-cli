@@ -8,6 +8,7 @@ import { getConfiguredToolVersions } from '../utils/packageSpecs';
 import {
   type ChildProcessHandle,
   commands,
+  isProcessRunningWithStartTimeAsync,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
 import { startServeSim, waitForServeSimReadyAsync } from '../utils/serveSim';
@@ -686,4 +687,142 @@ it('stop joins a pending manifest read and never starts a late native process', 
   await expect(preparing).rejects.toThrow();
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(startServeSim).not.toHaveBeenCalled();
+});
+
+it('uses the default grace period for unadopted stops and the extended grace period once prepare-tools begins', async () => {
+  const unadopted = createSession();
+  await unadopted.prepareAsync();
+  await unadopted.claimAsync({ engine: 'serve-sim' });
+  await unadopted.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server);
+
+  jest.mocked(stopProcessAndDescendantsAsync).mockClear();
+  const interruptedAdopt = createSession();
+  await interruptedAdopt.prepareAsync();
+  await interruptedAdopt.claimAsync({ engine: 'serve-sim' });
+  jest.mocked(waitForServeSimReadyAsync).mockRejectedValueOnce(new Error('adoption interrupted'));
+  await expect(interruptedAdopt.prepareToolsAsync()).rejects.toThrow('adoption interrupted');
+  await interruptedAdopt.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 130_000);
+
+  jest.mocked(stopProcessAndDescendantsAsync).mockClear();
+  const adopted = createSession();
+  await adopted.prepareAsync();
+  await adopted.claimAsync({ engine: 'serve-sim' });
+  await adopted.prepareToolsAsync();
+  await adopted.stopAsync();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(server, false, 130_000);
+});
+
+it('retains verified serve-sim identity before launcher cache priming finishes', async () => {
+  const priming = deferred<string>();
+  const run = jest.mocked(commands.runAsync).getMockImplementation()!;
+  jest.mocked(commands.runAsync).mockImplementation(async (file, args, signal) => {
+    if (file === 'bun') {
+      return await priming.promise;
+    }
+    return await run(file, args, signal);
+  });
+  const session = createSession();
+  const preparing = session.prepareAsync().catch(error => error);
+  await until(() => jest.mocked(commands.runAsync).mock.calls.some(([file]) => file === 'bun'));
+  Object.assign(server.child, { exitCode: 1 });
+  jest.mocked(isProcessRunningWithStartTimeAsync).mockResolvedValueOnce(true);
+  priming.reject(new Error('priming cancelled'));
+  const stopping = session.stopAsync();
+  await expect(stopping).rejects.toThrow(
+    /Warm serve-sim process 10 is still running outside its launcher process group/
+  );
+  await preparing;
+});
+
+it('triggers unexpected failure immediately when serve-sim wrapper exits after readiness', async () => {
+  const { EventEmitter } = await import('node:events');
+  const emitterChild = Object.assign(new EventEmitter(), {
+    pid: 10,
+    exitCode: null,
+    signalCode: null,
+  }) as unknown as ChildProcess;
+  const emitterServer = { child: emitterChild, resultPromise: new Promise<string>(() => {}) };
+  jest.mocked(startServeSim).mockReturnValueOnce(emitterServer);
+  const session = createSession();
+  await session.prepareAsync();
+  emitterChild.emit('exit', 1, null);
+  expect(onPreparationFailure).toHaveBeenCalledWith(new Error('serve-sim exited unexpectedly.'));
+  await session.stopAsync();
+});
+
+it('fails closed when known serve-sim PID survives outside its launcher process group', async () => {
+  const session = createSession();
+  await session.prepareAsync();
+  Object.assign(server.child, { exitCode: 1 });
+  jest.mocked(isProcessRunningWithStartTimeAsync).mockResolvedValueOnce(true);
+  await expect(session.stopAsync()).rejects.toThrow(
+    /Warm serve-sim process 10 is still running outside its launcher process group/
+  );
+});
+
+it('stops serve-sim in parallel with tools and still retries failed retired tools after server clears', async () => {
+  const argentStop = deferred();
+  let argentStops = 0;
+  jest.mocked(createArgentTool).mockImplementation(() => ({
+    name: 'argent',
+    startAsync: jest.fn(async () => undefined),
+    stopAsync: jest.fn(async () => {
+      argentStops++;
+      if (argentStops === 1) {
+        await argentStop.promise;
+        throw new Error('retirement failed');
+      }
+    }),
+  }));
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'serve-sim' });
+  const stopping = session.stopAsync();
+  await until(() =>
+    jest.mocked(stopProcessAndDescendantsAsync).mock.calls.some(([handle]) => handle === server)
+  );
+  // Server stop already started and finished while argent retirement is still pending.
+  argentStop.resolve();
+  await stopping;
+  expect(argentStops).toBe(2);
+});
+
+it('stops serve-sim while Expo Go preinstall is still draining, then shuts down Simulators after both finish', async () => {
+  const preinstallDrain = deferred();
+  const preinstall = startExpoGoPreinstall(controller.signal);
+  jest.mocked(preinstall.stopAsync).mockReturnValue(preinstallDrain.promise);
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'serve-sim' });
+  let stopped = false;
+  const stopping = session.stopAsync().then(() => {
+    stopped = true;
+  });
+  try {
+    await until(() =>
+      jest.mocked(stopProcessAndDescendantsAsync).mock.calls.some(([handle]) => handle === server)
+    );
+    expect(stopped).toBe(false);
+    expect(shutdownSimulatorAsync).not.toHaveBeenCalled();
+    preinstallDrain.resolve();
+    await stopping;
+    expect(shutdownSimulatorAsync).toHaveBeenCalledWith('DUO');
+    expect(shutdownSimulatorAsync).toHaveBeenCalledWith('PHONE18');
+  } finally {
+    preinstallDrain.resolve();
+    await stopping;
+  }
+});
+
+it('includes underlying error messages in the cleanup AggregateError', async () => {
+  jest
+    .mocked(stopProcessAndDescendantsAsync)
+    .mockRejectedValueOnce(new Error('argent process group still running'));
+  const session = createSession();
+  await session.prepareAsync();
+  await expect(session.stopAsync()).rejects.toThrow(
+    /cleanup could not be confirmed.*argent process group still running/
+  );
 });

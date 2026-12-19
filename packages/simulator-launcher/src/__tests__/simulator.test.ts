@@ -71,3 +71,32 @@ test('a claim can cancel boot observation without issuing a native command', asy
     run.mockRestore();
   }
 });
+
+test('shutdownSimulatorAsync polls transient Shutting Down state until Shutdown and fails on Booted', async () => {
+  const { commands } = await import('../utils/processes');
+  const { shutdownSimulatorAsync } = await import('../utils/simulator');
+  let polls = 0;
+  const run = jest.spyOn(commands, 'runAsync').mockImplementation(async (_file, args) => {
+    if (args.includes('shutdown')) {
+      throw new Error('Unable to shutdown device in current state: Shutting Down');
+    }
+    polls++;
+    return JSON.stringify({
+      devices: { ios: [{ udid: 'DUO', state: polls < 2 ? 'Shutting Down' : 'Shutdown' }] },
+    });
+  });
+  try {
+    await expect(shutdownSimulatorAsync('DUO')).resolves.toBeUndefined();
+    expect(polls).toBe(2);
+
+    run.mockImplementation(async (_file, args) => {
+      if (args.includes('shutdown')) {
+        throw new Error('shutdown failed');
+      }
+      return JSON.stringify({ devices: { ios: [{ udid: 'DUO', state: 'Booted' }] } });
+    });
+    await expect(shutdownSimulatorAsync('DUO')).rejects.toThrow('shutdown failed');
+  } finally {
+    run.mockRestore();
+  }
+});
