@@ -673,15 +673,47 @@ describe('Ios.JobSchema', () => {
     expect(value.mode).toBe(BuildMode.BUILD);
   });
 
-  test.each([BuildMode.RESIGN, BuildMode.CUSTOM, BuildMode.REPACK])(
-    'Xcode job rejects mode %s',
-    mode => {
-      const job = createXcodeJob({ mode });
+  test.each([BuildMode.RESIGN, BuildMode.REPACK])('Xcode job rejects mode %s', mode => {
+    const job = createXcodeJob({ mode });
 
-      const { error } = Ios.JobSchema.validate(job, joiOptions);
-      expect(error?.message).toBe('"mode" must be [build]');
-    }
-  );
+    const { error } = Ios.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toBe('"mode" must be one of [build, custom]');
+  });
+
+  test('returns a valid Xcode job with steps and outputs unchanged', () => {
+    const job = createXcodeJob({
+      mode: BuildMode.CUSTOM,
+      steps: [
+        { id: 'notes', run: 'set-output notes "$(git log -1 --format=%s)"' },
+        { uses: 'eas/build' },
+      ],
+      outputs: { notes: '${{ steps.notes.outputs.notes }}' },
+    });
+
+    const { value, error } = Ios.JobSchema.validate(job, joiOptions);
+    expect(error).toBeFalsy();
+    expect(value).toEqual(job);
+  });
+
+  test.each([
+    ['no steps', { mode: BuildMode.CUSTOM }, '"steps" is required'],
+    ['empty steps', { mode: BuildMode.CUSTOM, steps: [] }, '"steps" failed custom validation'],
+    [
+      'a step that is not valid',
+      { mode: BuildMode.CUSTOM, steps: [{ id: 'step1' }] },
+      '"steps" failed custom validation',
+    ],
+    [
+      'outputs that are not strings',
+      { mode: BuildMode.CUSTOM, steps: [{ uses: 'eas/build' }], outputs: { notes: 1 } },
+      '"outputs.notes" must be a string',
+    ],
+  ])('Xcode job with mode custom rejects %s', (_description, overrides, expectedMessage) => {
+    const job = createXcodeJob(overrides);
+
+    const { error } = Ios.JobSchema.validate(job, joiOptions);
+    expect(error?.message).toContain(expectedMessage);
+  });
 
   test('accepts buildProfile and drops the Xcode job fields when builder is omitted', () => {
     const job = createXcodeJob({
@@ -812,6 +844,8 @@ describe('Ios.JobSchema', () => {
     expect(new Set(acceptedFields)).toEqual(
       new Set([
         'mode',
+        'steps',
+        'outputs',
         'type',
         'triggeredBy',
         'projectArchive',

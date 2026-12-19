@@ -2,6 +2,7 @@ import { BuildMode, BuildPhase, BuildPhaseResult, LogMarker } from '@expo/eas-bu
 import { bunyan } from '@expo/logger';
 import { vol } from 'memfs';
 
+import { mockEmptyProjectSources } from '../../__tests__/utils/builderWorkflow';
 import { createTestBuildContext } from '../../__tests__/utils/context';
 import {
   createTestIosJob,
@@ -37,9 +38,21 @@ afterEach(() => {
 describe(iosBuilder, () => {
   it.each([
     ['an unknown builder', { builder: 'unknown' }, '"builder" must be [xcode]'],
-    ['a builder and the custom mode', { mode: BuildMode.CUSTOM }, '"mode" must be [build]'],
-    ['a builder and the resign mode', { mode: BuildMode.RESIGN }, '"mode" must be [build]'],
-    ['a builder and the repack mode', { mode: BuildMode.REPACK }, '"mode" must be [build]'],
+    [
+      'a builder and the custom mode without steps',
+      { mode: BuildMode.CUSTOM },
+      '"steps" is required',
+    ],
+    [
+      'a builder and the resign mode',
+      { mode: BuildMode.RESIGN },
+      '"mode" must be one of [build, custom]',
+    ],
+    [
+      'a builder and the repack mode',
+      { mode: BuildMode.REPACK },
+      '"mode" must be one of [build, custom]',
+    ],
   ])(
     'fails a job with %s in the validation of the Xcode runner',
     async (_description, overrides, expectedMessage) => {
@@ -56,17 +69,25 @@ describe(iosBuilder, () => {
   );
 
   it('runs a valid job with the Xcode builder through the Xcode steps', async () => {
-    jest.mocked(prepareProjectSourcesAsync).mockImplementation(async () => {
-      vol.mkdirSync('/workingdir/env', { recursive: true });
-      vol.fromJSON({ 'README.md': '' }, '/workingdir/temporary-custom-build');
-      return { handled: true };
-    });
+    mockEmptyProjectSources();
     const ctx = createTestBuildContext(createTestXcodeSimulatorJob());
 
     await expect(iosBuilder(ctx)).rejects.toMatchObject({
       errorCode: 'XCODE_PROJECT_FILE_NOT_FOUND',
     });
     expect(runBuilderWithHooksAsync).not.toHaveBeenCalled();
+  });
+
+  it('runs a job with the Xcode builder and steps through the builder runner', async () => {
+    mockEmptyProjectSources();
+    const ctx = createTestBuildContext(
+      createTestXcodeSimulatorJob({ mode: BuildMode.CUSTOM, steps: [{ uses: 'eas/build' }] })
+    );
+
+    await expect(iosBuilder(ctx)).rejects.toMatchObject({
+      errorCode: 'XCODE_PROJECT_FILE_NOT_FOUND',
+    });
+    expect(runCustomBuildAsync).not.toHaveBeenCalled();
   });
 
   it('routes a job without a builder by its mode', async () => {
