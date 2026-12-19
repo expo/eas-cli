@@ -23,14 +23,9 @@ const AGENT_DEVICE_DAEMON_STATE_FILES = new Set([
 const AGENT_DEVICE_DAEMON_STOP_TIMEOUT_MS = 85_000;
 
 function snapshotAgentDeviceStateDir(stateDir: string): Map<string, string> | undefined {
+  let entries: string[];
   try {
-    const entries = fsSync.readdirSync(stateDir);
-    const snapshot = new Map<string, string>();
-    for (const entry of entries) {
-      const stat = fsSync.lstatSync(path.join(stateDir, entry));
-      snapshot.set(entry, `${stat.size}:${stat.mtimeMs}:${stat.ino}`);
-    }
-    return snapshot;
+    entries = fsSync.readdirSync(stateDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return new Map();
@@ -38,6 +33,17 @@ function snapshotAgentDeviceStateDir(stateDir: string): Map<string, string> | un
     // Fail closed when stateDir cannot be inspected.
     return undefined;
   }
+  const snapshot = new Map<string, string>();
+  for (const entry of entries) {
+    try {
+      const stat = fsSync.lstatSync(path.join(stateDir, entry));
+      snapshot.set(entry, `${stat.size}:${stat.mtimeMs}:${stat.ino}`);
+    } catch {
+      // Entry disappeared or became unreadable mid-scan; treat as inconclusive (fail closed).
+      return undefined;
+    }
+  }
+  return snapshot;
 }
 
 function mayHaveAgentDeviceDaemon(

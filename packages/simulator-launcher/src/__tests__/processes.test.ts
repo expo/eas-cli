@@ -1148,6 +1148,53 @@ test('catches a deferred stubborn descendant that escapes its process group even
   );
 });
 
+test('retains deferred descendant identities when terminateProcessGroupAsync fails during drain', async () => {
+  const job = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
+  let groupDrainAttempts = 0;
+  jest.mocked(child.kill).mockImplementation(() => true);
+  jest.spyOn(process, 'kill').mockImplementation(pid => {
+    if (pid === -90001) {
+      groupDrainAttempts++;
+      if (groupDrainAttempts === 1) {
+        throw Object.assign(new Error('eperm'), { code: 'EPERM' });
+      }
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    if (pid === 90002) {
+      return true;
+    }
+    if (groupDrainAttempts > 0) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    return true;
+  });
+  jest.spyOn(commands, 'runAsync').mockImplementation(async (file, args) => {
+    if (file === 'pgrep') {
+      return args[1] === '90001' ? '90002' : '';
+    }
+    if (file === 'ps' && args.includes('pgid=')) {
+      return '90001 Fri Dec 18 11:00:00 2026\n';
+    }
+    if (file === 'ps' && args.includes('pgid=,stat=')) {
+      throw new Error('group ps timed out');
+    }
+    if (file === 'ps' && args.includes('state=,lstart=')) {
+      return 'Ss+  Fri Dec 18 11:00:00 2026\n';
+    }
+    return 'S\n';
+  });
+  const stopping = stopProcessAndDescendantsAsync(job).catch(error => error);
+  await jest.advanceTimersByTimeAsync(13_000);
+  expect((await stopping).message).toBe('group ps timed out');
+  Object.assign(child, { signalCode: 'SIGKILL' });
+  child.emit('exit', null, 'SIGKILL');
+  child.emit('close', null, 'SIGKILL');
+  // Even after the wrapper group disappears, retry still checks the escaped deferred descendant.
+  await expect(stopProcessAndDescendantsAsync(job)).rejects.toThrow(
+    '90002 escaped its process group'
+  );
+});
+
 test('global close-drain error from one command does not sabotage cleanup of another process group', async () => {
   const stuckChild = child;
   const first = commands.start('stuck-cmd', [], { captureStdout: true });

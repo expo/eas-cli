@@ -1,4 +1,5 @@
 import { type ChildProcess } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -318,4 +319,33 @@ it('skips agent-device daemon stop when no daemon registration or lock exists, e
     expect.arrayContaining(['daemon', 'stop']),
     expect.any(AbortSignal)
   );
+  jest.mocked(commands.runAsync).mockClear();
+
+  // If an entry disappears between readdirSync and lstatSync, fail closed and still run daemon stop.
+  const racingDir = path.join(stateDir, 'racing');
+  await fs.mkdir(racingDir);
+  await fs.writeFile(path.join(racingDir, 'daemon.log'), 'log\n');
+  process.env.AGENT_DEVICE_STATE_DIR = racingDir;
+  const realLstatSync = fsSync.lstatSync.bind(fsSync);
+  const lstatSpy = jest.spyOn(fsSync, 'lstatSync').mockImplementation((target, ...rest) => {
+    if (String(target) === path.join(racingDir, 'daemon.log')) {
+      throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+    }
+    return realLstatSync(target, ...(rest as []));
+  });
+  try {
+    jest.mocked(commands.start).mockReturnValueOnce(failedPrepare);
+    const racingTool = createAgentDeviceTool();
+    await expect(racingTool.startAsync('PHONE', new AbortController().signal)).rejects.toThrow(
+      'bunx 404'
+    );
+    await racingTool.stopAsync();
+    expect(commands.runAsync).toHaveBeenCalledWith(
+      'bunx',
+      expect.arrayContaining(['daemon', 'stop']),
+      expect.any(AbortSignal)
+    );
+  } finally {
+    lstatSpy.mockRestore();
+  }
 });

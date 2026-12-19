@@ -621,6 +621,10 @@ export async function stopProcessAndDescendantsAsync(
       throw error;
     }
     if (groupId !== undefined) {
+      if (stopIntent?.deferredDescendants.length) {
+        // Persist deferred identities before group draining so a drain failure cannot lose them.
+        pendingDeferredDescendants.set(processHandle, stopIntent.deferredDescendants);
+      }
       // A supervisor can respawn children after the initial snapshot. Its exclusive group must
       // also be empty; draining only the children we discovered is not sufficient.
       await terminateProcessGroupAsync(
@@ -630,9 +634,6 @@ export async function stopProcessAndDescendantsAsync(
           : Math.max(MAX_SIGKILL_DRAIN_MS, deadlineMs - Date.now()),
         stopIntent?.needsGroupKill ? ['SIGKILL'] : undefined
       );
-      if (stopIntent?.deferredDescendants.length) {
-        pendingDeferredDescendants.set(processHandle, stopIntent.deferredDescendants);
-      }
     }
   } else if (groupId !== undefined) {
     if (!retiredProcessGroups.has(processHandle)) {
