@@ -36,6 +36,7 @@ import logger, { createBuildLoggerWithSecretsFilter, maskJobSecrets } from './lo
 import sentry from './sentry';
 import State from './state';
 import { WebSocketServer } from './utils/WebSocketServer';
+import { usesCustomBuildRunner } from './utils/job';
 
 export const HANGING_WORKER_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -340,7 +341,7 @@ export default class BuildService {
       const err =
         error instanceof errors.ExpoError
           ? error
-          : 'mode' in job && [BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode)
+          : 'mode' in job && usesCustomBuildRunner(job)
             ? new errors.UnknownCustomBuildError()
             : new errors.UnknownBuildError();
       const maybeRawError =

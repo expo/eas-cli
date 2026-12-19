@@ -2,10 +2,13 @@ import { Android, BuildMode, ErrorCode } from '@expo/eas-build-job';
 import { BuildStepGlobalContext, BuildWorkflow } from '@expo/steps';
 import { vol } from 'memfs';
 
+import {
+  createWorkflowAsync,
+  mockEmptyProjectSources,
+} from '../../__tests__/utils/builderWorkflow';
 import { createTestBuildContext } from '../../__tests__/utils/context';
 import { createTestAndroidJob, createTestGradleJob } from '../../__tests__/utils/job';
 import { prepareProjectSourcesAsync } from '../../common/projectSources';
-import { CustomBuildContext } from '../../customBuildContext';
 import androidBuilder from '../android';
 import {
   createBuilderWorkflowAsync,
@@ -22,15 +25,6 @@ jest.mock('../../utils/prepareBuildExecutable', () => ({ prepareExecutableAsync:
 
 const PROJECT_SIGNED_JOB_OVERRIDES = { credentials: 'none', appIdentifier: undefined };
 
-async function createWorkflowAsync(job: Android.Job): Promise<BuildWorkflow> {
-  const customBuildCtx = new CustomBuildContext(createTestBuildContext(job));
-  return await createBuilderWorkflowAsync(
-    new BuildStepGlobalContext(customBuildCtx, false),
-    customBuildCtx,
-    job.hooks
-  );
-}
-
 function rawInputsOf(workflow: BuildWorkflow, metricsId: string): Record<string, unknown> {
   return Object.fromEntries(
     (workflow.buildSteps.find(step => step.__metricsId === metricsId)!.inputs ?? []).map(input => [
@@ -38,14 +32,6 @@ function rawInputsOf(workflow: BuildWorkflow, metricsId: string): Record<string,
       input.rawValue,
     ])
   );
-}
-
-function mockProjectSources(): void {
-  jest.mocked(prepareProjectSourcesAsync).mockImplementation(async () => {
-    vol.mkdirSync('/workingdir/env', { recursive: true });
-    vol.fromJSON({ 'README.md': '' }, '/workingdir/temporary-custom-build');
-    return { handled: true };
-  });
 }
 
 afterEach(() => {
@@ -67,7 +53,8 @@ describe(validateBuilderJob, () => {
 
   it.each([
     ['an unknown builder', { builder: 'unknown' }, '"builder" must be [gradle]'],
-    ['a mode other than build', { mode: BuildMode.CUSTOM }, '"mode" must be [build]'],
+    ['mode custom without steps', { mode: BuildMode.CUSTOM }, '"steps" is required'],
+    ['steps without mode custom', { steps: [{ run: 'echo Hello' }] }, '"steps" is not allowed'],
     ['a field forbidden on jobs with a builder', { buildProfile: 'production' }, '"buildProfile"'],
     ['no distribution', { distribution: undefined }, '"distribution" is required'],
     ['a build type', { buildType: 'app-bundle' }, '"buildType" is not allowed'],
@@ -357,8 +344,16 @@ describe('gradleBuilderDefinition', () => {
 describe(androidBuilder, () => {
   it.each([
     ['an unknown builder', { builder: 'unknown' }, '"builder" must be [gradle]'],
-    ['a builder and the custom mode', { mode: BuildMode.CUSTOM }, '"mode" must be [build]'],
-    ['a builder and the repack mode', { mode: BuildMode.REPACK }, '"mode" must be [build]'],
+    [
+      'a builder and the custom mode without steps',
+      { mode: BuildMode.CUSTOM },
+      '"steps" is required',
+    ],
+    [
+      'a builder and the repack mode',
+      { mode: BuildMode.REPACK },
+      '"mode" must be one of [build, custom]',
+    ],
   ])(
     'fails a job with %s in the validation of the Gradle runner',
     async (_description, overrides, expectedMessage) => {
@@ -375,13 +370,29 @@ describe(androidBuilder, () => {
   );
 
   it('runs a valid job with the Gradle builder through the Gradle steps', async () => {
-    mockProjectSources();
+    mockEmptyProjectSources();
     const ctx = createTestBuildContext(createTestGradleJob(PROJECT_SIGNED_JOB_OVERRIDES));
 
     await expect(androidBuilder(ctx)).rejects.toMatchObject({
       errorCode: 'GRADLE_WRAPPER_NOT_FOUND',
     });
     expect(runBuilderWithHooksAsync).not.toHaveBeenCalled();
+  });
+
+  it('runs a job with the Gradle builder and steps through the builder runner', async () => {
+    mockEmptyProjectSources();
+    const ctx = createTestBuildContext(
+      createTestGradleJob({
+        ...PROJECT_SIGNED_JOB_OVERRIDES,
+        mode: BuildMode.CUSTOM,
+        steps: [{ uses: 'eas/build' }],
+      })
+    );
+
+    await expect(androidBuilder(ctx)).rejects.toMatchObject({
+      errorCode: 'GRADLE_WRAPPER_NOT_FOUND',
+    });
+    expect(runCustomBuildAsync).not.toHaveBeenCalled();
   });
 
   it('routes a job without a builder by its mode', async () => {
@@ -432,7 +443,7 @@ describe(runBuilderWorkflowAsync, () => {
   });
 
   it('runs the steps and attaches the artifacts to a failure', async () => {
-    mockProjectSources();
+    mockEmptyProjectSources();
     const ctx = createTestBuildContext(createTestGradleJob(PROJECT_SIGNED_JOB_OVERRIDES));
 
     await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
