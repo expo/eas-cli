@@ -1,4 +1,4 @@
-import { BuildJob, Platform } from '@expo/eas-build-job';
+import { BuildJob, Builder, Platform } from '@expo/eas-build-job';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createMockLogger } from '../../../__tests__/utils/logger';
@@ -8,6 +8,7 @@ import { createEasBuildBuildFunctionGroup } from '../build';
 function createMockBuildToolsContext(
   overrides: Partial<{
     platform: Platform;
+    builder: Builder;
     simulator: boolean;
     buildCredentials: Record<string, unknown>;
   }> = {}
@@ -15,6 +16,7 @@ function createMockBuildToolsContext(
   return {
     job: {
       platform: overrides.platform ?? Platform.ANDROID,
+      builder: overrides.builder,
       simulator: overrides.simulator ?? false,
       secrets: overrides.buildCredentials
         ? { buildCredentials: overrides.buildCredentials }
@@ -236,6 +238,24 @@ describe(createEasBuildBuildFunctionGroup, () => {
       }
     });
   });
+
+  it.each(['./ios', '${{ steps.pick_directory.outputs.directory }}'])(
+    'does not take working_directory %s in a job with a builder',
+    workingDirectory => {
+      const functionGroup = createEasBuildBuildFunctionGroup(
+        createMockBuildToolsContext({ platform: Platform.IOS, builder: Builder.XCODE })
+      );
+      const globalCtx = createGlobalContextMock({ logger: createMockLogger() });
+
+      expect(() =>
+        functionGroup.createBuildStepsFromFunctionGroupCall(globalCtx, {
+          callInputs: { working_directory: workingDirectory },
+        })
+      ).toThrow(
+        '"eas/build" does not take "working_directory" in a build job with "builder". Set "project_directory" in the "params" of the job.'
+      );
+    }
+  );
 
   it('throws for generic jobs (no platform)', () => {
     const buildToolsContext = {

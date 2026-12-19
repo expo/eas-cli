@@ -5,9 +5,9 @@ import fs from 'fs-extra';
 import nullthrows from 'nullthrows';
 import path from 'path';
 
+import { runBuilderWorkflowAsync } from './builderWorkflow';
 import { runBuilderWithHooksAsync } from './common';
 import { runCustomBuildAsync } from './custom';
-import { runXcodeBuildAsync } from './xcode';
 import { eagerBundleAsync, shouldUseEagerBundle } from '../common/eagerBundle';
 import { prebuildAsync } from '../common/prebuild';
 import { JobHooksRef, setupAsync } from '../common/setup';
@@ -52,7 +52,7 @@ class InstallPodsTimeoutError extends Error {}
 
 export default async function iosBuilder(ctx: BuildContext<Ios.Job>): Promise<Artifacts> {
   if (ctx.job.builder !== undefined) {
-    return await runXcodeBuildAsync(ctx);
+    return await runBuilderWorkflowAsync(ctx);
   }
   if (ctx.job.mode === BuildMode.BUILD) {
     await prepareExecutableAsync(ctx);

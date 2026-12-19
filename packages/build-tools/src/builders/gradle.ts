@@ -1,95 +1,85 @@
-import { Android, Step } from '@expo/eas-build-job';
-import {
-  BuildStepGlobalContext,
-  BuildWorkflow,
-  StepsConfigParser,
-  createLocalCompositeFunctionLoader,
-} from '@expo/steps';
-import path from 'node:path';
+import { Android, BuildJob, Platform } from '@expo/eas-build-job';
+import { BuildStep, BuildStepGlobalContext } from '@expo/steps';
+import assert from 'node:assert';
 
-import { runBuilderWorkflowAsync } from './builderWorkflow';
-import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
-import { getEasFunctions } from '../steps/easFunctions';
+import { createCheckoutBuildFunction } from '../steps/functions/checkout';
 import { createBuildGradleProjectBuildFunction } from '../steps/functions/gradle/buildGradleProject';
 import { createConfigureGradleSigningBuildFunction } from '../steps/functions/gradle/configureGradleSigning';
 import { createReadGradleVersionsBuildFunction } from '../steps/functions/gradle/readGradleVersions';
 import { createSetGradleBuildNumberBuildFunction } from '../steps/functions/gradle/setGradleBuildNumber';
 import { createIncrementRemoteBuildNumberBuildFunction } from '../steps/functions/incrementRemoteBuildNumber';
 import { createUpdateRemoteBuildMetadataBuildFunction } from '../steps/functions/updateRemoteBuildMetadata';
+import { createUploadArtifactBuildFunction } from '../steps/functions/uploadArtifact';
 import { createVerifyAndroidAppBuildFunction } from '../steps/functions/verifyAndroidApp';
 
-export async function runGradleBuildAsync(ctx: BuildContext<Android.Job>): Promise<Artifacts> {
-  return await runBuilderWorkflowAsync(ctx, createGradleWorkflowAsync);
-}
-
-export async function createGradleWorkflowAsync(
-  globalContext: BuildStepGlobalContext,
-  customBuildCtx: CustomBuildContext<Android.Job>,
-  hooks: Android.Job['hooks']
-): Promise<BuildWorkflow> {
-  const { job } = customBuildCtx;
+export function createGradleBuildSteps(
+  globalCtx: BuildStepGlobalContext,
+  ctx: CustomBuildContext<BuildJob>
+): BuildStep[] {
+  const { job } = ctx;
+  assert(job.platform === Platform.ANDROID, 'The Gradle builder builds Android jobs only.');
   const signsWithStoredKeystore = job.credentials === 'remote';
   const gradleCommand = job.gradleCommand ?? resolveDefaultGradleTask(job);
-  const steps: Step[] = [
-    { uses: 'eas/checkout' },
+  return [
+    createCheckoutBuildFunction().createBuildStepFromFunctionCall(globalCtx),
     ...(signsWithStoredKeystore
       ? [
-          {
-            id: 'configure_gradle_signing',
-            uses: 'eas/configure_gradle_signing',
-            working_directory: job.projectDirectory,
-            with: {
-              application_identifier: job.appIdentifier,
-              keystore_name: job.keystoreName,
-            },
-          },
+          createConfigureGradleSigningBuildFunction(ctx).createBuildStepFromFunctionCall(
+            globalCtx,
+            {
+              id: 'configure_gradle_signing',
+              workingDirectory: job.projectDirectory,
+              callInputs: {
+                application_identifier: job.appIdentifier,
+                keystore_name: job.keystoreName,
+              },
+            }
+          ),
         ]
       : []),
     ...(job.autoIncrement
       ? [
-          {
+          createReadGradleVersionsBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
             id: 'read_gradle_versions',
-            uses: 'eas/read_gradle_versions',
-            working_directory: job.projectDirectory,
-            with: { command: gradleCommand, expected_identifier: job.appIdentifier },
-          },
-          {
-            id: 'increment_remote_build_number',
-            uses: 'eas/increment_remote_build_number',
-            with: {
-              application_identifier:
-                '${{ steps.read_gradle_versions.outputs.application_identifier }}',
-              current_build_number: '${{ steps.read_gradle_versions.outputs.build_number }}',
-              app_version: '${{ steps.read_gradle_versions.outputs.app_version }}',
-            },
-          },
-          {
+            workingDirectory: job.projectDirectory,
+            callInputs: { command: gradleCommand, expected_identifier: job.appIdentifier },
+          }),
+          createIncrementRemoteBuildNumberBuildFunction(ctx).createBuildStepFromFunctionCall(
+            globalCtx,
+            {
+              id: 'increment_remote_build_number',
+              callInputs: {
+                application_identifier:
+                  '${{ steps.read_gradle_versions.outputs.application_identifier }}',
+                current_build_number: '${{ steps.read_gradle_versions.outputs.build_number }}',
+                app_version: '${{ steps.read_gradle_versions.outputs.app_version }}',
+              },
+            }
+          ),
+          createSetGradleBuildNumberBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
             id: 'set_gradle_build_number',
-            uses: 'eas/set_gradle_build_number',
-            with: {
+            callInputs: {
               variants: '${{ steps.read_gradle_versions.outputs.variants }}',
               build_number: '${{ steps.increment_remote_build_number.outputs.build_number }}',
             },
-          },
+          }),
         ]
       : []),
-    {
+    createBuildGradleProjectBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
       id: 'build_gradle_project',
-      uses: 'eas/build_gradle_project',
-      working_directory: job.projectDirectory,
-      with: {
+      workingDirectory: job.projectDirectory,
+      callInputs: {
         command: gradleCommand,
         application_archive_path: job.applicationArchivePath,
         init_script_path: job.autoIncrement
           ? '${{ steps.set_gradle_build_number.outputs.init_script_path }}'
           : undefined,
       },
-    },
-    {
+    }),
+    createVerifyAndroidAppBuildFunction().createBuildStepFromFunctionCall(globalCtx, {
       id: 'verify_android_app',
-      uses: 'eas/verify_android_app',
-      with: {
+      callInputs: {
         artifact_paths: '${{ steps.build_gradle_project.outputs.artifact_paths }}',
         distribution: job.distribution,
         expected_identifier: job.appIdentifier,
@@ -100,43 +90,22 @@ export async function createGradleWorkflowAsync(
           ? '${{ steps.increment_remote_build_number.outputs.build_number }}'
           : undefined,
       },
-    },
-    {
-      uses: 'eas/update_remote_build_metadata',
-      with: {
+    }),
+    createUpdateRemoteBuildMetadataBuildFunction(ctx).createBuildStepFromFunctionCall(globalCtx, {
+      callInputs: {
         app_name: '${{ steps.verify_android_app.outputs.app_name }}',
         application_identifier: '${{ steps.verify_android_app.outputs.application_identifier }}',
         app_version: '${{ steps.verify_android_app.outputs.app_version }}',
         build_number: '${{ steps.verify_android_app.outputs.build_number }}',
       },
-    },
-    {
-      uses: 'eas/upload_artifact',
-      with: {
+    }),
+    createUploadArtifactBuildFunction(ctx).createBuildStepFromFunctionCall(globalCtx, {
+      callInputs: {
         type: 'application-archive',
         path: '${{ steps.build_gradle_project.outputs.artifact_paths }}',
       },
-    },
+    }),
   ];
-
-  return await new StepsConfigParser(globalContext, {
-    steps,
-    hooks,
-    externalFunctions: [
-      ...getEasFunctions(customBuildCtx),
-      createConfigureGradleSigningBuildFunction(customBuildCtx),
-      createReadGradleVersionsBuildFunction(),
-      createIncrementRemoteBuildNumberBuildFunction(customBuildCtx),
-      createSetGradleBuildNumberBuildFunction(),
-      createBuildGradleProjectBuildFunction(),
-      createVerifyAndroidAppBuildFunction(),
-      createUpdateRemoteBuildMetadataBuildFunction(customBuildCtx),
-    ],
-    loadCompositeFunction: createLocalCompositeFunctionLoader(
-      path.join(customBuildCtx.projectSourceDirectory, job.projectRootDirectory ?? '.'),
-      { logger: customBuildCtx.logger }
-    ),
-  }).parseAsync();
 }
 
 function resolveDefaultGradleTask({
