@@ -47,7 +47,7 @@ type WarmSimulatorSession = {
   waitForWarmupAsync(): Promise<void>;
   claimAsync(request: ClaimInput): Promise<{ device: SimulatorDevice }>;
   prepareToolsAsync(): Promise<{ preinstalledExpoGo?: PreinstalledApp; tools?: ToolServer }>;
-  stopAsync(): Promise<void>;
+  stopAsync(options?: { adopted?: boolean }): Promise<void>;
 };
 
 export async function startAsync(bootUuid: string, warmup = false): Promise<number> {
@@ -200,7 +200,7 @@ export async function runWarmSimulatorSessionAsync(
   }
 
   async function finishSessionAsync(): Promise<void> {
-    await updateLauncherStateAsync(bootUuid, state => ({
+    const stoppingState = await updateLauncherStateAsync(bootUuid, state => ({
       ...requireOwnedState(state),
       ...(controllerStartTime ? { controllerStartTime } : {}),
       status: 'stopping',
@@ -209,9 +209,15 @@ export async function runWarmSimulatorSessionAsync(
         : {}),
     })).catch(error => {
       sessionError ??= error;
+      return undefined;
     });
+    const persistedState =
+      stoppingState ?? (await readLauncherStateAsync(bootUuid).catch(() => undefined));
+    const persistedAdopted = Boolean(
+      persistedState?.prepareToolsRequested || persistedState?.toolsReady
+    );
     try {
-      await session.stopAsync();
+      await session.stopAsync({ adopted: persistedAdopted });
     } catch (error) {
       await updateLauncherStateAsync(bootUuid, state => ({
         ...requireOwnedState(state),
@@ -595,7 +601,7 @@ export function createWarmSimulatorSession({
         ...(tools ? { tools } : {}),
       };
     },
-    async stopAsync() {
+    async stopAsync({ adopted = false } = {}) {
       stopping = true;
       const cancellations = [...startedTools.values()].map(tool => tool.cancelAsync());
       lifetime.abort();
@@ -630,7 +636,7 @@ export function createWarmSimulatorSession({
       const currentServer = server;
       const stopServer = currentServer
         ? attemptAsync(
-            (adoptedToolsPrepared
+            (adopted || adoptedToolsPrepared
               ? stopProcessAndDescendantsAsync(
                   currentServer,
                   false,

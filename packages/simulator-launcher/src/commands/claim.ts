@@ -115,7 +115,7 @@ export async function claimAsync(
         throw new Error('The Simulator launcher returned a different session or engine.');
       }
       if (acquired.controllerPid !== undefined) {
-        const { running } = await claimControllerLiveness.checkAsync(
+        const { running, checkedIdentity } = await claimControllerLiveness.checkAsync(
           acquired.controllerPid,
           acquired.controllerStartTime,
           remainingMs
@@ -126,6 +126,20 @@ export async function claimAsync(
           throw new Error(
             `Simulator preparation was interrupted; cleanup may still be running.${detail ? ` ${detail}` : ` The Simulator launcher controller (PID ${acquired.controllerPid}) exited unexpectedly.`}`
           );
+        }
+        if (checkedIdentity && state.status === 'claimed') {
+          const latest = await readLauncherStateAsync(bootUuid);
+          if (
+            !latest ||
+            latest.status !== 'claimed' ||
+            latest.controllerPid !== acquired.controllerPid ||
+            latest.controllerStartTime !== acquired.controllerStartTime ||
+            latest.engine !== engine
+          ) {
+            throw new Error(
+              `Simulator preparation was interrupted; cleanup may still be running.${latest?.error ? ` ${latest.error}` : ''}`
+            );
+          }
         }
       }
       return state.status === 'claimed';
@@ -170,7 +184,7 @@ export async function prepareToolsAsync(bootUuid: string): Promise<number> {
         );
       }
       if (acquired.controllerPid !== undefined) {
-        const { running } = await toolsControllerLiveness.checkAsync(
+        const { running, checkedIdentity } = await toolsControllerLiveness.checkAsync(
           acquired.controllerPid,
           acquired.controllerStartTime,
           remainingMs
@@ -179,6 +193,22 @@ export async function prepareToolsAsync(bootUuid: string): Promise<number> {
           throw new Error(
             'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
           );
+        }
+        if (checkedIdentity && state.toolsReady === true) {
+          const latest = await readLauncherStateAsync(bootUuid);
+          if (
+            !latest ||
+            latest.status !== 'claimed' ||
+            latest.controllerPid !== acquired.controllerPid ||
+            latest.controllerStartTime !== acquired.controllerStartTime ||
+            latest.device?.udid !== acquired.device?.udid ||
+            latest.engine !== acquired.engine ||
+            latest.toolsReady !== true
+          ) {
+            throw new Error(
+              'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
+            );
+          }
         }
       }
       return state.toolsReady === true;

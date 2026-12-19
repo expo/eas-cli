@@ -248,7 +248,7 @@ it('skips agent-device daemon stop when no daemon registration or lock exists, e
   expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(failedPrepare, true);
   expect(commands.runAsync).not.toHaveBeenCalled();
 
-  // Mid-prepare cancellation with only a historical daemon.log still skips daemon stop.
+  // Mid-prepare cancellation with only an unchanged historical daemon.log skips daemon stop.
   const logOnlyDir = path.join(stateDir, 'log-only');
   await fs.mkdir(logOnlyDir);
   await fs.writeFile(path.join(logOnlyDir, 'daemon.log'), 'historical log\n');
@@ -267,10 +267,40 @@ it('skips agent-device daemon stop when no daemon registration or lock exists, e
     new AbortController().signal,
     jest.fn()
   );
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setTimeout(resolve, 20));
   await started.stopAsync();
   inflight.resolve('');
   expect(commands.runAsync).not.toHaveBeenCalled();
+
+  // Mid-prepare cancellation where prepare created/wrote daemon.log (detached daemon starting)
+  // must still run daemon stop fail-closed.
+  const freshLaunchDir = path.join(stateDir, 'fresh-launch');
+  await fs.mkdir(freshLaunchDir);
+  process.env.AGENT_DEVICE_STATE_DIR = freshLaunchDir;
+  const launching = deferred<string>();
+  const launchingPrepare = {
+    child: { pid: 13, exitCode: null } as ChildProcess,
+    resultPromise: launching.promise,
+    processGroupId: 13,
+  };
+  jest.mocked(commands.start).mockReturnValueOnce(launchingPrepare);
+  const launchingTool = startTool(
+    createAgentDeviceTool(),
+    'PHONE',
+    Promise.resolve(),
+    new AbortController().signal,
+    jest.fn()
+  );
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await fs.writeFile(path.join(freshLaunchDir, 'daemon.log'), 'daemon starting\n');
+  await launchingTool.stopAsync();
+  launching.resolve('');
+  expect(commands.runAsync).toHaveBeenCalledWith(
+    'bunx',
+    expect.arrayContaining(['daemon', 'stop']),
+    expect.any(AbortSignal)
+  );
+  jest.mocked(commands.runAsync).mockClear();
 
   // If daemon.lock exists, daemon stop must still run fail-closed.
   const lockDir = path.join(stateDir, 'with-lock');

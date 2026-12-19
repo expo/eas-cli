@@ -662,3 +662,53 @@ test.each(['starting', 'ready', 'claiming', 'claimed', 'prepare-tools', 'toolsRe
     );
   }
 );
+
+test('prepare-tools and claim reject when state transitions to stopping during the async liveness probe', async () => {
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'claimed',
+    engine: 'serve-sim',
+    ...info,
+    toolsReady: true,
+  }));
+  jest.spyOn(processes, 'isProcessRunningWithStartTimeAsync').mockImplementationOnce(async () => {
+    await updateLauncherStateAsync(boot, state => ({
+      ...state!,
+      status: 'stopping',
+      error: 'serve-sim exited',
+    }));
+    return true;
+  });
+  await expect(prepareToolsAsync(boot)).rejects.toThrow(
+    'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
+  );
+
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'ready',
+    ...info,
+  }));
+  jest.mocked(processes.isProcessRunningWithStartTimeAsync).mockClear();
+  let now = 1_000;
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  jest
+    .spyOn(processes, 'isProcessRunningWithStartTimeAsync')
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(true)
+    .mockImplementationOnce(async () => {
+      await updateLauncherStateAsync(boot, state => ({
+        ...state!,
+        status: 'stopping',
+        error: 'serve-sim exited',
+      }));
+      return true;
+    });
+  const claiming = claimAsync(boot, 'serve-sim');
+  await waitForLauncherStateAsync(boot, state => state?.status === 'claiming', 1_000);
+  await until(
+    () => jest.mocked(processes.isProcessRunningWithStartTimeAsync).mock.calls.length === 2
+  );
+  now += 1_500;
+  await updateLauncherStateAsync(boot, state => ({ ...state!, status: 'claimed' }));
+  await expect(claiming).rejects.toThrow('serve-sim exited');
+});

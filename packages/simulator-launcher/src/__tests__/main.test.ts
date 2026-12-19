@@ -994,3 +994,18 @@ test('bunx agent-device exiting 1 on registry 404 after serve-sim ready skips da
   });
   await expect(stopAsync(boot)).resolves.toBe(0);
 });
+
+test('stop arriving right after prepareToolsRequested is persisted still grants the 130s recording grace', async () => {
+  const [completion] = await beginSession();
+  await status('ready');
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await claimAsync(boot, 'serve-sim');
+  // Persist prepareToolsRequested and immediately request stop before the controller polls it.
+  await updateLauncherStateAsync(boot, state => ({
+    ...state!,
+    prepareToolsRequested: true,
+    status: 'stopping',
+  }));
+  await completion;
+  expect(processes.stopProcessAndDescendantsAsync).toHaveBeenCalledWith(jobs[0], false, 130_000);
+});

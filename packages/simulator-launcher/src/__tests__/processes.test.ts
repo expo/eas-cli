@@ -1094,10 +1094,10 @@ test('terminateProcessGroupAsync retires handle on first ESRCH during SIGTERM wa
   expect(signals).toEqual(['SIGTERM']);
 });
 
-test('catches a deferred stubborn descendant that escapes its process group during parent SIGTERM grace', async () => {
+test('catches a deferred stubborn descendant that escapes its process group even after a transient ps probe failure', async () => {
   const job = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
   let groupAlive = true;
-  let descendantAlive = true;
+  let psProbeAttempts = 0;
   jest.mocked(child.kill).mockImplementation(() => true);
   jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
     if (pid === -90001) {
@@ -1113,9 +1113,6 @@ test('catches a deferred stubborn descendant that escapes its process group duri
       return true;
     }
     if (pid === 90002) {
-      if (!descendantAlive) {
-        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
-      }
       return true;
     }
     if (!groupAlive) {
@@ -1131,15 +1128,21 @@ test('catches a deferred stubborn descendant that escapes its process group duri
       return '90001 Fri Dec 18 11:00:00 2026\n';
     }
     if (file === 'ps' && args.includes('state=,lstart=')) {
+      psProbeAttempts++;
+      if (psProbeAttempts === 1) {
+        throw new Error('ps timed out');
+      }
       return 'Ss+  Fri Dec 18 11:00:00 2026\n';
     }
     return 'S\n';
   });
   const stopping = stopProcessAndDescendantsAsync(job).catch(error => error);
   await jest.advanceTimersByTimeAsync(13_000);
-  expect((await stopping).message).toContain('90002 escaped its process group');
-  // Retrying after the wrapper exited and its group is empty must preserve the latched failure.
-  descendantAlive = false;
+  expect((await stopping).message).toBe('ps timed out');
+  // Retrying after the wrapper exited and its group is empty must still verify the deferred child.
+  await expect(stopProcessAndDescendantsAsync(job)).rejects.toThrow(
+    '90002 escaped its process group'
+  );
   await expect(stopProcessAndDescendantsAsync(job)).rejects.toThrow(
     '90002 escaped its process group'
   );

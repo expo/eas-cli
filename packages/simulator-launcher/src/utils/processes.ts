@@ -20,6 +20,10 @@ let commandCloseDrainError: Error | undefined;
 const childCloseDrainErrors = new WeakMap<ChildProcess, Error>();
 const retiredProcessGroups = new WeakSet<ChildProcessHandle>();
 const unconfirmedTreeStopErrors = new WeakMap<ChildProcessHandle, unknown>();
+const pendingDeferredDescendants = new WeakMap<
+  ChildProcessHandle,
+  { pid: number; startTime?: string }[]
+>();
 
 /**
  * Normalizes `ps` formatting to `/etc/localtime` + `C` locale so job `TZ`/`LC_*` overrides do not
@@ -544,6 +548,37 @@ async function stopProcessTreeAsync(
   }
 }
 
+async function verifyDeferredDescendantsStoppedAsync(
+  processHandle: ChildProcessHandle
+): Promise<void> {
+  const pending = pendingDeferredDescendants.get(processHandle);
+  if (!pending?.length) {
+    return;
+  }
+  const remaining: { pid: number; startTime?: string }[] = [];
+  for (let index = 0; index < pending.length; index++) {
+    const descendant = pending[index];
+    let stillRunning: boolean;
+    try {
+      stillRunning = await isProcessRunningWithStartTimeAsync(descendant.pid, descendant.startTime);
+    } catch (error) {
+      // Preserve unverified descendants on probe failure so retries must re-verify them.
+      pendingDeferredDescendants.set(processHandle, [...remaining, ...pending.slice(index)]);
+      throw error;
+    }
+    if (stillRunning) {
+      remaining.push(descendant);
+    }
+  }
+  if (remaining.length) {
+    pendingDeferredDescendants.set(processHandle, remaining);
+    throw new Error(
+      `Simulator service process ${remaining[0].pid} escaped its process group and is still running; cleanup could not be confirmed.`
+    );
+  }
+  pendingDeferredDescendants.delete(processHandle);
+}
+
 export async function stopProcessAndDescendantsAsync(
   processHandle: ChildProcessHandle,
   allowCompletedProcess = false,
@@ -595,14 +630,8 @@ export async function stopProcessAndDescendantsAsync(
           : Math.max(MAX_SIGKILL_DRAIN_MS, deadlineMs - Date.now()),
         stopIntent?.needsGroupKill ? ['SIGKILL'] : undefined
       );
-      for (const descendant of stopIntent?.deferredDescendants ?? []) {
-        if (await isProcessRunningWithStartTimeAsync(descendant.pid, descendant.startTime)) {
-          const escapedError = new Error(
-            `Simulator service process ${descendant.pid} escaped its process group and is still running; cleanup could not be confirmed.`
-          );
-          unconfirmedTreeStopErrors.set(processHandle, escapedError);
-          throw escapedError;
-        }
+      if (stopIntent?.deferredDescendants.length) {
+        pendingDeferredDescendants.set(processHandle, stopIntent.deferredDescendants);
       }
     }
   } else if (groupId !== undefined) {
@@ -617,6 +646,7 @@ export async function stopProcessAndDescendantsAsync(
       'A Simulator service exited before its child processes could be stopped; cleanup could not be confirmed.'
     );
   }
+  await verifyDeferredDescendantsStoppedAsync(processHandle);
   await processHandle.resultPromise.catch(() => {});
   const closeDrainError = childCloseDrainErrors.get(child);
   if (closeDrainError) {

@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -11,7 +11,8 @@ import {
 } from './processes';
 import { type WarmTool, untilAbortedAsync } from './tools';
 
-// agent-device daemon stop only inspects registration/lock files (never historical daemon.log).
+// agent-device daemon stop inspects registration/lock files; snapshotting the directory before
+// spawning prepare also catches a newly opened/updated daemon.log while a detached daemon starts.
 const AGENT_DEVICE_DAEMON_STATE_FILES = new Set([
   'daemon.json',
   'daemon.lock',
@@ -21,17 +22,41 @@ const AGENT_DEVICE_DAEMON_STATE_FILES = new Set([
 // agent-device's graceful daemon teardown allows up to 75s + 2s SIGKILL; leave margin for bunx.
 const AGENT_DEVICE_DAEMON_STOP_TIMEOUT_MS = 85_000;
 
-async function hasAgentDeviceDaemonStateAsync(stateDir: string): Promise<boolean> {
+function snapshotAgentDeviceStateDir(stateDir: string): Map<string, string> | undefined {
   try {
-    const entries = await fs.readdir(stateDir);
-    return entries.some(entry => AGENT_DEVICE_DAEMON_STATE_FILES.has(entry));
+    const entries = fsSync.readdirSync(stateDir);
+    const snapshot = new Map<string, string>();
+    for (const entry of entries) {
+      const stat = fsSync.lstatSync(path.join(stateDir, entry));
+      snapshot.set(entry, `${stat.size}:${stat.mtimeMs}:${stat.ino}`);
+    }
+    return snapshot;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return false;
+      return new Map();
     }
     // Fail closed when stateDir cannot be inspected.
+    return undefined;
+  }
+}
+
+function mayHaveAgentDeviceDaemon(
+  stateDir: string,
+  beforeStart: Map<string, string> | undefined
+): boolean {
+  if (!beforeStart) {
     return true;
   }
+  const current = snapshotAgentDeviceStateDir(stateDir);
+  if (!current) {
+    return true;
+  }
+  for (const [entry, signature] of current) {
+    if (AGENT_DEVICE_DAEMON_STATE_FILES.has(entry) || beforeStart.get(entry) !== signature) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** `prepare ios-runner` builds and starts the runner and its daemon; it exits once both are up. */
@@ -45,11 +70,13 @@ export function createAgentDeviceTool(): WarmTool {
   process.env.AGENT_DEVICE_IOS_RUNNER_IDLE_STOP_MS ||= '0';
   process.env.AGENT_DEVICE_IOS_RUNNER_DETACH ||= '0';
   let prepareProcess: ChildProcessHandle | undefined;
+  let stateBeforeStart: Map<string, string> | undefined;
   let daemonNeedsStop = false;
   return {
     name: 'agent-device',
     async startAsync(udid, signal) {
       signal.throwIfAborted();
+      stateBeforeStart = snapshotAgentDeviceStateDir(stateDir);
       daemonNeedsStop = true;
       const started = commands.start(
         'bunx',
@@ -87,9 +114,14 @@ export function createAgentDeviceTool(): WarmTool {
           error => errors.push(error)
         );
       }
-      // Once prepareProcess and its group are confirmed drained, daemon stop has nothing to stop
-      // if stateDir has no registration or lock files (avoiding registry-404 loops on bunx).
-      if (daemonNeedsStop && !prepareProcess && !(await hasAgentDeviceDaemonStateAsync(stateDir))) {
+      // Once prepareProcess and its group are confirmed drained, skip daemon stop only when
+      // stateDir has no registration/lock files AND remained completely untouched since before
+      // prepare started (proving no daemon launch occurred, even if an old daemon.log existed).
+      if (
+        daemonNeedsStop &&
+        !prepareProcess &&
+        !mayHaveAgentDeviceDaemon(stateDir, stateBeforeStart)
+      ) {
         daemonNeedsStop = false;
       }
       if (daemonNeedsStop) {
