@@ -214,7 +214,9 @@ export async function runWarmSimulatorSessionAsync(
     const persistedState =
       stoppingState ?? (await readLauncherStateAsync(bootUuid).catch(() => undefined));
     const persistedAdopted = Boolean(
-      persistedState?.prepareToolsRequested || persistedState?.toolsReady
+      persistedState?.adoptionStarted ||
+      persistedState?.prepareToolsRequested ||
+      persistedState?.toolsReady
     );
     try {
       await session.stopAsync({ adopted: persistedAdopted });

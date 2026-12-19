@@ -63,6 +63,7 @@ export const LauncherStateSchema = WarmSessionInfoSchema.partial().extend({
   status: z.enum(['starting', 'ready', 'claiming', 'claimed', 'stopping', 'disabled']),
   ...ClaimInputSchema.partial().shape,
   preinstalledExpoGo: PreinstalledAppSchema.optional(),
+  adoptionStarted: z.boolean().optional(),
   prepareToolsRequested: z.boolean().optional(),
   toolsReady: z.boolean().optional(),
   tools: ToolServerSchema.optional(),

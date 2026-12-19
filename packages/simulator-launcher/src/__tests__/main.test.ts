@@ -1009,3 +1009,13 @@ test('stop arriving right after prepareToolsRequested is persisted still grants 
   await completion;
   expect(processes.stopProcessAndDescendantsAsync).toHaveBeenCalledWith(jobs[0], false, 130_000);
 });
+
+test('stop --adopted after claim (before prepare-tools) persists adoptionStarted and grants the 130s recording grace', async () => {
+  const [completion] = await beginSession();
+  await status('ready');
+  jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await claimAsync(boot, 'serve-sim');
+  await expect(mainAsync(['stop', '--adopted'])).resolves.toBe(0);
+  await completion;
+  expect(processes.stopProcessAndDescendantsAsync).toHaveBeenCalledWith(jobs[0], false, 130_000);
+});

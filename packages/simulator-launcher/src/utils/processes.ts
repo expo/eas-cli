@@ -614,7 +614,9 @@ export async function stopProcessAndDescendantsAsync(
         unconfirmedTreeStopErrors.set(processHandle, error);
         await terminateProcessGroupAsync(
           processHandle,
-          Math.min(graceMs, MAX_SIGKILL_DRAIN_MS),
+          stopIntent?.needsGroupKill
+            ? MAX_SIGKILL_DRAIN_MS
+            : Math.max(MAX_SIGKILL_DRAIN_MS, deadlineMs - Date.now()),
           stopIntent?.needsGroupKill ? ['SIGKILL'] : undefined
         ).catch(() => {});
       }

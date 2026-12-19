@@ -388,3 +388,14 @@ it.each([
   expect(previewLogger.warn).toHaveBeenCalledWith({ err: missingLog }, warning);
   expect(stopWarmSimulatorAsync).not.toHaveBeenCalled();
 });
+
+it('passes adopted stop option once markAdoptionStarted is called, while keeping default stop before adoption', async () => {
+  const unadopted = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+  await unadopted!.process.stopAsync();
+  expect(stopWarmSimulatorAsync).toHaveBeenLastCalledWith(env);
+
+  const adopted = await tryClaimWarmIosSessionAsync({ engine: 'serve-sim', env, logger });
+  adopted!.markAdoptionStarted?.();
+  await adopted!.process.stopAsync();
+  expect(stopWarmSimulatorAsync).toHaveBeenLastCalledWith(env, { adopted: true });
+});

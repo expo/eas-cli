@@ -1195,6 +1195,42 @@ test('retains deferred descendant identities when terminateProcessGroupAsync fai
   );
 });
 
+test('preserves adopted sigtermGraceMs in fallback group drain when a tree probe fails', async () => {
+  const job = commands.start('bunx', ['@expo/serve-sim'], { detached: true });
+  let groupAlive = true;
+  const kill = jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    expect(pid).toBe(-90001);
+    if (!groupAlive) {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    }
+    if (signal === 'SIGKILL') {
+      groupAlive = false;
+      Object.assign(child, { signalCode: 'SIGKILL' });
+      child.emit('exit', null, 'SIGKILL');
+      child.emit('close', null, 'SIGKILL');
+    }
+    return true;
+  });
+  jest.spyOn(commands, 'runAsync').mockRejectedValueOnce(new Error('pgrep timed out'));
+  let settled = false;
+  const stopping = stopProcessAndDescendantsAsync(job, false, 130_000).catch(error => {
+    settled = true;
+    return error;
+  });
+  // Fallback sends SIGTERM immediately, then grants the full 130s recording grace before SIGKILL.
+  await jest.advanceTimersByTimeAsync(120_000);
+  expect(settled).toBe(false);
+  expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGTERM')).toEqual([
+    [-90001, 'SIGTERM'],
+  ]);
+  expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([]);
+  await jest.advanceTimersByTimeAsync(11_000);
+  expect((await stopping).message).toBe('pgrep timed out');
+  expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([
+    [-90001, 'SIGKILL'],
+  ]);
+});
+
 test('global close-drain error from one command does not sabotage cleanup of another process group', async () => {
   const stuckChild = child;
   const first = commands.start('stuck-cmd', [], { captureStdout: true });

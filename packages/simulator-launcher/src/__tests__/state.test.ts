@@ -607,6 +607,15 @@ test('stop grants adopted sessions a 210s wait budget and unadopted sessions a 1
   }));
   await stopAsync(boot);
   expect(waitSpy).toHaveBeenLastCalledWith(boot, expect.any(Function), 210_000);
+
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'claimed',
+    ...info,
+  }));
+  await stopAsync(boot, true);
+  expect(waitSpy).toHaveBeenLastCalledWith(boot, expect.any(Function), 210_000);
+  expect((await readLauncherStateAsync(boot))?.adoptionStarted).toBe(true);
 });
 
 test.each(['starting', 'ready', 'claiming', 'claimed', 'prepare-tools', 'toolsReady'] as const)(
