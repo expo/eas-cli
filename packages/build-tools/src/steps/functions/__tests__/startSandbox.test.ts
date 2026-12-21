@@ -340,20 +340,34 @@ describe('sandbox build functions', () => {
 
     it.each([
       {
-        present: 'git_user_name',
+        problem: 'git_user_email is not set',
         partialInputs: {
           git_user_name: identityInputs.git_user_name,
           git_user_email: { value: undefined },
         },
       },
       {
-        present: 'git_user_email',
+        problem: 'git_user_name is not set',
         partialInputs: {
           git_user_name: { value: undefined },
           git_user_email: identityInputs.git_user_email,
         },
       },
-    ])('warns and starts the daemon when only $present is set', async ({ partialInputs }) => {
+      {
+        problem: 'git_user_email is empty',
+        partialInputs: {
+          git_user_name: identityInputs.git_user_name,
+          git_user_email: { value: '' },
+        },
+      },
+      {
+        problem: 'git_user_name is empty',
+        partialInputs: {
+          git_user_name: { value: '' },
+          git_user_email: identityInputs.git_user_email,
+        },
+      },
+    ])('warns and starts the daemon when $problem', async ({ partialInputs }) => {
       const start = jest
         .spyOn(sandboxDaemon, 'startSandboxDaemonAsync')
         .mockRejectedValue(startupError);
@@ -388,7 +402,7 @@ describe('sandbox build functions', () => {
       ).rejects.toBe(startupError);
       expect(logger.warn).toHaveBeenCalledWith(
         { err: configError },
-        expect.stringContaining('Failed to set the default git identity')
+        expect.stringContaining('The identity in the sandbox can be missing or incomplete')
       );
       expect(start).toHaveBeenCalledTimes(1);
     });

@@ -67,7 +67,7 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
 
       const gitUserName = inputs.git_user_name?.value;
       const gitUserEmail = inputs.git_user_email?.value;
-      if (typeof gitUserName === 'string' && typeof gitUserEmail === 'string') {
+      if (isNonEmptyString(gitUserName) && isNonEmptyString(gitUserEmail)) {
         try {
           // Global config is a default: repository config, `git -c` and the GIT_AUTHOR_* and
           // GIT_COMMITTER_* variables all override it. The step env gives git the HOME that
@@ -76,12 +76,12 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
         } catch (err) {
           stepCtx.logger.warn(
             { err },
-            'Failed to set the default git identity. The sandbox starts without one, so set user.name and user.email before you run git commit.'
+            'Failed to set the default git identity. The identity in the sandbox can be missing or incomplete, so set user.name and user.email before you run git commit.'
           );
         }
       } else if (gitUserName !== undefined || gitUserEmail !== undefined) {
         stepCtx.logger.warn(
-          'Skipped the default git identity, because it needs both git_user_name and git_user_email as strings. The sandbox starts without one.'
+          'Skipped the default git identity, because it needs both git_user_name and git_user_email, and neither can be empty. The sandbox starts without one.'
         );
       }
 
@@ -130,6 +130,10 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
       }
     },
   });
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value !== '';
 }
 
 async function waitForCompletionAsync(signal: AbortSignal): Promise<void> {
