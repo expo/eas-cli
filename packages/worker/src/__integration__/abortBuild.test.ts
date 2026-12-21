@@ -4,7 +4,7 @@ import {
   findAndUploadXcodeBuildLogsAsync,
   runHookIfPresent,
 } from '@expo/build-tools';
-import { Job } from '@expo/eas-build-job';
+import { Builder, Job } from '@expo/eas-build-job';
 import fs from 'fs';
 import { hostname } from 'os';
 import path from 'path';
@@ -146,6 +146,19 @@ describe('launcher aborts build', () => {
           expect.any(BuildContext),
           Hook.ON_BUILD_CANCEL
         );
+      });
+
+      it('does not execute on_cancel hook for a job with a builder', async () => {
+        fs.writeFileSync(
+          path.join(config.workingdir, 'build', 'package.json'),
+          JSON.stringify({
+            scripts: {
+              [Hook.ON_BUILD_CANCEL]: 'echo on_build_cancel',
+            },
+          })
+        );
+        await runTest({ job: { ...job, builder: Builder.GRADLE as const }, buildCanceled: true });
+        expect(runHookIfPresent).not.toHaveBeenCalled();
       });
     });
 

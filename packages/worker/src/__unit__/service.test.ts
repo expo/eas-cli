@@ -137,11 +137,15 @@ describe('BuildService error report', () => {
 
   it.each([
     [
-      'a build job with a builder and steps',
-      { mode: BuildMode.CUSTOM, builder: Builder.XCODE },
+      'a build job with a builder',
+      { mode: BuildMode.BUILD, builder: Builder.XCODE },
       errors.UnknownBuildError,
     ],
-    ['an Expo build with steps', { mode: BuildMode.CUSTOM }, errors.UnknownCustomBuildError],
+    [
+      'a build job with a builder and steps',
+      { mode: BuildMode.CUSTOM, builder: Builder.XCODE },
+      errors.UnknownCustomBuildError,
+    ],
   ])('reports an unknown error of %s as %p', async (_description, job, errorClass) => {
     const capture = jest.spyOn(Sentry, 'capture').mockImplementation(() => {});
     createBuildLoggerWithSecretsFilterMock.mockRejectedValue(new Error('A step failed.'));

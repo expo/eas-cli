@@ -48,6 +48,20 @@ describe(createBuilderWorkflowAsync, () => {
     ]);
   });
 
+  it('builds in the project directory of the job under the working_directory of eas/build', async () => {
+    const workflow = await createWorkflowAsync(
+      createJobWithSteps({
+        projectDirectory: 'ios',
+        steps: [{ uses: 'eas/build', with: { working_directory: 'apps/mobile' } }],
+      })
+    );
+
+    const buildStep = workflow.buildSteps.find(
+      step => step.__metricsId === 'eas/build_xcode_project'
+    )!;
+    expect(buildStep.ctx.relativeWorkingDirectory).toBe('apps/mobile/ios');
+  });
+
   it('runs no step of the builder when the steps of the job do not use eas/build', async () => {
     const workflow = await createWorkflowAsync(
       createJobWithSteps({ steps: [{ uses: 'eas/checkout' }, { id: 'test', run: 'make test' }] })
@@ -101,20 +115,15 @@ describe(createBuilderWorkflowAsync, () => {
 });
 
 describe(runBuilderWorkflowAsync, () => {
-  it.each([
-    ['a function that does not exist', [{ uses: 'eas/not_a_function' }], 'eas/not_a_function'],
-    [
-      'working_directory on eas/build',
-      [{ uses: 'eas/build', with: { working_directory: 'ios' } }],
-      '"eas/build" does not take "working_directory" in a build job with "builder". Set "project_directory" in the "params" of the job.',
-    ],
-  ])('fails with the reason when the steps of the job have %s', async (_name, steps, reason) => {
+  it('fails with the reason when the steps of the job use a function that does not exist', async () => {
     mockEmptyProjectSources();
-    const ctx = createTestBuildContext(createJobWithSteps({ steps }));
+    const ctx = createTestBuildContext(
+      createJobWithSteps({ steps: [{ uses: 'eas/not_a_function' }] })
+    );
 
     await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       errorCode: 'EAS_BUILD_INVALID_STEPS',
-      message: expect.stringContaining(reason),
+      message: expect.stringContaining('eas/not_a_function'),
     });
   });
 

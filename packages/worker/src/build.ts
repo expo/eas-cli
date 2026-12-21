@@ -8,6 +8,7 @@ import {
 import {
   Android,
   BuildJob,
+  BuildMode,
   BuildPhase,
   BuildPhaseResult,
   Generic,
@@ -23,7 +24,6 @@ import { displayWorkerRuntimeInfo } from './displayRuntimeInfo';
 import { Analytics, Event, logProjectDependenciesAsync } from './external/analytics';
 import { maskJobSecrets } from './logger';
 import { prepareRuntimeEnvironment, prepareXcodeBuildEnvAsync } from './runtimeEnvironment';
-import { usesCustomBuildRunner } from './utils/job';
 import { startSshSessionPhaseAsync } from './sshSession';
 import { cleanUpWorkingdir } from './workingdir';
 
@@ -104,7 +104,10 @@ export async function build({
 
     return artifacts;
   } catch (err: any) {
-    if ('mode' in job && !usesCustomBuildRunner(job)) {
+    if (
+      'mode' in job &&
+      (job.builder !== undefined || ![BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode))
+    ) {
       logBuildError(logger, analytics, err);
     }
     throw err;

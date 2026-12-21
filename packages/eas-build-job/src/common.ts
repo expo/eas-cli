@@ -440,7 +440,10 @@ export type WorkflowInterpolationContext = StaticWorkflowInterpolationContext &
   DynamicInterpolationContext;
 
 export type JobOutputs = Record<string, string>;
-export const JobOutputsSchema = Joi.object<JobOutputs>().pattern(Joi.string(), Joi.string());
+export const JobOutputsSchema = Joi.object<JobOutputs>().pattern(
+  Joi.string(),
+  Joi.string().allow('')
+);
 export const JobOutputsSchemaZ = z.record(z.string(), z.string());
 
 export const CustomBuildConfigSchema = Joi.object().when('.mode', {
