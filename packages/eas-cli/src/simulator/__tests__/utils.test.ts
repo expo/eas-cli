@@ -86,6 +86,33 @@ describe('local egress configuration', () => {
     );
   });
 
+  it('leaves out the commands that read the session file when the session was not saved', () => {
+    const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
+      sessionFileWritten: false,
+    });
+
+    expect(instructions).not.toContain('eas simulator:exec');
+    expect(instructions).not.toContain('eas simulator:egress');
+    // The variables hold the session's credentials. Do not print them in their place.
+    expect(instructions).not.toContain('daemon-token');
+    expect(instructions).not.toContain('egress-secret');
+    expect(instructions).toContain('🔀 Local egress');
+    expect(
+      formatRemoteSessionInstructions(iosAppiumConfig, 'dotenv', { sessionFileWritten: false })
+    ).toBe(
+      formatRemoteSessionInstructions(iosAppiumConfig, 'dotenv').replace(
+        'Run an Appium client with the simulator session environment:\n\neas simulator:exec <appium-client> [args...]\n\n',
+        ''
+      )
+    );
+    // `--out-config-type env` does not use the session file.
+    expect(
+      formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env', {
+        sessionFileWritten: false,
+      })
+    ).toBe(formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'env'));
+  });
+
   it('links the session page when it is known, so refusals can be found', () => {
     const instructions = formatRemoteSessionInstructions(agentDeviceConfigWithEgress, 'dotenv', {
       sessionUrl: 'https://expo.dev/accounts/a/projects/p/simulator-sessions/s',
@@ -477,7 +504,7 @@ describe(sanitizeRemoteConfigForJson, () => {
     expect(sanitized).toMatchObject({ webPreviewUrl: null });
   });
 
-  it('includes the tokenized preview API address for a session with frame ancestors', () => {
+  it('includes the tokenized preview API address for a device session with embed origins', () => {
     const sanitized = sanitizeRemoteConfigForJson(
       {
         __typename: 'AgentDeviceRunSessionRemoteConfig' as const,
@@ -489,7 +516,7 @@ describe(sanitizeRemoteConfigForJson, () => {
       },
       PRIVATE_URL,
       false,
-      { frameAncestors: ['https://embed.example.test'] }
+      { hasEmbedOrigins: true }
     );
 
     expect(sanitized).toMatchObject({
@@ -498,7 +525,7 @@ describe(sanitizeRemoteConfigForJson, () => {
     });
   });
 
-  it('includes the tokenized preview API address for a session with CORS origins', () => {
+  it('includes the tokenized preview API address for a web preview session with embed origins', () => {
     const sanitized = sanitizeRemoteConfigForJson(
       {
         __typename: 'WebPreviewOnlyRunSessionRemoteConfig' as const,
@@ -508,7 +535,7 @@ describe(sanitizeRemoteConfigForJson, () => {
       },
       PRIVATE_URL,
       false,
-      { corsOrigins: ['https://app.example.test'] }
+      { hasEmbedOrigins: true }
     );
 
     expect(sanitized).toMatchObject({

@@ -1,4 +1,5 @@
-import spawn from '@expo/turtle-spawn';
+import { SystemError } from '@expo/eas-build-job';
+import spawn, { SpawnResult } from '@expo/turtle-spawn';
 
 /** Whether the process `pid` exists. EPERM means it does. */
 export function isProcessRunning(pid: number): boolean {
@@ -96,4 +97,22 @@ export async function isProcessDescendantOfAsync(
     }
   }
   return false;
+}
+
+export function throwIfToolIsMissing(tool: string, error: unknown): void {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    throw new SystemError(`${tool} is not installed or is not available on the worker PATH.`, {
+      cause: error,
+    });
+  }
+}
+
+export function throwIfToolDidNotFinish(tool: string, error: unknown): void {
+  throwIfToolIsMissing(tool, error);
+  if (typeof (error as Partial<SpawnResult>).status !== 'number') {
+    throw new SystemError(
+      `The worker got no exit code from ${tool}, so the result of the tool is not known. Run the build again, and contact Expo support if it keeps failing.`,
+      { cause: error }
+    );
+  }
 }

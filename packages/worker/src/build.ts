@@ -22,6 +22,7 @@ import omit from 'lodash/omit';
 import config from './config';
 import { displayWorkerRuntimeInfo } from './displayRuntimeInfo';
 import { Analytics, Event, logProjectDependenciesAsync } from './external/analytics';
+import { maskJobSecrets } from './logger';
 import { prepareRuntimeEnvironment, prepareXcodeBuildEnvAsync } from './runtimeEnvironment';
 import { startSshSessionPhaseAsync } from './sshSession';
 import { cleanUpWorkingdir } from './workingdir';
@@ -91,7 +92,7 @@ export async function build({
       }
     }
 
-    if (ctx.job.platform) {
+    if (ctx.job.platform && ctx.job.builder === undefined) {
       try {
         await logProjectDependenciesAsync(ctx as BuildContext<BuildJob>, analytics, buildId);
       } catch {
@@ -125,7 +126,7 @@ function logBuildError(logger: bunyan, analytics: Analytics, err: Error): void {
   if (err instanceof errors.ExpoError) {
     const internalErrorCode = err.trackingCode ?? err.errorCode;
     analytics.logEvent(Event.WORKER_BUILD_FAIL, {
-      reason: err?.message,
+      reason: maskJobSecrets(err?.message),
       error_code: internalErrorCode,
       build_phase: err.buildPhase,
     });
@@ -137,7 +138,7 @@ function logBuildError(logger: bunyan, analytics: Analytics, err: Error): void {
   } else {
     // This can only happen when error is thrown outside of a build phase.
     analytics.logEvent(Event.WORKER_BUILD_FAIL, {
-      reason: err?.message,
+      reason: maskJobSecrets(err?.message),
       error_code: errors.ErrorCode.UNKNOWN_ERROR,
     });
     l.error({ err }, `Build failed\n`);

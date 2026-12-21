@@ -6,17 +6,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
+import { testAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
+import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { type CustomBuildContext } from '../../../customBuildContext';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../../utils/agentDeviceArtifacts';
 import { startAgentDeviceEventCollectionAsync } from '../../utils/agentDeviceEvents';
+import { reserveAimAsync, startAimAsync } from '../../utils/aim/session';
 import { uploadDeviceRunSessionArtifactAsync } from '../../utils/deviceRunSessionArtifacts';
+import * as screenshotThumbnails from '../../utils/deviceRunSessionScreenshotThumbnails';
 import { startDeviceSessionHostAsync } from '../../utils/deviceSessionHost';
+import { endDeviceAppsAsync } from '../../utils/endDeviceApps';
 import {
   DeviceRunSessionStoppedError,
   getDeviceRunSessionIdOrThrow,
   getNgrokAuthtokenOrThrow,
   getNgrokTunnelDomainOrThrow,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   uploadRemoteSessionConfigAsync,
@@ -27,10 +31,27 @@ import { createProcessOutput } from '../../utils/processOutput';
 import { type StartupTasks, createStartupTasks } from '../../utils/startupTasks';
 import { createWarmDeviceSessionServer } from '../../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../../utils/warmIosSession';
+import { downloadBuildAsync } from '../downloadBuild';
+import { installBuildAsync } from '../installBuild';
+import { launchApplicationAsync } from '../launchApplication';
 import { runAgentDeviceRemoteSessionAsync } from '../startAgentDeviceRemoteSession';
+import { createStartAgentDeviceSessionBuildFunction } from '../startAgentDeviceSession';
 
 // The daemon entry path and the state directory are resolved from the home directory when
 // the module loads, so point it at a temp home we can populate.
+jest.mock('../../utils/endDeviceApps');
+jest.mock('../../utils/aim/session');
+jest.mock('../../utils/localEgress', () => ({
+  ...jest.requireActual('../../utils/localEgress'),
+  readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
+  stopLocalEgressResourcesAsync: jest.fn(),
+}));
+jest.mock('../downloadBuild', () => ({ downloadBuildAsync: jest.fn() }));
+jest.mock('../installBuild', () => ({ installBuildAsync: jest.fn() }));
+jest.mock('../launchApplication', () => ({
+  ...jest.requireActual('../launchApplication'),
+  launchApplicationAsync: jest.fn(),
+}));
 jest.mock('node:os', () => {
   const actual = jest.requireActual('node:os');
   const actualPath = jest.requireActual('node:path');
@@ -57,7 +78,6 @@ jest.mock('../../utils/remoteDeviceRunSession', () => ({
   getDeviceRunSessionIdOrThrow: jest.fn(),
   getNgrokAuthtokenOrThrow: jest.fn(),
   getNgrokTunnelDomainOrThrow: jest.fn(),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   spawnDetached: jest.fn(),
   startNgrokTunnelAsync: jest.fn(),
   uploadRemoteSessionConfigAsync: jest.fn(),
@@ -133,7 +153,6 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     jest.mocked(getDeviceRunSessionIdOrThrow).mockReturnValue('device-run-session-id');
     jest.mocked(getNgrokTunnelDomainOrThrow).mockReturnValue('tunnel.example.com');
     jest.mocked(getNgrokAuthtokenOrThrow).mockReturnValue('ngrok-token');
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockResolvedValue(undefined);
     jest.mocked(spawnDetached).mockReturnValue({
       pid: 4242,
       getOutput: () => '',
@@ -174,6 +193,55 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
 
   afterEach(async () => {
     await fs.promises.rm(TEST_HOME, { recursive: true, force: true });
+  });
+
+  it('shares one screenshot copy queue and closes it after both screenshot drains', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), child: jest.fn().mockReturnThis() };
+    const events: string[] = [];
+    const thumbnails = {
+      addAsync: jest.fn(),
+      skipCloseWait: jest.fn(),
+      closeAsync: jest.fn(async () => {
+        events.push('close copies');
+      }),
+    };
+    const createThumbnails = jest
+      .spyOn(screenshotThumbnails, 'createScreenshotThumbnails')
+      .mockReturnValue(thumbnails);
+    // The agent-device drain times out first. It must not close the queue that the manual drain uses.
+    jest
+      .mocked(pollAgentDeviceArtifactsForUploadAsync)
+      .mockImplementation(async (_ctx, options) => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        options.thumbnails?.skipCloseWait();
+        events.push('agent-device drain timed out');
+      });
+    mockPreviewStopAsync.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      events.push('manual drain');
+    });
+    const job = new AbortController();
+
+    await runAsync(logger, BuildRuntimePlatform.LINUX, { signal: job.signal });
+
+    expect(createThumbnails).toHaveBeenCalledTimes(1);
+    expect(createThumbnails).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ runtimePlatform: BuildRuntimePlatform.LINUX, signal: job.signal })
+    );
+    expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ thumbnails })
+    );
+    expect(pollAgentDeviceArtifactsForUploadAsync).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ thumbnails })
+    );
+    expect(thumbnails.skipCloseWait).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).toHaveBeenCalledTimes(1);
+    expect(thumbnails.closeAsync).toHaveBeenCalledWith();
+    expect(events).toEqual(['agent-device drain timed out', 'manual drain', 'close copies']);
+    createThumbnails.mockRestore();
   });
 
   it('reports the preview URL and tears every resource down', async () => {
@@ -251,6 +319,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
     const warmServer = { port: 3200 } as never;
     jest.mocked(createWarmDeviceSessionServer).mockReturnValue(warmServer);
     const warm = {
+      claimedAtMs: 1234,
       agentDeviceStateDir: '/warm/agent',
       tools: { pid: 20, port: 4310, token: 'warm-token' },
     } as WarmIosSession;
@@ -280,7 +349,7 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       })
     );
     expect(startAgentDeviceEventCollectionAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ stateDir: '/warm/agent' })
+      expect.objectContaining({ stateDir: '/warm/agent', sessionStartedAtMs: warm.claimedAtMs })
     );
     expect(mockEventCollectionStopAsync).toHaveBeenCalledTimes(1);
     expect(mockPreviewStopAsync).toHaveBeenCalledTimes(1);
@@ -665,6 +734,148 @@ describe('runAgentDeviceRemoteSessionAsync orchestration', () => {
       cleanup.resolve();
       await rejected;
     });
+
+    function startAimSession(withApp: boolean) {
+      const boot = deferred();
+      const stopped = deferred();
+      const daemonStarted = deferred();
+      const env = {
+        ANDROID_HOME: '/sdk',
+        ANDROID_SDK_ROOT: '/sdk',
+        ANDROID_SERIAL: '127.0.0.1:5641',
+        EAS_AIM_SERIAL: '127.0.0.1:5641',
+        EAS_AIM_VIDEO_SOCKET: '/work/data.aimctl/display.h264',
+        PATH: '/sdk/platform-tools:/sdk/cmdline-tools/latest/bin:/usr/bin',
+      };
+      jest
+        .mocked(reserveAimAsync)
+        .mockResolvedValueOnce({ env } as Awaited<ReturnType<typeof reserveAimAsync>>);
+      jest.mocked(startAimAsync).mockReturnValueOnce(boot.promise);
+      jest
+        .mocked(waitForDeviceRunSessionStoppedAsync)
+        .mockImplementationOnce(async ({ signal }) => {
+          signal!.addEventListener('abort', () => stopped.resolve(), { once: true });
+          await stopped.promise;
+        });
+      jest.mocked(waitForFileAsync).mockImplementationOnce(async () => {
+        daemonStarted.resolve();
+        return { port: 5678, token: 'daemon-token' };
+      });
+      const global = createGlobalContextMock({
+        runtimePlatform: BuildRuntimePlatform.DARWIN,
+        staticContextContent: { job: {} },
+      });
+      const step = createStartAgentDeviceSessionBuildFunction(ctx).createBuildStepFromFunctionCall(
+        global,
+        {
+          callInputs: {
+            use_aim: true,
+            aim_artifacts: testAimArtifacts,
+            log_sources: ['device-logcat'],
+            ...(withApp ? { application_archive_url: 'https://example.test/app.apk' } : {}),
+          },
+          env: {
+            DEVICE_RUN_SESSION_ID: 'device-run-session-id',
+            NGROK_AUTHTOKEN: 'ngrok-token',
+            PATH: '/usr/bin',
+          },
+        }
+      );
+      const result = step.executeAsync();
+      result.catch(() => {});
+      return { result, boot, stopped, daemonStarted, env };
+    }
+
+    it('starts the daemon and download during AIM boot, then gates preview, install and readiness', async () => {
+      const download = deferred<{ artifactPath: string }>();
+      const launch = deferred();
+      jest.mocked(downloadBuildAsync).mockReturnValueOnce(download.promise);
+      jest.mocked(installBuildAsync).mockResolvedValueOnce({
+        applicationIdentifier: 'com.example.app',
+        activityName: '.Main',
+      });
+      jest.mocked(launchApplicationAsync).mockReturnValueOnce(launch.promise);
+      const { result, boot, daemonStarted, env } = startAimSession(true);
+      await daemonStarted.promise;
+      expect(waitForDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
+      expect(startAimAsync).toHaveBeenCalledTimes(1);
+      const [, options] = jest.mocked(startAimAsync).mock.calls[0];
+      expect(options.logCapture.sources).toEqual(['device-logcat']);
+      expect(options.env).not.toHaveProperty('NGROK_AUTHTOKEN');
+      expect(downloadBuildAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ extensions: ['apk'], signal: options.signal })
+      );
+      const daemonEnv = jest.mocked(spawnDetached).mock.calls[0][0].env;
+      expect(daemonEnv).toMatchObject(env);
+      expect(daemonEnv).not.toHaveProperty('NGROK_AUTHTOKEN');
+      download.resolve({ artifactPath: '/tmp/App.apk' });
+      await flushAsync();
+      expect(startNgrokTunnelAsync).toHaveBeenCalledTimes(1);
+      expect(installBuildAsync).not.toHaveBeenCalled();
+      expect(startDeviceSessionHostAsync).not.toHaveBeenCalled();
+      expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
+
+      boot.resolve();
+      await flushAsync();
+      const deviceOptions = expect.objectContaining({
+        runtimePlatform: BuildRuntimePlatform.DARWIN,
+        env: expect.objectContaining(env),
+      });
+      expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(ctx, deviceOptions);
+      expect(installBuildAsync).toHaveBeenCalledWith(deviceOptions);
+      expect(launchApplicationAsync).toHaveBeenCalledWith(deviceOptions);
+      expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
+      launch.resolve();
+      await result;
+      expect(uploadRemoteSessionConfigAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remoteConfig: expect.objectContaining({ applicationIdentifier: 'com.example.app' }),
+        })
+      );
+      expect(waitForDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(2);
+      expect(endDeviceAppsAsync).toHaveBeenCalledWith(deviceOptions);
+    });
+
+    it('fails the session and stops the running daemon and tunnel when AIM video is unavailable', async () => {
+      const failure = new Error('AIM video socket timed out');
+      jest.mocked(startDeviceSessionHostAsync).mockRejectedValueOnce(failure);
+      const { result, boot, daemonStarted } = startAimSession(false);
+      await daemonStarted.promise;
+      await flushAsync();
+      expect(startNgrokTunnelAsync).toHaveBeenCalledTimes(1);
+
+      boot.resolve();
+      await expect(result).rejects.toThrow(failure.message);
+      expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
+      expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
+      expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['stop', 'boot failure'])(
+      'drains AIM and the daemon after %s without touching the unverified guest',
+      async reason => {
+        const { result, boot, stopped, daemonStarted } = startAimSession(false);
+        await daemonStarted.promise;
+        await flushAsync();
+        const [, { signal }] = jest.mocked(startAimAsync).mock.calls[0];
+        if (reason === 'stop') {
+          stopped.resolve();
+          await flushAsync();
+          expect(signal.aborted).toBe(true);
+          boot.reject(signal.reason);
+          await expect(result).resolves.toBeUndefined();
+        } else {
+          boot.reject(new Error('AIM failed to boot'));
+          await expect(result).rejects.toThrow('AIM failed to boot');
+        }
+        expect(waitForDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
+        expect(mockDaemonStopAsync).toHaveBeenCalledTimes(1);
+        expect(mockTunnelStopAsync).toHaveBeenCalledTimes(1);
+        expect(endDeviceAppsAsync).not.toHaveBeenCalled();
+        expect(startDeviceSessionHostAsync).not.toHaveBeenCalled();
+        expect(uploadRemoteSessionConfigAsync).not.toHaveBeenCalled();
+      }
+    );
 
     it('starts the daemon during the Android boot and the session host after it', async () => {
       const booted = deferred();

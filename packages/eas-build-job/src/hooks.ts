@@ -19,6 +19,7 @@ export const HOOK_ANCHORS = [
   'maestro_cloud',
   'checkout',
   'update',
+  'deploy',
 ] as const;
 
 export type HookAnchorId = (typeof HOOK_ANCHORS)[number];

@@ -11,6 +11,7 @@ import {
   AppPlatform,
   CreateDeviceRunSessionMutation,
   DeviceRunSessionByIdQuery,
+  DeviceRunSessionClientStopReason,
   DeviceRunSessionEgress,
   DeviceRunSessionRequestOrigin,
   DeviceRunSessionResourceClass,
@@ -28,6 +29,7 @@ import { promptAsync } from '../../../prompts';
 import { runLocalEgressAsync } from '../../../simulator/egress';
 import {
   EAS_SIMULATOR_SESSION_ID,
+  EAS_SIMULATOR_SESSION_STATUS,
   SIMULATOR_DOTENV_FILE_HEADER,
   SIMULATOR_DOTENV_FILE_NAME,
   loadSimulatorEnvAsync,
@@ -155,6 +157,7 @@ function makeDeviceRunSession(overrides: Partial<DeviceRunSessionById> = {}): De
     name: null,
     tags: [],
     publicPreview: false,
+    hasEmbedOrigins: false,
     status: DeviceRunSessionStatus.InProgress,
     type: DeviceRunSessionType.AgentDevice,
     platform: AppPlatform.Ios,
@@ -424,6 +427,7 @@ describe(Simulator, () => {
       expect(printJsonOnlyOutput).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 'session-123',
+          simulatorEnvFilePath: simulatorDotenvPath,
           setup: {
             config: configPath,
             results: [{ action: 'appearance.set', output: { value: 'dark' }, file: null }],
@@ -540,6 +544,7 @@ describe(Simulator, () => {
       expect(preview).toBeGreaterThanOrEqual(0);
       expect(output.indexOf('dark')).toBeGreaterThan(preview);
       expect(output.indexOf('Saved /test/screenshot.png')).toBeGreaterThan(preview);
+      expect(output).toContain(`Saved the session configuration to ${simulatorDotenvPath}`);
     });
 
     it('preserves the setup error when the stopped session dotenv cannot be cleaned up', async () => {
@@ -552,7 +557,8 @@ describe(Simulator, () => {
       ).rejects.toThrow('native action refused');
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(Log.warn).toHaveBeenCalledWith(
         expect.stringContaining('could not be cleaned up: read-only file')
@@ -580,7 +586,8 @@ describe(Simulator, () => {
         expect(process.exitCode).toBe(1);
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
         expect(fs.writeFile).not.toHaveBeenCalled();
@@ -625,7 +632,8 @@ describe(Simulator, () => {
         ).rejects.toThrow('process.exit(130)');
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.UserStopped
         );
         expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
         expect(printJsonOnlyOutput).not.toHaveBeenCalled();
@@ -686,7 +694,10 @@ describe(Simulator, () => {
           expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
           expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
             graphqlClient,
-            'session-123'
+            'session-123',
+            outcome === 'interruption'
+              ? DeviceRunSessionClientStopReason.UserStopped
+              : DeviceRunSessionClientStopReason.ClientError
           );
           expect(process.listeners('SIGINT')).toEqual(listeners);
         } finally {
@@ -871,7 +882,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(process.listeners('SIGINT')).toEqual(listeners);
     });
@@ -884,7 +896,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
     });
 
@@ -938,13 +951,53 @@ describe(Simulator, () => {
         expect(tunnelClosed).toBe(true);
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
         expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
         expect(printJsonOnlyOutput).not.toHaveBeenCalled();
         expect(process.listeners('SIGINT')).toEqual(listeners);
       }
     );
+
+    it('reports an egress failure during the final dotenv write as a client error', async () => {
+      config({ platform: 'ios', egress: 'local' }, [{ action: 'appearance.get' }]);
+      mockByIdAsync.mockResolvedValue(localEgressSession);
+      const failure = new Error('egress failed during the dotenv write');
+      let rejectTunnel: (error: Error) => void = () => {};
+      jest.mocked(runLocalEgressAsync).mockImplementationOnce(async ({ signal, onConnected }) => {
+        onConnected?.();
+        await new Promise<void>((resolve, reject) => {
+          rejectTunnel = reject;
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      });
+      jest.mocked(fs.writeFile).mockImplementationOnce(async () => {
+        rejectTunnel(failure);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      });
+      const exit = jest.spyOn(process, 'exit').mockImplementation(code => {
+        throw new Error(`process.exit(${code})`);
+      });
+      const listeners = process.listeners('SIGINT');
+      await expect(createCommand(['--import', configPath]).command.runAsync()).rejects.toBe(
+        failure
+      );
+      expect(exit).not.toHaveBeenCalled();
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledTimes(1);
+      expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
+        graphqlClient,
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
+      );
+      expect(process.listeners('SIGINT')).toEqual(listeners);
+    });
 
     it('bounds the wait for local egress and closes the tunnel on timeout', async () => {
       config({ platform: 'ios', egress: 'local' }, [{ action: 'appearance.get' }]);
@@ -973,7 +1026,8 @@ describe(Simulator, () => {
         expect(applyStartConfigAsync).not.toHaveBeenCalled();
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          DeviceRunSessionClientStopReason.ClientError
         );
       } finally {
         jest.useRealTimers();
@@ -1011,7 +1065,8 @@ describe(Simulator, () => {
       expect(applyStartConfigAsync).not.toHaveBeenCalled();
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
       expect(process.listeners('SIGINT')).toEqual(listeners);
@@ -1037,7 +1092,8 @@ describe(Simulator, () => {
       expect(exit).toHaveBeenCalledWith(130);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(process.listenerCount('SIGINT')).toBe(listeners);
     });
@@ -1243,7 +1299,8 @@ describe(Simulator, () => {
       expect(exitCallsDuringFlush).toEqual([]);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       expect(mockLogEvent).toHaveBeenLastCalledWith(
         SimulatorEvent.REQUEST_CANCELLED,
@@ -1287,7 +1344,8 @@ describe(Simulator, () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.UserStopped
       );
       const exitCallsDuringStop = [...processExitSpy.mock.calls];
       finishStop();
@@ -1503,7 +1561,9 @@ describe(Simulator, () => {
     expect(fs.writeFile).toHaveBeenNthCalledWith(
       1,
       simulatorDotenvPath,
-      SIMULATOR_DOTENV_FILE_HEADER + `${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
+      SIMULATOR_DOTENV_FILE_HEADER +
+        `${EAS_SIMULATOR_SESSION_STATUS}='starting'\n` +
+        `${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
     );
     expect(fs.writeFile).toHaveBeenNthCalledWith(
       2,
@@ -1517,7 +1577,7 @@ describe(Simulator, () => {
       mockByIdAsync.mock.invocationCallOrder[0]
     );
     expect(mockOra.mock.results[0]?.value.succeed).toHaveBeenCalledWith(
-      `Simulator session created (id: session-123, saved to ${SIMULATOR_DOTENV_FILE_NAME}) ${deviceRunSessionUrl}`
+      `Simulator session created (id: session-123, saved to ${simulatorDotenvPath}) ${deviceRunSessionUrl}`
     );
     expect(Log.withTick).not.toHaveBeenCalled();
     expect(Log.log).toHaveBeenCalledWith(
@@ -1618,7 +1678,9 @@ describe(Simulator, () => {
     expect(fs.writeFile).toHaveBeenNthCalledWith(
       1,
       simulatorDotenvPath,
-      SIMULATOR_DOTENV_FILE_HEADER + `${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
+      SIMULATOR_DOTENV_FILE_HEADER +
+        `${EAS_SIMULATOR_SESSION_STATUS}='starting'\n` +
+        `${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
     );
     expect(fs.writeFile).toHaveBeenNthCalledWith(
       2,
@@ -1760,6 +1822,52 @@ describe(Simulator, () => {
       })
     );
   });
+
+  it('passes --network-capture-recording when requested', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--network-capture',
+      '--network-capture-recording',
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({ networkCapture: true, networkCaptureRecording: true })
+    );
+  });
+
+  it.each([false, true])('omits recording without the flag (capture: %s)', async capture => {
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      ...(capture ? ['--network-capture'] : []),
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty(
+      'networkCaptureRecording'
+    );
+  });
+
+  it.each([false, true])(
+    'rejects --network-capture-recording when capture is disabled (explicit: %s)',
+    async explicitlyDisabled => {
+      const { command } = createCommand([
+        '--platform',
+        'ios',
+        '--non-interactive',
+        '--network-capture-recording',
+        ...(explicitlyDisabled ? ['--no-network-capture'] : []),
+      ]);
+
+      await expect(command.runAsync()).rejects.toThrow(/--network-capture(?!-recording)\b/);
+      expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
+    }
+  );
 
   it('passes the requested capture fields, splitting a comma-separated value', async () => {
     const { command } = createCommand([
@@ -2040,6 +2148,127 @@ describe(Simulator, () => {
     expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('android');
   });
 
+  it('forwards --experimental-emulator-capture-version in the Android create options', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'android',
+      '--non-interactive',
+      '--type',
+      'web-preview-only',
+      '--package-version',
+      '0.22.0-canary-20261106-c8cd772',
+      '--experimental-emulator-capture-version',
+      '  0.1.0-canary-20261106-c8cd772  ',
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({
+        packageVersion: '0.22.0-canary-20261106-c8cd772',
+        android: { experimentalEmulatorCaptureVersion: '0.1.0-canary-20261106-c8cd772' },
+      })
+    );
+    expect(Log.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('The emulator capture needs an expo-device-hub version')
+    );
+  });
+
+  it.each([
+    ['without --package-version', ['--type', 'web-preview-only']],
+    ['for a session type that runs the latest expo-device-hub', ['--package-version', '1.2.3']],
+  ])('warns about the expo-device-hub version %s', async (_description, args) => {
+    const { command } = createCommand([
+      '--platform',
+      'android',
+      '--non-interactive',
+      '--experimental-emulator-capture-version',
+      'canary',
+      ...args,
+    ]);
+    await command.runAsync();
+
+    expect(Log.warn).toHaveBeenCalledWith(
+      'The emulator capture needs an expo-device-hub version that supports it. This session uses the latest expo-device-hub release. To select another version, use --type web-preview-only with --package-version.'
+    );
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({ android: { experimentalEmulatorCaptureVersion: 'canary' } })
+    );
+  });
+
+  it('combines emulator capture, device, system image and log sources in the Android options', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'android',
+      '--non-interactive',
+      '--device',
+      'pixel_9',
+      '--system-image',
+      'system-images;android-36;google_apis;x86_64',
+      '--experimental-emulator-capture-version',
+      'canary',
+      '--log-source',
+      'emulator-output',
+      '--log-source',
+      'device-logcat',
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      expect.objectContaining({
+        android: {
+          deviceIdentifier: 'pixel_9',
+          systemImagePackage: 'system-images;android-36;google_apis;x86_64',
+          experimentalEmulatorCaptureVersion: 'canary',
+          logSources: ['emulator-output', 'device-logcat'],
+        },
+      })
+    );
+  });
+
+  it('omits a blank --experimental-emulator-capture-version', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'android',
+      '--non-interactive',
+      '--experimental-emulator-capture-version',
+      '  ',
+    ]);
+    await command.runAsync();
+
+    expect(mockCreateDeviceRunSessionAsync.mock.calls[0][1]).not.toHaveProperty('android');
+  });
+
+  it('rejects --experimental-emulator-capture-version for iOS before creating a session', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--experimental-emulator-capture-version',
+      '0.1.0',
+    ]);
+    await expect(command.runAsync()).rejects.toThrow(
+      '--experimental-emulator-capture-version is only supported with --platform android.'
+    );
+    expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
+  });
+
+  it('rejects an --experimental-emulator-capture-version that is not an npm version or tag', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'android',
+      '--non-interactive',
+      '--experimental-emulator-capture-version',
+      '^0.1.0',
+    ]);
+    await expect(command.runAsync()).rejects.toThrow(
+      '--experimental-emulator-capture-version must be an npm version or dist-tag of expo-emulator-capture, for example 0.1.0-canary-20261106-c8cd772 or canary.'
+    );
+    expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
+  });
+
   it('rejects --system-image for iOS before creating a session', async () => {
     const { command } = createCommand([
       '--platform',
@@ -2053,6 +2282,21 @@ describe(Simulator, () => {
     );
     expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
   });
+
+  it.each(['8272DEB1-42B5-4F78-AB2D-0BC5F320B822', '8272deb1-42b5-4f78-ab2d-0bc5f320b822'])(
+    'rejects the iOS Simulator UDID %s in --device before creating a session',
+    async udid => {
+      const { command } = createCommand([
+        '--platform',
+        'ios',
+        '--non-interactive',
+        '--device',
+        udid,
+      ]);
+      await expect(command.runAsync()).rejects.toThrow('iOS Simulator UDIDs are not supported');
+      expect(mockCreateDeviceRunSessionAsync).not.toHaveBeenCalled();
+    }
+  );
 
   it('trims --device before sending it', async () => {
     const { command } = createCommand([
@@ -2435,7 +2679,8 @@ describe(Simulator, () => {
       expect(elapsedMs).toBe(35 * 60 * 1_000);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientStartupTimeout
       );
     });
 
@@ -2459,9 +2704,11 @@ describe(Simulator, () => {
 
         await expect(command.runAsync()).rejects.toThrow(status.toLowerCase());
 
+        // The job run already ended, so the server keeps its own reason.
         expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
           graphqlClient,
-          'session-123'
+          'session-123',
+          undefined
         );
       }
     );
@@ -2496,7 +2743,8 @@ describe(Simulator, () => {
 
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
     expect(process.listeners('SIGINT')).toEqual([...existingSigintListeners]);
@@ -2698,7 +2946,8 @@ describe(Simulator, () => {
       await expect(command.runAsync()).rejects.toBe(failure);
       expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
         graphqlClient,
-        'session-123'
+        'session-123',
+        DeviceRunSessionClientStopReason.ClientError
       );
       expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
       expect(process.listeners('SIGINT')).toEqual(listeners);
@@ -2827,6 +3076,34 @@ describe(Simulator, () => {
 
     await expect(command.runAsync()).rejects.toThrow(/errored before the .* session was ready/);
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalled();
+    // The file must not keep saying that the session is starting.
+    expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
+  });
+
+  it('keeps the dotenv file when it cannot confirm that a session which errored before it was ready stopped', async () => {
+    mockByIdAsync.mockResolvedValue(
+      makeDeviceRunSession({ status: DeviceRunSessionStatus.Errored, remoteConfig: null })
+    );
+    mockEnsureDeviceRunSessionStoppedAsync.mockRejectedValue(new Error('network failed'));
+
+    const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+
+    await expect(command.runAsync()).rejects.toThrow(/errored before the .* session was ready/);
+    expect(mockResetSimulatorEnvAsync).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original error when it cannot clean up the dotenv file of a session that errored before it was ready', async () => {
+    mockByIdAsync.mockResolvedValue(
+      makeDeviceRunSession({ status: DeviceRunSessionStatus.Errored, remoteConfig: null })
+    );
+    mockResetSimulatorEnvAsync.mockRejectedValue(new Error('read-only file system'));
+
+    const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
+
+    await expect(command.runAsync()).rejects.toThrow(/errored before the .* session was ready/);
+    expect(Log.warn).toHaveBeenCalledWith(
+      `The session stopped, but ${simulatorDotenvPath} could not be cleaned up: read-only file system`
+    );
   });
 
   it('throws when the turtle job run finishes before the session is ready', async () => {
@@ -3139,6 +3416,106 @@ describe(Simulator, () => {
     await command.runAsync();
 
     expect(mockByIdAsync).toHaveBeenCalledTimes(2);
+    expect(promiseUtils.sleepAsync).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
+  });
+
+  it('polls quickly during startup, backs off while queued or slow to start, and keeps 5s live polling', async () => {
+    let now = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const sleepCalls: number[] = [];
+    jest.spyOn(promiseUtils, 'sleepAsync').mockImplementation(async ms => {
+      sleepCalls.push(ms);
+    });
+
+    const polls: Array<{ at: number; session: DeviceRunSessionById }> = [
+      // Queued polls: 0s, 15s (still fast), 30s (mid-ramp), 60s (max backoff).
+      {
+        at: 0,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.New },
+        }),
+      },
+      {
+        at: 15_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        }),
+      },
+      {
+        at: 30_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        }),
+      },
+      {
+        at: 60_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InQueue },
+        }),
+      },
+      // Transitions to InProgress at 70s -> resets to fast 1s polling.
+      {
+        at: 70_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Still starting at 130s (60s elapsed starting -> still fast 1s).
+      {
+        at: 130_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Still starting at 160s (90s elapsed starting -> mid-ramp 3s).
+      {
+        at: 160_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Still starting at 190s (120s elapsed starting -> max backoff 5s).
+      {
+        at: 190_000,
+        session: makeDeviceRunSession({
+          remoteConfig: null,
+          turtleJobRun: { id: 'job-123', status: JobRunStatus.InProgress },
+        }),
+      },
+      // Ready!
+      { at: 195_000, session: makeDeviceRunSession() },
+      // Live session active, then stopped.
+      { at: 195_000, session: makeDeviceRunSession() },
+      { at: 200_000, session: makeDeviceRunSession({ status: DeviceRunSessionStatus.Stopped }) },
+    ];
+    let pollIndex = 0;
+    mockByIdAsync.mockImplementation(async () => {
+      const nextPoll = polls[pollIndex++];
+      now = nextPoll.at;
+      return nextPoll.session;
+    });
+
+    const { command } = createCommand(['--platform', 'ios']);
+    await command.runAsync();
+
+    expect(sleepCalls).toEqual([
+      1_000, // queued 0s
+      1_000, // queued 15s
+      2_333, // queued 30s
+      5_000, // queued 60s
+      1_000, // starting 0s (reset after queue)
+      1_000, // starting 60s
+      3_000, // starting 90s
+      5_000, // starting 120s
+      5_000, // live session steady-state polling
+    ]);
   });
 
   it('stops the session and rethrows when polling for readiness fails', async () => {
@@ -3149,7 +3526,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('poll boom');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.ClientError
     );
   });
 
@@ -3165,6 +3543,7 @@ describe(Simulator, () => {
 
     await expect(command.runAsync()).rejects.toThrow(/Timed out after \d+s waiting for/);
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalled();
+    expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });
 
   it('prints JSON only and skips the human-readable output with --json', async () => {
@@ -3173,7 +3552,28 @@ describe(Simulator, () => {
 
     expect(mockEnableJsonOutput).toHaveBeenCalled();
     expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'session-123', deviceRunSessionUrl })
+      expect.objectContaining({
+        id: 'session-123',
+        deviceRunSessionUrl,
+        simulatorEnvFilePath: simulatorDotenvPath,
+      })
+    );
+  });
+
+  it('omits the dotenv file path from JSON output when it does not write the file', async () => {
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--json',
+      '--out-config-type',
+      'env',
+    ]);
+    await command.runAsync();
+
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
+      expect.not.objectContaining({ simulatorEnvFilePath: expect.anything() })
     );
   });
 
@@ -3391,7 +3791,7 @@ describe(Simulator, () => {
     }
   );
 
-  it('warns but continues when the dotenv file cannot be written', async () => {
+  it('does not tell the user to run exec when the dotenv file cannot be written', async () => {
     jest.mocked(fs.writeFile).mockRejectedValue(new Error('disk full') as never);
 
     const { command } = createCommand(['--platform', 'ios', '--non-interactive']);
@@ -3399,9 +3799,62 @@ describe(Simulator, () => {
 
     expect(Log.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        `Failed to write simulator environment variables to ${SIMULATOR_DOTENV_FILE_NAME}`
+        `Failed to write simulator environment variables to ${simulatorDotenvPath}: disk full`
       )
     );
+    expect(Log.warn).toHaveBeenCalledWith(
+      `\`eas simulator:exec\` cannot use this session, because its configuration could not be written to ${simulatorDotenvPath}. ` +
+        'To see how to connect to this session, run `eas simulator:get --id session-123`.'
+    );
+    const output = JSON.stringify([
+      ...jest.mocked(Log.log).mock.calls,
+      ...jest.mocked(Log.warn).mock.calls,
+    ]);
+    expect(output).not.toContain('eas simulator:exec npx agent-device');
+    // The connection variables hold the session's credentials. Do not print them unasked.
+    expect(output).not.toContain('token-123');
+    expect(output).toContain('eas simulator:stop --id session-123');
+  });
+
+  it('gives the --egress-allow destinations when the dotenv file cannot be written', async () => {
+    jest.mocked(fs.writeFile).mockRejectedValue(new Error('disk full') as never);
+    mockByIdAsync.mockResolvedValue(
+      makeDeviceRunSession({
+        remoteConfig: {
+          __typename: 'AgentDeviceRunSessionRemoteConfig',
+          agentDeviceRemoteSessionUrl: 'https://agent.example.com',
+          agentDeviceRemoteSessionToken: 'token-123',
+          ...localEgressFields,
+        },
+      })
+    );
+
+    const { command } = createCommand([
+      '--platform',
+      'ios',
+      '--non-interactive',
+      '--egress',
+      'local',
+      '--egress-allow',
+      'localhost:3000',
+      '--egress-allow',
+      '192.168.1.20:8080',
+    ]);
+    await command.runAsync();
+
+    // `eas simulator:get` cannot print the destinations: the server does not have them.
+    expect(Log.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "run `eas simulator:get --id session-123`. That command does not know the `--egress-allow` destinations. Before you run the egress client, also set EAS_SIMULATOR_EGRESS_ALLOW='localhost:3000,192.168.1.20:8080'."
+      )
+    );
+    const output = JSON.stringify([
+      ...jest.mocked(Log.log).mock.calls,
+      ...jest.mocked(Log.warn).mock.calls,
+    ]);
+    expect(output).not.toContain('eas simulator:egress');
+    expect(output).not.toContain('token-123');
+    expect(output).not.toContain("'pw'");
   });
 
   it('retries after a transient poll failure while the session is running', async () => {
@@ -3506,7 +3959,8 @@ describe(Simulator, () => {
 
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });
@@ -3526,7 +3980,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
   });
 
@@ -3546,7 +4001,8 @@ describe(Simulator, () => {
     await expect(command.runAsync()).rejects.toThrow('process.exit(130)');
     expect(mockEnsureDeviceRunSessionStoppedAsync).toHaveBeenCalledWith(
       graphqlClient,
-      'session-123'
+      'session-123',
+      DeviceRunSessionClientStopReason.UserStopped
     );
     expect(mockResetSimulatorEnvAsync).toHaveBeenCalledWith(projectDir, 'session-123');
   });

@@ -12,6 +12,7 @@ import { type CustomBuildContext } from '../../../customBuildContext';
 import * as processes from '../../../utils/processes';
 import { turtleFetch } from '../../../utils/turtleFetch';
 import {
+  type DeviceRunSessionPreviewCapture,
   captureDeviceRunSessionPreviewAsync,
   ensureMacosPreviewEncoderInstalledAsync,
   startDeviceRunSessionPreview,
@@ -64,14 +65,14 @@ function uploadSessionResponse(): InstanceType<typeof Response> {
 
 describe(startDeviceRunSessionPreview, () => {
   const image = Buffer.from('webp-image');
-  let captureAsync: jest.Mock<Promise<Buffer>, [AbortSignal]>;
+  let captureAsync: jest.Mock<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>;
   let logger: bunyan;
   let ctx: CustomBuildContext;
   let preview: ReturnType<typeof startDeviceRunSessionPreview> | undefined;
 
   beforeEach(() => {
     jest.useFakeTimers();
-    captureAsync = jest.fn().mockResolvedValue(image);
+    captureAsync = jest.fn().mockResolvedValue({ image });
     jest
       .mocked(turtleFetch)
       .mockReset()
@@ -174,7 +175,7 @@ describe(startDeviceRunSessionPreview, () => {
   });
 
   it('does not upload a capture that finishes after shutdown', async () => {
-    let finish!: (image: Buffer) => void;
+    let finish!: (capture: DeviceRunSessionPreviewCapture) => void;
     captureAsync.mockImplementation(
       () =>
         new Promise(resolve => {
@@ -183,7 +184,7 @@ describe(startDeviceRunSessionPreview, () => {
     );
     const handle = start();
     const stopping = handle.stopAsync();
-    finish(image);
+    finish({ image });
     await stopping;
     expect(turtleFetch).not.toHaveBeenCalled();
   });
@@ -217,7 +218,7 @@ describe('session preview upload session from the worker API', () => {
     preview = startDeviceRunSessionPreview({
       ctx,
       deviceRunSessionId: 'session-id',
-      captureAsync: async () => Buffer.from('webp-image'),
+      captureAsync: async () => ({ image: Buffer.from('webp-image') }),
       logger,
     });
     return preview;
@@ -250,10 +251,10 @@ describe('session preview upload session from the worker API', () => {
 
   it('sends the preview size and refreshes it only when the size changes', async () => {
     const captureAsync = jest
-      .fn<Promise<Buffer>, [AbortSignal]>()
-      .mockResolvedValueOnce(webpPreview(148, 320))
-      .mockResolvedValueOnce(webpPreview(148, 320))
-      .mockResolvedValue(webpPreview(320, 148));
+      .fn<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>()
+      .mockResolvedValueOnce({ image: webpPreview(148, 320) })
+      .mockResolvedValueOnce({ image: webpPreview(148, 320) })
+      .mockResolvedValue({ image: webpPreview(320, 148) });
     preview = startDeviceRunSessionPreview({
       ctx: createCtx(),
       deviceRunSessionId: 'session-id',
@@ -272,11 +273,70 @@ describe('session preview upload session from the worker API', () => {
     );
   });
 
+  it('sends the display rotation and refreshes it when only the rotation changes', async () => {
+    const captureAsync = jest
+      .fn<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>()
+      .mockResolvedValueOnce({ image: webpPreview(148, 320), displayRotation: 'portrait' })
+      .mockResolvedValueOnce({ image: webpPreview(148, 320), displayRotation: 'portrait' })
+      .mockResolvedValueOnce({
+        image: webpPreview(148, 320),
+        displayRotation: 'portrait-upside-down',
+      })
+      .mockResolvedValue({ image: webpPreview(148, 320) });
+    preview = startDeviceRunSessionPreview({
+      ctx: createCtx(),
+      deviceRunSessionId: 'session-id',
+      captureAsync,
+      logger,
+    });
+    await jest.advanceTimersByTimeAsync(240_000);
+    expect(captureAsync).toHaveBeenCalledTimes(5);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    // An unconfirmed rotation replaces the stored one, which may no longer match the image.
+    expect(jest.mocked(turtleFetch).mock.calls.map(([, , options]) => options.json)).toEqual([
+      { metadata: { source: 'preview', width: 148, height: 320, displayRotation: 'portrait' } },
+      {
+        metadata: {
+          source: 'preview',
+          width: 148,
+          height: 320,
+          displayRotation: 'portrait-upside-down',
+        },
+      },
+      { metadata: { source: 'preview', width: 148, height: 320 } },
+    ]);
+  });
+
+  it('refreshes the display rotation when the preview size cannot be read', async () => {
+    const captureAsync = jest
+      .fn<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>()
+      .mockResolvedValueOnce({ image: Buffer.from('webp-image'), displayRotation: 'portrait' })
+      .mockResolvedValueOnce({
+        image: Buffer.from('webp-image'),
+        displayRotation: 'landscape-left',
+      })
+      .mockResolvedValue({ image: Buffer.from('webp-image') });
+    preview = startDeviceRunSessionPreview({
+      ctx: createCtx(),
+      deviceRunSessionId: 'session-id',
+      captureAsync,
+      logger,
+    });
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(captureAsync).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    // With nothing known, a new upload session would not change the stored metadata.
+    expect(jest.mocked(turtleFetch).mock.calls.map(([, , options]) => options.json)).toEqual([
+      { metadata: { source: 'preview', displayRotation: 'portrait' } },
+      { metadata: { source: 'preview', displayRotation: 'landscape-left' } },
+    ]);
+  });
+
   it('keeps the stored size when the upload of a resized preview fails', async () => {
     const captureAsync = jest
-      .fn<Promise<Buffer>, [AbortSignal]>()
-      .mockResolvedValueOnce(webpPreview(148, 320))
-      .mockResolvedValue(webpPreview(320, 148));
+      .fn<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>()
+      .mockResolvedValueOnce({ image: webpPreview(148, 320) })
+      .mockResolvedValue({ image: webpPreview(320, 148) });
     jest
       .mocked(fetch)
       .mockResolvedValueOnce(new Response('', { status: 200 }))
@@ -297,10 +357,10 @@ describe('session preview upload session from the worker API', () => {
 
   it('sends the size again after a failed size refresh', async () => {
     const captureAsync = jest
-      .fn<Promise<Buffer>, [AbortSignal]>()
-      .mockResolvedValueOnce(webpPreview(148, 320))
-      .mockResolvedValueOnce(webpPreview(320, 148))
-      .mockResolvedValue(webpPreview(148, 320));
+      .fn<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>()
+      .mockResolvedValueOnce({ image: webpPreview(148, 320) })
+      .mockResolvedValueOnce({ image: webpPreview(320, 148) })
+      .mockResolvedValue({ image: webpPreview(148, 320) });
     jest
       .mocked(turtleFetch)
       .mockImplementationOnce(async () => uploadSessionResponse())
@@ -318,6 +378,45 @@ describe('session preview upload session from the worker API', () => {
       { metadata: { source: 'preview', width: 148, height: 320 } },
     ]);
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('finishes the metadata refresh for an uploaded preview when the session stops', async () => {
+    const captureAsync = jest
+      .fn<Promise<DeviceRunSessionPreviewCapture>, [AbortSignal]>()
+      .mockResolvedValueOnce({ image: webpPreview(148, 320), displayRotation: 'portrait' })
+      .mockResolvedValue({ image: webpPreview(320, 148), displayRotation: 'landscape-left' });
+    let refreshSignal: AbortSignal | undefined;
+    let stopping: Promise<void> | undefined;
+    jest
+      .mocked(turtleFetch)
+      .mockImplementationOnce(async () => uploadSessionResponse())
+      .mockImplementationOnce(async (_url, _method, options) => {
+        refreshSignal = options.signal as AbortSignal;
+        stopping = preview!.stopAsync();
+        return uploadSessionResponse();
+      });
+    preview = startDeviceRunSessionPreview({
+      ctx: createCtx(),
+      deviceRunSessionId: 'session-id',
+      captureAsync,
+      logger,
+    });
+    await jest.advanceTimersByTimeAsync(60_000);
+    await stopping;
+    expect(refreshSignal?.aborted).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(turtleFetch).mock.calls.map(([, , options]) => options.json)).toEqual([
+      { metadata: { source: 'preview', width: 148, height: 320, displayRotation: 'portrait' } },
+      {
+        metadata: {
+          source: 'preview',
+          width: 320,
+          height: 148,
+          displayRotation: 'landscape-left',
+        },
+      },
+    ]);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('logs a failure and uploads nothing when the job has no device run session token', async () => {
@@ -390,12 +489,19 @@ describe(captureDeviceRunSessionPreviewAsync, () => {
   const webp = Buffer.from('encoded-webp');
   const resized = Buffer.from('resized-png');
   it.each([
-    [BuildRuntimePlatform.DARWIN, 'selected-device'],
-    [BuildRuntimePlatform.LINUX, 'selected-device'],
-    [BuildRuntimePlatform.LINUX, 'no-device-id'],
+    [BuildRuntimePlatform.DARWIN, 'selected-device', {}, 'landscape-right'],
+    [
+      BuildRuntimePlatform.DARWIN,
+      '127.0.0.1:5641',
+      { EAS_AIM_SERIAL: '127.0.0.1:5641' },
+      undefined,
+    ],
+    [BuildRuntimePlatform.LINUX, 'selected-device', {}, undefined],
+    [BuildRuntimePlatform.LINUX, 'no-device-id', {}, undefined],
   ] as const)(
-    'captures the selected device on %s and removes temporary files',
-    async (runtimePlatform, device) => {
+    'captures device %s/%s and uses the host encoder',
+    async (runtimePlatform, device, env, expectedRotation) => {
+      const serial = device === 'no-device-id' ? 'selected-device' : device;
       jest.mocked(spawn).mockImplementation((command, args) => {
         if (command === 'adb' && args[0] === 'devices') {
           return Promise.resolve({
@@ -403,7 +509,7 @@ describe(captureDeviceRunSessionPreviewAsync, () => {
           }) as ReturnType<typeof spawn>;
         }
         if (command === 'adb') {
-          expect(args).toEqual(['-s', 'selected-device', 'exec-out', 'screencap', '-p']);
+          expect(args).toEqual(['-s', serial, 'exec-out', 'screencap', '-p']);
           return Object.assign(Promise.resolve({ stdout: '', stderr: '' }), {
             child: { stdout: Readable.from([png]) },
           }) as ReturnType<typeof spawn>;
@@ -432,35 +538,173 @@ describe(captureDeviceRunSessionPreviewAsync, () => {
         await captureDeviceRunSessionPreviewAsync({
           runtimePlatform,
           device,
-          captureIosScreenshotAsync: async (file, signal) => {
+          captureIosScreenshotAsync: async signal => {
             signal.throwIfAborted();
-            await writeFile(file, Uint8Array.from(png));
+            return { image: png, displayRotation: 'landscape-right' };
           },
-          env: {},
+          env,
           signal: new AbortController().signal,
         })
-      ).toEqual(webp);
+      ).toEqual({ image: webp, displayRotation: expectedRotation });
+      if (expectedRotation === undefined) {
+        expect(spawn).toHaveBeenCalledWith(
+          'adb',
+          ['-s', serial, 'exec-out', 'screencap', '-p'],
+          expect.anything()
+        );
+      }
       expect(
         (await readdir(os.tmpdir())).filter(name => name.startsWith('session-preview-'))
       ).toEqual([]);
     }
   );
 
-  it('skips ambiguous Android devices instead of capturing the wrong screen', async () => {
-    jest
-      .mocked(spawn)
-      .mockResolvedValue({ stdout: 'device-one\tdevice\ndevice-two\tdevice\n' } as Awaited<
-        ReturnType<typeof spawn>
-      >);
+  it('captures Android through serve-emu with its rotation instead of adb when available', async () => {
+    const captureAndroidScreenshotAsync = jest.fn(async (_serial: string, signal: AbortSignal) => {
+      signal.throwIfAborted();
+      return { image: png, displayRotation: 'landscape-left' as const };
+    });
+    const adbPng = Buffer.from('adb-png');
+    jest.mocked(spawn).mockImplementation((command, args) => {
+      if (command === 'adb') {
+        // Answer like adb so a wrong branch fails on the assertions below, not in this mock.
+        return Object.assign(Promise.resolve({ stdout: '', stderr: '' }), {
+          child: { stdout: Readable.from([adbPng]) },
+        }) as ReturnType<typeof spawn>;
+      }
+      return (async () => {
+        expect(await readFile(args[args.indexOf('-i') + 1])).toEqual(png);
+        expect(args).toContain('libwebp');
+        await writeFile(args[args.length - 1], Uint8Array.from(webp));
+        return { stdout: '', stderr: '' };
+      })() as ReturnType<typeof spawn>;
+    });
+    const signal = new AbortController().signal;
+    await expect(
+      captureDeviceRunSessionPreviewAsync({
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        device: 'selected-device',
+        captureAndroidScreenshotAsync,
+        env: {},
+        signal,
+      })
+    ).resolves.toEqual({ image: webp, displayRotation: 'landscape-left' });
+    expect(captureAndroidScreenshotAsync).toHaveBeenCalledWith('selected-device', signal);
+    expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual(['ffmpeg']);
+    expect(
+      (await readdir(os.tmpdir())).filter(name => name.startsWith('session-preview-'))
+    ).toEqual([]);
+  });
+
+  it('uses the same resolved Android serial for serve-emu and the adb fallback', async () => {
+    const adbPng = Buffer.from('adb-png');
+    const failure = new Error(
+      'serve-emu screenshot request failed: 503 serve-emu start for emulator-5554 is cooling down after a failure'
+    );
+    const logger = { warn: jest.fn() } as unknown as bunyan;
+    const captureAndroidScreenshotAsync = jest.fn().mockRejectedValue(failure);
+    const signal = new AbortController().signal;
+    jest.mocked(spawn).mockImplementation((command, args) => {
+      if (command === 'adb') {
+        if (args[0] === 'devices') {
+          return Promise.resolve({ stdout: 'selected-device\tdevice\n', stderr: '' }) as ReturnType<
+            typeof spawn
+          >;
+        }
+        expect(args).toEqual(['-s', 'selected-device', 'exec-out', 'screencap', '-p']);
+        return Object.assign(Promise.resolve({ stdout: '', stderr: '' }), {
+          child: { stdout: Readable.from([adbPng]) },
+        }) as ReturnType<typeof spawn>;
+      }
+      return (async () => {
+        expect(await readFile(args[args.indexOf('-i') + 1])).toEqual(adbPng);
+        await writeFile(args[args.length - 1], Uint8Array.from(webp));
+        return { stdout: '', stderr: '' };
+      })() as ReturnType<typeof spawn>;
+    });
     await expect(
       captureDeviceRunSessionPreviewAsync({
         runtimePlatform: BuildRuntimePlatform.LINUX,
         device: 'no-device-id',
+        captureAndroidScreenshotAsync,
         env: {},
-        signal: new AbortController().signal,
+        signal,
+        logger,
       })
-    ).rejects.toThrow('Expected exactly one connected Android device');
+    ).resolves.toEqual({ image: webp });
+    expect(captureAndroidScreenshotAsync).toHaveBeenCalledWith('selected-device', signal);
+    expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([
+      'adb',
+      'adb',
+      'ffmpeg',
+    ]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { err: failure },
+      expect.stringContaining('capturing it with adb')
+    );
+    expect(
+      (await readdir(os.tmpdir())).filter(name => name.startsWith('session-preview-'))
+    ).toEqual([]);
   });
+
+  it('does not fall back to adb when the serve-emu capture fails after the preview stops', async () => {
+    const controller = new AbortController();
+    jest.mocked(spawn).mockReset();
+    await expect(
+      captureDeviceRunSessionPreviewAsync({
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        device: 'selected-device',
+        captureAndroidScreenshotAsync: async () => {
+          controller.abort(new Error('session stopped'));
+          throw new Error('request aborted');
+        },
+        env: {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('session stopped');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('does not encode a serve-emu capture that finishes after the preview stops', async () => {
+    const controller = new AbortController();
+    jest.mocked(spawn).mockReset();
+    await expect(
+      captureDeviceRunSessionPreviewAsync({
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        device: 'selected-device',
+        captureAndroidScreenshotAsync: async () => {
+          controller.abort(new Error('session stopped'));
+          return { image: png };
+        },
+        env: {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('session stopped');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(
+      (await readdir(os.tmpdir())).filter(name => name.startsWith('session-preview-'))
+    ).toEqual([]);
+  });
+
+  it.each(['', 'device-one\tdevice\ndevice-two\tdevice\n'])(
+    'skips Android capture when there is no unique device (%j)',
+    async stdout => {
+      jest.mocked(spawn).mockResolvedValue({ stdout } as Awaited<ReturnType<typeof spawn>>);
+      const captureAndroidScreenshotAsync = jest.fn();
+      await expect(
+        captureDeviceRunSessionPreviewAsync({
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          device: 'no-device-id',
+          captureAndroidScreenshotAsync,
+          env: {},
+          signal: new AbortController().signal,
+        })
+      ).rejects.toThrow('Expected exactly one connected Android device');
+      expect(captureAndroidScreenshotAsync).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(spawn).toHaveBeenCalledWith('adb', ['devices'], expect.anything());
+    }
+  );
 
   it('cleans up temporary files when capture fails', async () => {
     jest.mocked(spawn).mockRejectedValue(new Error('capture failed'));
@@ -529,7 +773,7 @@ describe(ensureMacosPreviewEncoderInstalledAsync, () => {
   });
 
   it.each(['cwebp', 'brew'])(
-    'waits for canceled %s to close and never starts another command',
+    'rejects a canceled caller at once, stops %s, and never starts another command',
     async command => {
       jest.mocked(spawn).mockReset();
       const controller = new AbortController();
@@ -553,26 +797,18 @@ describe(ensureMacosPreviewEncoderInstalledAsync, () => {
           { child }
         ) as unknown as ReturnType<typeof spawn>;
       });
-      let settled = false;
+      const reason = new Error('session ended');
       const result = ensureMacosPreviewEncoderInstalledAsync({
         env: {},
         logger,
         signal: controller.signal,
-      }).then(
-        () => {
-          settled = true;
-        },
-        error => {
-          settled = true;
-          return error;
-        }
-      );
+      });
       try {
         await commandEntered;
-        controller.abort(new Error('session ended'));
-        await Promise.resolve();
+        controller.abort(reason);
+        // The caller does not wait for the command to close.
+        await expect(result).rejects.toBe(reason);
         expect(killed).toHaveBeenCalledWith(child, 'SIGKILL');
-        expect(settled).toBe(false);
         expect(jest.mocked(spawn).mock.calls.at(-1)).toEqual([
           command,
           command === 'cwebp' ? ['-version'] : ['install', 'webp'],
@@ -581,7 +817,7 @@ describe(ensureMacosPreviewEncoderInstalledAsync, () => {
         expect(jest.mocked(spawn).mock.calls.every(([, , options]) => !options?.signal)).toBe(true);
       } finally {
         close(closeError);
-        await result;
+        await new Promise(resolve => setImmediate(resolve));
         killed.mockRestore();
       }
       expect(spawn).toHaveBeenCalledTimes(command === 'cwebp' ? 1 : 2);
@@ -598,6 +834,260 @@ describe(ensureMacosPreviewEncoderInstalledAsync, () => {
       ensureMacosPreviewEncoderInstalledAsync({ env: {}, logger, signal: controller.signal })
     ).rejects.toBe(failure);
     expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
+  });
+
+  it('shares one install between callers and keeps it when only one caller is canceled', async () => {
+    jest.mocked(spawn).mockReset();
+    let finishInstall!: () => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise(resolve => {
+                finishInstall = () => resolve({ stdout: '', stderr: '' });
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const preview = new AbortController();
+      const reason = new Error('preview ended');
+      const previewSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: preview.signal,
+      });
+      const copiesSetup = ensureMacosPreviewEncoderInstalledAsync({ env: {}, logger });
+      await new Promise(resolve => setImmediate(resolve));
+      preview.abort(reason);
+      await expect(previewSetup).rejects.toBe(reason);
+      expect(killed).not.toHaveBeenCalled();
+      finishInstall();
+      await expect(copiesSetup).resolves.toBeUndefined();
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual(['cwebp', 'brew']);
+      expect(getEventListeners(preview.signal, 'abort')).toEqual([]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
+  it('rejects the last canceled caller at once, and the next install waits for the stopped brew', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const preview = new AbortController();
+      const copies = new AbortController();
+      const previewSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: preview.signal,
+      });
+      const copiesSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: copies.signal,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      preview.abort(new Error('preview ended'));
+      await expect(previewSetup).rejects.toThrow('preview ended');
+      expect(killed).not.toHaveBeenCalled();
+
+      // The setup deadline of the last caller fires while brew still runs.
+      const deadline = new DOMException('The operation timed out.', 'TimeoutError');
+      copies.abort(deadline);
+      await expect(copiesSetup).rejects.toBe(deadline);
+      expect(killed).toHaveBeenCalledTimes(1);
+      expect(killed).toHaveBeenCalledWith({ pid: 12345 }, 'SIGKILL');
+      expect(getEventListeners(copies.signal, 'abort')).toEqual([]);
+
+      // The stopped brew has not exited yet, so the next caller waits for it.
+      let nextSettled = false;
+      const nextSetup = ensureMacosPreviewEncoderInstalledAsync({ env: {}, logger }).finally(() => {
+        nextSettled = true;
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(nextSettled).toBe(false);
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual(['cwebp', 'brew']);
+
+      jest.mocked(spawn).mockResolvedValue({ stdout: '', stderr: '' } as never);
+      exitBrew(new Error('brew killed'));
+      await expect(nextSetup).resolves.toBeUndefined();
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([
+        'cwebp',
+        'brew',
+        'cwebp',
+      ]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
+  it('starts no install when the caller is canceled as its wait for a stopped install ends', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const first = new AbortController();
+      const firstSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: first.signal,
+      });
+      void firstSetup.catch(() => {});
+      await new Promise(resolve => setImmediate(resolve));
+      first.abort(new Error('session ended'));
+
+      const next = new AbortController();
+      const reason = new Error('next caller canceled');
+      // The caller is canceled right after its wait for the stopped install ends.
+      const removeEventListener = next.signal.removeEventListener.bind(next.signal);
+      jest
+        .spyOn(next.signal, 'removeEventListener')
+        .mockImplementation((...args: Parameters<AbortSignal['removeEventListener']>) => {
+          removeEventListener(...args);
+          next.abort(reason);
+        });
+      let outcome: unknown;
+      void ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: next.signal,
+      }).then(
+        () => {
+          outcome = 'resolved';
+        },
+        error => {
+          outcome = error;
+        }
+      );
+      await new Promise(resolve => setImmediate(resolve));
+      expect(outcome).toBeUndefined();
+
+      exitBrew(new Error('brew killed'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(outcome).toBe(reason);
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual(['cwebp', 'brew']);
+      expect(getEventListeners(next.signal, 'abort')).toEqual([]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
+  it('starts a new install only after a stopped install has exited', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const first = new AbortController();
+      const firstSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: first.signal,
+      });
+      void firstSetup.catch(() => {});
+      await new Promise(resolve => setImmediate(resolve));
+      first.abort(new Error('session ended'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(killed).toHaveBeenCalledTimes(1);
+
+      const nextSetup = ensureMacosPreviewEncoderInstalledAsync({ env: {}, logger });
+      await new Promise(resolve => setImmediate(resolve));
+      // The stopped brew still runs, so the next caller waits for it to exit.
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual(['cwebp', 'brew']);
+
+      jest.mocked(spawn).mockResolvedValue({ stdout: '', stderr: '' } as never);
+      exitBrew(new Error('brew killed'));
+      await expect(firstSetup).rejects.toThrow();
+      await expect(nextSetup).resolves.toBeUndefined();
+      expect(jest.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([
+        'cwebp',
+        'brew',
+        'cwebp',
+      ]);
+    } finally {
+      killed.mockRestore();
+    }
+  });
+
+  it('stops waiting for a stopped install to exit when the next caller is canceled', async () => {
+    jest.mocked(spawn).mockReset();
+    let exitBrew!: (error: Error) => void;
+    jest.mocked(spawn).mockImplementation(
+      command =>
+        (command === 'cwebp'
+          ? Promise.reject(new Error('cwebp missing'))
+          : Object.assign(
+              new Promise((_resolve, reject) => {
+                exitBrew = reject;
+              }),
+              { child: { pid: 12345 } }
+            )) as unknown as ReturnType<typeof spawn>
+    );
+    const killed = jest.spyOn(processes, 'killProcessGroup').mockImplementation(() => {});
+    try {
+      const first = new AbortController();
+      const firstSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: first.signal,
+      });
+      void firstSetup.catch(() => {});
+      await new Promise(resolve => setImmediate(resolve));
+      first.abort(new Error('session ended'));
+
+      const next = new AbortController();
+      const reason = new Error('next caller canceled');
+      const nextSetup = ensureMacosPreviewEncoderInstalledAsync({
+        env: {},
+        logger,
+        signal: next.signal,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      next.abort(reason);
+      await expect(nextSetup).rejects.toBe(reason);
+      expect(jest.mocked(spawn)).toHaveBeenCalledTimes(2);
+      exitBrew(new Error('brew killed'));
+      await expect(firstSetup).rejects.toThrow();
+      expect(getEventListeners(next.signal, 'abort')).toEqual([]);
+    } finally {
+      killed.mockRestore();
+    }
   });
 
   it('removes its abort listener after a successful probe', async () => {

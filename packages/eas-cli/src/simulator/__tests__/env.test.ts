@@ -11,9 +11,11 @@ import {
   EAS_SIMULATOR_EGRESS_TOKEN,
   EAS_SIMULATOR_EGRESS_URL,
   EAS_SIMULATOR_SESSION_ID,
+  EAS_SIMULATOR_SESSION_STATUS,
   SIMULATOR_DOTENV_FILE_HEADER,
   getSimulatorEnvFilePath,
   loadSimulatorEnvAsync,
+  loadSimulatorExecEnvAsync,
   resetSimulatorEnvAsync,
   writeSimulatorEnvAsync,
 } from '../env';
@@ -191,6 +193,196 @@ describe(loadSimulatorEnvAsync, () => {
       expect(() => readLocalEgressConfigFromEnv(process.env)).toThrow('no egress client to run');
     }
   );
+});
+
+describe(loadSimulatorExecEnvAsync, () => {
+  const READY_AGENT_DEVICE_SESSION =
+    "AGENT_DEVICE_DAEMON_BASE_URL='https://agent.example.com'\n" +
+    "AGENT_DEVICE_DAEMON_AUTH_TOKEN='token-123'\n" +
+    `${EAS_SIMULATOR_SESSION_ID}='session-123'\n`;
+
+  let rootDir: string;
+  let projectDir: string;
+  let simulatorDotenvPath: string;
+  let previousEnv: NodeJS.ProcessEnv;
+
+  beforeEach(async () => {
+    previousEnv = { ...process.env };
+    for (const key of [
+      EAS_SIMULATOR_SESSION_ID,
+      EAS_SIMULATOR_SESSION_STATUS,
+      'AGENT_DEVICE_DAEMON_BASE_URL',
+      'AGENT_DEVICE_DAEMON_AUTH_TOKEN',
+      'ARGENT_TOOLS_URL',
+    ]) {
+      delete process.env[key];
+    }
+    // realpath: os.tmpdir() can be a symlink, and the tests compare paths in messages.
+    rootDir = await realFs.realpath(
+      await realFs.mkdtemp(path.join(os.tmpdir(), 'eas-simulator-exec-env-'))
+    );
+    projectDir = path.join(rootDir, 'project');
+    await realFs.mkdir(projectDir);
+    simulatorDotenvPath = getSimulatorEnvFilePath(projectDir);
+    await writeSessionFileAsync(simulatorDotenvPath, READY_AGENT_DEVICE_SESSION);
+    jest.mocked(fs.readFile).mockImplementation(jest.requireActual('fs-extra').readFile);
+  });
+
+  afterEach(async () => {
+    process.env = previousEnv;
+    await realFs.rm(rootDir, { recursive: true, force: true });
+    jest.resetAllMocks();
+  });
+
+  async function writeSessionFileAsync(filePath: string, content: string): Promise<void> {
+    await realFs.writeFile(filePath, SIMULATOR_DOTENV_FILE_HEADER + content);
+  }
+
+  it('loads the ready session over values that are already set', async () => {
+    process.env[EAS_SIMULATOR_SESSION_ID] = 'stale-session';
+    process.env.AGENT_DEVICE_DAEMON_BASE_URL = 'https://stale.example.com';
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env[EAS_SIMULATOR_SESSION_ID]).toBe('session-123');
+    expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('https://agent.example.com');
+    expect(process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN).toBe('token-123');
+  });
+
+  it('applies the session after the project env files', async () => {
+    // The project env files must not add connection variables that the session does not have.
+    await realFs.writeFile(
+      path.join(projectDir, '.env'),
+      'AGENT_DEVICE_DAEMON_BASE_URL=https://from-project-env.example.com\n' +
+        'EAS_SIMULATOR_EXEC_ENV_TEST_PROJECT_VALUE=from-project-env\n'
+    );
+    await writeSessionFileAsync(
+      simulatorDotenvPath,
+      `ARGENT_TOOLS_URL='https://argent.example.com'\n${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
+    );
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env.EAS_SIMULATOR_EXEC_ENV_TEST_PROJECT_VALUE).toBe('from-project-env');
+    expect(process.env.ARGENT_TOOLS_URL).toBe('https://argent.example.com');
+    expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
+  });
+
+  it('keeps already set values for variables that are not session variables', async () => {
+    await writeSessionFileAsync(
+      simulatorDotenvPath,
+      READY_AGENT_DEVICE_SESSION +
+        "EAS_SIMULATOR_EXEC_ENV_TEST_SET='from-file'\n" +
+        "EAS_SIMULATOR_EXEC_ENV_TEST_UNSET='from-file'\n"
+    );
+    process.env.EAS_SIMULATOR_EXEC_ENV_TEST_SET = 'from-shell';
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env.EAS_SIMULATOR_EXEC_ENV_TEST_SET).toBe('from-shell');
+    expect(process.env.EAS_SIMULATOR_EXEC_ENV_TEST_UNSET).toBe('from-file');
+  });
+
+  it('loads the session it checked when the file changes after the check', async () => {
+    // A concurrent `eas simulator:start --force` replaces the session immediately after this
+    // command reads the file.
+    jest.mocked(fs.readFile).mockImplementation((async (filePath: string, encoding: string) => {
+      const content = await realFs.readFile(filePath, encoding as BufferEncoding);
+      await writeSessionFileAsync(
+        filePath,
+        `ARGENT_TOOLS_URL='https://argent.example.com'\n${EAS_SIMULATOR_SESSION_ID}='session-456'\n`
+      );
+      return content;
+    }) as any);
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env[EAS_SIMULATOR_SESSION_ID]).toBe('session-123');
+    expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('https://agent.example.com');
+    expect(process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN).toBe('token-123');
+    expect(process.env.ARGENT_TOOLS_URL).toBeUndefined();
+  });
+
+  it('removes a starting status that is already set when the session is ready', async () => {
+    process.env[EAS_SIMULATOR_SESSION_STATUS] = 'starting';
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env[EAS_SIMULATOR_SESSION_STATUS]).toBeUndefined();
+  });
+
+  it('loads a ready session of another type without the variables of an older session', async () => {
+    process.env.AGENT_DEVICE_DAEMON_BASE_URL = 'https://stale.example.com';
+    await writeSessionFileAsync(
+      simulatorDotenvPath,
+      `ARGENT_TOOLS_URL='https://argent.example.com'\n${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
+    );
+
+    await loadSimulatorExecEnvAsync(projectDir);
+
+    expect(process.env.ARGENT_TOOLS_URL).toBe('https://argent.example.com');
+    expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
+  });
+
+  it('throws when the simulator dotenv file is missing', async () => {
+    await realFs.rm(simulatorDotenvPath);
+    // Values exported in the shell must not stand in for the missing session file.
+    process.env[EAS_SIMULATOR_SESSION_ID] = 'stale-session';
+    process.env.AGENT_DEVICE_DAEMON_BASE_URL = 'https://stale.example.com';
+
+    const error = await loadSimulatorExecEnvAsync(projectDir).catch(err => err);
+
+    expect(error.message).toContain(`No simulator session found in ${simulatorDotenvPath}.`);
+    expect(error.message).toContain('`--out-config-type env`');
+    expect(error.message).toContain('export the variables that `eas simulator:start` printed');
+    expect(error.message).not.toContain('has a simulator session');
+  });
+
+  it('names a session file in a parent directory when the project has none', async () => {
+    const childProjectDir = path.join(projectDir, 'app');
+    await realFs.mkdir(childProjectDir);
+
+    const error = await loadSimulatorExecEnvAsync(childProjectDir).catch(err => err);
+
+    expect(error.message).toContain(
+      `No simulator session found in ${getSimulatorEnvFilePath(childProjectDir)}.`
+    );
+    expect(error.message).toContain(
+      `${simulatorDotenvPath} has a simulator session. To use it, run this command from ${projectDir}.`
+    );
+  });
+
+  it('throws when the session was stopped', async () => {
+    // `eas simulator:stop` leaves only the header in the file.
+    await writeSessionFileAsync(simulatorDotenvPath, '');
+
+    await expect(loadSimulatorExecEnvAsync(projectDir)).rejects.toThrow(
+      `No simulator session found in ${simulatorDotenvPath}.`
+    );
+  });
+
+  it('throws while the session is starting', async () => {
+    // `eas simulator:start` writes only the status and the session ID until the session is ready.
+    await writeSessionFileAsync(
+      simulatorDotenvPath,
+      `${EAS_SIMULATOR_SESSION_STATUS}='starting'\n${EAS_SIMULATOR_SESSION_ID}='session-123'\n`
+    );
+
+    const error = await loadSimulatorExecEnvAsync(projectDir).catch(err => err);
+
+    expect(error.message).toContain(
+      `Simulator session session-123 in ${simulatorDotenvPath} is still starting.`
+    );
+    expect(error.message).toContain('run `eas simulator:stop` to stop this session');
+    expect(process.env[EAS_SIMULATOR_SESSION_ID]).toBeUndefined();
+  });
+
+  it('rethrows when the simulator dotenv file cannot be read', async () => {
+    const err = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    jest.mocked(fs.readFile).mockRejectedValue(err as never);
+
+    await expect(loadSimulatorExecEnvAsync(projectDir)).rejects.toThrow('permission denied');
+  });
 });
 
 describe(writeSimulatorEnvAsync, () => {

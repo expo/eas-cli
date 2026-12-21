@@ -26,6 +26,7 @@ import {
   restoreCocoapodsCacheArchiveAsync,
 } from '../../utils/cocoapodsCache';
 import { Datadog } from '../../datadog';
+import { getSwiftPMMarkerPath } from '../../ios/swiftPM';
 import { GRADLE_CACHE_KEY_PREFIX, generateGradleCacheKeyAsync } from '../../utils/gradleCacheKey';
 import { TurtleFetchError, turtleFetch } from '../../utils/turtleFetch';
 
@@ -230,6 +231,12 @@ export async function restoreCocoapodsCacheAsync({
   secrets?: { robotAccessToken?: string };
 }): Promise<void> {
   if (env.EAS_PODS_CACHE !== '1') {
+    return;
+  }
+  if (getSwiftPMMarkerPath(path.join(workingDirectory, 'ios'))) {
+    logger.info(
+      'The iOS project uses Swift Package Manager. Skipping the CocoaPods cache restore.'
+    );
     return;
   }
 

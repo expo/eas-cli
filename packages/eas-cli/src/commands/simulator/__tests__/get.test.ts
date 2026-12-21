@@ -51,6 +51,7 @@ function makeDeviceRunSession(overrides: Partial<DeviceRunSessionById> = {}): De
     name: null,
     tags: [],
     publicPreview: false,
+    hasEmbedOrigins: false,
     status: DeviceRunSessionStatus.InProgress,
     type: DeviceRunSessionType.AgentDevice,
     platform: AppPlatform.Ios,
@@ -301,6 +302,78 @@ describe(SimulatorGet, () => {
       }
     }
   );
+
+  it.each([
+    [true, 'https://preview-api.example.test/?token=preview-secret'],
+    [false, null],
+  ])(
+    'returns previewApiUrl in JSON for a private session when hasEmbedOrigins=%s',
+    async (hasEmbedOrigins, expectedApiUrl) => {
+      mockByIdAsync.mockResolvedValue(
+        makeDeviceRunSession({
+          hasEmbedOrigins,
+          type: DeviceRunSessionType.WebPreviewOnly,
+          remoteConfig: {
+            __typename: 'WebPreviewOnlyRunSessionRemoteConfig',
+            previewUrl: 'https://expo.dev/simulator-preview/preview-123',
+            previewToken: 'preview-secret',
+            previewApiUrl: 'https://preview-api.example.test',
+          },
+        })
+      );
+
+      const { command } = createCommand(['--id', 'session-123', '--json']);
+      await command.runAsync();
+
+      expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remoteConfig: expect.objectContaining({
+            previewUrl:
+              'https://expo.dev/accounts/testuser/projects/testapp/simulator-sessions/session-123/preview',
+            previewApiUrl: expectedApiUrl,
+          }),
+        })
+      );
+    }
+  );
+
+  it('hides screenshot thumbnails in JSON and human output', async () => {
+    const session = makeDeviceRunSession();
+    const screenshot = {
+      ...session.artifacts[0],
+      id: 'screenshot-123',
+      name: 'Screenshot 1',
+      filename: 'screenshot-1.png',
+      metadata: { __eas_type: 'screenshot', thumbnailKey: 'key-123' },
+    };
+    const thumbnail = {
+      ...session.artifacts[0],
+      id: 'thumbnail-123',
+      name: 'Screenshot 1 thumbnail',
+      filename: 'screenshot-1.thumbnail.webp',
+      metadata: { __eas_type: 'screenshot-thumbnail', thumbnailKey: 'key-123' },
+    };
+    const sessionWithThumbnail = makeDeviceRunSession({ artifacts: [screenshot, thumbnail] });
+    mockByIdAsync.mockResolvedValue(sessionWithThumbnail);
+
+    const { command } = createCommand(['--id', 'session-123', '--json']);
+    await command.runAsync();
+
+    expect(mockPrintJsonOnlyOutput).toHaveBeenCalledWith(
+      expect.objectContaining({ artifacts: [screenshot] })
+    );
+
+    jest.clearAllMocks();
+    mockLoadSimulatorEnvironmentVariablesAsync.mockResolvedValue();
+    mockByIdAsync.mockResolvedValue(sessionWithThumbnail);
+
+    const { command: humanCommand } = createCommand(['--id', 'session-123']);
+    await humanCommand.runAsync();
+
+    const output = JSON.stringify(jest.mocked(Log.log).mock.calls);
+    expect(output).toContain('screenshot-1.png');
+    expect(output).not.toContain('screenshot-1.thumbnail.webp');
+  });
 
   it('includes the session name in JSON and human output when the session is named', async () => {
     mockByIdAsync.mockResolvedValue(makeDeviceRunSession({ name: 'Checkout regression' }));

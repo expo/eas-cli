@@ -32,7 +32,7 @@ import config from './config';
 import { createBuildContext } from './context';
 import { Analytics } from './external/analytics';
 import { LauncherMessage, Worker, WorkerMessage } from './external/turtle';
-import logger, { createBuildLoggerWithSecretsFilter } from './logger';
+import logger, { createBuildLoggerWithSecretsFilter, maskJobSecrets } from './logger';
 import sentry from './sentry';
 import State from './state';
 import { WebSocketServer } from './utils/WebSocketServer';
@@ -116,6 +116,7 @@ export default class BuildService {
   public async finishError(err: errors.ExpoError, artifacts: Artifacts | null): Promise<void> {
     logger.error({ err }, 'Job finished with error');
 
+    err.message = maskJobSecrets(err.message);
     this.state.finish(Worker.Status.ERROR, {
       applicationArchiveName: artifacts?.APPLICATION_ARCHIVE ?? null,
       buildArtifactsName: artifacts?.BUILD_ARTIFACTS ?? null,
@@ -355,8 +356,8 @@ export default class BuildService {
         extras: {
           buildId: this.buildId,
           ...(err.metadata ? { errorMetadata: err.metadata } : {}),
-          ...(maybeRawError?.stdout ? { stdout: getLastNLines(100, maybeRawError.stdout) } : {}),
-          ...(maybeRawError?.stderr ? { stderr: getLastNLines(100, maybeRawError.stderr) } : {}),
+          ...(maybeRawError?.stdout ? { stdout: String(maybeRawError.stdout) } : {}),
+          ...(maybeRawError?.stderr ? { stderr: String(maybeRawError.stderr) } : {}),
         },
       });
 
@@ -372,15 +373,6 @@ export default class BuildService {
     } else {
       logger.debug('Not uploading XCode logs for Android job');
     }
-  }
-}
-
-function getLastNLines(numberOfLines: number, stream: string): string {
-  const lines = stream.split('\n');
-  if (lines.length <= numberOfLines) {
-    return stream;
-  } else {
-    return lines.slice(lines.length - numberOfLines, lines.length).join('\n');
   }
 }
 

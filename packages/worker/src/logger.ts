@@ -95,17 +95,18 @@ function createTransformStream(secretPatterns: ReadonlySet<string>): Transform {
 }
 
 function maskSecrets(message: string, secrets: Iterable<string>): string {
-  const characters = message.split('');
+  let masked: Buffer | undefined;
   for (const secret of secrets) {
     for (
       let start = message.indexOf(secret);
       start !== -1;
       start = message.indexOf(secret, start + 1)
     ) {
-      characters.fill('*', start, start + secret.length);
+      masked ??= Buffer.from(message, 'utf16le');
+      masked.fill('*', start * 2, (start + secret.length) * 2, 'utf16le');
     }
   }
-  return characters.join('');
+  return masked ? masked.toString('utf16le') : message;
 }
 
 function maskSecretsInValue(value: unknown, secrets: ReadonlySet<string>): unknown {
@@ -168,6 +169,10 @@ function addBuildLogMask(secret: string): void {
       secretPatterns.add(pattern);
     }
   }
+}
+
+export function maskJobSecrets<T>(value: T): T {
+  return maskSecretsInValue(value, secretPatterns) as T;
 }
 
 function createStdoutMaskingStream(): Transform {

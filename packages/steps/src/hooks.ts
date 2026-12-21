@@ -150,6 +150,12 @@ export function constructHookEntriesFromValidatedSteps(
     }
     const maybeFunctionGroup = compositeFunctionExpander.buildFunctionGroupById[step.uses];
     if (maybeFunctionGroup !== undefined) {
+      // The field is not applied to function group inputs, and ignoring it would interpolate them.
+      if (step.__interpolable_inputs !== undefined) {
+        throw new BuildConfigError(
+          `"__interpolable_inputs" is not supported on a step that calls function group "${step.uses}".`
+        );
+      }
       entries.push({
         steps: maybeFunctionGroup.createBuildStepsFromFunctionGroupCall(ctx, {
           callInputs: step.with,
@@ -166,6 +172,7 @@ export function constructHookEntriesFromValidatedSteps(
           id: step.id,
           name: step.name,
           callInputs: step.with,
+          interpolableInputIds: step.__interpolable_inputs,
           workingDirectory: step.working_directory,
           shell: step.shell,
           env: step.env,

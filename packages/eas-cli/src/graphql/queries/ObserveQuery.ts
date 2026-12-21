@@ -9,6 +9,12 @@ import {
   AppObserveErrorOccurrencesFilter,
   AppObserveErrorOccurrencesOrderBy,
   AppObserveErrorsGroupsInput,
+  AppObserveFeedbackListQuery,
+  AppObserveFeedbackListQueryVariables,
+  AppObserveFeedbackReportByIdQuery,
+  AppObserveFeedbackReportFragment,
+  AppObserveFeedbackSummaryQuery,
+  AppObserveFeedbackSummaryQueryVariables,
   AppObserveLogsOrderBy,
   AppObserveMetric,
   AppObserveMetricsListFilter,
@@ -36,10 +42,15 @@ import {
   AppObserveErrorFragmentNode,
   AppObserveErrorGroupFragmentNode,
   AppObserveErrorOccurrenceFragmentNode,
+  AppObserveFeedbackReportFragmentNode,
   AppObserveMetricFragmentNode,
   AppObserveSpanFragmentNode,
   AppObserveUserEventFragmentNode,
 } from '../types/Observe';
+
+export type AppObserveFeedbackSummary =
+  AppObserveFeedbackSummaryQuery['app']['byId']['observe']['feedback']['summary'];
+export type AppObserveFeedbackGroup = AppObserveFeedbackSummary['groups'][number];
 
 /** A `session.logs` node is a user event or an error (the `AppObserveLog` interface). */
 export type AppObserveSessionLog =
@@ -338,7 +349,44 @@ type AppObserveByIdQueryVariables = {
   id: string;
 };
 
+export type ObserveQueryAccess = {
+  maxLookbackDays: number | null;
+  earliestAccessibleTime: string | null;
+};
+
 export const ObserveQuery = {
+  async errorQueryAccessAsync(
+    graphqlClient: ExpoGraphqlClient,
+    appId: string
+  ): Promise<ObserveQueryAccess> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<
+          { app: { byId: { observe: { errorQueryAccess: ObserveQueryAccess } } } },
+          { appId: string }
+        >(
+          gql`
+            query ObserveErrorQueryAccess($appId: String!) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    errorQueryAccess {
+                      maxLookbackDays
+                      earliestAccessibleTime
+                    }
+                  }
+                }
+              }
+            }
+          `,
+          { appId },
+          { requestPolicy: 'network-only' }
+        )
+        .toPromise()
+    );
+    return data.app.byId.observe.errorQueryAccess;
+  },
   async appVersionsAsync(
     graphqlClient: ExpoGraphqlClient,
     {
@@ -1007,5 +1055,145 @@ export const ObserveQuery = {
     );
 
     return data.app.byId.observe.log ?? null;
+  },
+
+  async feedbackSummaryAsync(
+    graphqlClient: ExpoGraphqlClient,
+    variables: AppObserveFeedbackSummaryQueryVariables
+  ): Promise<AppObserveFeedbackSummary> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<AppObserveFeedbackSummaryQuery, AppObserveFeedbackSummaryQueryVariables>(
+          gql`
+            query AppObserveFeedbackSummary($appId: String!, $input: AppObserveFeedbackSummaryInput!) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    feedback {
+                      summary(input: $input) {
+                        isTruncated
+                        totalGroupCount
+                        totalReportCount
+                        groups {
+                          feedbackId
+                          reportCount
+                          messageCount
+                          ratingCount
+                          averageScore
+                          firstSeenAt
+                          lastSeenAt
+                          scales {
+                            min
+                            max
+                            ratingCount
+                            averageRating
+                            ratingCounts {
+                              rating
+                              count
+                            }
+                            firstSeenAt
+                            lastSeenAt
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          `,
+          variables
+        )
+        .toPromise()
+    );
+
+    return data.app.byId.observe.feedback.summary;
+  },
+
+  async feedbackListAsync(
+    graphqlClient: ExpoGraphqlClient,
+    variables: AppObserveFeedbackListQueryVariables
+  ): Promise<{ reports: AppObserveFeedbackReportFragment[]; pageInfo: PageInfo }> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<AppObserveFeedbackListQuery, AppObserveFeedbackListQueryVariables>(
+          gql`
+            query AppObserveFeedbackList(
+              $appId: String!
+              $filter: AppObserveFeedbackListFilter!
+              $first: Int
+              $after: String
+              $orderBy: AppObserveFeedbackListOrderBy
+            ) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    feedback {
+                      list(filter: $filter, first: $first, after: $after, orderBy: $orderBy) {
+                        pageInfo {
+                          hasNextPage
+                          hasPreviousPage
+                          endCursor
+                        }
+                        edges {
+                          cursor
+                          node {
+                            id
+                            ...AppObserveFeedbackReportFragment
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ${print(AppObserveFeedbackReportFragmentNode)}
+          `,
+          variables
+        )
+        .toPromise()
+    );
+
+    const { edges, pageInfo } = data.app.byId.observe.feedback.list;
+    return {
+      reports: edges.map(edge => edge.node),
+      pageInfo,
+    };
+  },
+
+  async feedbackReportByIdAsync(
+    graphqlClient: ExpoGraphqlClient,
+    { appId, id }: AppObserveByIdQueryVariables
+  ): Promise<AppObserveFeedbackReportFragment | null> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<AppObserveFeedbackReportByIdQuery, AppObserveByIdQueryVariables>(
+          gql`
+            query AppObserveFeedbackReportById($appId: String!, $id: ID!) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    feedback {
+                      report(id: $id) {
+                        id
+                        ...AppObserveFeedbackReportFragment
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ${print(AppObserveFeedbackReportFragmentNode)}
+          `,
+          { appId, id }
+        )
+        .toPromise()
+    );
+
+    return data.app.byId.observe.feedback.report ?? null;
   },
 };

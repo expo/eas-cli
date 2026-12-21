@@ -53,7 +53,9 @@ Promise<{ handled: boolean }> {
     case ArchiveSourceType.URL: {
       await downloadAndUnpackProjectFromTarGzAsync(ctx, projectArchive.url, destinationDirectory);
 
-      uploadProjectMetadataAsFireAndForget(ctx, { projectDirectory: destinationDirectory });
+      await listProjectFilesThenUploadMetadataInBackgroundAsync(ctx, {
+        projectDirectory: destinationDirectory,
+      });
 
       return { handled: true };
     }
@@ -65,7 +67,9 @@ Promise<{ handled: boolean }> {
         destinationDirectory,
       });
 
-      uploadProjectMetadataAsFireAndForget(ctx, { projectDirectory: destinationDirectory });
+      await listProjectFilesThenUploadMetadataInBackgroundAsync(ctx, {
+        projectDirectory: destinationDirectory,
+      });
 
       return { handled: true };
     }
@@ -125,19 +129,7 @@ export async function unpackTarGzAsync({
   await spawn('chmod', ['-R', 'u+rwX', destination], { logger });
 }
 
-function uploadProjectMetadataAsFireAndForget(
-  ctx: BuildContext<Job>,
-  { projectDirectory }: { projectDirectory: string }
-): void {
-  void (async () => {
-    const uploadResult = await asyncResult(uploadProjectMetadataAsync(ctx, { projectDirectory }));
-    if (!uploadResult.ok) {
-      ctx.logger.warn(`Failed to upload project metadata: ${uploadResult.reason}`);
-    }
-  })();
-}
-
-async function uploadProjectMetadataAsync(
+async function listProjectFilesThenUploadMetadataInBackgroundAsync(
   ctx: BuildContext<Job>,
   { projectDirectory }: { projectDirectory: string }
 ): Promise<void> {
@@ -152,6 +144,18 @@ async function uploadProjectMetadataAsync(
     return;
   }
 
+  const filesResult = await asyncResult(listProjectFilesAsync(projectDirectory));
+  if (!filesResult.ok) {
+    ctx.logger.warn(`Failed to list project files for project metadata: ${filesResult.reason}`);
+    return;
+  }
+
+  void uploadProjectMetadataAsync(ctx, { sortedFiles: filesResult.value }).catch(err => {
+    ctx.logger.warn(`Failed to upload project metadata: ${err}`);
+  });
+}
+
+async function listProjectFilesAsync(projectDirectory: string): Promise<string[]> {
   const files: string[] = [];
 
   const directoriesToScan: { dir: string; relativePath: string }[] = [
@@ -180,13 +184,18 @@ async function uploadProjectMetadataAsync(
       }
     }
   }
-  const sortedFiles = files
+  return files
     .map(
       // Prepend entries with "project/"
       f => path.join('project', f)
     )
     .sort(); // Sort for consistent ordering
+}
 
+async function uploadProjectMetadataAsync(
+  ctx: BuildContext<Job>,
+  { sortedFiles }: { sortedFiles: string[] }
+): Promise<void> {
   const result = await ctx.graphqlClient
     .mutation(
       graphql(`

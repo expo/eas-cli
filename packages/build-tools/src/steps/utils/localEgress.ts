@@ -33,6 +33,8 @@ import { type DetachedProcessHandle, spawnDetached } from './remoteDeviceRunSess
  * routing; the session monitor reports such direct connections instead.
  */
 
+export const MISSING_IOS_EGRESS_SETUP =
+  'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.';
 export const LOCAL_EGRESS_PROXY_HOST = '127.0.0.1';
 export const LOCAL_EGRESS_PROXY_PORT = 8899;
 export const LOCAL_EGRESS_USERNAME = 'eas';

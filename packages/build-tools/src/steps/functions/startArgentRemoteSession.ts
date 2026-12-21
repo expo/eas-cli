@@ -3,7 +3,7 @@ import { type bunyan } from '@expo/logger';
 import { type Result, asyncResult } from '@expo/results';
 import {
   BuildFunction,
-  BuildRuntimePlatform,
+  type BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
 } from '@expo/steps';
@@ -15,6 +15,7 @@ import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
@@ -26,7 +27,10 @@ import {
 } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
 import { validateControllerVersion } from '../utils/controllerVersion';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import {
   createNetworkCaptureInputProviders,
   parseNetworkCaptureInputs,
@@ -35,11 +39,13 @@ import { Sentry } from '../../sentry';
 import {
   PackageManager,
   resolveConfiguredPackageManager,
+  resolvePackageAdd,
   resolvePackageExec,
 } from '../../utils/packageManager';
 import { isProcessDescendantOfAsync, killProcessGroup } from '../../utils/processes';
 import { sleepAsync } from '../../utils/retry';
 import { pollArgentArtifactsForUploadAsync } from '../utils/argentArtifacts';
+import { createScreenshotThumbnails } from '../utils/deviceRunSessionScreenshotThumbnails';
 import { ARGENT_EVENT_LOG_FILENAME, startArgentEventCollectionAsync } from '../utils/argentEvents';
 import { watchDeviceRunSessionStartup } from '../utils/deviceRunSessionStartup';
 import {
@@ -60,7 +66,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -139,6 +144,11 @@ export function createStartArgentRemoteSessionBuildFunction(
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const maxDurationSeconds = inputs.max_duration_seconds?.value as number | undefined;
       const { runtimePlatform } = global;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, env) === 'ios';
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
+        runtimePlatform,
+        env,
+      });
       const startupStop = new AbortController();
       const watchSignal = signal
         ? AbortSignal.any([signal, startupStop.signal])
@@ -149,7 +159,6 @@ export function createStartArgentRemoteSessionBuildFunction(
         logger,
         startup: { signal: watchSignal, abort: reason => startupStop.abort(reason) },
       });
-      const deviceIdentifier = inputs.device_identifier?.value as string | undefined;
       const startSessionAsync = async (
         warmSession?: WarmIosSession,
         resolvedPackageVersion = packageVersion
@@ -163,7 +172,28 @@ export function createStartArgentRemoteSessionBuildFunction(
         });
         const startupAbortController = new AbortController();
         const startupSignal = AbortSignal.any([watchSignal, startupAbortController.signal]);
+        const packageManager = resolveConfiguredPackageManager(env, PackageManager.BUN);
+        // Set only when the boot inserts libraries; every Argent command then runs from it.
+        let argentInstall: ArgentInstall | undefined;
+        const installArgentForBootAsync = async (): Promise<string[]> => {
+          argentInstall = await installArgentAsync({
+            packageSpec: `${ARGENT_PACKAGE_NAME}@${versionSpec}`,
+            packageManager,
+            env,
+            logger,
+            signal: startupSignal,
+          });
+          if (!argentInstall.bootstrapPath) {
+            logger.warn(
+              `${ARGENT_PACKAGE_NAME}@${versionSpec} has no native devtools bootstrap library, so native devtools tools do not work in this session.`
+            );
+            return [];
+          }
+          return [argentInstall.bootstrapPath];
+        };
         const { launch, iosStartup } = await resolveIosSessionStartupAsync({
+          // A warm Simulator is already booted, so its boot insert list is fixed.
+          resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
           deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
@@ -180,7 +210,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             networkCapture: inputs.network_capture?.value,
             networkCaptureFields: inputs.network_capture_fields?.value,
           },
-          { runtimePlatform }
+          { runtimePlatform, env }
         );
         logger.info(
           `Starting argent remote session (version: ${versionSpec}, runtime: ${runtimePlatform}).`
@@ -193,9 +223,13 @@ export function createStartArgentRemoteSessionBuildFunction(
         // Never rejects, so `void` is safe.
         void ensureFfmpegInstalledOnceAsync({ runtimePlatform, env, logger });
 
-        const packageManager = resolveConfiguredPackageManager(env, PackageManager.BUN);
         const argentExec = (args: string[]): { command: string; args: string[] } =>
-          resolvePackageExec(packageManager, args);
+          argentInstall
+            ? { command: argentInstall.binPath, args }
+            : resolvePackageExec(packageManager, [
+                `${ARGENT_PACKAGE_NAME}@${versionSpec}`,
+                ...args,
+              ]);
 
         const artifactPollAbortController = new AbortController();
         let artifactPollingPromise: Promise<void> | undefined;
@@ -207,6 +241,14 @@ export function createStartArgentRemoteSessionBuildFunction(
         let hostStartup: Promise<Result<DeviceSessionHost>> | undefined;
         let sessionHost: DeviceSessionHost | undefined;
         let sessionFailed = false;
+        // One copy queue for the manual and Argent screenshots. It is closed after both drains.
+        // The job cancellation cancels the copies at once; a normal stop gives them a short wait.
+        const thumbnails = createScreenshotThumbnails(ctx, {
+          runtimePlatform,
+          env,
+          logger,
+          ...(signal ? { signal } : {}),
+        });
         const startHost = () =>
           startDeviceSessionHostAsync(
             ctx,
@@ -227,6 +269,7 @@ export function createStartArgentRemoteSessionBuildFunction(
               ...launch,
               networkCapture,
               networkCaptureFields,
+              thumbnails,
             },
             ...(warmSession ? [createWarmDeviceSessionServer(ctx, logger, warmSession)] : [])
           ).catch(error => {
@@ -250,11 +293,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             toolServerToken = tools.token;
           } else {
             logger.info('Enabling the Argent artifacts list endpoint flag.');
-            const enableArtifacts = argentExec([
-              `${ARGENT_PACKAGE_NAME}@${versionSpec}`,
-              'enable',
-              ARGENT_ARTIFACTS_LIST_ENDPOINT_FLAG,
-            ]);
+            const enableArtifacts = argentExec(['enable', ARGENT_ARTIFACTS_LIST_ENDPOINT_FLAG]);
             await runArgentSetupCommandAsync(
               enableArtifacts.command,
               enableArtifacts.args,
@@ -263,11 +302,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             );
 
             logger.info('Enabling the Argent tool-server event log flag.');
-            const enableEventLog = argentExec([
-              `${ARGENT_PACKAGE_NAME}@${versionSpec}`,
-              'enable',
-              ARGENT_EVENT_LOG_FLAG,
-            ]);
+            const enableEventLog = argentExec(['enable', ARGENT_EVENT_LOG_FLAG]);
             await runArgentSetupCommandAsync(
               enableEventLog.command,
               enableEventLog.args,
@@ -276,11 +311,7 @@ export function createStartArgentRemoteSessionBuildFunction(
             );
 
             logger.info('Disabling the Argent video watermark flag.');
-            const disableVideoWatermark = argentExec([
-              `${ARGENT_PACKAGE_NAME}@${versionSpec}`,
-              'disable',
-              ARGENT_VIDEO_WATERMARK_FLAG,
-            ]);
+            const disableVideoWatermark = argentExec(['disable', ARGENT_VIDEO_WATERMARK_FLAG]);
             // The watermark is cosmetic, so a failure here must not fail the session.
             try {
               await runArgentSetupCommandAsync(
@@ -299,7 +330,6 @@ export function createStartArgentRemoteSessionBuildFunction(
 
             startupSignal?.throwIfAborted();
             const startServer = argentExec([
-              `${ARGENT_PACKAGE_NAME}@${versionSpec}`,
               'server',
               'start',
               '--port',
@@ -370,11 +400,13 @@ export function createStartArgentRemoteSessionBuildFunction(
             toolsAuthToken: toolServerToken,
             logger,
             signal: artifactPollSignal,
+            thumbnails,
           });
 
           eventCollection = await startArgentEventCollectionAsync({
             ctx,
             deviceRunSessionId,
+            sessionStartedAtMs: warmSession?.claimedAtMs,
             eventLogPath: warmSession?.argentEventLogPath ?? ARGENT_EVENT_LOG_PATH,
             logger,
           });
@@ -479,35 +511,38 @@ export function createStartArgentRemoteSessionBuildFunction(
               await argentServer?.stopAsync();
             }
           })();
+          const hostTeardown = hostStartup?.then(async result => {
+            if (warmSession) {
+              // The warm host owns Argent too; leave it alive until the final downloads finish.
+              await Promise.allSettled([toolTeardown]);
+            }
+            if (result.reason instanceof AggregateError) {
+              throw result.reason;
+            }
+            await result.value?.finishAsync();
+          });
           await finishRemoteSessionAsync({
             logger,
+            device: { runtimePlatform, env },
             sessionFailed,
             teardown: [
               ['Argent tunnel', toolsTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
               ['Argent tool-server', toolTeardown],
+              ['session host', hostTeardown],
               [
-                'session host',
-                hostStartup?.then(async result => {
-                  if (warmSession) {
-                    // The warm host owns Argent too; leave it alive until the final downloads finish.
-                    await Promise.allSettled([toolTeardown]);
-                  }
-                  if (result.reason instanceof AggregateError) {
-                    throw result.reason;
-                  }
-                  await result.value?.finishAsync();
-                }),
+                'screenshot copies',
+                // Both screenshot drains add copies, so the queue closes after both. Never rejects.
+                Promise.allSettled([toolTeardown, hostTeardown]).then(() =>
+                  thumbnails.closeAsync()
+                ),
               ],
             ],
           });
         }
       };
       try {
-        if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
-          await selectXcodeDeveloperDirectoryAsync({ env, logger });
-        }
         watchSignal.throwIfAborted();
-        if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {
+        if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(
             {
               engine: 'argent',
@@ -552,6 +587,87 @@ export async function stopArgentEventCollectionSafelyAsync({
       extras: { deviceRunSessionId },
     });
     logger.warn({ err: error }, 'Could not finish argent session event collection.');
+  }
+}
+
+// Argent inserts the bootstrap into DYLD_INSERT_LIBRARIES, and the bootstrap loads the other
+// native devtools libraries from its own directory. The second name is the pre-rename one.
+const ARGENT_BOOTSTRAP_DYLIB_FILES = [
+  'libArgentInjectionBootstrap.dylib',
+  'libInjectionBootstrap.dylib',
+];
+
+type ArgentInstall = {
+  /** The Argent CLI to run in place of a package runner. */
+  binPath: string;
+  /** Absent when this Argent version has no bootstrap library. */
+  bootstrapPath?: string;
+};
+
+/**
+ * Installs Argent into its own directory. A Simulator whose boot inserts
+ * libraries, such as a local egress one, needs the path of Argent's bootstrap
+ * library before it boots, and the tool-server must run from the same install
+ * so that the bootstrap matches it.
+ *
+ * A successful install is not removed: the Simulator keeps the bootstrap in
+ * its boot environment until it shuts down, and a process that cannot load an
+ * inserted library does not start. A failed or stopped install is removed.
+ */
+export async function installArgentAsync({
+  packageSpec,
+  packageManager,
+  env,
+  logger,
+  signal,
+}: {
+  packageSpec: string;
+  packageManager: PackageManager;
+  env: BuildStepEnv;
+  logger: bunyan;
+  signal?: AbortSignal;
+}): Promise<ArgentInstall> {
+  const installDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eas-argent-'));
+  const add = resolvePackageAdd(packageManager, packageSpec);
+  try {
+    await fs.promises.writeFile(
+      path.join(installDir, 'package.json'),
+      `${JSON.stringify({ name: 'eas-argent', private: true })}\n`
+    );
+    logger.info(
+      `Installing ${packageSpec} with ${add.command} before the Simulator boots, so its native devtools load with the libraries that the boot inserts.`
+    );
+    await runArgentSetupCommandAsync(
+      add.command,
+      add.args,
+      {
+        cwd: installDir,
+        // Yarn 2+ defaults to Plug'n'Play, which has no node_modules to find the CLI and dylibs in.
+        env:
+          packageManager === PackageManager.YARN
+            ? { ...env, YARN_NODE_LINKER: 'node-modules' }
+            : env,
+        logger,
+      },
+      signal
+    );
+    const binPath = path.join(installDir, 'node_modules', '.bin', 'argent');
+    if (!fs.existsSync(binPath)) {
+      throw new Error(`Expected the Argent CLI at ${binPath} after the install.`);
+    }
+    const dylibDir = path.join(installDir, 'node_modules', ARGENT_PACKAGE_NAME, 'dylibs');
+    const bootstrapPath = ARGENT_BOOTSTRAP_DYLIB_FILES.map(file => path.join(dylibDir, file)).find(
+      file => fs.existsSync(file)
+    );
+    return { binPath, bootstrapPath };
+  } catch (err) {
+    await fs.promises.rm(installDir, { recursive: true, force: true });
+    // A Stop kills the install; report the Stop, not the killed process.
+    signal?.throwIfAborted();
+    throw new SystemError(
+      `Could not install ${packageSpec} with ${add.command}: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err }
+    );
   }
 }
 

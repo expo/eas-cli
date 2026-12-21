@@ -27,7 +27,6 @@ import {
 import * as warmIosSession from '../../utils/warmIosSession';
 import {
   ensureFfmpegInstalledOnceAsync,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -42,6 +41,7 @@ import {
   resolveAppiumDeviceAsync,
 } from '../startAppiumRemoteSession';
 
+jest.mock('../../utils/endDeviceApps');
 jest.mock('node:timers/promises', () => ({
   ...jest.requireActual('node:timers/promises'),
   setTimeout: jest.fn(jest.requireActual('node:timers/promises').setTimeout),
@@ -58,7 +58,6 @@ jest.mock('../../../utils/IosSimulatorUtils', () => ({
 }));
 jest.mock('../../utils/remoteDeviceRunSession', () => ({
   ...jest.requireActual('../../utils/remoteDeviceRunSession'),
-  selectXcodeDeveloperDirectoryAsync: jest.fn(),
   ensureFfmpegInstalledOnceAsync: jest.fn(),
   spawnDetached: jest.fn(),
   startNgrokTunnelAsync: jest.fn(),
@@ -191,25 +190,35 @@ describe(resolveAppiumDeviceAsync, () => {
     });
   });
 
-  it('returns UiAutomator2 capabilities for the booted Android emulator', async () => {
-    jest
-      .mocked(AndroidEmulatorUtils.getAttachedDevicesAsync)
-      .mockResolvedValue([{ serialId: 'emulator-5554', state: 'device' } as never]);
+  it.each([
+    [BuildRuntimePlatform.LINUX, {}, 'emulator-5554'],
+    [
+      BuildRuntimePlatform.DARWIN,
+      { EAS_AIM_SERIAL: '127.0.0.1:5641', ANDROID_SERIAL: '127.0.0.1:5641' },
+      '127.0.0.1:5641',
+    ],
+  ] as const)(
+    'returns UiAutomator2 capabilities for Android on %s',
+    async (runtimePlatform, env, serial) => {
+      jest
+        .mocked(AndroidEmulatorUtils.getAttachedDevicesAsync)
+        .mockResolvedValue([{ serialId: serial, state: 'device' } as never]);
 
-    await expect(
-      resolveAppiumDeviceAsync({
-        runtimePlatform: BuildRuntimePlatform.LINUX,
-        env: {},
-      })
-    ).resolves.toEqual({
-      platformName: 'Android',
-      automationName: 'UiAutomator2',
-      driverName: 'uiautomator2',
-      udid: 'emulator-5554',
-    });
-    expect(AndroidEmulatorUtils.getAttachedDevicesAsync).toHaveBeenCalledWith({ env: {} });
-    expect(selectXcodeDeveloperDirectoryAsync).not.toHaveBeenCalled();
-  });
+      await expect(
+        resolveAppiumDeviceAsync({
+          runtimePlatform,
+          env,
+        })
+      ).resolves.toEqual({
+        platformName: 'Android',
+        automationName: 'UiAutomator2',
+        driverName: 'uiautomator2',
+        udid: serial,
+      });
+      expect(AndroidEmulatorUtils.getAttachedDevicesAsync).toHaveBeenCalledWith({ env });
+      expect(IosSimulatorUtils.getAvailableDevicesAsync).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe(installAppiumAsync, () => {
@@ -584,7 +593,9 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
         '--log-level',
         'error',
         '--allow-insecure',
-        '*:session_discovery',
+        runtimePlatform === BuildRuntimePlatform.DARWIN
+          ? '*:session_discovery'
+          : '*:session_discovery,uiautomator2:chromedriver_autodownload',
         '--default-capabilities',
         runtimePlatform === BuildRuntimePlatform.DARWIN
           ? '{"appium:eventTimings":true,"appium:isHeadless":true}'
@@ -702,6 +713,32 @@ describe('createStartAppiumRemoteSessionBuildFunction', () => {
       expect(installs[0][1]).toContain('appium@3.10.0');
     }
     expect(vol.toJSON(preparedHome)).toEqual(before);
+  });
+
+  it('rejects an iOS Simulator UDID before it watches startup or claims a Simulator', async () => {
+    await expect(
+      createStartAppiumRemoteSessionBuildFunction({} as CustomBuildContext, { warm: true }).fn!(
+        {
+          logger: { info: jest.fn(), warn: jest.fn() },
+          global: { runtimePlatform: BuildRuntimePlatform.DARWIN },
+        } as unknown as BuildStepContext,
+        {
+          inputs: {
+            package_version: { value: undefined },
+            max_idle_time_minutes: { value: undefined },
+            device_identifier: { value: '8272DEB1-42B5-4F78-AB2D-0BC5F320B822' },
+          },
+          outputs: {},
+          env: {
+            DEVICE_RUN_SESSION_ID: 'session',
+            EAS_SIMULATOR_NGROK_TUNNEL_DOMAIN: 'tunnel.example',
+            NGROK_AUTHTOKEN: 'ngrok-token',
+          },
+        } as never
+      )
+    ).rejects.toThrow('iOS Simulator UDIDs are not supported');
+    expect(watchDeviceRunSessionStartup).not.toHaveBeenCalled();
+    expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
   });
 
   it('claims the warm Simulator for Appium without its package version', async () => {
@@ -870,12 +907,10 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     );
   });
 
-  it('does not allocate Appium or a host after parent cancellation during Xcode selection', async () => {
+  it('does not allocate Appium or a host after parent cancellation before startup', async () => {
     const controller = new AbortController();
     const failure = new Error('parent step cancelled');
-    jest
-      .mocked(selectXcodeDeveloperDirectoryAsync)
-      .mockImplementationOnce(async () => controller.abort(failure));
+    controller.abort(failure);
     await expect(
       runSessionAsync(logger, undefined, BuildRuntimePlatform.DARWIN, {}, false, controller.signal)
     ).rejects.toBe(failure);
@@ -998,6 +1033,16 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       expect(startDeviceSessionHostAsync).not.toHaveBeenCalled();
     }
   );
+  it('gives the preview host the job cancellation for its screenshot copies', async () => {
+    stopAppium.mockResolvedValue(undefined);
+    const job = new AbortController();
+    await runSessionAsync(logger, undefined, BuildRuntimePlatform.LINUX, {}, false, job.signal);
+    const [[, options]] = jest.mocked(startDeviceSessionHostAsync).mock.calls;
+    expect(options.jobSignal).toBe(job.signal);
+    // Appium aborts the startup signal at a normal stop, so the copies do not use it.
+    expect(options.signal).not.toBe(job.signal);
+  });
+
   it('passes the existing Android selection to the preview host', async () => {
     stopAppium.mockResolvedValue(undefined);
     await runSessionAsync(logger);
@@ -1025,6 +1070,7 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     const stopWarm = jest.fn().mockResolvedValue(undefined);
     const warm: warmIosSession.WarmIosSession = {
       device: { udid: 'CHOSEN-IOS-UDID', name: 'iPhone 17' },
+      claimedAtMs: 1234,
       server: { pid: 100, port: 3200, token: 'warm-token' },
       agentDeviceStateDir: '/warm/agent-device',
       argentEventLogPath: '/warm/argent-events',
@@ -1555,9 +1601,8 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
     expect(spawnDetached).not.toHaveBeenCalled();
   });
 
-  it('selects Xcode only once for an already-prepared iOS session', async () => {
+  it('prepares WDA for an already-prepared iOS session', async () => {
     stopAppium.mockResolvedValue(undefined);
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockClear();
     jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockResolvedValue([
       {
         udid: 'chosen-ios-udid',
@@ -1583,12 +1628,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       'appium:usePreinstalledWDA': true,
       'appium:prebuiltWDAPath': '/tmp/legacy-wda.app',
     });
-    expect(selectXcodeDeveloperDirectoryAsync).toHaveBeenCalledTimes(1);
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(
-      jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mock.invocationCallOrder[0]
-    );
   });
 
   it('a Darwin session uses the prepared Appium home and keeps it', async () => {
@@ -1618,7 +1657,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
 
   it('starts serve-sim on the selected iOS device while Appium installation is pending', async () => {
     stopAppium.mockResolvedValue(undefined);
-    jest.mocked(selectXcodeDeveloperDirectoryAsync).mockClear();
     jest.mocked(IosSimulatorUtils.getAvailableDevicesAsync).mockClear();
     jest.mocked(preparePreinstalledWdaAsync).mockResolvedValue({
       'appium:usePreinstalledWDA': true,
@@ -1658,9 +1696,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       } as never
     );
     await installEntered;
-    expect(
-      jest.mocked(selectXcodeDeveloperDirectoryAsync).mock.invocationCallOrder[0]
-    ).toBeLessThan(jest.mocked(IosSimulatorUtils.resolveUdidAsync).mock.invocationCallOrder[0]);
     expect(startDeviceSessionHostAsync).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -1695,7 +1730,6 @@ describe('createStartAppiumRemoteSessionBuildFunction session lifecycle', () => 
       'appium:usePreinstalledWDA': true,
       'appium:prebuiltWDAPath': '/tmp/selected-wda.app',
     });
-    expect(selectXcodeDeveloperDirectoryAsync).toHaveBeenCalledTimes(1);
     expect(stopAppium).toHaveBeenCalledTimes(1);
   });
 

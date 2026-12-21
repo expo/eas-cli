@@ -1,9 +1,11 @@
-import { BuildPhase, BuildPhaseResult, LogMarker } from '@expo/eas-build-job';
+import { BuildPhase, BuildPhaseResult, LogMarker, SystemError } from '@expo/eas-build-job';
 import type { bunyan } from '@expo/logger';
 import { BuildRuntimePlatform, type BuildStepEnv } from '@expo/steps';
 import * as ngrok from '@ngrok/ngrok';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { promises as fsPromises, mkdirSync, writeFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { type Server, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -37,18 +39,21 @@ import { readLocalEgressHandoffAsync } from '../localEgress';
 import {
   ensureFfmpegInstalledOnceAsync,
   fetchWebPreviewTurnArgsAsync,
+  findAvailablePortAsync,
+  isProcessRunning,
   spawnDetached,
   startNgrokTunnelAsync,
 } from '../remoteDeviceRunSession';
 import {
+  type ServeSimActionResult,
   runServeSimActionAsync,
   runServeSimActionWithResultAsync,
   stageServeSimAppAsync,
 } from '../serveSimActions';
 import { startPreviewActivityPolling } from '../previewActivity';
+import { createServeEmuPreviewCapture } from '../serveEmuPreviewCapture';
 import { readServeSimServersAsync } from '../serveSimMetricsRecorder';
 import { ServeSimCrashesRecorder } from '../serveSimCrashesRecorder';
-import * as previewCapture from '../serveSimPreviewCapture';
 
 jest.mock('@ngrok/ngrok');
 jest.mock('../serveSimCrashesRecorder');
@@ -62,6 +67,7 @@ jest.mock('../iosAppArtifact', () => ({
   readIosApplicationIdentifierAsync: jest.fn(),
 }));
 jest.mock('../previewActivity');
+jest.mock('../serveEmuPreviewCapture');
 jest.mock('../localEgress', () => ({
   ...jest.requireActual('../localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
@@ -78,6 +84,10 @@ jest.mock('../remoteDeviceRunSession', () => ({
   ...jest.requireActual('../remoteDeviceRunSession'),
   ensureFfmpegInstalledOnceAsync: jest.fn(),
   fetchWebPreviewTurnArgsAsync: jest.fn().mockResolvedValue([]),
+  findAvailablePortAsync: jest.fn(
+    jest.requireActual('../remoteDeviceRunSession').findAvailablePortAsync
+  ),
+  isProcessRunning: jest.fn(jest.requireActual('../remoteDeviceRunSession').isProcessRunning),
   startNgrokTunnelAsync: jest.fn(
     jest.requireActual('../remoteDeviceRunSession').startNgrokTunnelAsync
   ),
@@ -156,6 +166,14 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(ServeSimCrashesRecorder.stopAsync).mockReset().mockResolvedValue(undefined);
   jest
+    .mocked(findAvailablePortAsync)
+    .mockReset()
+    .mockImplementation(jest.requireActual('../remoteDeviceRunSession').findAvailablePortAsync);
+  jest
+    .mocked(isProcessRunning)
+    .mockReset()
+    .mockImplementation(jest.requireActual('../remoteDeviceRunSession').isProcessRunning);
+  jest
     .mocked(startNgrokTunnelAsync)
     .mockReset()
     .mockImplementation(jest.requireActual('../remoteDeviceRunSession').startNgrokTunnelAsync);
@@ -176,9 +194,20 @@ beforeEach(() => {
   jest
     .mocked(runServeSimActionWithResultAsync)
     .mockReset()
-    .mockResolvedValue(
-      JSON.stringify({ 'screenshot.capture': { properties: { automation: { type: 'boolean' } } } })
-    );
+    .mockResolvedValue({
+      stdout: JSON.stringify({
+        'screenshot.capture': {
+          properties: {
+            automation: { type: 'boolean' },
+            output: { enum: ['path', 'binary'], binaryMetadataFrame: true },
+          },
+        },
+      }),
+    });
+  jest.mocked(createServeEmuPreviewCapture).mockImplementation(() => ({
+    isSupportedAsync: jest.fn().mockResolvedValue(false),
+    captureAsync: jest.fn(),
+  }));
   stopSessionPreview.mockResolvedValue(undefined);
   jest.mocked(startDeviceRunSessionPreview).mockReturnValue({ stopAsync: stopSessionPreview });
   jest.mocked(ensureFfmpegInstalledOnceAsync).mockResolvedValue(undefined);
@@ -189,7 +218,8 @@ beforeEach(() => {
   jest.mocked(findUnlistedDeviceScreenRecordingsAsync).mockReset().mockResolvedValue([]);
   jest.mocked(spawnDetached).mockImplementation(options => {
     const port = options.args[options.args.indexOf('--port') + 1];
-    const device = options.args[options.args.indexOf('@expo/serve-sim@latest') + 1];
+    const device =
+      options.args[options.args.findIndex(arg => arg.startsWith('@expo/serve-sim@')) + 1];
     jest.mocked(readServeSimServersAsync).mockResolvedValue([
       {
         udid: device?.startsWith('--') ? 'emulator-5554' : (device ?? 'emulator-5554'),
@@ -231,6 +261,127 @@ afterEach(async () => {
       rm(entry, { recursive: true, force: true })
     )
   );
+});
+
+describe('AIM video', () => {
+  // The test suite uses memfs, but a Unix socket lives on the host filesystem.
+  const realFs = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const serial = '127.0.0.1:5641';
+  let directory: string;
+  let socket: string;
+  let server: Server;
+
+  beforeEach(async () => {
+    jest.spyOn(fsPromises, 'lstat').mockImplementation(realFs.lstat);
+    directory = await realFs.mkdtemp(path.join(os.tmpdir(), 'aim-'));
+    socket = path.join(directory, 'display.h264');
+    server = createServer();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    if (server.listening) {
+      server.close();
+      await once(server, 'close');
+    }
+    await realFs.rm(directory, { recursive: true, force: true });
+  });
+
+  function startAimHostAsync(socketPath?: string, packageVersion?: string, signal?: AbortSignal) {
+    return startDeviceSessionHostAsync(ctx, {
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env: {
+        ...env,
+        EAS_AIM_SERIAL: serial,
+        ANDROID_SERIAL: serial,
+        ...(socketPath && { EAS_AIM_VIDEO_SOCKET: socketPath }),
+      },
+      packageVersion,
+      signal,
+      logger,
+      timeoutMs: 10_000,
+      preview: { baseDomain, authtoken },
+    });
+  }
+
+  it.each([
+    [undefined, 'latest'],
+    ['0.29.0', '0.29.0'],
+    ['0.30.0-beta.1', '0.30.0-beta.1'],
+  ] as const)(
+    'uses the compositor socket and standard Hub readiness with version %s',
+    async (requested, selected) => {
+      server.listen(socket);
+      await once(server, 'listening');
+      jest.mocked(turtleFetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: 'ready', device: 'no-device-id' }),
+      } as Awaited<ReturnType<typeof turtleFetch>>);
+      const host = await startAimHostAsync(socket, requested);
+      try {
+        const urls = jest.mocked(turtleFetch).mock.calls.map(([url]) => url);
+        expect(urls).toContainEqual(expect.stringMatching(/\/readyz$/));
+        expect(urls).not.toContainEqual(expect.stringContaining('/api/devices'));
+        const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
+        for (const [flag, value] of [
+          ['--single-device', serial],
+          ['--platform', 'android'],
+          ['--aim-video-socket', socket],
+          ['--transport', 'webrtc'],
+          ['--webrtc-codec', 'h264'],
+          ['--video-fps', '120'],
+        ]) {
+          expect(args[args.indexOf(flag) + 1]).toBe(value);
+        }
+        expect(args).toContain(`expo-device-hub@${selected}`);
+        expect(args).not.toContain('--stream-source');
+        expect(ensureMacosPreviewEncoderInstalledAsync).toHaveBeenCalledWith(
+          expect.objectContaining({
+            env: expect.objectContaining({ EAS_AIM_SERIAL: serial }),
+          })
+        );
+      } finally {
+        await host.finishAsync();
+      }
+    }
+  );
+
+  it('fails before starting Hub when the video socket variable is unset', async () => {
+    await expect(startAimHostAsync()).rejects.toThrow('EAS_AIM_VIDEO_SOCKET');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('fails before starting Hub when the configured socket never appears', async () => {
+    await expect(startAimHostAsync(socket)).rejects.toThrow(/AIM video socket.*timed out/);
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('rejects a regular file at the configured path', async () => {
+    await realFs.writeFile(socket, '');
+    await expect(startAimHostAsync(socket)).rejects.toThrow('not a Unix socket');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('waits for a late socket before starting Hub', async () => {
+    const pending = startAimHostAsync(socket);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(spawnDetached).not.toHaveBeenCalled();
+    server.listen(socket);
+    const host = await pending;
+    try {
+      expect(jest.mocked(spawnDetached).mock.calls[0][0].args).toContain(socket);
+    } finally {
+      await host.finishAsync();
+    }
+  });
+
+  it('stops waiting for the socket when the session is cancelled', async () => {
+    const controller = new AbortController();
+    const pending = startAimHostAsync(socket, undefined, controller.signal);
+    controller.abort(new Error('session stopped'));
+    await expect(pending).rejects.toThrow('session stopped');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
 });
 
 it.each([undefined, '', 'invalid serial', 'all', 'booted'])(
@@ -280,6 +431,85 @@ it('uses the supplied Android serial for Hub and thumbnails without selecting an
   } finally {
     await host.finishAsync();
   }
+});
+
+describe('Android session preview capture', () => {
+  async function startAndroidPreviewAsync(
+    isSupportedAsync: jest.Mock<Promise<boolean>, [AbortSignal]>
+  ) {
+    const captureAsync = jest.fn();
+    jest
+      .mocked(createServeEmuPreviewCapture)
+      .mockReturnValueOnce({ isSupportedAsync, captureAsync });
+    const host = await startDeviceSessionHostAsync(ctx, {
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      timeoutMs: 10_000,
+      preview: { baseDomain, authtoken },
+      previewDeviceId: 'emulator-5556',
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const previewSignal = new AbortController().signal;
+    await jest.mocked(startDeviceRunSessionPreview).mock.calls[0][0].captureAsync(previewSignal);
+    return { host, captureAsync, previewSignal };
+  }
+
+  it('captures through serve-emu when expo-device-hub supports automated screenshots', async () => {
+    const isSupportedAsync = jest.fn().mockResolvedValue(true);
+    const { host, captureAsync, previewSignal } = await startAndroidPreviewAsync(isSupportedAsync);
+    try {
+      const args = jest.mocked(spawnDetached).mock.calls[0][0].args;
+      expect(createServeEmuPreviewCapture).toHaveBeenCalledWith({
+        port: Number(args[args.indexOf('--port') + 1]),
+        token: 'hub-preview-token',
+      });
+      expect(isSupportedAsync).toHaveBeenCalledWith(expect.any(AbortSignal));
+      expect(captureDeviceRunSessionPreviewAsync).toHaveBeenCalledWith({
+        captureIosScreenshotAsync: undefined,
+        captureAndroidScreenshotAsync: captureAsync,
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        device: 'emulator-5556',
+        env,
+        signal: previewSignal,
+        logger,
+      });
+    } finally {
+      await host.finishAsync();
+    }
+  });
+
+  it('keeps capturing with adb when expo-device-hub has no automated screenshots', async () => {
+    const { host } = await startAndroidPreviewAsync(jest.fn().mockResolvedValue(false));
+    try {
+      expect(captureDeviceRunSessionPreviewAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ captureAndroidScreenshotAsync: undefined })
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'does not support automated screenshots; capturing session previews with adb'
+        )
+      );
+    } finally {
+      await host.finishAsync();
+    }
+  });
+
+  it('keeps capturing with adb when the probe fails', async () => {
+    const err = new Error('socket hang up');
+    const { host } = await startAndroidPreviewAsync(jest.fn().mockRejectedValue(err));
+    try {
+      expect(captureDeviceRunSessionPreviewAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ captureAndroidScreenshotAsync: undefined })
+      );
+      expect(logger.warn).toHaveBeenCalledWith(
+        { err },
+        expect.stringContaining('capturing session previews with adb')
+      );
+    } finally {
+      await host.finishAsync();
+    }
+  });
 });
 
 it('pins an already-booted iOS preview without taking over boot or setup', async () => {
@@ -381,6 +611,22 @@ it('rejects Simulator boot options for Android before acquiring host resources',
       timeoutMs: 10_000,
       iosSimulatorUdid: 'emulator-5554',
       bootEnv: { SERVE_SIM_ADDITIONAL_DYLIBS: '/tmp/guard.dylib' },
+    })
+  ).rejects.toThrow('Simulator boot options require an explicit iOS Simulator');
+  expect(fetchWebPreviewTurnArgsAsync).not.toHaveBeenCalled();
+  expect(spawnDetached).not.toHaveBeenCalled();
+});
+
+it('rejects resident iOS egress for an Android session on macOS', async () => {
+  await expect(
+    startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      env: { ...env, EAS_AIM_SERIAL: 'emulator-5554' },
+      logger,
+      timeoutMs: 10_000,
+      iosSimulatorUdid: 'emulator-5554',
+      residentEgressVersion: '0.15.2',
     })
   ).rejects.toThrow('Simulator boot options require an explicit iOS Simulator');
   expect(fetchWebPreviewTurnArgsAsync).not.toHaveBeenCalled();
@@ -1649,7 +1895,7 @@ it.each([BuildRuntimePlatform.LINUX, BuildRuntimePlatform.DARWIN])(
   }
 );
 
-it.each(['missing automation', 'invalid catalog', 'unavailable catalog'])(
+it.each(['missing automation', 'missing binary output', 'invalid catalog', 'unavailable catalog'])(
   'skips automated thumbnails with %s without stopping the iOS session',
   async failure => {
     if (failure === 'unavailable catalog') {
@@ -1657,13 +1903,19 @@ it.each(['missing automation', 'invalid catalog', 'unavailable catalog'])(
         .mocked(runServeSimActionWithResultAsync)
         .mockRejectedValueOnce(new Error('unknown action'));
     } else {
-      jest
-        .mocked(runServeSimActionWithResultAsync)
-        .mockResolvedValueOnce(
+      jest.mocked(runServeSimActionWithResultAsync).mockResolvedValueOnce({
+        stdout:
           failure === 'invalid catalog'
             ? 'invalid JSON'
-            : JSON.stringify({ 'screenshot.capture': { properties: {} } })
-        );
+            : JSON.stringify({
+                'screenshot.capture': {
+                  properties:
+                    failure === 'missing binary output'
+                      ? { automation: { type: 'boolean' }, output: { enum: ['path'] } }
+                      : {},
+                },
+              }),
+      });
     }
     const host = await startDeviceSessionHostAsync(ctx, {
       runtimePlatform: BuildRuntimePlatform.DARWIN,
@@ -1685,7 +1937,7 @@ it('cancels catalog inspection during shutdown without sending a thumbnail captu
   let inspectionSignal: AbortSignal | undefined;
   jest.mocked(runServeSimActionWithResultAsync).mockImplementationOnce(async ({ signal }) => {
     inspectionSignal = signal;
-    return await new Promise<string>((_resolve, reject) => {
+    return await new Promise<ServeSimActionResult>((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
   });
@@ -1702,42 +1954,6 @@ it('cancels catalog inspection during shutdown without sending a thumbnail captu
   expect(startDeviceRunSessionPreview).not.toHaveBeenCalled();
   expect(ensureMacosPreviewEncoderInstalledAsync).not.toHaveBeenCalled();
   expect(stopServer).toHaveBeenCalledTimes(1);
-});
-
-it('finishes manual screenshots even when thumbnail cleanup fails', async () => {
-  const finishScreenshots = jest.fn().mockResolvedValue(undefined);
-  const collector = jest
-    .spyOn(screenshotCollector, 'startDeviceRunSessionScreenshotsAsync')
-    .mockResolvedValueOnce({
-      directory: '/tmp/manual-screenshots',
-      finishAsync: finishScreenshots,
-    });
-  const cleanup = jest.fn().mockRejectedValue(new Error('unlink refused'));
-  const factory = jest.spyOn(previewCapture, 'createServeSimPreviewCapture').mockReturnValueOnce({
-    isSupportedAsync: jest.fn().mockResolvedValue(true),
-    captureAsync: jest.fn(),
-    cleanupAfterHostStoppedAsync: cleanup,
-  });
-  try {
-    const host = await startDeviceSessionHostAsync(ctx, {
-      runtimePlatform: BuildRuntimePlatform.DARWIN,
-      env,
-      logger,
-      timeoutMs: 10_000,
-      preview: { baseDomain, authtoken },
-    });
-    await new Promise(resolve => setImmediate(resolve));
-    await host.finishAsync();
-    expect(cleanup).toHaveBeenCalledTimes(1);
-    expect(finishScreenshots).toHaveBeenCalledWith(true);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ err: expect.any(Error) }),
-      'Could not remove session preview capture files.'
-    );
-  } finally {
-    factory.mockRestore();
-    collector.mockRestore();
-  }
 });
 
 it('drains thumbnail capture before stopping the iOS host', async () => {
@@ -1869,6 +2085,34 @@ it('passes the active local-egress address to serve-sim without tunnel credentia
   expect(spawned.args).toContain('--network-capture');
   expect(JSON.stringify(spawned)).not.toContain('tunnel-secret');
   await host.finishAsync();
+});
+
+it('starts the exact resident egress release and skips the legacy verifier', async () => {
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValue({
+    port: 8899,
+    url: 'https://tunnel.example',
+    token: 'test',
+    fingerprint: 'test',
+  });
+  const host = await startDeviceSessionHostAsync(ctx, {
+    preview: { baseDomain, authtoken },
+    runtimePlatform: BuildRuntimePlatform.DARWIN,
+    env,
+    logger,
+    timeoutMs: 10_000,
+    iosSimulatorUdid: 'emulator-5554',
+    bootEnv: { SIMCTL_CHILD_HTTP_PROXY: 'http://127.0.0.1:8899' },
+    residentEgressVersion: '0.20.0',
+  });
+  try {
+    const spawned = jest.mocked(spawnDetached).mock.calls[0][0];
+    expect(spawned.args).toContain('@expo/serve-sim@0.20.0');
+    expect(spawned.args.slice(-2)).toEqual(['--enable', 'egressGuard']);
+    expect(spawned.env.SIMCTL_CHILD_HTTP_PROXY).toBe('http://127.0.0.1:8899');
+    expect(verifyLocalEgressGuardAsync).not.toHaveBeenCalled();
+  } finally {
+    await host.finishAsync();
+  }
 });
 
 it('does not read the iOS egress handoff for an Android host', async () => {
@@ -2433,6 +2677,45 @@ it.each([BuildRuntimePlatform.LINUX, BuildRuntimePlatform.DARWIN])(
 );
 
 it.each([false, true])(
+  'hands the manual screenshots the session copy queue, or its own encoder (shared=%s)',
+  async shared => {
+    const thumbnails = { addAsync: jest.fn(), skipCloseWait: jest.fn(), closeAsync: jest.fn() };
+    const job = new AbortController();
+    const screenshots = jest.spyOn(screenshotCollector, 'startDeviceRunSessionScreenshotsAsync');
+    const host = await startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      timeoutMs: 10_000,
+      jobSignal: job.signal,
+      ...(shared ? { thumbnails } : {}),
+    });
+    try {
+      await host.finishAsync();
+      const [[, options]] = screenshots.mock.calls;
+      if (shared) {
+        expect(options.thumbnails).toBe(thumbnails);
+        expect(options.thumbnailEncoder).toBeUndefined();
+        expect(options.jobSignal).toBeUndefined();
+      } else {
+        expect(options.thumbnails).toBeUndefined();
+        expect(options.thumbnailEncoder).toEqual({
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env,
+        });
+        // The job cancellation stops the host's own copies at once.
+        expect(options.jobSignal).toBe(job.signal);
+      }
+      // The session owner closes a shared queue.
+      expect(thumbnails.closeAsync).not.toHaveBeenCalled();
+    } finally {
+      screenshots.mockRestore();
+    }
+  }
+);
+
+it.each([false, true])(
   'waits for a supplied server to stop after startup fails (cleanupFails=%s)',
   async cleanupFails => {
     const startupError = new Error('Server handshake failed after starting.');
@@ -2888,3 +3171,638 @@ it.each([
     }
   }
 );
+
+describe('cold startup port collision handling', () => {
+  it('fetches TURN args before allocating a local port on Android and iOS', async () => {
+    for (const runtimePlatform of [BuildRuntimePlatform.LINUX, BuildRuntimePlatform.DARWIN]) {
+      jest.mocked(fetchWebPreviewTurnArgsAsync).mockClear();
+      jest.mocked(findAvailablePortAsync).mockClear();
+      const host = await startDeviceSessionHostAsync(ctx, {
+        preview: { baseDomain, authtoken },
+        runtimePlatform,
+        env,
+        logger,
+        timeoutMs: 10_000,
+      });
+      await host.finishAsync();
+      expect(jest.mocked(fetchWebPreviewTurnArgsAsync).mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(findAvailablePortAsync).mock.invocationCallOrder[0]
+      );
+    }
+  });
+
+  it('retries a cold Android expo-device-hub launch on a fresh port after a port-in-use exit', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(21_001).mockResolvedValueOnce(21_002);
+    jest.mocked(isProcessRunning).mockImplementation(pid => pid !== 42_001);
+    const defaultSpawn = jest.mocked(spawnDetached).getMockImplementation()!;
+    let failedRecordingDir: string | undefined;
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      failedRecordingDir = options.args[flag + 1];
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_001,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+    jest.mocked(spawnDetached).mockImplementationOnce(defaultSpawn);
+
+    const onStartupError = jest.fn();
+    const host = await startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      separateLogPhase: true,
+      timeoutMs: 10_000,
+      onStartupError,
+    });
+
+    expect(onStartupError).not.toHaveBeenCalled();
+    expect(spawnDetached).toHaveBeenCalledTimes(2);
+    const firstArgs = jest.mocked(spawnDetached).mock.calls[0][0].args;
+    const secondArgs = jest.mocked(spawnDetached).mock.calls[1][0].args;
+    expect(firstArgs[firstArgs.indexOf('--port') + 1]).toBe('21001');
+    expect(secondArgs[secondArgs.indexOf('--port') + 1]).toBe('21002');
+    expect(closeTunnel).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Port 21001 was already in use when starting expo-device-hub')
+    );
+    await expect(access(failedRecordingDir!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.objectContaining({ marker: LogMarker.END_PHASE }),
+      expect.anything()
+    );
+
+    await host.finishAsync();
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.SUCCESS },
+      'End phase: Simulator preview'
+    );
+  });
+
+  it('waits for late output drain after process exit before deciding to retry', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(21_051).mockResolvedValueOnce(21_052);
+    jest.mocked(isProcessRunning).mockImplementation(pid => pid !== 42_051);
+    const defaultSpawn = jest.mocked(spawnDetached).getMockImplementation()!;
+    const drainStarted = deferred<void>();
+    const finishDrain = deferred<void>();
+    let drainedOutput = '';
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_051,
+        getOutput: () => drainedOutput,
+        getExitError: () => new Error('Process exited with code 1.'),
+        waitForOutputDrainAsync: async () => {
+          drainStarted.resolve();
+          await finishDrain.promise;
+          drainedOutput = `Port ${port} is already in use — pick another with --port.\n`;
+        },
+        stopAsync: stopServer,
+      };
+    });
+    jest.mocked(spawnDetached).mockImplementationOnce(defaultSpawn);
+
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      timeoutMs: 10_000,
+    });
+
+    await drainStarted.promise;
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    finishDrain.resolve();
+
+    const host = await starting;
+    expect(spawnDetached).toHaveBeenCalledTimes(2);
+    const secondArgs = jest.mocked(spawnDetached).mock.calls[1][0].args;
+    expect(secondArgs[secondArgs.indexOf('--port') + 1]).toBe('21052');
+    await host.finishAsync();
+  });
+
+  it('retries a cold iOS serve-sim launch on a fresh port after an EADDRINUSE exit before control readiness', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_001).mockResolvedValueOnce(22_002);
+    const defaultSpawn = jest.mocked(spawnDetached).getMockImplementation()!;
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: undefined,
+        getOutput: () => `Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+    jest.mocked(spawnDetached).mockImplementationOnce(defaultSpawn);
+
+    const onStartupError = jest.fn();
+    const host = await startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.DARWIN,
+      iosSimulatorUdid: 'emulator-5554',
+      env,
+      logger,
+      timeoutMs: 10_000,
+      onStartupError,
+    });
+
+    expect(onStartupError).not.toHaveBeenCalled();
+    expect(ServeSimCrashesRecorder.stopAsync).not.toHaveBeenCalled();
+    expect(spawnDetached).toHaveBeenCalledTimes(2);
+    const secondArgs = jest.mocked(spawnDetached).mock.calls[1][0].args;
+    expect(secondArgs[secondArgs.indexOf('--port') + 1]).toBe('22002');
+    await host.finishAsync();
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates the caller abort reason by identity when cancelled during retry cleanup', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_501);
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    const closePending = deferred<void>();
+    const closeStarted = deferred<void>();
+    closeTunnel.mockImplementationOnce(() => {
+      closeStarted.resolve();
+      return closePending.promise;
+    });
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_501,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const controller = new AbortController();
+    const stopReason = new Error('session stopped by user');
+    const onStartupError = jest.fn();
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      separateLogPhase: true,
+      timeoutMs: 10_000,
+      signal: controller.signal,
+      onStartupError,
+    });
+
+    await closeStarted.promise;
+    controller.abort(stopReason);
+    closePending.resolve();
+
+    await expect(starting).rejects.toBe(stopReason);
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledWith(stopReason);
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+  });
+
+  it('waits for a pending first ngrok open to retire before launching the retry attempt', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_601).mockResolvedValueOnce(22_602);
+    jest.mocked(isProcessRunning).mockImplementation(pid => pid !== 42_601);
+    const firstTunnelOpen = deferred<{
+      url: string;
+      subdomainId: string;
+      stopAsync: () => Promise<void>;
+    }>();
+    const firstTunnelClosed = jest.fn().mockResolvedValue(undefined);
+    const secondTunnelClosed = jest.fn().mockResolvedValue(undefined);
+    jest
+      .mocked(startNgrokTunnelAsync)
+      .mockReturnValueOnce(firstTunnelOpen.promise)
+      .mockResolvedValueOnce({
+        url: 'https://second.example.test',
+        subdomainId: 'second-preview',
+        stopAsync: secondTunnelClosed,
+      });
+    const defaultSpawn = jest.mocked(spawnDetached).getMockImplementation()!;
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_601,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+    jest.mocked(spawnDetached).mockImplementationOnce(defaultSpawn);
+
+    const stopStarted = deferred<void>();
+    stopServer.mockImplementationOnce(async () => {
+      stopStarted.resolve();
+    });
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      timeoutMs: 10_000,
+    });
+
+    await stopStarted.promise;
+    expect(stopServer).toHaveBeenCalledTimes(1);
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+
+    firstTunnelOpen.resolve({
+      url: 'https://first.example.test',
+      subdomainId: 'first-preview',
+      stopAsync: firstTunnelClosed,
+    });
+
+    const host = await starting;
+    expect(firstTunnelClosed).toHaveBeenCalledTimes(1);
+    expect(spawnDetached).toHaveBeenCalledTimes(2);
+    expect(firstTunnelClosed.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(spawnDetached).mock.invocationCallOrder[1]
+    );
+    await host.finishAsync();
+    expect(secondTunnelClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry or delete the recording directory when closing a late preview tunnel fails', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_651).mockResolvedValueOnce(22_652);
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    const firstTunnelOpen = deferred<{
+      url: string;
+      subdomainId: string;
+      stopAsync: () => Promise<void>;
+    }>();
+    const lateClose = jest.fn().mockRejectedValue(new Error('late tunnel close failed'));
+    jest.mocked(startNgrokTunnelAsync).mockReturnValueOnce(firstTunnelOpen.promise);
+    const stopStarted = deferred<void>();
+    stopServer.mockImplementationOnce(async () => {
+      stopStarted.resolve();
+    });
+    let failedRecordingDir: string | undefined;
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      failedRecordingDir = options.args[flag + 1];
+      directories.push(failedRecordingDir);
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_651,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      separateLogPhase: true,
+      timeoutMs: 10_000,
+      onStartupError,
+    });
+
+    await stopStarted.promise;
+    firstTunnelOpen.resolve({
+      url: 'https://late.example.test',
+      subdomainId: 'late-preview',
+      stopAsync: lateClose,
+    });
+
+    await expect(starting).rejects.toThrow('Port 22651 is already in use');
+    expect(lateClose).toHaveBeenCalledTimes(1);
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+    await expect(access(failedRecordingDir!)).resolves.toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+  });
+
+  it('does not retry when the first ngrok open fails to retire within its deadline', async () => {
+    jest.useFakeTimers();
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_701);
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    const hungTunnelOpen = deferred<{
+      url: string;
+      subdomainId: string;
+      stopAsync: () => Promise<void>;
+    }>();
+    const lateClose = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(startNgrokTunnelAsync).mockReturnValueOnce(hungTunnelOpen.promise);
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_701,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      separateLogPhase: true,
+      timeoutMs: 10_000,
+      onStartupError,
+    });
+    const rejection = expect(starting).rejects.toThrow('Port 22701 is already in use');
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    await rejection;
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+
+    // Resolve the hung open so its late-close handler runs cleanly after rejection.
+    hungTunnelOpen.resolve({
+      url: 'https://hung.example.test',
+      subdomainId: 'hung-preview',
+      stopAsync: lateClose,
+    });
+    await Promise.resolve();
+  });
+
+  it('does not retry when the real ngrok helper times out while native forward() is still pending', async () => {
+    jest.useFakeTimers();
+    const startedAt = Date.now();
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_751).mockResolvedValueOnce(22_752);
+    const nativeForward = deferred<ngrok.Listener>();
+    jest.mocked(ngrok.forward).mockReturnValueOnce(nativeForward.promise);
+    jest.mocked(isProcessRunning).mockImplementation(() => Date.now() - startedAt < 16_000);
+    jest
+      .mocked(turtleFetch)
+      .mockRejectedValue(Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' }));
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_751,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () =>
+          Date.now() - startedAt >= 16_000 ? new Error('Process exited with code 1.') : undefined,
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    const starting = startDeviceSessionHostAsync(ctx, {
+      preview: { baseDomain, authtoken },
+      runtimePlatform: BuildRuntimePlatform.LINUX,
+      env,
+      logger,
+      separateLogPhase: true,
+      timeoutMs: 60_000,
+      onStartupError,
+    });
+    const rejection = expect(starting).rejects.toThrow('Port 22751 is already in use');
+
+    // Collision happens at 16s; startNgrokTunnelAsync's 19s first-open timeout fires at 19s
+    // (inside the 5s retirement window) while native ngrok.forward() is still pending.
+    await jest.advanceTimersByTimeAsync(19_500);
+    await rejection;
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(ngrok.forward).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+
+    nativeForward.resolve({
+      url: () => 'https://late-native.example.test',
+      close: closeTunnel,
+    } as never);
+    await Promise.resolve();
+  });
+
+  it('does not retry or delete the recording directory when stopping the failed host rejects', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(22_801).mockResolvedValueOnce(22_802);
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    stopServer.mockRejectedValueOnce(new Error('Process output drain timed out'));
+    let failedRecordingDir: string | undefined;
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      failedRecordingDir = options.args[flag + 1];
+      directories.push(failedRecordingDir);
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_801,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    await expect(
+      startDeviceSessionHostAsync(ctx, {
+        preview: { baseDomain, authtoken },
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env,
+        logger,
+        separateLogPhase: true,
+        timeoutMs: 10_000,
+        onStartupError,
+      })
+    ).rejects.toThrow('Port 22801 is already in use');
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+    await expect(access(failedRecordingDir!)).resolves.toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+  });
+
+  it('stops the preserved crash recorder and notifies onStartupError when replacement setup fails early', async () => {
+    const allocationError = new SystemError('Could not allocate a local port for the web preview.');
+    jest
+      .mocked(findAvailablePortAsync)
+      .mockResolvedValueOnce(22_901)
+      .mockRejectedValueOnce(allocationError);
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: undefined,
+        getOutput: () => `Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    await expect(
+      startDeviceSessionHostAsync(ctx, {
+        preview: { baseDomain, authtoken },
+        runtimePlatform: BuildRuntimePlatform.DARWIN,
+        iosSimulatorUdid: 'emulator-5554',
+        env,
+        logger,
+        separateLogPhase: true,
+        timeoutMs: 10_000,
+        onStartupError,
+      })
+    ).rejects.toBe(allocationError);
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(ServeSimCrashesRecorder.stopAsync).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledWith(allocationError);
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+  });
+
+  it('fails after exhausting cold port-collision retries and invokes onStartupError', async () => {
+    jest
+      .mocked(findAvailablePortAsync)
+      .mockResolvedValueOnce(23_001)
+      .mockResolvedValueOnce(23_002)
+      .mockResolvedValueOnce(23_003);
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    jest.mocked(spawnDetached).mockImplementation(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      const port = options.args[options.args.indexOf('--port') + 1];
+      return {
+        pid: 42_002,
+        getOutput: () => `Port ${port} is already in use — pick another with --port.\n`,
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    await expect(
+      startDeviceSessionHostAsync(ctx, {
+        preview: { baseDomain, authtoken },
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env,
+        logger,
+        separateLogPhase: true,
+        timeoutMs: 10_000,
+        onStartupError,
+      })
+    ).rejects.toThrow(SystemError);
+
+    expect(spawnDetached).toHaveBeenCalledTimes(3);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(
+      { marker: LogMarker.END_PHASE, result: BuildPhaseResult.FAIL },
+      'End phase: Simulator preview'
+    );
+  });
+
+  it('does not retry when the server exits with a non-matching port-in-use error', async () => {
+    jest.mocked(findAvailablePortAsync).mockResolvedValueOnce(24_001);
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    jest.mocked(spawnDetached).mockImplementationOnce(options => {
+      const flag = options.args.indexOf('--android-recording-directory');
+      if (flag >= 0) {
+        directories.push(options.args[flag + 1]);
+      }
+      return {
+        pid: 42_003,
+        getOutput: () =>
+          'Launching expo-device-hub on 127.0.0.1:24001\n' +
+          'Error: listen EADDRINUSE: address already in use 127.0.0.1:5037\n',
+        getExitError: () => new Error('Process exited with code 1.'),
+        stopAsync: stopServer,
+      };
+    });
+
+    const onStartupError = jest.fn();
+    await expect(
+      startDeviceSessionHostAsync(ctx, {
+        preview: { baseDomain, authtoken },
+        runtimePlatform: BuildRuntimePlatform.LINUX,
+        env,
+        logger,
+        timeoutMs: 10_000,
+        onStartupError,
+      })
+    ).rejects.toThrow('expo-device-hub exited before becoming ready');
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a provided server on port-in-use exit', async () => {
+    jest.mocked(isProcessRunning).mockReturnValue(false);
+    const startAsync = jest.fn(async () => ({
+      pid: 42_004,
+      getOutput: () => 'Port 25001 is already in use — pick another with --port.\n',
+      getExitError: () => new Error('Process exited with code 1.'),
+      stopAsync: stopServer,
+    }));
+    const onStartupError = jest.fn();
+
+    await expect(
+      startDeviceSessionHostAsync(
+        ctx,
+        {
+          preview: { baseDomain, authtoken },
+          runtimePlatform: BuildRuntimePlatform.LINUX,
+          env,
+          logger,
+          timeoutMs: 10_000,
+          onStartupError,
+        },
+        {
+          port: 25_001,
+          turnArgs: Promise.resolve([]),
+          requiresPreviewRetirement: false,
+          startAsync,
+          stopAsync: jest.fn().mockResolvedValue(undefined),
+        }
+      )
+    ).rejects.toThrow('Port 25001 is already in use');
+
+    expect(startAsync).toHaveBeenCalledTimes(1);
+    expect(onStartupError).toHaveBeenCalledTimes(1);
+  });
+});

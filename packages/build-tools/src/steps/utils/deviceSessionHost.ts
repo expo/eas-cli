@@ -11,6 +11,12 @@ import { z } from 'zod';
 import type { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import {
+  AIM_REFRESH_RATE_HZ,
+  AIM_SERIAL_ENV,
+  AIM_VIDEO_SOCKET_ENV,
+  getDeviceSessionPlatform,
+} from '../../utils/deviceSessionPlatform';
+import {
   PackageManager,
   resolveConfiguredPackageManager,
   resolvePackageExec,
@@ -23,11 +29,13 @@ import {
   uploadDeviceRunSessionScreenRecordingsAsync,
 } from './deviceRunSessionScreenRecordings';
 import {
+  PREVIEW_MAX_DIMENSION,
   captureDeviceRunSessionPreviewAsync,
   ensureMacosPreviewEncoderInstalledAsync,
   startDeviceRunSessionPreview,
 } from './deviceRunSessionPreview';
 import { startDeviceRunSessionScreenshotsAsync } from './deviceRunSessionScreenshots';
+import type { ScreenshotThumbnails } from './deviceRunSessionScreenshotThumbnails';
 import {
   type DetachedProcessHandle,
   type ServeSimApplicationOptions,
@@ -40,8 +48,15 @@ import {
   spawnDetached,
   startNgrokTunnelAsync,
 } from './remoteDeviceRunSession';
-import { LOCAL_EGRESS_PROXY_HOST, readLocalEgressHandoffAsync } from './localEgress';
-import { withDeviceRunSessionTimeoutAsync } from './deviceRunSessionTimeout';
+import {
+  LOCAL_EGRESS_PROXY_HOST,
+  MISSING_IOS_EGRESS_SETUP,
+  readLocalEgressHandoffAsync,
+} from './localEgress';
+import {
+  DeviceRunSessionTimeoutError,
+  withDeviceRunSessionTimeoutAsync,
+} from './deviceRunSessionTimeout';
 import { EMULATOR_CAPTURE_REQUESTED_ENV } from './emulatorCapture';
 import {
   IosSimulatorRecordingUtils,
@@ -56,15 +71,16 @@ import {
   isPreinstalledExpoGoAsync,
   readIosApplicationIdentifierAsync,
 } from './iosAppArtifact';
+import { createServeEmuPreviewCapture } from './serveEmuPreviewCapture';
 import { createServeSimPreviewCapture } from './serveSimPreviewCapture';
 import { type PreviewActivityPolling, startPreviewActivityPolling } from './previewActivity';
 import { verifyLocalEgressGuardAsync } from './localEgressGuard';
 import { type IosSimulatorUuid } from '../../utils/IosSimulatorUtils';
+import { IOS_SIMULATOR_UDID_PATTERN } from '../../utils/iosSimulatorUdid';
 import { createColdIosSessionAsync } from './coldIosSession';
 import { createStartupTasks } from './startupTasks';
 
 const WEB_PREVIEW_HOST = '127.0.0.1';
-const IOS_SIMULATOR_UDID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const ANDROID_DEVICE_SERIAL = /^(?!all$|booted$)[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const SERVE_SIM_PACKAGE_NAME = '@expo/serve-sim';
 const SERVE_SIM_MAX_DIMENSION = '1600';
@@ -89,6 +105,36 @@ const RECORDING_STOP_GRACE_PERIOD_MS =
   EXPO_DEVICE_HUB_SIGTERM_FINALIZE_DEADLINE_MS + EXPO_DEVICE_HUB_EXIT_LEEWAY_MS;
 const HOST_OUTPUT_TAIL_CHARS = 8_000;
 const WEB_PREVIEW_READY_POLL_INTERVAL_MS = 250;
+const COLD_PORT_COLLISION_MAX_ATTEMPTS = 3;
+const EXIT_OUTPUT_DRAIN_TIMEOUT_MS = 1_000;
+
+class PreviewServerPortInUseError extends SystemError {
+  retryable = true;
+
+  constructor(
+    message: string,
+    readonly port: number
+  ) {
+    super(message);
+    this.name = 'PreviewServerPortInUseError';
+  }
+}
+
+function isPortInUseOutput(output: string, port: number): boolean {
+  const portMessagePattern = new RegExp(
+    `\\bport\\s+${port}\\s+(?:is\\s+)?(?:already\\s+)?in\\s+use\\b`,
+    'i'
+  );
+  const bindErrorPortPattern = new RegExp(`(?::|\\bport\\s+)${port}\\b`, 'i');
+  return output.split(/\r?\n/).some(line => {
+    if (portMessagePattern.test(line)) {
+      return true;
+    }
+    return (
+      /\b(?:EADDRINUSE|address already in use)\b/i.test(line) && bindErrorPortPattern.test(line)
+    );
+  });
+}
 
 export function websiteOrigin(env: BuildStepEnv): string {
   return env.EXPO_LOCAL
@@ -172,7 +218,7 @@ export function createServeSimArgs({
   return [
     createServeSimPackageSpec(packageVersion),
     ...(iosSimulatorUdid ? [iosSimulatorUdid] : []),
-    ...(iosSimulatorUdid && IOS_SIMULATOR_UDID.test(iosSimulatorUdid)
+    ...(iosSimulatorUdid && IOS_SIMULATOR_UDID_PATTERN.test(iosSimulatorUdid)
       ? ['--single-device', iosSimulatorUdid]
       : []),
     '--port',
@@ -223,6 +269,7 @@ export function createExpoDeviceHubArgs({
   corsOriginArgs: corsArgs = [],
   packageVersion,
   recordingDirectory,
+  aimVideoSocket,
 }: {
   port: number;
   device?: string;
@@ -232,6 +279,7 @@ export function createExpoDeviceHubArgs({
   corsOriginArgs?: string[];
   packageVersion?: string;
   recordingDirectory?: string;
+  aimVideoSocket?: string;
 }): string[] {
   return [
     createExpoDeviceHubPackageSpec(packageVersion),
@@ -247,6 +295,7 @@ export function createExpoDeviceHubArgs({
     'webrtc',
     '--webrtc-codec',
     'h264',
+    ...(aimVideoSocket ? ['--aim-video-socket', aimVideoSocket] : []),
     '--webrtc-ice-policy',
     'all',
     '--max-dimension',
@@ -254,7 +303,7 @@ export function createExpoDeviceHubArgs({
     '--video-bitrate',
     EXPO_DEVICE_HUB_VIDEO_BITRATE,
     '--video-fps',
-    EXPO_DEVICE_HUB_VIDEO_FPS,
+    aimVideoSocket ? AIM_REFRESH_RATE_HZ : EXPO_DEVICE_HUB_VIDEO_FPS,
     '--hide-sidebar',
     '--hide-boot-device',
     ...(recordingDirectory ? ['--android-recording-directory', recordingDirectory] : []),
@@ -263,6 +312,35 @@ export function createExpoDeviceHubArgs({
     ...frameArgs,
     ...corsArgs,
   ];
+}
+
+async function waitForAimVideoSocketAsync(
+  socketPath: string | undefined,
+  signal?: AbortSignal
+): Promise<string> {
+  if (!socketPath) {
+    throw new SystemError(`Missing ${AIM_VIDEO_SOCKET_ENV} for the AIM session.`);
+  }
+  return await withDeviceRunSessionTimeoutAsync(
+    { name: 'AIM video socket', timeoutMs: 2_000, signal },
+    async waitSignal => {
+      for (;;) {
+        waitSignal.throwIfAborted();
+        try {
+          const entry = await fs.promises.lstat(socketPath);
+          if (!entry.isSocket()) {
+            throw new SystemError(`AIM video path is not a Unix socket: ${socketPath}`);
+          }
+          return socketPath;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error;
+          }
+          await sleepAsync(WEB_PREVIEW_READY_POLL_INTERVAL_MS, waitSignal);
+        }
+      }
+    }
+  );
 }
 
 const WebPreviewReadyResponseSchema = z.object({
@@ -285,7 +363,7 @@ export async function waitForWebPreviewReadyAsync({
   startupTimeoutMs,
   signal,
 }: {
-  previewServer: Pick<DetachedProcessHandle, 'pid' | 'getOutput'>;
+  previewServer: Pick<DetachedProcessHandle, 'pid' | 'getOutput' | 'waitForOutputDrainAsync'>;
   serverName: string;
   port: number;
   timeoutMs: number;
@@ -300,11 +378,19 @@ export async function waitForWebPreviewReadyAsync({
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     if (previewServer.pid !== undefined && !isProcessRunning(previewServer.pid)) {
-      throw new SystemError(
-        `${serverName} exited before becoming ready. Last output:\n${
-          redactPreviewTokens(previewServer.getOutput()) || '<empty>'
-        }`
-      );
+      await previewServer.waitForOutputDrainAsync?.({
+        timeoutMs: Math.min(EXIT_OUTPUT_DRAIN_TIMEOUT_MS, Math.max(0, deadline - Date.now())),
+        signal,
+      });
+      signal?.throwIfAborted();
+      const output = redactPreviewTokens(previewServer.getOutput());
+      const message = `${serverName} exited before becoming ready. Last output:\n${
+        output || '<empty>'
+      }`;
+      if (isPortInUseOutput(output, port)) {
+        throw new PreviewServerPortInUseError(message, port);
+      }
+      throw new SystemError(message);
     }
     try {
       const response = await turtleFetch(readyUrl, 'GET', {
@@ -415,6 +501,7 @@ export type DeviceSessionHostOptions = {
   previewDeviceId?: string;
   installAppPath?: string;
   bootEnv?: Record<string, string>;
+  residentEgressVersion?: string;
   application?: Promise<ServeSimApplicationOptions | void>;
   onStartupError?: (error: unknown) => void;
   networkCapture?: boolean;
@@ -424,6 +511,16 @@ export type DeviceSessionHostOptions = {
    * Only web preview sets it; the host rejects a capture request from any other session type.
    */
   emulatorCapture?: boolean;
+  /**
+   * The session owner's screenshot copy queue, shared with its other screenshot producers. The
+   * owner closes it. Without it, the host makes and closes its own queue.
+   */
+  thumbnails?: ScreenshotThumbnails;
+  /**
+   * The job cancellation. It cancels the copies of the host's own queue at once. It is separate
+   * from `signal`, which a session can abort at a normal stop.
+   */
+  jobSignal?: AbortSignal;
 } & ServeSimLaunchOptions;
 
 export type DeviceSessionServerLaunch = {
@@ -458,13 +555,13 @@ export type DeviceSessionServer = {
   stopAsync(): Promise<void>;
 };
 
-/** Fetches TURN before the host starts its collectors. */
+/** Fetches TURN before allocating a port so the bind window stays tight. */
 async function createAndroidDeviceSessionServerAsync(
   ctx: CustomBuildContext,
   { logger }: { logger: bunyan }
 ): Promise<DeviceSessionServer> {
-  const port = await findAvailablePortAsync();
   const turnArgs = await fetchWebPreviewTurnArgsAsync(ctx, { logger });
+  const port = await findAvailablePortAsync();
   return {
     port,
     turnArgs: Promise.resolve(turnArgs),
@@ -483,25 +580,76 @@ export async function startDeviceSessionHostAsync(
   options: DeviceSessionHostOptions,
   server?: DeviceSessionServer
 ): Promise<DeviceSessionHost> {
+  const maxAttempts = server ? 1 : COLD_PORT_COLLISION_MAX_ATTEMPTS;
+  const serverName =
+    getDeviceSessionPlatform(options.runtimePlatform, options.env) === 'android'
+      ? 'expo-device-hub'
+      : 'serve-sim';
+
+  const startWithRetryAsync = async (
+    effectiveOptions: DeviceSessionHostOptions,
+    onFinished: (successful: boolean) => void
+  ): Promise<DeviceSessionHost> => {
+    let crashRecorderPreserved = false;
+    let startupErrorNotified = false;
+    const notifyStartupError = (error: unknown): void => {
+      if (!startupErrorNotified) {
+        startupErrorNotified = true;
+        effectiveOptions.onStartupError?.(error);
+      }
+    };
+    const attemptOptions: DeviceSessionHostOptions = {
+      ...effectiveOptions,
+      onStartupError: notifyStartupError,
+    };
+
+    for (let attempt = 1; ; attempt++) {
+      const canRetryPortCollision = !server && attempt < maxAttempts;
+      try {
+        const host = await startDeviceSessionHostInternalAsync(
+          ctx,
+          attemptOptions,
+          onFinished,
+          options.logger,
+          server,
+          canRetryPortCollision,
+          () => {
+            crashRecorderPreserved = false;
+          }
+        );
+        crashRecorderPreserved = false;
+        return host;
+      } catch (error) {
+        if (
+          canRetryPortCollision &&
+          error instanceof PreviewServerPortInUseError &&
+          error.retryable &&
+          !options.signal?.aborted
+        ) {
+          crashRecorderPreserved = true;
+          effectiveOptions.logger.warn(
+            `Port ${error.port} was already in use when starting ${serverName} (attempt ${attempt} of ${maxAttempts}); retrying on a new port.`
+          );
+          continue;
+        }
+        if (crashRecorderPreserved) {
+          crashRecorderPreserved = false;
+          await ServeSimCrashesRecorder.stopAsync();
+          notifyStartupError(error);
+        }
+        throw error;
+      }
+    }
+  };
+
   if (!options.separateLogPhase) {
-    return await startDeviceSessionHostInternalAsync(
-      ctx,
-      options,
-      () => {},
-      options.logger,
-      server
-    );
+    return await startWithRetryAsync(options, () => {});
   }
   const phase = startLogPhase(options.logger, 'Simulator preview');
   let ready = false;
   try {
-    const host = await startDeviceSessionHostInternalAsync(
-      ctx,
-      { ...options, logger: phase.logger },
-      successful =>
-        phase.end(ready && successful ? BuildPhaseResult.SUCCESS : BuildPhaseResult.FAIL),
-      options.logger,
-      server
+    const host = await startWithRetryAsync({ ...options, logger: phase.logger }, successful =>
+      phase.end(ready && successful ? BuildPhaseResult.SUCCESS : BuildPhaseResult.FAIL)
     );
     ready = true;
     return host;
@@ -536,15 +684,20 @@ async function startDeviceSessionHostInternalAsync(
     networkCapture = false,
     networkCaptureFields = [],
     bootEnv = {},
+    residentEgressVersion,
     preview,
     emulatorCapture = false,
+    thumbnails,
+    jobSignal,
   }: DeviceSessionHostOptions,
   onFinished: (successful: boolean) => void,
   artifactLogger: bunyan,
-  providedServer?: DeviceSessionServer
+  providedServer?: DeviceSessionServer,
+  canRetryPortCollision = false,
+  onCrashRecorderStopped?: () => void
 ): Promise<DeviceSessionHost> {
   signal?.throwIfAborted();
-  const isAndroid = runtimePlatform === BuildRuntimePlatform.LINUX;
+  const isAndroid = getDeviceSessionPlatform(runtimePlatform, env) === 'android';
   const requestedEmulatorCapture = env[EMULATOR_CAPTURE_REQUESTED_ENV];
   if (isAndroid && requestedEmulatorCapture && !emulatorCapture) {
     // Other session types run the latest expo-device-hub, which ignores the capture, so the
@@ -555,8 +708,8 @@ async function startDeviceSessionHostInternalAsync(
     );
   }
   if (
-    Object.keys(bootEnv).length > 0 &&
-    (runtimePlatform !== BuildRuntimePlatform.DARWIN || !iosSimulatorUdid)
+    (residentEgressVersion || Object.keys(bootEnv).length > 0) &&
+    (isAndroid || !iosSimulatorUdid)
   ) {
     throw new UserError(
       'EAS_IOS_SIMULATOR_BOOT_INVALID_INPUT',
@@ -580,13 +733,20 @@ async function startDeviceSessionHostInternalAsync(
   if (application && (isAndroid || !iosSimulatorUdid)) {
     throw new SystemError('Deferred startup requires an explicit iOS Simulator.');
   }
+  const aimSerial = env[AIM_SERIAL_ENV];
+  const aimVideoSocket =
+    aimSerial && runtimePlatform === BuildRuntimePlatform.DARWIN
+      ? await waitForAimVideoSocketAsync(env[AIM_VIDEO_SOCKET_ENV], signal)
+      : undefined;
   if (isAndroid) {
     await ensureFfmpegInstalledOnceAsync({ runtimePlatform, env, logger });
   }
-  const deviceIdPattern = isAndroid ? ANDROID_DEVICE_SERIAL : IOS_SIMULATOR_UDID;
+  const deviceIdPattern = isAndroid ? ANDROID_DEVICE_SERIAL : IOS_SIMULATOR_UDID_PATTERN;
   const validPreviewDevice =
     previewDeviceId && deviceIdPattern.test(previewDeviceId) ? previewDeviceId : undefined;
-  const previewDevice = isAndroid ? validPreviewDevice : (iosSimulatorUdid ?? validPreviewDevice);
+  const previewDevice = isAndroid
+    ? (aimSerial ?? validPreviewDevice)
+    : (iosSimulatorUdid ?? validPreviewDevice);
   const recording: AndroidSessionRecording | null = isAndroid
     ? {
         deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
@@ -608,7 +768,7 @@ async function startDeviceSessionHostInternalAsync(
       ? await createAndroidDeviceSessionServerAsync(ctx, { logger })
       : await createColdIosSessionAsync(ctx, { env, logger, iosSimulatorUdid }));
   const port = server.port;
-  packageVersion = server.serveSimVersion ?? packageVersion;
+  packageVersion = server.serveSimVersion ?? residentEgressVersion ?? packageVersion;
   const serverName = isAndroid ? 'expo-device-hub' : 'serve-sim';
   const packageSpec = isAndroid
     ? createExpoDeviceHubPackageSpec(packageVersion)
@@ -617,6 +777,9 @@ async function startDeviceSessionHostInternalAsync(
   const screenshots = await startDeviceRunSessionScreenshotsAsync(ctx, {
     deviceRunSessionId: getDeviceRunSessionIdOrThrow(env),
     logger: artifactLogger,
+    ...(thumbnails
+      ? { thumbnails }
+      : { thumbnailEncoder: { runtimePlatform, env }, ...(jobSignal ? { jobSignal } : {}) }),
   });
   let stagedAppDirectory: string | undefined;
   let simulatorSetup: ReturnType<typeof asyncResult<void>> | undefined;
@@ -631,10 +794,12 @@ async function startDeviceSessionHostInternalAsync(
   let finishTask: Promise<void> | null = null;
   let hostReady = false;
   let iosPreviewCapture: ReturnType<typeof createServeSimPreviewCapture> | undefined;
+  let androidPreviewCapture: ReturnType<typeof createServeEmuPreviewCapture> | undefined;
   let sessionPreview: ReturnType<typeof startDeviceRunSessionPreview> | null = null;
   const previewSetupController = new AbortController();
   let previewSetupTask: Promise<void> | undefined;
   let previewFailed = false;
+  let previewRetirementIncomplete = false;
   let previewActivity: PreviewActivityPolling | null = null;
 
   function openPreviewAsync(): Promise<DeviceWebPreview> {
@@ -662,6 +827,7 @@ async function startDeviceSessionHostInternalAsync(
           { name: 'Late preview tunnel close', timeoutMs: 5_000 },
           async () => await tunnel.stopAsync()
         ).catch(err => {
+          previewRetirementIncomplete = true;
           if (server.requiresPreviewRetirement) {
             previewRetirementErrors.push(err);
           }
@@ -698,8 +864,11 @@ async function startDeviceSessionHostInternalAsync(
     })();
     previewTask = opening;
     // A failed tunnel may be retried without restarting capture.
-    void opening.catch(() => {
+    void opening.catch(err => {
       previewFailed = true;
+      if (err instanceof DeviceRunSessionTimeoutError) {
+        previewRetirementIncomplete = true;
+      }
       if (previewTask === opening) {
         previewTask = null;
       }
@@ -721,7 +890,12 @@ async function startDeviceSessionHostInternalAsync(
     return withDeviceRunSessionTimeoutAsync(
       { name: 'Preview tunnel retirement', timeoutMs: 5_000 },
       async () => {
-        const preview = await previewTask?.catch(() => null);
+        const preview = await previewTask?.catch(err => {
+          if (err instanceof DeviceRunSessionTimeoutError) {
+            previewRetirementIncomplete = true;
+          }
+          return null;
+        });
         await preview?.closeAsync();
       }
     ).then(
@@ -743,12 +917,16 @@ async function startDeviceSessionHostInternalAsync(
   try {
     const turnArgs = (await turnArgsResult).enforceValue();
     const localEgress = !isAndroid ? await readLocalEgressHandoffAsync() : null;
+    if (residentEgressVersion && (!localEgress || localEgress.platform === 'android')) {
+      throw new Error(MISSING_IOS_EGRESS_SETUP);
+    }
     const previewExec = resolvePackageExec(
       resolveConfiguredPackageManager(env, PackageManager.NPM),
       isAndroid
         ? createExpoDeviceHubArgs({
             port,
             device: previewDevice,
+            aimVideoSocket,
             turnArgs,
             packageVersion,
             recordingDirectory: recording?.directory,
@@ -789,7 +967,9 @@ async function startDeviceSessionHostInternalAsync(
     startup.signal.throwIfAborted();
     const launchOptions = {
       command: previewExec.command,
-      args: previewExec.args,
+      args: residentEgressVersion
+        ? [...previewExec.args, '--enable', 'egressGuard']
+        : previewExec.args,
       env: {
         ...env,
         ...bootEnv,
@@ -846,6 +1026,12 @@ async function startDeviceSessionHostInternalAsync(
     throw error;
   }
 
+  let retryingAttemptCleanup = false;
+  let retryCleanupResult = { hostStopped: false, previewRetired: false };
+  const stopCrashRecorderAsync = async (): Promise<void> => {
+    await ServeSimCrashesRecorder.stopAsync();
+    onCrashRecorderStopped?.();
+  };
   const host: DeviceSessionHost = {
     openPreviewAsync,
     getLastPreviewActivityAt() {
@@ -860,7 +1046,7 @@ async function startDeviceSessionHostInternalAsync(
           // Confirm the tunnel is closed before stop, so the next session cannot reach this one.
           await previewRetirement;
         }
-        await finishDeviceSessionHostAsync(ctx, {
+        retryCleanupResult = await finishDeviceSessionHostAsync(ctx, {
           previewRetirement,
           stopSessionPreviewAsync: async () => {
             previewSetupController.abort();
@@ -868,16 +1054,21 @@ async function startDeviceSessionHostInternalAsync(
             await sessionPreview?.stopAsync();
             await previewActivity?.stopAsync();
           },
-          cleanupPreviewCaptureAsync: async () => iosPreviewCapture?.cleanupAfterHostStoppedAsync(),
           previewServer,
           screenshots,
           serverName,
           port,
           // A host that never answered /readyz has nothing to finalize or upload.
           recording: hostReady ? recording : null,
+          // ServeSimCrashesRecorder is session-wide; keep it running across cold port retries.
+          stopCrashRecorderAsync: retryingAttemptCleanup ? undefined : stopCrashRecorderAsync,
           logger,
           artifactLogger,
-          onStopped: successful => onFinished(successful && !previewFailed),
+          onStopped: successful => {
+            if (!retryingAttemptCleanup) {
+              onFinished(successful && !previewFailed);
+            }
+          },
         });
         if (previewRetirementErrors.length) {
           throw new AggregateError(
@@ -894,7 +1085,9 @@ async function startDeviceSessionHostInternalAsync(
         })
         .catch(err => {
           artifactLogger.warn({ err }, 'Could not finish the simulator preview.');
-          onFinished(false);
+          if (!retryingAttemptCleanup) {
+            onFinished(false);
+          }
           if (previewRetirementErrors.length) {
             throw new AggregateError(
               [err, ...previewRetirementErrors],
@@ -929,7 +1122,8 @@ async function startDeviceSessionHostInternalAsync(
       });
       previewToken = token;
       secrets.push(token);
-      if (Object.keys(bootEnv).length > 0) {
+      // With --enable egressGuard, serve-sim verifies the policy before reporting readiness.
+      if (!residentEgressVersion && Object.keys(bootEnv).length > 0) {
         await startup.untilAborted(
           verifyLocalEgressGuardAsync({ udid: iosSimulatorUdid as IosSimulatorUuid, env, logger })
         );
@@ -1035,15 +1229,38 @@ async function startDeviceSessionHostInternalAsync(
         logger,
       });
     }
-    // Android installed FFmpeg before launching the host. The optional thumbnail must not delay
-    // readiness on macOS, so it starts after its encoder is installed there.
+    // Install the macOS encoder off the readiness path for both Android and iOS guests.
     previewSetupTask = (async () => {
-      if (!isAndroid) {
+      if (isAndroid) {
+        const capture = createServeEmuPreviewCapture({
+          port,
+          token: previewToken!,
+        });
+        // adb screencap worked before serve-emu's capture, so any probe failure keeps using it.
+        const supported = await capture
+          .isSupportedAsync(previewSetupController.signal)
+          .catch(err => {
+            previewSetupController.signal.throwIfAborted();
+            logger.warn(
+              { err },
+              'Could not check expo-device-hub for automated screenshots; capturing session previews with adb.'
+            );
+            return null;
+          });
+        if (supported) {
+          androidPreviewCapture = capture;
+        } else if (supported === false) {
+          logger.info(
+            'This expo-device-hub version does not support automated screenshots; capturing ' +
+              'session previews with adb, without the display rotation.'
+          );
+        }
+      } else {
         iosPreviewCapture = createServeSimPreviewCapture({
           port,
           token: previewToken!,
           device,
-          tmpdir: serveSimTmpdir,
+          maxWidth: PREVIEW_MAX_DIMENSION,
         });
         if (!(await iosPreviewCapture.isSupportedAsync(previewSetupController.signal))) {
           logger.warn(
@@ -1051,6 +1268,8 @@ async function startDeviceSessionHostInternalAsync(
           );
           return;
         }
+      }
+      if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
         await ensureMacosPreviewEncoderInstalledAsync({
           env,
           logger,
@@ -1065,10 +1284,12 @@ async function startDeviceSessionHostInternalAsync(
           captureAsync: signal =>
             captureDeviceRunSessionPreviewAsync({
               captureIosScreenshotAsync: iosPreviewCapture?.captureAsync,
+              captureAndroidScreenshotAsync: androidPreviewCapture?.captureAsync,
               runtimePlatform,
               device: previewDevice ?? device,
               env,
               signal,
+              logger,
             }),
         });
       }
@@ -1081,14 +1302,51 @@ async function startDeviceSessionHostInternalAsync(
     signal?.throwIfAborted();
     return host;
   } catch (error) {
-    onStartupError?.(error);
+    const retryingPortCollision =
+      canRetryPortCollision &&
+      !hostReady &&
+      error instanceof PreviewServerPortInUseError &&
+      !signal?.aborted;
+    if (retryingPortCollision) {
+      retryingAttemptCleanup = true;
+    } else {
+      onStartupError?.(error);
+    }
     try {
       await host.finishAsync();
     } catch (cleanupError) {
-      throw new AggregateError(
+      const aggregateError = new AggregateError(
         [error, cleanupError],
         'Device session startup failed, and cleanup also failed.'
       );
+      if (retryingPortCollision) {
+        await stopCrashRecorderAsync();
+        onFinished(false);
+        onStartupError?.(aggregateError);
+      }
+      throw aggregateError;
+    }
+    const retryCleanupConfirmed =
+      retryCleanupResult.hostStopped &&
+      retryCleanupResult.previewRetired &&
+      !previewRetirementIncomplete;
+    if (retryingPortCollision && retryCleanupConfirmed && recording) {
+      await fs.promises.rm(recording.directory, { recursive: true, force: true }).catch(() => {});
+    }
+    if (retryingPortCollision) {
+      if (signal?.aborted) {
+        await stopCrashRecorderAsync();
+        onFinished(false);
+        onStartupError?.(signal.reason);
+        signal.throwIfAborted();
+      }
+      if (!retryCleanupConfirmed) {
+        // Require confirmed process shutdown and native ngrok settlement before retrying.
+        error.retryable = false;
+        await stopCrashRecorderAsync();
+        onFinished(false);
+        onStartupError?.(error);
+      }
     }
     throw error;
   }
@@ -1116,9 +1374,17 @@ async function waitForServeSimControlAsync({
       previewServer.getExitError() !== undefined ||
       (previewServer.pid !== undefined && !isProcessRunning(previewServer.pid))
     ) {
-      throw new SystemError(
-        `serve-sim exited before its control API became ready. ${previewServer.getOutput()}`
-      );
+      await previewServer.waitForOutputDrainAsync?.({
+        timeoutMs: Math.min(EXIT_OUTPUT_DRAIN_TIMEOUT_MS, Math.max(0, deadline - Date.now())),
+        signal,
+      });
+      signal?.throwIfAborted();
+      const output = redactPreviewTokens(previewServer.getOutput());
+      const message = `serve-sim exited before its control API became ready. ${output}`;
+      if (isPortInUseOutput(output, port)) {
+        throw new PreviewServerPortInUseError(message, port);
+      }
+      throw new SystemError(message);
     }
     const servers = await readServeSimServersAsync(stateDir);
     const server = servers.find(
@@ -1140,29 +1406,29 @@ async function finishDeviceSessionHostAsync(
   {
     previewRetirement,
     stopSessionPreviewAsync,
-    cleanupPreviewCaptureAsync,
     previewServer,
     screenshots,
     serverName,
     port,
     recording,
+    stopCrashRecorderAsync,
     logger,
     artifactLogger,
     onStopped,
   }: {
     previewRetirement: Promise<boolean>;
     stopSessionPreviewAsync: () => Promise<void>;
-    cleanupPreviewCaptureAsync: () => Promise<void>;
     previewServer: DetachedProcessHandle;
     screenshots: { finishAsync(hostStopped: boolean): Promise<void> };
     serverName: string;
     port: number;
     recording: AndroidSessionRecording | null;
+    stopCrashRecorderAsync?: () => Promise<void>;
     logger: bunyan;
     artifactLogger: bunyan;
     onStopped: (successful: boolean) => void;
   }
-): Promise<void> {
+): Promise<{ hostStopped: boolean; previewRetired: boolean }> {
   // Stop capturing before the host stops, so the last thumbnail shows the session, not shutdown.
   await stopSessionPreviewAsync();
   const hostExited = previewServer.getExitError() !== undefined;
@@ -1176,8 +1442,10 @@ async function finishDeviceSessionHostAsync(
       logger,
     });
   }
-  // Crash reports are read from serve-sim, so collection finishes before it stops.
-  await ServeSimCrashesRecorder.stopAsync();
+  if (stopCrashRecorderAsync) {
+    // Crash reports are read from serve-sim, so collection finishes before it stops.
+    await stopCrashRecorderAsync();
+  }
   let hostStopped = false;
   try {
     await previewServer.stopAsync();
@@ -1187,13 +1455,6 @@ async function finishDeviceSessionHostAsync(
     hostStopped = true;
   } catch (err) {
     logger.warn({ err }, `Could not stop the ${serverName} session host.`);
-  }
-  if (hostStopped) {
-    try {
-      await cleanupPreviewCaptureAsync();
-    } catch (err) {
-      logger.warn({ err }, 'Could not remove session preview capture files.');
-    }
   }
   const previewRetired = await previewRetirement;
   onStopped(hostStopped && !hostExited && previewRetired);
@@ -1218,6 +1479,7 @@ async function finishDeviceSessionHostAsync(
       'Session host output around the recording failure.'
     );
   }
+  return { hostStopped, previewRetired };
 }
 
 type AndroidRecordingFinalization = 'finalized' | 'not-recording' | 'failed';

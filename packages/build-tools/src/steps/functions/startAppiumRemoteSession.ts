@@ -3,7 +3,7 @@ import { type bunyan } from '@expo/logger';
 import { type Result, asyncResult } from '@expo/results';
 import {
   BuildFunction,
-  BuildRuntimePlatform,
+  type BuildRuntimePlatform,
   type BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
@@ -19,6 +19,7 @@ import plist from 'plist';
 import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
+import { getDeviceSessionPlatform } from '../../utils/deviceSessionPlatform';
 import {
   uploadRemoteSessionConfigWithLocalEgressAsync,
   withLocalEgressSession,
@@ -30,7 +31,10 @@ import {
   runOnWarmIosSimulatorAsync,
 } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
-import { resolveIosSessionStartupAsync } from '../utils/iosSimulatorSession';
+import {
+  parseSessionDeviceIdentifierInput,
+  resolveIosSessionStartupAsync,
+} from '../utils/iosSimulatorSession';
 import {
   createNetworkCaptureInputProviders,
   parseNetworkCaptureInputs,
@@ -68,7 +72,6 @@ import {
   omitNgrokAuthtoken,
   parseCorsOriginsInput,
   parseFrameAncestorsInput,
-  selectXcodeDeveloperDirectoryAsync,
   spawnDetached,
   startNgrokTunnelAsync,
   waitForDeviceRunSessionStoppedAsync,
@@ -127,6 +130,11 @@ export function createStartAppiumRemoteSessionBuildFunction(
       const packageVersion = inputs.package_version.value as string | undefined;
       const maxIdleTimeMinutes = inputs.max_idle_time_minutes.value as number | undefined;
       const { runtimePlatform } = global;
+      const isIos = getDeviceSessionPlatform(runtimePlatform, env) === 'ios';
+      const deviceIdentifier = parseSessionDeviceIdentifierInput(inputs.device_identifier?.value, {
+        runtimePlatform,
+        env,
+      });
       const startupStop = new AbortController();
       const watchSignal = signal
         ? AbortSignal.any([signal, startupStop.signal])
@@ -137,7 +145,6 @@ export function createStartAppiumRemoteSessionBuildFunction(
         logger,
         startup: { signal: watchSignal, abort: reason => startupStop.abort(reason) },
       });
-      const deviceIdentifier = inputs.device_identifier?.value as string | undefined;
       let requestedVersion: string | undefined;
       const startSessionAsync = async (warmSession?: WarmIosSession): Promise<void> => {
         const startupAbortController = new AbortController();
@@ -159,7 +166,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
             networkCapture: inputs.network_capture?.value,
             networkCaptureFields: inputs.network_capture_fields?.value,
           },
-          { runtimePlatform }
+          { runtimePlatform, env }
         );
         const resolveRequestedVersionAsync =
           packageVersion === undefined
@@ -215,6 +222,8 @@ export function createStartAppiumRemoteSessionBuildFunction(
               frameAncestors: parseFrameAncestorsInput(inputs.frame_ancestors?.value),
               corsOrigins: parseCorsOriginsInput(inputs.cors_origins?.value),
               signal: startupSignal,
+              // The host's screenshot copies stop at once on a job cancellation.
+              ...(signal ? { jobSignal: signal } : {}),
               onStartupError: error => startupAbortController.abort(error),
               ...launch,
               networkCapture,
@@ -280,8 +289,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
           });
 
           startupSignal?.throwIfAborted();
-          const useFdaHelper =
-            runtimePlatform === BuildRuntimePlatform.DARWIN && fs.existsSync(FDA_HELPER);
+          const useFdaHelper = isIos && fs.existsSync(FDA_HELPER);
           appiumProcess = spawnDetached({
             command: useFdaHelper ? FDA_HELPER : appiumBinPath,
             args: [
@@ -297,8 +305,18 @@ export function createStartAppiumRemoteSessionBuildFunction(
               // Appium 3 gates session listing (GET /appium/sessions) behind the
               // session_discovery insecure feature. We rely on it to poll for
               // Appium Event Timings, so enable it for all drivers.
+              // appium-chromedriver ships no Chromedriver binary, so UiAutomator2 can switch
+              // to a WEBVIEW context only when it may download one that matches the WebView.
+              // Clients can choose where Chromedriver files go (chromedriverExecutableDir and
+              // chromedriverChromeMappingFile). That is safe only while each Android session has
+              // its own VM and job-owned APPIUM_HOME; revisit this before sharing an Appium home.
               '--allow-insecure',
-              '*:session_discovery',
+              [
+                '*:session_discovery',
+                ...(device.driverName === 'uiautomator2'
+                  ? ['uiautomator2:chromedriver_autodownload']
+                  : []),
+              ].join(','),
               '--default-capabilities',
               JSON.stringify({
                 'appium:eventTimings': true,
@@ -415,6 +433,7 @@ export function createStartAppiumRemoteSessionBuildFunction(
           })();
           await finishRemoteSessionAsync({
             logger,
+            device: { runtimePlatform, env },
             sessionFailed,
             teardown: [
               ['Appium tunnel', appiumTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
@@ -442,11 +461,8 @@ export function createStartAppiumRemoteSessionBuildFunction(
         }
       };
       try {
-        if (runtimePlatform === BuildRuntimePlatform.DARWIN) {
-          await selectXcodeDeveloperDirectoryAsync({ env, logger });
-        }
         watchSignal.throwIfAborted();
-        if (warm && runtimePlatform === BuildRuntimePlatform.DARWIN) {
+        if (warm && isIos) {
           await runOnWarmIosSimulatorAsync(
             // package_version is the Appium version. The job installs it or uses the prepared
             // home; the warm claim does not depend on it.
@@ -499,8 +515,8 @@ export async function resolveAppiumDeviceAsync({
   runtimePlatform: BuildRuntimePlatform;
   env: BuildStepEnv;
 }): Promise<AppiumDevice> {
-  switch (runtimePlatform) {
-    case BuildRuntimePlatform.DARWIN: {
+  switch (getDeviceSessionPlatform(runtimePlatform, env)) {
+    case 'ios': {
       const [bootedDevice] = await IosSimulatorUtils.getAvailableDevicesAsync({
         env,
         filter: 'booted',
@@ -516,7 +532,7 @@ export async function resolveAppiumDeviceAsync({
         runtimeIdentifier: bootedDevice.runtime,
       };
     }
-    case BuildRuntimePlatform.LINUX: {
+    case 'android': {
       const attachedDevices = await AndroidEmulatorUtils.getAttachedDevicesAsync({ env });
       const bootedDevice = attachedDevices.find(device => device.state === 'device');
       if (!bootedDevice) {

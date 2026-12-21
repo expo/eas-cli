@@ -4,6 +4,20 @@ import spawn from '@expo/turtle-spawn';
 import fs from 'fs-extra';
 import path from 'path';
 
+const COMMIT_HASH_REGEX = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+export function isCommitHash(value: string): boolean {
+  return COMMIT_HASH_REGEX.test(value);
+}
+
+const CUSTOM_REF_NAME_REGEX =
+  /^refs\/(?!(heads|tags|remotes|replace|notes)\/)[a-z0-9-]+(\/[a-z0-9-]+)+$/;
+const CUSTOM_REF_NAME_MAX_LENGTH = 200;
+
+export function isCustomRefName(value: string): boolean {
+  return value.length <= CUSTOM_REF_NAME_MAX_LENGTH && CUSTOM_REF_NAME_REGEX.test(value);
+}
+
 export async function shallowCloneRepositoryAsync({
   logger,
   archiveSource,
@@ -57,11 +71,17 @@ export async function shallowCloneRepositoryAsync({
   }
 }
 
+function getFetchDepthArgs(depth: number): string[] {
+  return depth === 0 ? ['--unshallow'] : ['--depth', String(depth)];
+}
+
 export async function fetchAndCheckoutRefAsync({
   ref,
+  depth = 1,
   repositoryDirectory,
 }: {
   ref: string;
+  depth?: number;
   repositoryDirectory: string;
 }): Promise<void> {
   if (!(await fs.pathExists(path.join(repositoryDirectory, '.git')))) {
@@ -72,18 +92,18 @@ export async function fetchAndCheckoutRefAsync({
   }
 
   const { name, type } = getStrippedBranchOrTagName(ref);
-  const isCommitHash = type === 'other' && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(name);
+  const isRefCommitHash = type === 'other' && isCommitHash(name);
   const refToFetch =
     type === 'branch' ? `refs/heads/${name}` : type === 'tag' ? `refs/tags/${name}` : name;
   try {
-    await spawn('git', ['fetch', 'origin', '--depth', '1', '--no-tags', refToFetch], {
+    await spawn('git', ['fetch', 'origin', ...getFetchDepthArgs(depth), '--no-tags', refToFetch], {
       cwd: repositoryDirectory,
     });
     if (type === 'tag') {
       await spawn('git', ['checkout', 'FETCH_HEAD'], { cwd: repositoryDirectory });
       // --force because the initial clone may have already created this tag.
       await spawn('git', ['tag', '--force', name], { cwd: repositoryDirectory });
-    } else if (isCommitHash) {
+    } else if (isRefCommitHash) {
       await spawn('git', ['checkout', 'FETCH_HEAD'], { cwd: repositoryDirectory });
     } else {
       // -B because a branch with this name may exist from the initial clone.
@@ -97,6 +117,112 @@ export async function fetchAndCheckoutRefAsync({
       { cause: err }
     );
   }
+}
+
+export async function fetchHeadHistoryAsync({
+  depth,
+  repositoryDirectory,
+}: {
+  depth: number;
+  repositoryDirectory: string;
+}): Promise<void> {
+  if (!(await fs.pathExists(path.join(repositoryDirectory, '.git')))) {
+    throw new UserError(
+      'EAS_CHECKOUT_NOT_A_GIT_REPOSITORY',
+      `Cannot fetch the history of the checked out commit: ${repositoryDirectory} is not a Git repository.`
+    );
+  }
+
+  try {
+    const { stdout } = await spawn('git', ['rev-parse', 'HEAD'], { cwd: repositoryDirectory });
+    await spawn(
+      'git',
+      ['fetch', 'origin', ...getFetchDepthArgs(depth), '--no-tags', stdout.trim()],
+      { cwd: repositoryDirectory }
+    );
+  } catch (err) {
+    // Git output is not relayed because it may contain the credentialed repository URL.
+    throw new UserError(
+      'EAS_CHECKOUT_FAILED_TO_FETCH_HISTORY',
+      `Failed to fetch the history of the checked out commit (fetch_depth: ${depth}).`,
+      { cause: err }
+    );
+  }
+}
+
+export async function fetchCommitAsync({
+  commit,
+  ref,
+  repositoryDirectory,
+}: {
+  commit: string;
+  ref: string;
+  repositoryDirectory: string;
+}): Promise<void> {
+  if (!(await fs.pathExists(path.join(repositoryDirectory, '.git')))) {
+    throw new UserError(
+      'EAS_FETCH_COMMIT_NOT_A_GIT_REPOSITORY',
+      `Cannot fetch commit ${commit}: ${repositoryDirectory} is not a Git repository.`
+    );
+  }
+
+  // A depth 1 fetch of a commit that the repository already has moves the shallow boundary to that
+  // commit, which removes the history below it.
+  if (!(await hasCommitAsync({ commit, repositoryDirectory }))) {
+    try {
+      // A fetch without a depth into a shallow repository brings the full history of the commit.
+      // A depth 1 fetch into a complete repository makes it shallow.
+      const depthArgs = (await isShallowRepositoryAsync({ repositoryDirectory }))
+        ? ['--depth', '1']
+        : [];
+      await spawn('git', ['fetch', 'origin', ...depthArgs, '--no-tags', commit], {
+        cwd: repositoryDirectory,
+      });
+    } catch (err) {
+      // Git output is not relayed because it may contain the credentialed repository URL.
+      throw new UserError(
+        'EAS_FETCH_COMMIT_FAILED_TO_FETCH',
+        `Failed to fetch commit ${commit}. Make sure it is a commit SHA reachable from a branch or tag in the source repository.`,
+        { cause: err }
+      );
+    }
+  }
+
+  try {
+    await spawn('git', ['update-ref', ref, commit], { cwd: repositoryDirectory });
+  } catch (err) {
+    throw new UserError(
+      'EAS_FETCH_COMMIT_FAILED_TO_WRITE_REF',
+      `Failed to point ${ref} at commit ${commit}. Use a different "ref" value.`,
+      { cause: err }
+    );
+  }
+}
+
+async function hasCommitAsync({
+  commit,
+  repositoryDirectory,
+}: {
+  commit: string;
+  repositoryDirectory: string;
+}): Promise<boolean> {
+  try {
+    await spawn('git', ['cat-file', '-e', `${commit}^{commit}`], { cwd: repositoryDirectory });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isShallowRepositoryAsync({
+  repositoryDirectory,
+}: {
+  repositoryDirectory: string;
+}): Promise<boolean> {
+  const { stdout } = await spawn('git', ['rev-parse', '--is-shallow-repository'], {
+    cwd: repositoryDirectory,
+  });
+  return stdout.trim() === 'true';
 }
 
 export async function stripRepositoryCredentialsAsync({

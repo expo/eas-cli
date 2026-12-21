@@ -303,9 +303,9 @@ describe(ObserveEvents, () => {
 
   it('passes repeated --property flags as property filters', async () => {
     const command = createCommand([
-      'expo.feedback',
+      'checkout_completed',
       '--property',
-      'expo.feedback.id=fb-1',
+      'cart.id=cart-1',
       '--property',
       'note=a=b',
     ]);
@@ -313,29 +313,29 @@ describe(ObserveEvents, () => {
 
     const options = mockFetchObserveCustomEventsAsync.mock.calls[0][2];
     expect(options.propertyFilters).toEqual([
-      { key: 'expo.feedback.id', value: 'fb-1' },
+      { key: 'cart.id', value: 'cart-1' },
       { key: 'note', value: 'a=b' },
     ]);
   });
 
   it('lists events instead of the event-name summary when --property is set with no positional arg', async () => {
-    const command = createCommand(['--property', 'expo.feedback.id=fb-1']);
+    const command = createCommand(['--property', 'cart.id=cart-1']);
     await command.runAsync();
 
     expect(mockFetchObserveCustomEventsAsync).toHaveBeenCalledTimes(1);
     expect(mockCustomEventNamesAsync).not.toHaveBeenCalled();
     const options = mockFetchObserveCustomEventsAsync.mock.calls[0][2];
-    expect(options.propertyFilters).toEqual([{ key: 'expo.feedback.id', value: 'fb-1' }]);
+    expect(options.propertyFilters).toEqual([{ key: 'cart.id', value: 'cart-1' }]);
   });
 
   it('rejects --property without "="', async () => {
-    const command = createCommand(['my_event', '--property', 'expo.feedback.id']);
+    const command = createCommand(['my_event', '--property', 'cart.id']);
     await expect(command.runAsync()).rejects.toThrow(/Expected key=value/);
     expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
   });
 
   it('rejects --property with an empty key', async () => {
-    const command = createCommand(['my_event', '--property', '=fb-1']);
+    const command = createCommand(['my_event', '--property', '=cart-1']);
     await expect(command.runAsync()).rejects.toThrow(/Expected key=value/);
     expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
   });
@@ -362,7 +362,9 @@ describe(ObserveEvents, () => {
       '--property',
       'f=6',
     ]);
-    await expect(command.runAsync()).rejects.toThrow(/--property can be used up to 5 times/);
+    await expect(command.runAsync()).rejects.toThrow(
+      /--property\/--attribute can be used up to 5 times/
+    );
     expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
   });
 
@@ -396,6 +398,51 @@ describe(ObserveEvents, () => {
     const command = createCommand(['my_event', '--property', 'a=1', '--property', 'a=2']);
     await expect(command.runAsync()).rejects.toThrow(/key "a" is used more than once/);
     expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
+  });
+
+  it('accepts --attribute as an alias of --property, mixed in one command', async () => {
+    const command = createCommand(['my_event', '--property', 'a=1', '--attribute', 'token=x=y']);
+    await command.runAsync();
+
+    expect(mockFetchObserveCustomEventsAsync).toHaveBeenCalledTimes(1);
+    const options = mockFetchObserveCustomEventsAsync.mock.calls[0][2];
+    expect(options.propertyFilters).toEqual([
+      { key: 'a', value: '1' },
+      { key: 'token', value: 'x=y' },
+    ]);
+  });
+
+  it('names both flag spellings when an attribute filter is invalid', async () => {
+    const command = createCommand(['my_event', '--attribute', 'foo']);
+    await expect(command.runAsync()).rejects.toThrow(
+      'Invalid --property/--attribute filter "foo". Expected key=value format.'
+    );
+  });
+
+  it('applies the repeated-key check across --property and --attribute', async () => {
+    const command = createCommand(['my_event', '--property', 'a=1', '--attribute', 'a=2']);
+    await expect(command.runAsync()).rejects.toThrow(/key "a" is used more than once/);
+    expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
+  });
+
+  it('applies the 5-filter limit across --property and --attribute', async () => {
+    const command = createCommand([
+      'my_event',
+      ...['a', 'b', 'c'].flatMap(key => ['--property', `${key}=1`]),
+      ...['d', 'e', 'f'].flatMap(key => ['--attribute', `${key}=1`]),
+    ]);
+    await expect(command.runAsync()).rejects.toThrow(/can be used up to 5 times, but got 6/);
+    expect(mockFetchObserveCustomEventsAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not suggest other event names when --attribute finds nothing', async () => {
+    mockFetchObserveCustomEventsAsync.mockResolvedValueOnce({
+      events: [],
+      pageInfo: { hasNextPage: false, hasPreviousPage: false },
+    } as any);
+    await createCommand(['my_event', '--attribute', 'a=1']).runAsync();
+
+    expect(mockCustomEventNamesAsync).not.toHaveBeenCalled();
   });
 
   it('does not pass platforms, appVersion, updateId, or sessionId when flags are not provided', async () => {
@@ -497,7 +544,7 @@ describe(ObserveEvents, () => {
 
   it.each([
     ['--session-id', 'session-xyz'],
-    ['--property', 'expo.feedback.id=fb-1'],
+    ['--property', 'cart.id=cart-1'],
   ])(
     'does not suggest event names when an event name and %s return 0 events',
     async (flag, value) => {

@@ -1,5 +1,90 @@
 # eas-cli
 
+## 28.5.0
+
+### Minor Changes
+
+- Add `eas observe:feedback` to show the feedback that app users send with `Observe.reportFeedback`, `eas observe:feedback:view` to show one report, and `eas observe:feedback:set-status` to mark a report as reviewed or done. ([#5121](https://github.com/expo/eas-cli/pull/5121) by [@kadikraman](https://github.com/kadikraman))
+
+## 28.4.1
+
+No changes in this release.
+
+## 28.4.0
+
+No changes in this release.
+
+## 28.3.1
+
+No changes in this release.
+
+## 28.3.0
+
+### Minor Changes
+
+- Add `android.uploadDebugSymbols` to build profiles, which uploads the R8 mapping file of an Android build to Expo Observe so Java and Kotlin crashes are deobfuscated. ([#5052](https://github.com/expo/eas-cli/pull/5052) by [@kadikraman](https://github.com/kadikraman))
+- Add `integrations:github:connect` and `integrations:github:status` to link GitHub repositories to EAS projects from the CLI. ([#4538](https://github.com/expo/eas-cli/pull/4538) by [@tchayen](https://github.com/tchayen))
+- Add a repeatable `--attribute key=value` filter to `observe:errors`. ([#5073](https://github.com/expo/eas-cli/pull/5073) by [@Ubax](https://github.com/Ubax))
+- Accept `--attribute` as an alias of `--property` on `observe:events`. ([#5072](https://github.com/expo/eas-cli/pull/5072) by [@Ubax](https://github.com/Ubax))
+- Use the account's available Observe errors and crashes query window and explain when a requested range requires an upgrade. ([#4977](https://github.com/expo/eas-cli/pull/4977) by [@AbbanMustafa](https://github.com/AbbanMustafa))
+- Add a repeatable `--attribute key=value` filter to `observe:traces`. ([#5074](https://github.com/expo/eas-cli/pull/5074) by [@Ubax](https://github.com/Ubax))
+
+### Patch Changes
+
+- Don't warn that a production build uses Expo Go when the project doesn't depend on `expo`. ([#5053](https://github.com/expo/eas-cli/pull/5053) by [@gabrieldonadel](https://github.com/gabrieldonadel))
+- Include Google Cloud Storage error details (`Code`, `Message`, and `Details`) and a `GCS request details` line (the UTC time, the request URL without its query string, and, when available, the upload ID) when signed upload requests fail, log safe upload diagnostics with `EXPO_DEBUG=1`, and stop retrying non-retryable 4xx presigned POST uploads. ([#5083](https://github.com/expo/eas-cli/pull/5083) by [@gwdp](https://github.com/gwdp))
+- Name the Xcode target of a managed iOS project with the project's own `@expo/config-plugins`, so an app name with accented letters (`Café Example`) gets the same target name as SDK 58 prebuild instead of failing with "Could not find target". ([#4802](https://github.com/expo/eas-cli/pull/4802) by [@LizunovSergey](https://github.com/LizunovSergey))
+- Use active incidents in outage warnings so the CLI doesn't show a resolved incident as the reason. ([#5087](https://github.com/expo/eas-cli/pull/5087) by [@gwdp](https://github.com/gwdp))
+- Upload a small WebP copy of each simulator session screenshot wider than 480 px as a `screenshot-thumbnail` artifact, so the website lists load faster. The screenshot and its copy share a `thumbnailKey` in their metadata. A separate queue makes the copies, so a slow copy never delays a screenshot upload. `eas simulator:get` does not show these copies. ([#4871](https://github.com/expo/eas-cli/pull/4871) by [@szdziedzic](https://github.com/szdziedzic))
+- Send the reason when the CLI stops a simulator session: a user stop for `eas simulator:stop` and Ctrl+C, the startup timeout, or a local error such as a failed import or a local egress failure. ([#5045](https://github.com/expo/eas-cli/pull/5045) by [@sjkim-expo](https://github.com/sjkim-expo))
+- Reduce simulator session startup latency by polling faster during startup with backoff and removing redundant `sudo xcode-select -s` calls from iOS simulator sessions. ([#5031](https://github.com/expo/eas-cli/pull/5031) by [@szdziedzic](https://github.com/szdziedzic))
+- Fetch only the newest TestFlight builds in `eas submit:status` instead of the whole build history, which took an hour or more on apps with many builds. ([#5022](https://github.com/expo/eas-cli/pull/5022) by [@sswrk](https://github.com/sswrk))
+
+## 28.2.0
+
+### Minor Changes
+
+- Sign in to Apple with `EXPO_APPLE_APP_SPECIFIC_PASSWORD` when `EXPO_APPLE_ID` is set and no Apple ID password is given. ([#5020](https://github.com/expo/eas-cli/pull/5020) by [@douglowder](https://github.com/douglowder))
+
+## 28.1.1
+
+### Patch Changes
+
+- Auto-detect tvOS from `@react-native-tvos/config-tv`'s `isTV: true` plugin option in managed projects and pass the resolved Apple platform (such as `TV_OS`) when `eas submit` creates an App Store Connect app record. ([#5023](https://github.com/expo/eas-cli/pull/5023) by [@notbrent](https://github.com/notbrent))
+
+## 28.1.0
+
+### Minor Changes
+
+- Add `ios.uploadDebugSymbols` to build profiles, which uploads the dSYM archive of an iOS build to Expo Observe so native crashes are symbolicated. ([#4945](https://github.com/expo/eas-cli/pull/4945) by [@kadikraman](https://github.com/kadikraman))
+- Add `simulator:crashes` to inspect live crashes and download individual saved IPS reports. ([#4547](https://github.com/expo/eas-cli/pull/4547) by [@gwdp](https://github.com/gwdp))
+- Add `simulator:network-requests` to list, follow, and inspect captured requests and download HAR files. ([#4546](https://github.com/expo/eas-cli/pull/4546) by [@gwdp](https://github.com/gwdp))
+
+### Patch Changes
+
+- Bump `@expo/apple-utils` to `2.4.0`, which sends the phone's two-factor delivery mode instead of always SMS and updates its bundled `axios`, `follow-redirects` and `node-forge`. ([#5019](https://github.com/expo/eas-cli/pull/5019) by [@douglowder](https://github.com/douglowder))
+- Make `eas simulator:exec` fail when `.env.eas-simulator` has no ready session, instead of running the command against a local device. ([#4888](https://github.com/expo/eas-cli/pull/4888) by [@szdziedzic](https://github.com/szdziedzic))
+
+## 28.0.0
+
+### Major Changes
+
+- Add `--json` to `eas whoami` and `eas account:view`. Both commands now reject unknown flags and extra arguments. ([#4958](https://github.com/expo/eas-cli/pull/4958) by [@vonovak](https://github.com/vonovak))
+
+### Minor Changes
+
+- Add `--network-capture-recording` to keep captured traffic as HAR session artifacts. ([#4597](https://github.com/expo/eas-cli/pull/4597) by [@gwdp](https://github.com/gwdp))
+
+### Patch Changes
+
+- Read build submissions from the `Build.submissionsPaginated` GraphQL field instead of the deprecated `Build.submissions` field. ([#4989](https://github.com/expo/eas-cli/pull/4989) by [@szdziedzic](https://github.com/szdziedzic))
+- Stop exiting with `GetEnv.NoBoolean` when `CI` is set to a value other than `true`, `false`, `1` or `0`, such as `TRUE` on Xcode Cloud. `CI` now counts as CI unless it is empty, `false`, `0`, `no` or `off`, in any case; `true`, `false`, `1` and `0` behave as before. ([#4983](https://github.com/expo/eas-cli/pull/4983) by [@harpreetkbadhan](https://github.com/harpreetkbadhan))
+- Stop selecting the deprecated `Build.logFiles`, `Build.queuePosition`, `Build.initialQueuePosition`, `Build.estimatedWaitTimeLeftSeconds` and `AndroidSubmissionConfig.applicationIdentifier` GraphQL fields. ([#4926](https://github.com/expo/eas-cli/pull/4926) by [@tchayen](https://github.com/tchayen))
+- Stop writing `core.ignorecase` to `.git/config` when checking for inconsistent filename casing on macOS. ([#4946](https://github.com/expo/eas-cli/pull/4946) by [@sswrk](https://github.com/sswrk))
+- Reject iOS Simulator UDIDs in `--device` of `eas simulator:start`. Pass a Simulator name instead, because the UDIDs change when the Simulator images are updated. ([#5003](https://github.com/expo/eas-cli/pull/5003) by [@krystofwoldrich](https://github.com/krystofwoldrich))
+- Speed up `eas simulator:exec` by disabling telemetry, update checks, and oclif startup overhead. ([#4995](https://github.com/expo/eas-cli/pull/4995) by [@szdziedzic](https://github.com/szdziedzic))
+- Have `eas whoami` resolve the current actor once, including when a session has expired. ([#4957](https://github.com/expo/eas-cli/pull/4957) by [@vonovak](https://github.com/vonovak))
+
 ## 27.11.0
 
 ### Patch Changes

@@ -14,6 +14,7 @@ export {
   EnvironmentSecret,
   EnvironmentSecretType,
   Hooks,
+  Builder,
   SshSettings,
   Workflow,
   Platform,

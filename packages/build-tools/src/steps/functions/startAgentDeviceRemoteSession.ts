@@ -19,6 +19,7 @@ import {
   resolvePackageInstall,
 } from '../../utils/packageManager';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../utils/agentDeviceArtifacts';
+import { createScreenshotThumbnails } from '../utils/deviceRunSessionScreenshotThumbnails';
 import { type parseNetworkCaptureInputs } from '../utils/networkCaptureFields';
 import { startAgentDeviceEventCollectionAsync } from '../utils/agentDeviceEvents';
 import { type ServeSimApplicationOptions } from '../utils/remoteDeviceRunSession';
@@ -132,6 +133,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       | {
           iosSimulatorUdid: string;
           bootEnv?: Record<string, string>;
+          residentEgressVersion?: string;
           application?: Promise<ServeSimApplicationOptions | void>;
         };
   }
@@ -154,12 +156,23 @@ export async function runAgentDeviceRemoteSessionAsync(
   const daemonSecrets = [ngrokAuthtoken];
   const hostBootedDevice = 'iosSimulatorUdid' in device ? device : undefined;
   const externallyBootedDevice = 'booted' in device ? device : undefined;
+  // An AIM serial is reserved before startup. Do not send device commands to it
+  // during failure cleanup unless boot verified the guest.
+  let canEndDeviceApps = !externallyBootedDevice || runtimePlatform === BuildRuntimePlatform.LINUX;
+  // One copy queue for the manual and agent-device screenshots. It is closed after both drains.
+  const thumbnails = createScreenshotThumbnails(ctx, {
+    runtimePlatform,
+    env,
+    logger,
+    ...(signal ? { signal } : {}),
+  });
 
   // Each task stores what it started, so the teardown below can stop it even when
   // another task failed first.
   const sessionHostStartup = tasks.run('session host', async taskLogger => {
     if (externallyBootedDevice) {
       await tasks.untilAborted(externallyBootedDevice.booted);
+      canEndDeviceApps = true;
     }
     tasks.signal.throwIfAborted();
     sessionHost = await startDeviceSessionHostAsync(
@@ -181,7 +194,9 @@ export async function runAgentDeviceRemoteSessionAsync(
         networkCaptureFields: capture.networkCaptureFields,
         iosSimulatorUdid: hostBootedDevice?.iosSimulatorUdid,
         bootEnv: hostBootedDevice?.bootEnv,
+        residentEgressVersion: hostBootedDevice?.residentEgressVersion,
         application: hostBootedDevice?.application,
+        thumbnails,
       },
       ...(warm ? [createWarmDeviceSessionServer(ctx, taskLogger, warm)] : [])
     );
@@ -288,6 +303,7 @@ export async function runAgentDeviceRemoteSessionAsync(
       logger,
       signal,
       stopPollingSignal: stopArtifactPolling.signal,
+      thumbnails,
     });
     // Attach a handler at once; the teardown still awaits and reports a rejection.
     void artifactUploads.catch(() => {});
@@ -295,6 +311,7 @@ export async function runAgentDeviceRemoteSessionAsync(
     eventCollection = await startAgentDeviceEventCollectionAsync({
       ctx,
       deviceRunSessionId,
+      sessionStartedAtMs: warm?.claimedAtMs,
       stateDir: warm?.agentDeviceStateDir ?? AGENT_DEVICE_STATE_DIR,
       logger,
     });
@@ -352,8 +369,16 @@ export async function runAgentDeviceRemoteSessionAsync(
         }
       }
     })();
+    const hostTeardown = (async () => {
+      if (warm) {
+        // The warm host owns the daemon too; keep it alive through the final downloads.
+        await Promise.allSettled([toolTeardown]);
+      }
+      await sessionHost?.finishAsync();
+    })();
     await finishRemoteSessionAsync({
       logger,
+      device: canEndDeviceApps ? { runtimePlatform, env } : null,
       sessionFailed,
       teardown: [
         ...startupResults.flatMap((result): [string, Promise<unknown>][] =>
@@ -363,15 +388,11 @@ export async function runAgentDeviceRemoteSessionAsync(
         ),
         ['agent-device tunnel', agentDeviceTunnel?.stopAsync(), TOOL_TUNNEL_TEARDOWN_OPTIONS],
         ['agent-device daemon', toolTeardown],
+        ['session host', hostTeardown],
         [
-          'session host',
-          (async () => {
-            if (warm) {
-              // The warm host owns the daemon too; keep it alive through the final downloads.
-              await Promise.allSettled([toolTeardown]);
-            }
-            await sessionHost?.finishAsync();
-          })(),
+          'screenshot copies',
+          // Both screenshot drains add copies, so the queue closes after both. Never rejects.
+          Promise.allSettled([toolTeardown, hostTeardown]).then(() => thumbnails.closeAsync()),
         ],
       ],
     });

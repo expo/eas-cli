@@ -207,18 +207,23 @@ export async function resolveAppleTeamAsync(
 function getAppleIdFromEnvironmentOrOptions({
   username,
   password,
+  appSpecificPassword,
   ...userCredentials
 }: Partial<Auth.UserCredentials>): Partial<Auth.UserCredentials> {
   const passedAppleId = username || process.env.EXPO_APPLE_ID;
-  // Only resolve the password if the username was provided.
+  // Only resolve the passwords if the username was provided.
   const passedAppleIdPassword = passedAppleId
     ? password || process.env.EXPO_APPLE_PASSWORD
+    : undefined;
+  const passedAppSpecificPassword = passedAppleId
+    ? appSpecificPassword || process.env.EXPO_APPLE_APP_SPECIFIC_PASSWORD
     : undefined;
 
   return {
     ...userCredentials,
     username: passedAppleId,
     password: passedAppleIdPassword,
+    appSpecificPassword: passedAppSpecificPassword,
   };
 }
 
@@ -346,5 +351,12 @@ async function cachePasswordAsync({ username, password }: Auth.UserCredentials):
   Log.log(`\u203A Saving Apple ID password to the local Keychain`);
   Log.log(`  ${learnMore('https://docs.expo.dev/distribution/security#keychain')}`);
   const serviceName = getKeychainServiceName(username);
-  return await Keychain.setPasswordAsync({ username, password, serviceName });
+  try {
+    return await Keychain.setPasswordAsync({ username, password, serviceName });
+  } catch (error) {
+    Log.warn(
+      'Could not save your Apple ID password to the macOS Keychain. Run the command again with EXPO_NO_KEYCHAIN=1 to skip saving it. This may remove a saved password for this Apple ID from the Keychain.'
+    );
+    throw error;
+  }
 }

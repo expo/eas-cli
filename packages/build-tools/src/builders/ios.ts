@@ -3,9 +3,11 @@ import { BuildMode, BuildPhase, Ios, ManagedArtifactType, Workflow } from '@expo
 import plist from '@expo/plist';
 import fs from 'fs-extra';
 import nullthrows from 'nullthrows';
+import path from 'path';
 
 import { runBuilderWithHooksAsync } from './common';
 import { runCustomBuildAsync } from './custom';
+import { runXcodeBuildAsync } from './xcode';
 import { eagerBundleAsync, shouldUseEagerBundle } from '../common/eagerBundle';
 import { prebuildAsync } from '../common/prebuild';
 import { JobHooksRef, setupAsync } from '../common/setup';
@@ -16,6 +18,7 @@ import { runFastlaneGym, runFastlaneResign } from '../ios/fastlane';
 import { installPods } from '../ios/pod';
 import { downloadApplicationArchiveAsync } from '../ios/resign';
 import { resolveArtifactPath, resolveBuildConfiguration, resolveScheme } from '../ios/resolve';
+import { getSwiftPMMarkerPath } from '../ios/swiftPM';
 import { Sentry } from '../sentry';
 import { parseAndReportXcactivitylog } from '../steps/utils/ios/xcactivitylog';
 import {
@@ -48,6 +51,9 @@ const INSTALL_PODS_KILL_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 class InstallPodsTimeoutError extends Error {}
 
 export default async function iosBuilder(ctx: BuildContext<Ios.Job>): Promise<Artifacts> {
+  if (ctx.job.builder !== undefined) {
+    return await runXcodeBuildAsync(ctx);
+  }
   if (ctx.job.mode === BuildMode.BUILD) {
     await prepareExecutableAsync(ctx);
     return await runBuilderWithHooksAsync(ctx, buildAsync);
@@ -127,6 +133,14 @@ async function buildInnerAsync(
     });
 
     await ctx.runBuildPhase(BuildPhase.INSTALL_PODS, async () => {
+      const swiftPMMarkerPath = getSwiftPMMarkerPath(path.join(workingDirectory, 'ios'));
+      if (swiftPMMarkerPath) {
+        ctx.markBuildPhaseSkipped();
+        ctx.logger.info(
+          `The iOS project uses Swift Package Manager (${path.relative(workingDirectory, swiftPMMarkerPath)} exists). Skipping "pod install".`
+        );
+        return;
+      }
       await runInstallPodsAsync(ctx);
     });
 

@@ -1,4 +1,4 @@
-import { RuntimeSettings } from '@expo/build-tools';
+import { RuntimeSettings, Sentry } from '@expo/build-tools';
 import { ManagedArtifactType, Platform, Workflow } from '@expo/eas-build-job';
 
 import config from '../config';
@@ -6,7 +6,11 @@ import { createBuildContext } from '../context';
 import { getBuildEnv } from '../env';
 import { maybeStopWarmSimulatorAsync } from '../warmSimulator';
 import { prepareRuntimeEnvironmentConfigFiles } from '../runtimeEnvironment';
-import { uploadSourceMapAsync, uploadWorkflowArtifactAsync } from '../upload';
+import {
+  uploadDebugSymbolsAsync,
+  uploadSourceMapAsync,
+  uploadWorkflowArtifactAsync,
+} from '../upload';
 
 jest.mock('../warmSimulator');
 jest.mock('../env', () => ({
@@ -22,6 +26,7 @@ jest.mock('../upload', () => ({
   ...jest.requireActual('../upload'),
   uploadWorkflowArtifactAsync: jest.fn(async () => ({ artifactId: 'artifact-id' })),
   uploadSourceMapAsync: jest.fn(async () => ({ filename: null })),
+  uploadDebugSymbolsAsync: jest.fn(async () => ({ filename: null })),
   uploadWithAnalyticsAsync: jest.fn(async fn => await fn()),
 }));
 
@@ -198,6 +203,30 @@ describe(createBuildContext.name, () => {
       logger: childLogger,
     });
   });
+  it('routes managed debug symbols to the debug symbols uploader', async () => {
+    const ctx = await createBuildContext({
+      ...baseOptions,
+      job: {
+        platform: Platform.IOS,
+        type: Workflow.GENERIC,
+        secrets: { environmentSecrets: [] },
+      } as any,
+    });
+
+    await ctx.uploadArtifact({
+      artifact: {
+        type: ManagedArtifactType.DEBUG_SYMBOLS,
+        paths: ['/workingdir/ios/build/Remember.app.dSYM.zip'],
+      },
+      logger: childLogger,
+    });
+
+    expect(uploadDebugSymbolsAsync).toHaveBeenCalledWith(ctx, {
+      debugSymbolsPath: '/workingdir/ios/build/Remember.app.dSYM.zip',
+      logger: childLogger,
+    });
+  });
+
   it('uploads named artifacts to workflow storage and returns their ID', async () => {
     const ctx = await createBuildContext({
       ...baseOptions,
@@ -221,5 +250,62 @@ describe(createBuildContext.name, () => {
     });
     expect(result).toEqual({ artifactId: 'artifact-id' });
     expect(ctx.artifacts).toEqual({});
+  });
+
+  describe('Sentry tags', () => {
+    const sessionTokenSecret = {
+      name: 'EAS_DEVICE_RUN_SESSION_TOKEN',
+      type: 'string',
+      value: 'session-token',
+    };
+
+    beforeEach(() => {
+      jest.spyOn(Sentry, 'setTags').mockImplementation(() => {});
+    });
+
+    it('tags Sentry events with the device run session and job run of a session job', async () => {
+      await createBuildContext({
+        ...baseOptions,
+        job: {
+          type: Workflow.GENERIC,
+          secrets: { environmentSecrets: [sessionTokenSecret] },
+          builderEnvironment: { env: { DEVICE_RUN_SESSION_ID: 'session-id' } },
+        } as any,
+      });
+
+      expect(Sentry.setTags).toHaveBeenCalledWith({
+        deviceRunSessionId: 'session-id',
+        jobRunId: 'build-id',
+      });
+    });
+
+    it.each([
+      {
+        name: 'a build job',
+        job: {
+          platform: Platform.IOS,
+          secrets: { environmentSecrets: [sessionTokenSecret] },
+          builderEnvironment: { env: { DEVICE_RUN_SESSION_ID: 'session-id' } },
+        },
+      },
+      {
+        name: 'a job run without a session token',
+        job: {
+          secrets: { environmentSecrets: [] },
+          builderEnvironment: { env: { DEVICE_RUN_SESSION_ID: 'session-id' } },
+        },
+      },
+      {
+        name: 'a job run without a session ID',
+        job: {
+          secrets: { environmentSecrets: [sessionTokenSecret] },
+          builderEnvironment: { env: {} },
+        },
+      },
+    ])('does not tag Sentry events for $name', async ({ job }) => {
+      await createBuildContext({ ...baseOptions, job: { type: Workflow.GENERIC, ...job } as any });
+
+      expect(Sentry.setTags).not.toHaveBeenCalled();
+    });
   });
 });

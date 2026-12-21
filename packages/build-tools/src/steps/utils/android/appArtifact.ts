@@ -1,6 +1,8 @@
-import { SystemError, UserError } from '@expo/eas-build-job';
+import { UserError } from '@expo/eas-build-job';
 import spawn from '@expo/spawn-async';
 import StreamZip from 'node-stream-zip';
+
+import { throwIfToolIsMissing } from '../../../utils/processes';
 
 export type AndroidArtifactType = 'apk' | 'aab';
 
@@ -22,7 +24,9 @@ export async function readAndroidArtifactInfoAsync(
   }
 }
 
-async function detectAndroidArtifactTypeAsync(artifactPath: string): Promise<AndroidArtifactType> {
+export async function detectAndroidArtifactTypeAsync(
+  artifactPath: string
+): Promise<AndroidArtifactType> {
   const zip = new StreamZip.async({ file: artifactPath });
   try {
     const bundleConfig = await zip.entry('BundleConfig.pb');
@@ -51,11 +55,7 @@ async function readApkPackageNameAsync(
     return stdout.trim();
   } catch (error) {
     signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new SystemError('aapt2 is not installed or is not available on the worker PATH.', {
-        cause: error,
-      });
-    }
+    throwIfToolIsMissing('aapt2', error);
     throw new UserError(
       'EAS_READ_ANDROID_APP_INFO_INVALID_MANIFEST',
       'Cannot read the APK manifest with aapt2. Check the app binary.',
@@ -78,11 +78,7 @@ async function readAabPackageNameAsync(
     return stdout.trim();
   } catch (error) {
     signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new SystemError('bundletool is not installed or is not available on the worker PATH.', {
-        cause: error,
-      });
-    }
+    throwIfToolIsMissing('bundletool', error);
     throw new UserError(
       'EAS_READ_ANDROID_APP_INFO_INVALID_MANIFEST',
       'Cannot read the AAB manifest with bundletool. Check the app binary.',
