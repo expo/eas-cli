@@ -69,9 +69,6 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
       const gitUserEmail = inputs.git_user_email?.value;
       if (isNonEmptyString(gitUserName) && isNonEmptyString(gitUserEmail)) {
         try {
-          // Global config is a default: repository config, `git -c` and the GIT_AUTHOR_* and
-          // GIT_COMMITTER_* variables all override it. The step env gives git the HOME that
-          // sandbox shells get.
           await configureGlobalGitIdentityAsync({ name: gitUserName, email: gitUserEmail, env });
         } catch (err) {
           stepCtx.logger.warn(
