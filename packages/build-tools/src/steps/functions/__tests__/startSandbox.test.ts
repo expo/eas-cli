@@ -6,7 +6,10 @@ import {
 } from '@expo/eas-build-job';
 import fetch from 'node-fetch';
 
-import { stripRepositoryCredentialsAsync } from '../../../common/git';
+import {
+  configureGlobalGitIdentityAsync,
+  stripRepositoryCredentialsAsync,
+} from '../../../common/git';
 import * as sandboxDaemon from '../../utils/sandboxDaemon';
 import { SandboxWorkerApi } from '../../utils/sandboxWorkerApi';
 import { createStartSandboxBuildFunction } from '../startSandbox';
@@ -288,6 +291,107 @@ describe('sandbox build functions', () => {
       startupError
     );
     expect(stripRepositoryCredentialsAsync).not.toHaveBeenCalled();
+  });
+
+  describe('default git identity', () => {
+    const identityInputs = {
+      ...inputs,
+      git_user_name: { value: 'example[bot]' },
+      git_user_email: { value: '1+example[bot]@users.noreply.github.com' },
+    };
+    const startupError = new Error('stop after checking options');
+
+    beforeEach(() => {
+      jest.mocked(configureGlobalGitIdentityAsync).mockReset();
+    });
+
+    it('writes the identity with the step env before starting the daemon', async () => {
+      const start = jest
+        .spyOn(sandboxDaemon, 'startSandboxDaemonAsync')
+        .mockRejectedValue(startupError);
+      const env = { HOME: '/home/expo' };
+      const fn = createStartSandboxBuildFunction(context as any);
+
+      await expect(
+        fn.fn!({ logger: {} } as any, { inputs: identityInputs, outputs: {}, env })
+      ).rejects.toBe(startupError);
+      expect(configureGlobalGitIdentityAsync).toHaveBeenCalledTimes(1);
+      expect(configureGlobalGitIdentityAsync).toHaveBeenCalledWith({
+        name: 'example[bot]',
+        email: '1+example[bot]@users.noreply.github.com',
+        env,
+      });
+      expect(jest.mocked(configureGlobalGitIdentityAsync).mock.invocationCallOrder[0]).toBeLessThan(
+        start.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('does not touch the git config without the identity inputs', async () => {
+      jest.spyOn(sandboxDaemon, 'startSandboxDaemonAsync').mockRejectedValue(startupError);
+      const logger = { warn: jest.fn() };
+      const fn = createStartSandboxBuildFunction(context as any);
+
+      await expect(fn.fn!({ logger } as any, { inputs, outputs: {}, env: {} })).rejects.toBe(
+        startupError
+      );
+      expect(configureGlobalGitIdentityAsync).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        present: 'git_user_name',
+        partialInputs: {
+          git_user_name: identityInputs.git_user_name,
+          git_user_email: { value: undefined },
+        },
+      },
+      {
+        present: 'git_user_email',
+        partialInputs: {
+          git_user_name: { value: undefined },
+          git_user_email: identityInputs.git_user_email,
+        },
+      },
+    ])('warns and starts the daemon when only $present is set', async ({ partialInputs }) => {
+      const start = jest
+        .spyOn(sandboxDaemon, 'startSandboxDaemonAsync')
+        .mockRejectedValue(startupError);
+      const logger = { warn: jest.fn() };
+      const fn = createStartSandboxBuildFunction(context as any);
+
+      await expect(
+        fn.fn!({ logger } as any, {
+          inputs: { ...inputs, ...partialInputs },
+          outputs: {},
+          env: {},
+        })
+      ).rejects.toBe(startupError);
+      expect(configureGlobalGitIdentityAsync).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('needs both git_user_name and git_user_email')
+      );
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('warns and starts the daemon when git config fails', async () => {
+      const configError = new Error('git config failed');
+      jest.mocked(configureGlobalGitIdentityAsync).mockRejectedValueOnce(configError);
+      const start = jest
+        .spyOn(sandboxDaemon, 'startSandboxDaemonAsync')
+        .mockRejectedValue(startupError);
+      const logger = { warn: jest.fn() };
+      const fn = createStartSandboxBuildFunction(context as any);
+
+      await expect(
+        fn.fn!({ logger } as any, { inputs: identityInputs, outputs: {}, env: {} })
+      ).rejects.toBe(startupError);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { err: configError },
+        expect.stringContaining('Failed to set the default git identity')
+      );
+      expect(start).toHaveBeenCalledTimes(1);
+    });
   });
 
   it.each([

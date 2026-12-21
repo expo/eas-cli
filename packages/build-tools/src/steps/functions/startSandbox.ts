@@ -1,7 +1,7 @@
 import { ArchiveSourceType, SystemError, UserError } from '@expo/eas-build-job';
 import { BuildFunction, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
 
-import { stripRepositoryCredentialsAsync } from '../../common/git';
+import { configureGlobalGitIdentityAsync, stripRepositoryCredentialsAsync } from '../../common/git';
 import { CustomBuildContext } from '../../customBuildContext';
 import { withLogPhaseAsync } from '../../utils/logPhase';
 import { startSandboxDaemonAsync } from '../utils/sandboxDaemon';
@@ -26,6 +26,16 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
         id: 'max_duration_seconds',
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
+      }),
+      BuildStepInput.createProvider({
+        id: 'git_user_name',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'git_user_email',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
     ],
     fn: async (stepCtx, { inputs, signal, env }) => {
@@ -53,6 +63,26 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
             ? ctx.projectTargetDirectory
             : ctx.projectSourceDirectory,
         });
+      }
+
+      const gitUserName = inputs.git_user_name?.value;
+      const gitUserEmail = inputs.git_user_email?.value;
+      if (typeof gitUserName === 'string' && typeof gitUserEmail === 'string') {
+        try {
+          // Global config is a default: repository config, `git -c` and the GIT_AUTHOR_* and
+          // GIT_COMMITTER_* variables all override it. The step env gives git the HOME that
+          // sandbox shells get.
+          await configureGlobalGitIdentityAsync({ name: gitUserName, email: gitUserEmail, env });
+        } catch (err) {
+          stepCtx.logger.warn(
+            { err },
+            'Failed to set the default git identity. The sandbox starts without one, so set user.name and user.email before you run git commit.'
+          );
+        }
+      } else if (gitUserName !== undefined || gitUserEmail !== undefined) {
+        stepCtx.logger.warn(
+          'Skipped the default git identity, because it needs both git_user_name and git_user_email as strings. The sandbox starts without one.'
+        );
       }
 
       const daemon = await startSandboxDaemonAsync({
