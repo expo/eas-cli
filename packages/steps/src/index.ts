@@ -16,6 +16,7 @@ export * as errors from './errors';
 export * from './interpolation';
 export * from './utils/shell/spawn';
 export { EAS_CLI_DIR_ENV, EAS_CLI_TARBALL_BASE_URL_ENV } from './easCli/envVars';
+export { readEasCliFallbacksAsync } from './easCli/resolver';
 export { EAS_CLI_SCRIPT_PATH } from './utils/shell/bin';
 export * from './utils/jsepEval';
 export * from './utils/hashFiles';

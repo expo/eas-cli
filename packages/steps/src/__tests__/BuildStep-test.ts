@@ -1,6 +1,5 @@
 import { jest } from '@jest/globals';
 import fs from 'fs/promises';
-import os from 'os';
 import path from 'path';
 import { instance, mock, verify, when } from 'ts-mockito';
 
@@ -17,9 +16,9 @@ import { BuildStepEnv } from '../BuildStepEnv';
 import { BuildStepInput, BuildStepInputValueTypeName } from '../BuildStepInput';
 import { BuildStepOutput } from '../BuildStepOutput';
 import { BuildWorkflow } from '../BuildWorkflow';
-import { EAS_CLI_DIR_ENV } from '../easCli/envVars';
 import { BuildStepRuntimeError } from '../errors';
 import { nullthrows } from '../utils/nullthrows';
+import { EAS_CLI_SCRIPT_PATH } from '../utils/shell/bin';
 import { spawnAsync } from '../utils/shell/spawn';
 
 describe(BuildStep, () => {
@@ -234,27 +233,11 @@ describe(BuildStep, () => {
       await fs.rm(baseStepCtx.stepsInternalBuildDirectory, { recursive: true });
     });
 
-    it('runs eas-cli from a step script with the eas-cli version resolved for the job', async () => {
-      const fakeToolsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-cli-npx-'));
-      await fs.writeFile(
-        path.join(fakeToolsDir, 'npx'),
-        '#!/usr/bin/env bash\nset-output command "$NPM_CONFIG_MIN_RELEASE_AGE $*"\n',
-        { mode: 0o755 }
-      );
-      const easCliDir = path.join(fakeToolsDir, 'eas-cli');
-      await fs.mkdir(easCliDir);
-      await fs.writeFile(
-        path.join(easCliDir, 'resolution.json'),
-        JSON.stringify({ version: '28.2.0' })
-      );
-      baseStepCtx.updateEnv({
-        [EAS_CLI_DIR_ENV]: easCliDir,
-        PATH: `${fakeToolsDir}:${process.env.PATH}`,
-      });
+    it('runs eas-cli in a step script with the eas-cli wrapper', async () => {
       const step = new BuildStep(baseStepCtx, {
         id: 'test1',
         displayName: 'eas-cli',
-        command: 'eas-cli fingerprint:generate --json',
+        command: 'set-output command "$(command -v eas-cli)"',
         outputs: [
           new BuildStepOutput(baseStepCtx, {
             id: 'command',
@@ -264,15 +247,9 @@ describe(BuildStep, () => {
         ],
       });
 
-      try {
-        await step.executeAsync();
-      } finally {
-        await fs.rm(fakeToolsDir, { recursive: true, force: true });
-      }
+      await step.executeAsync();
 
-      expect(step.getOutputValueByName('command')).toBe(
-        '0 -y eas-cli@28.2.0 fingerprint:generate --json'
-      );
+      expect(step.getOutputValueByName('command')).toBe(EAS_CLI_SCRIPT_PATH);
     });
 
     it('sets status to FAIL when step fails', async () => {

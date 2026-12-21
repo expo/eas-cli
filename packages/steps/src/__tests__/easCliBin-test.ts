@@ -5,6 +5,7 @@ import path from 'path';
 
 import {
   EAS_CLI_BIN_PATH_IN_TARBALL,
+  FAKE_NPM,
   FileServer,
   createNodeModulesTarball,
   startFileServerAsync,
@@ -28,6 +29,10 @@ for (const arg of process.argv.slice(2)) {
 }
 `;
 
+const CLI_VERSIONS_ENV = {
+  FAKE_CLI_VERSIONS: JSON.stringify({ STAGING: '28.4.0', PRODUCTION: '28.3.1' }),
+};
+
 const FAKE_CLI_VERSIONS_FETCH = `const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   if (String(url).startsWith('https://raw.githubusercontent.com/')) {
@@ -49,6 +54,7 @@ describe('eas-cli', () => {
     tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'eas-cli-bin-')));
     fs.mkdirSync(path.join(tempDir, 'tools'));
     fs.writeFileSync(path.join(tempDir, 'tools', 'npx'), FAKE_NPX, { mode: 0o755 });
+    fs.writeFileSync(path.join(tempDir, 'tools', 'npm'), FAKE_NPM, { mode: 0o755 });
     fs.writeFileSync(path.join(tempDir, 'fake-cli-versions-fetch.js'), FAKE_CLI_VERSIONS_FETCH);
     easCliDir = path.join(tempDir, 'eas-cli');
     server = await startFileServerAsync();
@@ -58,11 +64,6 @@ describe('eas-cli', () => {
     await server.closeAsync();
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  function writeResolution(resolution: object): void {
-    fs.mkdirSync(easCliDir, { recursive: true });
-    fs.writeFileSync(path.join(easCliDir, 'resolution.json'), JSON.stringify(resolution));
-  }
 
   async function runEasCliAsync(
     args: string[],
@@ -93,9 +94,10 @@ describe('eas-cli', () => {
       })
     );
 
-    const { status, lines, stderr } = await runEasCliAsync(['fingerprint:generate', '--json'], {
-      FAKE_CLI_VERSIONS: JSON.stringify({ STAGING: '28.4.0', PRODUCTION: '28.3.1' }),
-    });
+    const { status, lines, stderr } = await runEasCliAsync(
+      ['fingerprint:generate', '--json'],
+      CLI_VERSIONS_ENV
+    );
 
     expect(status).toBe(0);
     expect(lines).toEqual([
@@ -108,10 +110,8 @@ describe('eas-cli', () => {
     expect(server.requestedPaths).toEqual(['/eas-cli/eas-cli-28.3.1.tar.gz']);
   });
 
-  it('runs the resolved version with npx and exits with its exit code', async () => {
-    writeResolution({ version: '28.3.1' });
-
-    const { status, lines } = await runEasCliAsync(['deploy', '--prod']);
+  it('runs the fetched version with npx when its tarball is missing and exits with its exit code', async () => {
+    const { status, lines } = await runEasCliAsync(['deploy', '--prod'], CLI_VERSIONS_ENV);
 
     expect(status).toBe(3);
     expect(lines).toEqual([
@@ -124,15 +124,15 @@ describe('eas-cli', () => {
     ]);
   });
 
-  it('runs the latest eas-cli with npx when cli-versions.json cannot be fetched', async () => {
-    const { status, lines } = await runEasCliAsync(['update']);
+  it('runs the version that latest points to with npx when cli-versions.json cannot be fetched', async () => {
+    const { status, lines } = await runEasCliAsync(['update'], { FAKE_LATEST_VERSION: '28.6.0' });
 
     expect(status).toBe(3);
     expect(lines).toEqual([
       'tool=npx',
       'NPM_CONFIG_MIN_RELEASE_AGE=0',
       'arg=-y',
-      'arg=eas-cli@latest',
+      'arg=eas-cli@28.6.0',
       'arg=update',
     ]);
   });
@@ -149,17 +149,31 @@ describe('eas-cli', () => {
     expect(lines).toEqual(['']);
   });
 
-  it('passes arguments through unchanged', async () => {
-    writeResolution({ version: '28.3.1' });
+  it('keeps stdout output from NODE_OPTIONS preloads out of the eas-cli command', async () => {
+    const loggingPreload = path.join(tempDir, 'logging-preload.js');
+    fs.writeFileSync(loggingPreload, "console.log('preload log');\n");
 
-    const { lines } = await runEasCliAsync([
-      'update',
-      '--message',
-      'fix the "login" screen',
-      '--branch',
-      '',
-      '*',
+    const { status, lines, stderr } = await runEasCliAsync(['deploy'], {
+      ...CLI_VERSIONS_ENV,
+      NODE_OPTIONS: `--require ${path.join(tempDir, 'fake-cli-versions-fetch.js')} --require ${loggingPreload}`,
+    });
+
+    expect(status).toBe(3);
+    expect(lines).toEqual([
+      'tool=npx',
+      'NPM_CONFIG_MIN_RELEASE_AGE=0',
+      'arg=-y',
+      'arg=eas-cli@28.3.1',
+      'arg=deploy',
     ]);
+    expect(stderr).toContain('preload log');
+  });
+
+  it('passes arguments through unchanged', async () => {
+    const { lines } = await runEasCliAsync(
+      ['update', '--message', 'fix the "login" screen', '--branch', '', '*'],
+      CLI_VERSIONS_ENV
+    );
 
     expect(lines.slice(4)).toEqual([
       'arg=update',

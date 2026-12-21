@@ -21,6 +21,7 @@ import { bunyan } from '@expo/logger';
 import omit from 'lodash/omit';
 import config from './config';
 import { displayWorkerRuntimeInfo } from './displayRuntimeInfo';
+import { reportEasCliFallbacksAsync } from './easCli';
 import { Analytics, Event, logProjectDependenciesAsync } from './external/analytics';
 import { maskJobSecrets } from './logger';
 import { prepareRuntimeEnvironment, prepareXcodeBuildEnvAsync } from './runtimeEnvironment';
@@ -112,6 +113,7 @@ export async function build({
     // Lets the SSH supervisor start its idle countdown and tear the tunnel down.
     hasJobFinished = true;
     await sshSessionDone;
+    await reportEasCliFallbacksAsync({ buildId });
     if (config.env === 'development') {
       await cleanUpWorkingdir();
     }

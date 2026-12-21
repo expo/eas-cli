@@ -372,7 +372,7 @@ describe(getBuildEnv.name, () => {
     });
 
     expect(env[EAS_CLI_TARBALL_BASE_URL_ENV]).toBe(
-      'https://storage.googleapis.com/eas-build-worker-tarballs/'
+      'https://storage.googleapis.com/eas-build-worker-tarballs'
     );
     expect(env[EAS_CLI_DIR_ENV]).toBe(path.join(config.workingdir, 'eas-cli'));
   });

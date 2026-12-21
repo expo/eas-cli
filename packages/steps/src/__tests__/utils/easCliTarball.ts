@@ -6,6 +6,13 @@ import path from 'path';
 
 export const EAS_CLI_BIN_PATH_IN_TARBALL = 'node_modules/eas-cli/bin/run';
 
+export const FAKE_NPM = `#!/usr/bin/env bash
+if [ "$1 $2" != "view eas-cli@latest" ] || [ -z "$FAKE_LATEST_VERSION" ]; then
+  exit 1
+fi
+echo "\\"$FAKE_LATEST_VERSION\\""
+`;
+
 export function createNodeModulesTarball({
   workDir,
   files,
@@ -43,7 +50,7 @@ export async function startFileServerAsync(): Promise<FileServer> {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
-    baseUrl: `http://127.0.0.1:${port}/`,
+    baseUrl: `http://127.0.0.1:${port}`,
     files,
     requestedPaths,
     closeAsync: async () => {
@@ -65,7 +72,7 @@ export async function startCloseDelimitedServerAsync(
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
-    baseUrl: `http://127.0.0.1:${port}/`,
+    baseUrl: `http://127.0.0.1:${port}`,
     closeAsync: async () => {
       await new Promise(resolve => server.close(resolve));
     },

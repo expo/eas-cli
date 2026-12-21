@@ -1,5 +1,4 @@
 import { RemoteLoggerStream, type SignedUrl } from '@expo/build-tools';
-import { EAS_CLI_TARBALL_BASE_URL_ENV } from '@expo/steps';
 import path from 'path';
 
 import { Environment } from './constants';
@@ -67,8 +66,8 @@ export default {
     }),
   },
   workingdir: env('WORKINGDIR', { defaultValue: path.join(__dirname, '../workingdir') }),
-  easCliTarballBaseUrl: env(EAS_CLI_TARBALL_BASE_URL_ENV, {
-    defaultValue: 'https://storage.googleapis.com/eas-build-worker-tarballs/',
+  easCliTarballBaseUrl: env('EAS_CLI_TARBALL_BASE_URL', {
+    defaultValue: 'https://storage.googleapis.com/eas-build-worker-tarballs',
   }),
   sentry: {
     dsn: env('SENTRY_DSN', { defaultValue: '' }),

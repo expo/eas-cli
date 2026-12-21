@@ -9,6 +9,7 @@ import v8 from 'v8';
 
 import config from './config';
 import { Environment } from './constants';
+import { getEasCliDir } from './easCli';
 import { androidImagesWithJavaVersionLowerThen11 } from './external/turtle';
 import { getAccessedEnvs } from './utils/env';
 
@@ -143,7 +144,7 @@ export function getBuildEnv({
   }
 
   setEnv(env, EAS_CLI_TARBALL_BASE_URL_ENV, config.easCliTarballBaseUrl);
-  setEnv(env, EAS_CLI_DIR_ENV, path.join(config.workingdir, 'eas-cli'));
+  setEnv(env, EAS_CLI_DIR_ENV, getEasCliDir());
 
   return env;
 }
