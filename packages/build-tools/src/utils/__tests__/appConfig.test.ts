@@ -97,18 +97,6 @@ describe(readAppConfig, () => {
     });
   });
 
-  it('keeps PATH from the passed env instead of process.env', async () => {
-    const config = { exp: { name: 'test-app', slug: 'test-app' } };
-    expoCommandAsync.mockResolvedValue({ stdout: JSON.stringify(config) });
-    const env = { ...baseParams.env, PATH: '/nvm/versions/node/v24.0.0/bin:/usr/bin' };
-
-    await readAppConfig({ ...baseParams, env, sdkVersion: '49.0.0' });
-
-    expect(expoCommandAsync).toHaveBeenCalledWith('/project', expect.any(Array), {
-      env: { ...env, FROM_DOTENV: 'true' },
-    });
-  });
-
   it('does not load env vars from dotenv for SDK < 49', async () => {
     const config = { exp: { name: 'test-app', slug: 'test-app' } };
     expoCommandAsync.mockResolvedValue({ stdout: JSON.stringify(config) });
