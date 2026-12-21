@@ -1,0 +1,2 @@
+export const EAS_CLI_DIR_ENV = 'EAS_CLI_DIR';
+export const EAS_CLI_TARBALL_BASE_URL_ENV = 'EAS_CLI_TARBALL_BASE_URL';

@@ -9,11 +9,13 @@ import {
 } from '@expo/eas-build-job';
 
 import { build } from '../build';
+import { reportEasCliFallbacksAsync } from '../easCli';
 import { logProjectDependenciesAsync } from '../external/analytics';
 import { createBuildLoggerWithSecretsFilter } from '../logger';
 
 jest.mock('../runtimeEnvironment');
 jest.mock('../displayRuntimeInfo');
+jest.mock('../easCli');
 jest.mock('../external/analytics', () => ({
   Event: { WORKER_BUILD_FAIL: 'fail' },
   logProjectDependenciesAsync: jest.fn(),
@@ -85,5 +87,16 @@ describe(build, () => {
       'fail',
       expect.objectContaining({ reason: 'failed with **************' })
     );
+  });
+
+  it('reports eas-cli fallbacks when the job fails', async () => {
+    const error = new Error('build failed');
+    jest.mocked(Builders.iosBuilder).mockRejectedValueOnce(error);
+
+    await expect(
+      build({ ctx: createContext({ platform: Platform.IOS }), buildId: 'id', analytics })
+    ).rejects.toBe(error);
+
+    expect(reportEasCliFallbacksAsync).toHaveBeenCalledWith({ buildId: 'id' });
   });
 });

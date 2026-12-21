@@ -9,13 +9,12 @@ import {
 } from '@expo/eas-build-job';
 import { PipeMode, bunyan } from '@expo/logger';
 import { BuildStepEnv } from '@expo/steps';
-import spawn from '@expo/turtle-spawn';
 import assert from 'assert';
 import Joi from 'joi';
 import nullthrows from 'nullthrows';
 
 import { BuildContext } from '../context';
-import { resolveEasCommandPrefixAndEnvAsync } from '../utils/easCli';
+import { runEasCliCommand } from '../utils/easCli';
 
 const EasBuildInternalResultSchema = Joi.object<{ job: object; metadata: object }>({
   job: Joi.object().unknown(),
@@ -38,7 +37,6 @@ export async function runEasBuildInternalAsync<TJob extends BuildJob>({
   newJob: TJob;
   newMetadata: Metadata;
 }> {
-  const { cmd, args, extraEnv } = await resolveEasCommandPrefixAndEnvAsync();
   const { buildProfile, githubTriggerOptions } = job;
   assert(buildProfile, 'build profile is missing in a build from git-based integration.');
 
@@ -56,10 +54,8 @@ export async function runEasBuildInternalAsync<TJob extends BuildJob>({
   }
 
   try {
-    const result = await spawn(
-      cmd,
-      [
-        ...args,
+    const result = await runEasCliCommand({
+      args: [
         'build:internal',
         '--platform',
         job.platform,
@@ -68,20 +64,19 @@ export async function runEasBuildInternalAsync<TJob extends BuildJob>({
         ...autoSubmitArgs,
         ...refreshAdHocProvisioningProfileArgs,
       ],
-      {
+      options: {
         cwd,
         env: {
           ...env,
           EXPO_TOKEN: nullthrows(job.secrets, 'Secrets must be defined for non-custom builds')
             .robotAccessToken,
-          ...extraEnv,
           EAS_PROJECT_ROOT: projectRootOverride,
         },
         logger,
         // This prevents printing stdout with job secrets and credentials to logs.
         mode: PipeMode.STDERR_ONLY_AS_STDOUT,
-      }
-    );
+      },
+    });
 
     const stdout = result.stdout.toString();
     const parsed = JSON.parse(stdout);
@@ -98,15 +93,12 @@ export async function resolveEnvFromBuildProfileAsync<TJob extends BuildJob>(
   ctx: BuildContext<TJob>,
   { cwd }: { cwd: string }
 ): Promise<Env> {
-  const { cmd, args, extraEnv } = await resolveEasCommandPrefixAndEnvAsync();
   const { buildProfile } = ctx.job;
   assert(buildProfile, 'build profile is missing in a build from git-based integration.');
   let spawnResult;
   try {
-    spawnResult = await spawn(
-      cmd,
-      [
-        ...args,
+    spawnResult = await runEasCliCommand({
+      args: [
         'config',
         '--platform',
         ctx.job.platform,
@@ -116,11 +108,8 @@ export async function resolveEnvFromBuildProfileAsync<TJob extends BuildJob>(
         '--json',
         '--eas-json-only',
       ],
-      {
-        cwd,
-        env: { ...ctx.env, ...extraEnv },
-      }
-    );
+      options: { cwd, env: ctx.env },
+    });
   } catch (err: any) {
     ctx.logger.error(`Failed to the read build profile ${buildProfile} from eas.json.`);
     ctx.logger.error(err.stderr?.toString());

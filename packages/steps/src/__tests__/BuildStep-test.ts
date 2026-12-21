@@ -18,6 +18,7 @@ import { BuildStepOutput } from '../BuildStepOutput';
 import { BuildWorkflow } from '../BuildWorkflow';
 import { BuildStepRuntimeError } from '../errors';
 import { nullthrows } from '../utils/nullthrows';
+import { EAS_CLI_SCRIPT_PATH } from '../utils/shell/bin';
 import { spawnAsync } from '../utils/shell/spawn';
 
 describe(BuildStep, () => {
@@ -230,6 +231,25 @@ describe(BuildStep, () => {
     });
     afterEach(async () => {
       await fs.rm(baseStepCtx.stepsInternalBuildDirectory, { recursive: true });
+    });
+
+    it('runs eas-cli in a step script with the eas-cli wrapper', async () => {
+      const step = new BuildStep(baseStepCtx, {
+        id: 'test1',
+        displayName: 'eas-cli',
+        command: 'set-output command "$(command -v eas-cli)"',
+        outputs: [
+          new BuildStepOutput(baseStepCtx, {
+            id: 'command',
+            stepDisplayName: 'eas-cli',
+            required: true,
+          }),
+        ],
+      });
+
+      await step.executeAsync();
+
+      expect(step.getOutputValueByName('command')).toBe(EAS_CLI_SCRIPT_PATH);
     });
 
     it('sets status to FAIL when step fails', async () => {

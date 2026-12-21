@@ -66,6 +66,9 @@ export default {
     }),
   },
   workingdir: env('WORKINGDIR', { defaultValue: path.join(__dirname, '../workingdir') }),
+  easCliTarballBaseUrl: env('EAS_CLI_TARBALL_BASE_URL', {
+    defaultValue: 'https://storage.googleapis.com/eas-build-worker-tarballs',
+  }),
   sentry: {
     dsn: env('SENTRY_DSN', { defaultValue: '' }),
   },

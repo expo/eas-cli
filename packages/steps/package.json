@@ -27,6 +27,7 @@
     "clean": "rimraf node_modules dist coverage \"*.tsbuildinfo\""
   },
   "dependencies": {
+    "@expo/downloader": "28.5.0",
     "@expo/eas-build-job": "28.5.0",
     "@expo/logger": "28.5.0",
     "@expo/spawn-async": "^1.7.2",
