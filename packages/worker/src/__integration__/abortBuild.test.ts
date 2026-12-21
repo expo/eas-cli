@@ -160,6 +160,12 @@ describe('launcher aborts build', () => {
         await runTest({ job: { ...job, builder: Builder.GRADLE as const }, buildCanceled: true });
         expect(runHookIfPresent).not.toHaveBeenCalled();
       });
+
+      it('logs that the user canceled the job', async () => {
+        const logInfo = jest.spyOn(logger, 'info');
+        await runTest({ job, buildCanceled: true });
+        expect(logInfo).toHaveBeenCalledWith('Job aborted - canceled by user');
+      });
     });
 
     describe('build timed out', () => {
@@ -168,6 +174,12 @@ describe('launcher aborts build', () => {
       it('does not upload XCode logs and notifies launcher after cleanup', async () => {
         await runTest({ job });
         expect(findAndUploadXcodeBuildLogsAsync).not.toHaveBeenCalled();
+      });
+
+      it('logs that the build timed out', async () => {
+        const logInfo = jest.spyOn(logger, 'info');
+        await runTest({ job });
+        expect(logInfo).toHaveBeenCalledWith('Job aborted - build timed out');
       });
     });
   });
