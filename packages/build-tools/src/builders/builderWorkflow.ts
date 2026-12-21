@@ -1,12 +1,4 @@
-import {
-  BuildJob,
-  ErrorCode,
-  Ios,
-  JobSchema,
-  Platform,
-  SystemError,
-  UserError,
-} from '@expo/eas-build-job';
+import { BuildJob, ErrorCode, JobSchema, SystemError, UserError } from '@expo/eas-build-job';
 import {
   BuildStepGlobalContext,
   BuildWorkflow,
@@ -14,12 +6,13 @@ import {
   createLocalCompositeFunctionLoader,
   errors,
 } from '@expo/steps';
+import assert from 'node:assert';
 import path from 'node:path';
 
+import { builderDefinitions } from './builderDefinitions';
 import { prepareProjectForStepsAsync } from './prepareProjectForSteps';
 import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
-import { findAndUploadXcodeBuildLogsAsync } from '../ios/xcodeBuildLogs';
 import { getEasFunctionGroups } from '../steps/easFunctionGroups';
 import { getEasFunctions } from '../steps/easFunctions';
 
@@ -39,6 +32,8 @@ export function validateBuilderJob(job: BuildJob): void {
 
 export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Promise<Artifacts> {
   validateBuilderJob(ctx.job);
+  const { builder } = ctx.job;
+  assert(builder !== undefined, 'The builder workflow runs jobs with a builder only.');
 
   const { customBuildCtx, workflow } = await prepareBuilderWorkflowAsync(ctx);
   try {
@@ -47,9 +42,7 @@ export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Prom
     err.artifacts = ctx.artifacts;
     throw err;
   } finally {
-    if (ctx.job.platform === Platform.IOS) {
-      await findAndUploadXcodeBuildLogsAsync(ctx as BuildContext<Ios.Job>, { logger: ctx.logger });
-    }
+    await builderDefinitions[builder].afterRunAsync?.(ctx);
     await customBuildCtx.drainPendingMetricUploads();
   }
   return ctx.artifacts;

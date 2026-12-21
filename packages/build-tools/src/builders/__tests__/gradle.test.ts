@@ -14,7 +14,6 @@ import {
 } from '../builderWorkflow';
 import { runBuilderWithHooksAsync } from '../common';
 import { runCustomBuildAsync } from '../custom';
-import { createGradleBuildSteps } from '../gradle';
 
 jest.mock('../common', () => ({ runBuilderWithHooksAsync: jest.fn(async () => ({})) }));
 jest.mock('../custom', () => ({ runCustomBuildAsync: jest.fn(async () => ({})) }));
@@ -103,7 +102,7 @@ describe(validateBuilderJob, () => {
   });
 });
 
-describe(createGradleBuildSteps, () => {
+describe('gradleBuilderDefinition', () => {
   it('builds a valid workflow from the public and the private functions', async () => {
     const workflow = await createWorkflowAsync(createTestGradleJob());
 

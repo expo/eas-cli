@@ -5,14 +5,15 @@ import {
   BuildStepGlobalContext,
   BuildStepInput,
   BuildStepInputValueTypeName,
-  errors,
+  createBuildStepsFromFunctionSteps,
 } from '@expo/steps';
 import path from 'path';
 
-import { createStepsByBuilder } from '../../builders/builderSteps';
+import { builderDefinitions } from '../../builders/builderDefinitions';
 import { shouldUseEagerBundle } from '../../common/eagerBundle';
 import { CustomBuildContext } from '../../customBuildContext';
 import { shouldUploadEmbeddedBundle } from '../../utils/expoUpdatesEmbedded';
+import { getEasFunctions } from '../easFunctions';
 import { calculateEASUpdateRuntimeVersionFunction } from '../functions/calculateEASUpdateRuntimeVersion';
 import { createCheckoutBuildFunction } from '../functions/checkout';
 import { configureAndroidVersionFunction } from '../functions/configureAndroidVersion';
@@ -59,19 +60,19 @@ export function createEasBuildBuildFunctionGroup(
       }),
     ],
     createBuildStepsFromFunctionGroupCall: (globalCtx, { inputs }) => {
-      const { builder } = buildToolsContext.job;
-      if (builder !== undefined) {
-        if (inputs.working_directory?.rawValue !== undefined) {
-          throw new errors.BuildConfigError(
-            '"eas/build" does not take "working_directory" in a build job with "builder". Set "project_directory" in the "params" of the job.'
-          );
-        }
-        return createStepsByBuilder[builder](globalCtx, buildToolsContext);
-      }
-
       const workingDirectory = inputs.working_directory?.getValue({
         interpolationContext: globalCtx.getInterpolationContext(),
       }) as string | undefined;
+
+      const { job } = buildToolsContext;
+      if (job.builder !== undefined) {
+        const { getSteps, getFunctions } = builderDefinitions[job.builder];
+        return createBuildStepsFromFunctionSteps(
+          globalCtx,
+          getSteps(job, resolveBuilderProjectDirectory(job.projectDirectory, workingDirectory)),
+          [...getEasFunctions(buildToolsContext), ...getFunctions(buildToolsContext)]
+        );
+      }
 
       if (buildToolsContext.job.platform === Platform.IOS) {
         if (buildToolsContext.job.simulator) {
@@ -106,6 +107,19 @@ export function createEasBuildBuildFunctionGroup(
       throw new Error('Build function group is not supported in generic jobs.');
     },
   });
+}
+
+function resolveBuilderProjectDirectory(
+  projectDirectory: string | undefined,
+  workingDirectory: string | undefined
+): string | undefined {
+  if (
+    workingDirectory === undefined ||
+    (projectDirectory !== undefined && path.isAbsolute(projectDirectory))
+  ) {
+    return projectDirectory;
+  }
+  return path.join(workingDirectory, projectDirectory ?? '.');
 }
 
 function createStepsForIosSimulatorBuild({

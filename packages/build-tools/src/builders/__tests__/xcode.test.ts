@@ -12,7 +12,6 @@ import {
   runBuilderWorkflowAsync,
   validateBuilderJob,
 } from '../builderWorkflow';
-import { createXcodeBuildSteps } from '../xcode';
 
 jest.mock('../../common/projectSources');
 jest.mock('../../ios/xcodeBuildLogs');
@@ -66,7 +65,7 @@ describe(validateBuilderJob, () => {
   });
 });
 
-describe(createXcodeBuildSteps, () => {
+describe('xcodeBuilderDefinition', () => {
   it('builds a valid workflow from the public and the private functions', async () => {
     const workflow = await createWorkflowAsync(createTestXcodeJob());
 

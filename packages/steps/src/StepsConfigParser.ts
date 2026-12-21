@@ -356,17 +356,6 @@ export class StepsConfigParser extends AbstractConfigParser {
     const buildFunction = compositeFunctionExpander.buildFunctionById[step.uses];
     assert(buildFunction, 'function ID must be ID of function or function group');
 
-    return [
-      buildFunction.createBuildStepFromFunctionCall(this.ctx, {
-        id: step.id,
-        name: step.name,
-        callInputs: step.with,
-        interpolableInputIds: step.__interpolable_inputs,
-        workingDirectory: step.working_directory,
-        shell: step.shell,
-        env: step.env,
-        ifCondition: step.if,
-      }),
-    ];
+    return [buildFunction.createBuildStepFromFunctionStep(this.ctx, step)];
   }
 }
