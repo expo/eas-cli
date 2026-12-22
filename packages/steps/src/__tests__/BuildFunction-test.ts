@@ -8,6 +8,7 @@ import {
   BuildStepInputValueTypeName,
 } from '../BuildStepInput';
 import { BuildStepOutput, BuildStepOutputProvider } from '../BuildStepOutput';
+import { BuildConfigError } from '../errors';
 
 describe(BuildFunction, () => {
   describe('constructor', () => {
@@ -310,6 +311,70 @@ describe(BuildFunction, () => {
         b: 2,
       });
     });
+    it('ignores a name in the call that is not an input', () => {
+      const ctx = createGlobalContextMock();
+      const func = new BuildFunction({ namespace: 'eas', id: 'test1', fn: () => {} });
+      expect(() =>
+        func.createBuildStepFromFunctionCall(ctx, { callInputs: { unknown: 'abc' } })
+      ).not.toThrow();
+    });
+
+    describe('with rejectsUnknownInputs', () => {
+      function createFunction(inputIds: string[]): BuildFunction {
+        return new BuildFunction({
+          namespace: 'eas',
+          id: 'test1',
+          fn: () => {},
+          inputProviders: inputIds.map(id =>
+            BuildStepInput.createProvider({
+              id,
+              required: false,
+              allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+            })
+          ),
+          rejectsUnknownInputs: true,
+        });
+      }
+
+      it.each([
+        ['no "with"', undefined],
+        ['an empty "with"', {}],
+        ['the name of an input in "with"', { xcode_scheme: 'MyApp' }],
+      ])('accepts a call that has %s', (_description, callInputs) => {
+        const func = createFunction(['project_directory', 'xcode_scheme']);
+        expect(() =>
+          func.createBuildStepFromFunctionCall(createGlobalContextMock(), { callInputs })
+        ).not.toThrow();
+      });
+
+      it('refuses a name that is not an input and lists the inputs', () => {
+        const func = createFunction(['project_directory', 'xcode_scheme']);
+        expect(() =>
+          func.createBuildStepFromFunctionCall(createGlobalContextMock(), {
+            callInputs: { xcode_schem: 'MyApp', project_directory: 'ios' },
+          })
+        ).toThrow(
+          new BuildConfigError(
+            '"eas/test1" has no input "xcode_schem". Its inputs are: project_directory, xcode_scheme. Check the spelling. A setting of the whole job belongs in the job or in eas.json, not in a step.'
+          )
+        );
+      });
+
+      it('refuses every name when the function has no inputs', () => {
+        const func = createFunction([]);
+        expect(() =>
+          func.createBuildStepFromFunctionStep(createGlobalContextMock(), {
+            uses: 'eas/test1',
+            with: { gradle_command: 'assembleRelease', flavor: 'free' },
+          })
+        ).toThrow(
+          new BuildConfigError(
+            '"eas/test1" has no inputs, so remove "gradle_command", "flavor" from "with". A setting of the whole job belongs in the job or in eas.json, not in a step.'
+          )
+        );
+      });
+    });
+
     it('passes env to build step', () => {
       const ctx = createGlobalContextMock();
       const func = new BuildFunction({
