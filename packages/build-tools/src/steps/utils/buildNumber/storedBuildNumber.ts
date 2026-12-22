@@ -41,6 +41,8 @@ const APP_PLATFORM: Record<Platform, 'IOS' | 'ANDROID'> = {
   [Platform.ANDROID]: 'ANDROID',
 };
 
+const APP_VERSION_WHEN_UNKNOWN = '1.0.0';
+
 export interface StoredBuildNumberKey {
   appId: string;
   platform: Platform;
@@ -49,7 +51,8 @@ export interface StoredBuildNumberKey {
 
 export async function readStoredBuildNumberAsync(
   graphqlClient: Client,
-  key: StoredBuildNumberKey
+  key: StoredBuildNumberKey,
+  { alternative }: { alternative: string }
 ): Promise<string | undefined> {
   const data = await requestAsync(
     () =>
@@ -59,6 +62,7 @@ export async function readStoredBuildNumberAsync(
     {
       operation: 'build_number.read',
       action: `read the build number that is stored for "${key.applicationIdentifier}"`,
+      alternative,
     }
   );
   return (
@@ -70,9 +74,10 @@ export async function storeBuildNumberAsync(
   graphqlClient: Client,
   {
     buildNumber,
-    appVersion,
+    appVersion = APP_VERSION_WHEN_UNKNOWN,
     ...key
-  }: StoredBuildNumberKey & { buildNumber: string; appVersion: string }
+  }: StoredBuildNumberKey & { buildNumber: string; appVersion?: string },
+  { alternative }: { alternative: string }
 ): Promise<void> {
   await requestAsync(
     () =>
@@ -89,13 +94,14 @@ export async function storeBuildNumberAsync(
     {
       operation: 'build_number.store',
       action: `store the build number ${buildNumber} for "${key.applicationIdentifier}"`,
+      alternative,
     }
   );
 }
 
 async function requestAsync<TData>(
   attemptAsync: () => Promise<OperationResult<TData>>,
-  { operation, action }: { operation: string; action: string }
+  { operation, action, alternative }: { operation: string; action: string; alternative: string }
 ): Promise<TData> {
   try {
     return await requestGraphqlDataWithRetriesAsync(attemptAsync, { operation });
@@ -104,7 +110,7 @@ async function requestAsync<TData>(
     throw findGraphqlErrorCode(error) === 'UNAUTHORIZED_ERROR'
       ? new UserError(
           'BUILD_NUMBER_ACCESS_DENIED',
-          `${message}\nThe build reads and stores the build number with the access token of the workflow job. Fix the cause that the server names above, or set "auto_increment: false" to build with the number of the project.`,
+          `${message}\nThe build reads and stores the build number with the access token of the workflow job. Fix the cause that the server names above, or ${alternative} to build with the number of the project.`,
           { cause: error }
         )
       : new SystemError(message, { cause: error });

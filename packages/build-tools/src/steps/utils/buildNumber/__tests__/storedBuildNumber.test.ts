@@ -9,6 +9,7 @@ const KEY = {
   platform: Platform.IOS,
   applicationIdentifier: 'dev.expo.nativeapp',
 };
+const TEXTS = { alternative: 'set "auto_increment: false"' };
 
 function createGraphqlClient(...results: object[]): Client {
   const toPromise = jest.fn();
@@ -30,7 +31,7 @@ function latestAppVersionResult(appVersion: object | null): object {
 }
 
 async function readAsync(graphqlClient: Client): Promise<string | undefined> {
-  return await readStoredBuildNumberAsync(graphqlClient, KEY);
+  return await readStoredBuildNumberAsync(graphqlClient, KEY, TEXTS);
 }
 
 const unauthorizedError = new CombinedError({
@@ -123,31 +124,36 @@ describe(storeBuildNumberAsync, () => {
     ...KEY,
     platform: Platform.ANDROID,
     buildNumber: '43',
-    appVersion: '1.2.0',
   };
 
-  it('creates a record of the platform with the build number and the version of the app', async () => {
-    const graphqlClient = createGraphqlClient({
-      data: { appVersion: { createAppVersion: { id: 'app-version-id' } } },
-    });
+  it.each([
+    ['the version of the app', '1.2.0', '1.2.0'],
+    ['"1.0.0" for an app without a version', undefined, '1.0.0'],
+  ])(
+    'creates a record of the platform with the build number and %s',
+    async (_description, appVersion, storeVersion) => {
+      const graphqlClient = createGraphqlClient({
+        data: { appVersion: { createAppVersion: { id: 'app-version-id' } } },
+      });
 
-    await storeBuildNumberAsync(graphqlClient, buildNumberToStore);
+      await storeBuildNumberAsync(graphqlClient, { ...buildNumberToStore, appVersion }, TEXTS);
 
-    expect(graphqlClient.mutation).toHaveBeenCalledWith(expect.anything(), {
-      appVersionInput: {
-        appId: APP_ID,
-        platform: 'ANDROID',
-        applicationIdentifier: 'dev.expo.nativeapp',
-        storeVersion: '1.2.0',
-        buildVersion: '43',
-      },
-    });
-  });
+      expect(graphqlClient.mutation).toHaveBeenCalledWith(expect.anything(), {
+        appVersionInput: {
+          appId: APP_ID,
+          platform: 'ANDROID',
+          applicationIdentifier: 'dev.expo.nativeapp',
+          storeVersion,
+          buildVersion: '43',
+        },
+      });
+    }
+  );
 
   it('fails with a user error and the number it could not store when the token cannot create the record', async () => {
     const graphqlClient = createGraphqlClient({ error: unauthorizedError });
 
-    const promise = storeBuildNumberAsync(graphqlClient, buildNumberToStore);
+    const promise = storeBuildNumberAsync(graphqlClient, buildNumberToStore, TEXTS);
 
     await expect(promise).rejects.toBeInstanceOf(UserError);
     await expect(promise).rejects.toMatchObject({

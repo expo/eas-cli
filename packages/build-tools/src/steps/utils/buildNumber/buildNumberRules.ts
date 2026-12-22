@@ -1,4 +1,6 @@
 import { Platform } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
+import { compact } from 'lodash';
 
 const MAX_ANDROID_VERSION_CODE = 2100000000;
 
@@ -21,23 +23,23 @@ export const BUILD_NUMBER_FORMAT: Record<
 const FIRST_BUILD_NUMBER = '1';
 
 export function resolveNextBuildNumber({
-  storedBuildNumber,
+  usedBuildNumbers,
   projectBuildNumber,
 }: {
-  storedBuildNumber?: string;
+  usedBuildNumbers: string[];
   projectBuildNumber?: string;
 }): string {
-  if (storedBuildNumber === undefined) {
-    return projectBuildNumber === undefined || projectBuildNumber === FIRST_BUILD_NUMBER
-      ? FIRST_BUILD_NUMBER
-      : incrementBuildNumber(projectBuildNumber);
+  if (
+    usedBuildNumbers.length === 0 &&
+    (projectBuildNumber === undefined || projectBuildNumber === FIRST_BUILD_NUMBER)
+  ) {
+    return FIRST_BUILD_NUMBER;
   }
-  return incrementBuildNumber(
-    projectBuildNumber !== undefined &&
-      compareBuildNumbers(projectBuildNumber, storedBuildNumber) > 0
-      ? projectBuildNumber
-      : storedBuildNumber
+  const highestBuildNumber = compact([...usedBuildNumbers, projectBuildNumber]).reduce(
+    (highest, buildNumber) =>
+      compareBuildNumbers(buildNumber, highest) > 0 ? buildNumber : highest
   );
+  return incrementBuildNumber(highestBuildNumber);
 }
 
 function incrementBuildNumber(buildNumber: string): string {
@@ -47,7 +49,21 @@ function incrementBuildNumber(buildNumber: string): string {
   return components.join('.');
 }
 
-function compareBuildNumbers(left: string, right: string): number {
+export function dropUnusableBuildNumber(
+  buildNumber: string | undefined,
+  { source, platform, logger }: { source: string; platform: Platform; logger: bunyan }
+): string | undefined {
+  const { isValid, description } = BUILD_NUMBER_FORMAT[platform];
+  if (buildNumber === undefined || isValid(buildNumber)) {
+    return buildNumber;
+  }
+  logger.warn(
+    `EAS does not count from ${source}, "${buildNumber}", because it is not ${description}.`
+  );
+  return undefined;
+}
+
+export function compareBuildNumbers(left: string, right: string): number {
   const leftComponents = left.split('.').map(BigInt);
   const rightComponents = right.split('.').map(BigInt);
   for (let index = 0; index < Math.max(leftComponents.length, rightComponents.length); index++) {

@@ -1,7 +1,11 @@
 import { ArchiveSourceType, BuildJob, Platform, Workflow } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 
-import { resolveEnvFromBuildProfileAsync, runEasBuildInternalAsync } from '../easBuildInternal';
+import {
+  readBuildProfileAsync,
+  resolveEnvFromBuildProfileAsync,
+  runEasBuildInternalAsync,
+} from '../easBuildInternal';
 import { resolveEasCommandPrefixAndEnvAsync } from '../../utils/easCli';
 
 jest.mock('@expo/turtle-spawn', () => ({
@@ -109,6 +113,24 @@ describe('easBuildInternal', () => {
     expect(ctx.env).toEqual({
       FOO: 'bar',
       NPM_CONFIG_MIN_RELEASE_AGE: '365',
+    });
+  });
+
+  it('reads the build profile that EAS CLI prints, and takes only the env from it', async () => {
+    const buildProfile = { env: { FOO: 'bar' }, autoIncrement: true };
+    const result = { stdout: Buffer.from(JSON.stringify({ buildProfile })) } as any;
+    jest.mocked(spawn).mockResolvedValueOnce(result).mockResolvedValueOnce(result);
+    const ctx = {
+      job: { platform: 'ios', buildProfile: 'production' },
+      env: {},
+      logger: {},
+    } as any;
+
+    await expect(readBuildProfileAsync(ctx, { cwd: '/tmp/project' })).resolves.toEqual(
+      buildProfile
+    );
+    await expect(resolveEnvFromBuildProfileAsync(ctx, { cwd: '/tmp/project' })).resolves.toEqual({
+      FOO: 'bar',
     });
   });
 

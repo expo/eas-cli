@@ -4,6 +4,7 @@ import path from 'node:path';
 export interface ProjectLocation {
   projectDirectory: string;
   baseDirectory: string;
+  isBaseDirectorySetByStep?: boolean;
   repositoryDirectory: string;
 }
 
@@ -36,7 +37,11 @@ export function pathFromRepositoryRoot(repositoryDirectory: string, absolutePath
 
 export function describeHowToSetProjectDirectory({
   baseDirectory,
+  isBaseDirectorySetByStep,
   repositoryDirectory,
-}: Omit<ProjectLocation, 'projectDirectory'>): string {
-  return `"project_directory" is read from the app's base directory, which is "${pathFromRepositoryRoot(repositoryDirectory, baseDirectory)}". Set "project_directory" to a path relative to the base directory, or to a path from the repository root that starts with "/".`;
+}: ProjectLocation): string {
+  const [base, shortBase] = isBaseDirectorySetByStep
+    ? ['the "working_directory" of the step', 'that directory']
+    : ["the app's base directory", 'the base directory'];
+  return `"project_directory" is read from ${base}, which is "${pathFromRepositoryRoot(repositoryDirectory, baseDirectory)}". Set "project_directory" to a path relative to ${shortBase}, or to a path from the repository root that starts with "/".`;
 }

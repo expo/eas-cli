@@ -281,8 +281,12 @@ describe(writeBuildNumberAsync, () => {
   }
 
   it('sets the build setting on every target for the build configuration and removes its conditional variants', async () => {
-    await writeAsync();
+    const logger = createMockLogger();
+    await writeAsync({ logger });
 
+    expect(logger.info).toHaveBeenCalledWith(
+      `Set the build number to 43 for "${NATIVE_APP_TARGET.name}", "${WIDGET_TARGET.name}".`
+    );
     const releaseBuildSettings = readBuildSettings(NATIVE_APP_TARGET.id, 'Release');
     expect(releaseBuildSettings.CURRENT_PROJECT_VERSION).toBe('"43"');
     expect(Object.keys(releaseBuildSettings)).not.toContain(

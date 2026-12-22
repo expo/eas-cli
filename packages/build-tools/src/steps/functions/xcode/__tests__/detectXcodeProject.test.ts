@@ -484,7 +484,7 @@ describe(createDetectXcodeProjectBuildFunction, () => {
     await expect(step.executeAsync()).rejects.toMatchObject({
       errorCode: 'XCODE_UNSUPPORTED_PLATFORM',
       message:
-        'The application target "NativeApp" of the scheme "NativeApp" cannot be built for a device by the Xcode builder: the builder builds none of the platforms in its SUPPORTED_PLATFORMS in the build configuration "Release" ("macosx") for a device. Other shared schemes: NativeApp Phone. Set "xcode_scheme" to the scheme of the app to build.',
+        'The application target "NativeApp" of the scheme "NativeApp" cannot be built for a device by EAS: EAS builds none of the platforms in its SUPPORTED_PLATFORMS in the build configuration "Release" ("macosx") for a device. Other shared schemes: NativeApp Phone. Set "xcode_scheme" to the scheme of the app to build.',
     });
   });
 
@@ -810,7 +810,7 @@ describe(createDetectXcodeProjectBuildFunction, () => {
       await expect(step.executeAsync()).rejects.toMatchObject({
         errorCode: 'XCODE_UNSUPPORTED_WATCH_ONLY_APP',
         message:
-          'The scheme "NativeApp" builds a watch-only app: the watch app "NativeApp" ships inside the target "NativeWatch". The Xcode builder cannot build a watch-only app for a device, because it signs the watch app and not the target that it ships inside. To build this app for a device, archive it with Xcode.',
+          'The scheme "NativeApp" builds a watch-only app: the watch app "NativeApp" ships inside the target "NativeWatch". EAS cannot build a watch-only app for a device, because it signs the watch app and not the target that it ships inside. To build this app for a device, archive it with Xcode.',
       });
       expect(spawn).not.toHaveBeenCalled();
     });

@@ -8,6 +8,7 @@ import { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import { describeError } from '../../utils/networkErrors';
 import { requestGraphqlDataWithRetriesAsync } from '../../utils/retryOnNetworkFailure';
+import { runsDefaultFlow } from '../utils/appBuild/settings';
 
 const UPDATE_BUILD_METADATA_MUTATION = graphql(`
   mutation UpdateRemoteBuildMetadataMutation($buildId: ID!, $metadata: BuildMetadataInput!) {
@@ -91,17 +92,62 @@ export async function updateRemoteBuildMetadataAsync(
     ...(await readCheckedOutCommitAsync(repositoryDirectory)),
   };
 
+  const variables = { buildId, metadata };
+  await saveBuildMetadataAsync(ctx, variables, {
+    savedValues: 'the name, identifier and version of the built app',
+    reason:
+      'these values cannot be added after it finishes, and the install link of the build needs them',
+  });
+}
+
+export async function saveBuildNumberInBuildMetadataAsync(
+  ctx: CustomBuildContext<BuildJob>,
+  {
+    applicationIdentifiers,
+    buildNumber,
+    logger,
+  }: { applicationIdentifiers: string[]; buildNumber: string; logger: bunyan }
+): Promise<void> {
+  const buildId = ctx.env.EAS_BUILD_ID;
+  const isSavedFromFinishedApp = runsDefaultFlow(ctx.job);
+  if (!buildId || isSavedFromFinishedApp) {
+    return;
+  }
+  const appIdentifier = ctx.metadata?.appIdentifier;
+  const isForAnotherApp =
+    !!appIdentifier &&
+    applicationIdentifiers.length > 0 &&
+    !applicationIdentifiers.includes(appIdentifier);
+  if (isForAnotherApp) {
+    logger.info(
+      `The build number ${buildNumber} is not saved to this build on EAS, because it is for "${applicationIdentifiers.join('", "')}" and the build is for "${appIdentifier}".`
+    );
+    return;
+  }
+  const variables = { buildId, metadata: { appBuildVersion: buildNumber } };
+  await saveBuildMetadataAsync(ctx, variables, {
+    savedValues: `the build number ${buildNumber}`,
+    reason: 'later jobs, for example a submit job, read this number from the build',
+  });
+  logger.info(`Saved the build number ${buildNumber} to this build on EAS.`);
+}
+
+async function saveBuildMetadataAsync(
+  { graphqlClient }: CustomBuildContext<BuildJob>,
+  variables: {
+    buildId: string;
+    metadata: AppMetadata & Pick<Metadata, 'gitCommitHash' | 'gitCommitMessage'>;
+  },
+  { savedValues, reason }: { savedValues: string; reason: string }
+): Promise<void> {
   try {
     await requestGraphqlDataWithRetriesAsync(
-      () =>
-        ctx.graphqlClient
-          .mutation(UPDATE_BUILD_METADATA_MUTATION, { buildId, metadata })
-          .toPromise(),
+      () => graphqlClient.mutation(UPDATE_BUILD_METADATA_MUTATION, variables).toPromise(),
       { operation: 'build_metadata.update' }
     );
   } catch (error) {
     throw new SystemError(
-      `EAS could not save the name, identifier and version of the built app to this build: ${describeError(error)}\nThe build fails because these values cannot be added after it finishes, and the install link of the build needs them. Run the build again, and contact Expo support if it keeps failing.`,
+      `EAS could not save ${savedValues} to this build: ${describeError(error)}\nThe build fails because ${reason}. Run the build again, and contact Expo support if it keeps failing.`,
       { cause: error }
     );
   }

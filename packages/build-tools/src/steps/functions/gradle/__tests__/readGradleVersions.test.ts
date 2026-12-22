@@ -2,6 +2,7 @@ import { UserError } from '@expo/eas-build-job';
 import { vol } from 'memfs';
 
 import { createGlobalContextMock } from '../../../../__tests__/utils/context';
+import { mockGradleReporting, reportRow } from '../../../../__tests__/utils/gradleReport';
 import {
   GRADLE_VERSIONS_REPORT_DIRECTORY_ENV,
   GradleReadVersionsInitScript,
@@ -12,36 +13,6 @@ import { createReadGradleVersionsBuildFunction } from '../readGradleVersions';
 jest.mock('../../../utils/android/gradle');
 
 const REPOSITORY_DIRECTORY = '/repository';
-
-interface ReportRow {
-  projectDir: string;
-  projectPath: string;
-  variant: string;
-  applicationId: string | null;
-  versionName: string | null;
-  versionCodes: (number | null)[];
-}
-
-function reportRow(overrides: Partial<ReportRow> = {}): ReportRow {
-  return {
-    projectDir: `${REPOSITORY_DIRECTORY}/app`,
-    projectPath: ':app',
-    variant: 'release',
-    applicationId: 'dev.expo.nativeapp',
-    versionName: '1.2',
-    versionCodes: [7],
-    ...overrides,
-  };
-}
-
-function mockGradleReporting(rows: ReportRow[]): void {
-  jest.mocked(runGradleCommand).mockImplementation(async ({ extraEnv }) => {
-    vol.fromJSON(
-      Object.fromEntries(rows.map((row, index) => [`row-${index}.json`, JSON.stringify(row)])),
-      extraEnv![GRADLE_VERSIONS_REPORT_DIRECTORY_ENV]
-    );
-  });
-}
 
 function createReadStep({
   command = 'assembleRelease',
@@ -204,7 +175,7 @@ describe(createReadGradleVersionsBuildFunction, () => {
     await expectUserErrorAsync(createReadStep().executeAsync(), {
       errorCode: 'GRADLE_VERSIONS_READ_FAILED',
       message:
-        'EAS could not read the version code of the project, because the Gradle run that reads it failed. With "auto_increment", EAS first runs the Gradle command with "--dry-run" to find the application that the build packages. The errors are in the "Read the versions of the Gradle project" step: Gradle prints the cause after "What went wrong". To build with the version code of the project, set "auto_increment: false".',
+        'EAS could not read the application ID and the version code of the project, because the Gradle run that reads them failed. With "auto_increment", EAS first runs the Gradle command with "--dry-run" to find the application that the build packages. The errors are in the "Read the versions of the Gradle project" step: Gradle prints the cause after "What went wrong". Fix that cause, or set "auto_increment: false" to build with the version code of the project.',
       cause: gradleError,
     });
   });
@@ -215,7 +186,7 @@ describe(createReadGradleVersionsBuildFunction, () => {
     await expectUserErrorAsync(createReadStep({ command: 'help' }).executeAsync(), {
       errorCode: 'GRADLE_NO_APPLICATION_VARIANT',
       message:
-        'EAS found no application that the Gradle command packages, so it cannot set the version code. With "auto_increment", the command must run a task of the Android Gradle plugin that packages an application, such as "assembleRelease" or "bundleRelease". Check "gradle_command", or set "auto_increment: false" to build with the version code of the project.',
+        'EAS found no application that the Gradle command packages. With "auto_increment", the command must run a task of the Android Gradle plugin that packages an application, such as "assembleRelease" or "bundleRelease". Check "gradle_command", or set "auto_increment: false" to build with the version code of the project.',
     });
   });
 

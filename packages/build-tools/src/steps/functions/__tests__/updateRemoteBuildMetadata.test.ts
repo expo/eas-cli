@@ -4,9 +4,13 @@ import spawn from '@expo/turtle-spawn';
 import { Client, CombinedError } from '@urql/core';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
+import { createMockLogger } from '../../../__tests__/utils/logger';
 import { CustomBuildContext } from '../../../customBuildContext';
 import { Sentry } from '../../../sentry';
-import { createUpdateRemoteBuildMetadataBuildFunction } from '../updateRemoteBuildMetadata';
+import {
+  createUpdateRemoteBuildMetadataBuildFunction,
+  saveBuildNumberInBuildMetadataAsync,
+} from '../updateRemoteBuildMetadata';
 
 jest.mock('@expo/turtle-spawn');
 jest.mock('../../../sentry');
@@ -237,5 +241,105 @@ describe(createUpdateRemoteBuildMetadataBuildFunction, () => {
 
     expect(graphqlClient.mutation).not.toHaveBeenCalled();
     expect(step.ctx.logger.info).toHaveBeenCalledWith('EAS_BUILD_ID not set, skipping.');
+  });
+});
+
+describe(saveBuildNumberInBuildMetadataAsync, () => {
+  const createContext = (
+    graphqlClient: Client,
+    {
+      job = { steps: [{ uses: 'eas/xcode_build' }] },
+      env = { EAS_BUILD_ID: BUILD_ID },
+      appIdentifier,
+    }: { job?: object; env?: object; appIdentifier?: string } = {}
+  ) =>
+    ({
+      job,
+      graphqlClient,
+      env,
+      metadata: { appIdentifier },
+    }) as unknown as CustomBuildContext<BuildJob>;
+  const newNumber = {
+    applicationIdentifiers: ['com.example.app'],
+    buildNumber: '43',
+    logger: createMockLogger(),
+  };
+
+  it.each<[string, string | undefined, string[]]>([
+    ['the number is for the app of the build', 'com.example.app', ['com.example.app']],
+    ['the build does not know its app yet', undefined, ['com.example.app']],
+    ['the step does not know the app', 'com.example.app', []],
+    [
+      'one of several apps is the app of the build',
+      'com.example.app',
+      ['com.example.app.watchkitapp', 'com.example.app'],
+    ],
+  ])('saves only the build number when %s', async (_description, appIdentifier, identifiers) => {
+    const graphqlClient = createGraphqlClient(updatedBuildResult);
+
+    await saveBuildNumberInBuildMetadataAsync(createContext(graphqlClient, { appIdentifier }), {
+      ...newNumber,
+      applicationIdentifiers: identifiers,
+    });
+
+    expect(graphqlClient.mutation).toHaveBeenCalledTimes(1);
+    expect(graphqlClient.mutation).toHaveBeenCalledWith(expect.anything(), {
+      buildId: BUILD_ID,
+      metadata: { appBuildVersion: '43' },
+    });
+    expect(newNumber.logger.info).toHaveBeenCalledWith(
+      'Saved the build number 43 to this build on EAS.'
+    );
+  });
+
+  it('keeps the number of the build when the new one is for another app', async () => {
+    const graphqlClient = createGraphqlClient(updatedBuildResult);
+
+    await saveBuildNumberInBuildMetadataAsync(
+      createContext(graphqlClient, { appIdentifier: 'com.example.app' }),
+      { ...newNumber, applicationIdentifiers: ['com.example.free', 'com.example.paid'] }
+    );
+
+    expect(graphqlClient.mutation).not.toHaveBeenCalled();
+    expect(newNumber.logger.info).toHaveBeenCalledWith(
+      'The build number 43 is not saved to this build on EAS, because it is for "com.example.free", "com.example.paid" and the build is for "com.example.app".'
+    );
+  });
+
+  it.each([
+    ['the default flow', {}],
+    ['"eas/build" in "steps"', { steps: [{ uses: 'eas/build' }] }],
+  ])('leaves the number of the build to %s', async (_description, job) => {
+    const graphqlClient = createGraphqlClient(updatedBuildResult);
+
+    await saveBuildNumberInBuildMetadataAsync(createContext(graphqlClient, { job }), newNumber);
+
+    expect(graphqlClient.mutation).not.toHaveBeenCalled();
+  });
+
+  it('fails with the reason of the server when EAS does not save the number', async () => {
+    const error = new CombinedError({
+      graphQLErrors: [{ message: 'Entity not authorized', extensions: { isTransient: false } }],
+    });
+
+    const promise = saveBuildNumberInBuildMetadataAsync(
+      createContext(createGraphqlClient({ error })),
+      newNumber
+    );
+
+    await expect(promise).rejects.toBeInstanceOf(SystemError);
+    await expect(promise).rejects.toMatchObject({
+      message:
+        'EAS could not save the build number 43 to this build: [GraphQL] Entity not authorized\nThe build fails because later jobs, for example a submit job, read this number from the build. Run the build again, and contact Expo support if it keeps failing.',
+      cause: error,
+    });
+  });
+
+  it('sends nothing when the job does not run for a build on EAS', async () => {
+    const graphqlClient = createGraphqlClient(updatedBuildResult);
+
+    await saveBuildNumberInBuildMetadataAsync(createContext(graphqlClient, { env: {} }), newNumber);
+
+    expect(graphqlClient.mutation).not.toHaveBeenCalled();
   });
 });
