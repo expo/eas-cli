@@ -1,6 +1,11 @@
 import { Android, BuildJob, Ios, Platform, UserError, Workflow } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
-import { BuildStepContext, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
+import {
+  BuildStepContext,
+  BuildStepEnv,
+  BuildStepInput,
+  BuildStepInputValueTypeName,
+} from '@expo/steps';
 import fs from 'node:fs';
 
 import { PlatformToProperNounMap } from '../../../utils/strings';
@@ -22,6 +27,10 @@ const SETTING_INPUT_IDS_OF_PLATFORM: Record<Platform, string[]> = {
 export const XCODE_SETTING_INPUT_IDS = [
   'project_directory',
   ...SETTING_INPUT_IDS_OF_PLATFORM[Platform.IOS],
+];
+export const GRADLE_SETTING_INPUT_IDS = [
+  'project_directory',
+  ...SETTING_INPUT_IDS_OF_PLATFORM[Platform.ANDROID],
 ];
 export const PROJECT_SETTING_INPUT_IDS = [
   ...XCODE_SETTING_INPUT_IDS,
@@ -132,7 +141,25 @@ export function resolveGradleSettings(
   };
 }
 
-function locateNativeProject(
+export function requireIosJob({ global }: BuildStepContext, stepId: string): Ios.Job {
+  const job = global.staticContext.job as BuildJob;
+  if (job.platform !== Platform.IOS) {
+    throw createWrongPlatformError(stepId, job.platform, Platform.IOS);
+  }
+  assertBuildProfileIsRead(job, { stepId });
+  return job;
+}
+
+export function requireAndroidJob({ global }: BuildStepContext, stepId: string): Android.Job {
+  const job = global.staticContext.job as BuildJob;
+  if (job.platform !== Platform.ANDROID) {
+    throw createWrongPlatformError(stepId, job.platform, Platform.ANDROID);
+  }
+  assertBuildProfileIsRead(job, { stepId });
+  return job;
+}
+
+export function locateNativeProject(
   stepsCtx: BuildStepContext,
   job: BuildJob,
   requestedDirectory?: string
@@ -150,6 +177,11 @@ function locateNativeProject(
   };
 }
 
+export function resolveUpdatesEnv(inputs: StepInputs): BuildStepEnv | undefined {
+  const runtimeVersion = readInput(inputs, 'resolved_eas_update_runtime_version');
+  return runtimeVersion ? { EXPO_UPDATES_FINGERPRINT_OVERRIDE: runtimeVersion } : undefined;
+}
+
 function locateExistingNativeProject(
   stepsCtx: BuildStepContext,
   job: BuildJob,
@@ -163,4 +195,15 @@ function locateExistingNativeProject(
     );
   }
   return location;
+}
+
+function createWrongPlatformError(
+  stepId: string,
+  platform: Platform,
+  platformOfStep: Platform
+): UserError {
+  return new UserError(
+    'EAS_STEP_WRONG_PLATFORM',
+    `"${stepId}" works only in ${PlatformToProperNounMap[platformOfStep]} builds, and this job builds for ${PlatformToProperNounMap[platform]}. If iOS and Android jobs share this step, add this line to the step: if: \${{ success() && eas.job.platform == '${platformOfStep}' }}`
+  );
 }

@@ -31,7 +31,7 @@ import { parseInfoPlistBuffer } from '../readIpaInfo';
 
 const STEP_NAME = 'Build with Xcode';
 
-interface ExportOptions {
+export interface ExportOptions {
   keychainPath: string;
   distributionType: DistributionType;
   provisioningProfileUuidByBundleIdentifier: Record<string, string>;
@@ -105,6 +105,7 @@ export function createBuildXcodeProjectBuildFunction(): BuildFunction {
                   logger,
                 }),
           buildLogsDirectory: global.buildLogsDirectory,
+          stepName: STEP_NAME,
           env,
           logger,
         })
@@ -121,8 +122,11 @@ export async function buildXcodeProjectAsync({
   destination,
   applicationTargetName,
   exportOptions,
+  expoBuildDirectory,
   buildLogsDirectory,
+  stepName,
   env,
+  extraEnv,
   logger,
 }: {
   workingDirectory: string;
@@ -132,13 +136,16 @@ export async function buildXcodeProjectAsync({
   destination: string;
   applicationTargetName: string;
   exportOptions?: ExportOptions;
+  expoBuildDirectory?: string;
   buildLogsDirectory: string;
+  stepName: string;
   env: BuildStepEnv;
+  extraEnv?: BuildStepEnv;
   logger: bunyan;
 }): Promise<string> {
   const buildDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'xcode-build-'));
-  const derivedDataPath = path.join(buildDirectory, 'derived-data');
-  const outputDirectory = path.join(buildDirectory, 'output');
+  const derivedDataPath = expoBuildDirectory ?? path.join(buildDirectory, 'derived-data');
+  const outputDirectory = expoBuildDirectory ?? path.join(buildDirectory, 'output');
   await fs.promises.writeFile(
     path.join(buildDirectory, 'Gymfile'),
     createGymfile({
@@ -168,15 +175,19 @@ export async function buildXcodeProjectAsync({
         buildConfiguration,
         '--destination',
         destination,
+        ...(expoBuildDirectory
+          ? ['--derived_data_path', derivedDataPath, '--output_directory', outputDirectory]
+          : []),
       ],
       logger,
       buildLogsDirectory,
       env,
+      extraEnv,
     });
   } catch (err) {
     throw new UserError(
       'XCODE_BUILD_FAILED',
-      `The Xcode build failed. The errors are in the "${STEP_NAME}" step. Refer to "Xcode Logs" below for additional, more detailed logs.`,
+      `The Xcode build failed. The errors are in the "${stepName}" step. Refer to "Xcode Logs" below for additional, more detailed logs.`,
       { cause: err }
     );
   }

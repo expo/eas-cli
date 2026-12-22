@@ -14,6 +14,8 @@ import { ensureGradleWrapperAsync } from '../../android/gradleWrapper';
 import {
   PROJECT_SETTING_INPUT_IDS,
   StepInputs,
+  requireAndroidJob,
+  requireIosJob,
   resolveGradleSettings,
   resolveXcodeSettings,
 } from '../settings';
@@ -37,6 +39,52 @@ function createInputs(values: Record<string, string> = {}): StepInputs {
 
 beforeEach(() => {
   vol.fromJSON({ 'ios/Podfile': '', 'android/gradlew': '' }, REPOSITORY_DIRECTORY);
+});
+
+describe(requireIosJob, () => {
+  it('returns the job of an iOS build', () => {
+    const job = createTestXcodeJob();
+
+    expect(requireIosJob(createStepContext({ job }), 'eas/xcode_build')).toBe(job);
+  });
+
+  it('fails in an Android job and shows the line that skips the step there', () => {
+    expect(() =>
+      requireIosJob(createStepContext({ job: createTestGradleJob() }), 'eas/xcode_build')
+    ).toThrow(
+      `"eas/xcode_build" works only in iOS builds, and this job builds for Android. If iOS and Android jobs share this step, add this line to the step: if: \${{ success() && eas.job.platform == 'ios' }}`
+    );
+  });
+
+  it.each([
+    [
+      'with "steps"',
+      [{ uses: 'eas/xcode_build' }],
+      '"eas/xcode_build" needs the build profile, and this job has not read it yet. Add "eas/resolve_build_config" before this step, after "eas/install_node_modules".',
+    ],
+    [
+      'without "steps"',
+      undefined,
+      '"eas/xcode_build" needs the build profile. In a job without "steps", EAS reads the profile after the hook that has this step. Write the "steps" of the job, and put this step after "eas/resolve_build_config".',
+    ],
+  ])(
+    'fails in a job %s that has not read the build profile yet',
+    (_description, steps, message) => {
+      const job = { ...createTestIosJob(), type: Workflow.UNKNOWN, steps };
+
+      expect(() => requireIosJob(createStepContext({ job }), 'eas/xcode_build')).toThrow(message);
+    }
+  );
+});
+
+describe(requireAndroidJob, () => {
+  it('fails in an iOS job', () => {
+    expect(() =>
+      requireAndroidJob(createStepContext({ job: createTestXcodeJob() }), 'eas/gradle_build')
+    ).toThrow(
+      `"eas/gradle_build" works only in Android builds, and this job builds for iOS. If iOS and Android jobs share this step, add this line to the step: if: \${{ success() && eas.job.platform == 'android' }}`
+    );
+  });
 });
 
 describe(resolveXcodeSettings, () => {
