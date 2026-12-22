@@ -105,9 +105,9 @@ export function resolveWorkflowRunGitInput({
     return undefined;
   }
   const normalizedCommitHash = commitHash.toLowerCase();
-  if (!/^[0-9a-f]{40}$/.test(normalizedCommitHash)) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(normalizedCommitHash)) {
     throw new Error(
-      `--git-commit-hash must be the full 40-character commit SHA, got "${commitHash}".`
+      `--git-commit-hash must be the full commit SHA (40 characters, or 64 in SHA-256 repositories), got "${commitHash}".`
     );
   }
   return { branch, commitHash: normalizedCommitHash };
@@ -155,7 +155,7 @@ export default class WorkflowRun extends EasCommand {
     }),
     'git-commit-hash': Flags.string({
       description:
-        "Full 40-character SHA of the commit the uploaded project comes from. The commit must exist in the project's linked GitHub repository. Requires --git-branch. Cannot be used with --ref.",
+        "Full SHA of the commit the uploaded project comes from. The commit must exist in the project's linked GitHub repository. Requires --git-branch. Cannot be used with --ref.",
       summary: 'Git commit of the uploaded project',
       dependsOn: ['git-branch'],
       exclusive: ['ref'],

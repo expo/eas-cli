@@ -102,6 +102,8 @@ describe(normalizeGitRef, () => {
     expect(normalizeGitRef('5F2B3C4D5E6F708192A3B4C5D6E7F8091A2B3C4D')).toBe(
       '5F2B3C4D5E6F708192A3B4C5D6E7F8091A2B3C4D'
     );
+    const sha256CommitHash = 'a1'.repeat(32);
+    expect(normalizeGitRef(sha256CommitHash)).toBe(sha256CommitHash);
   });
 
   it('qualifies a short SHA-looking branch name, which git treats as a branch too', () => {
