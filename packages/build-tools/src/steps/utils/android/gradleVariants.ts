@@ -6,4 +6,6 @@ export const GradleVariantZ = z.object({
   variant: z.string(),
 });
 
+export type GradleVariant = z.output<typeof GradleVariantZ>;
+
 export const GradleVariantsZ = z.array(GradleVariantZ);

@@ -12,15 +12,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { AppMetadata } from './updateRemoteBuildMetadata';
 import { parseAaptOutput } from './updateResolvedVersion';
 import { throwIfToolDidNotFinish } from '../../utils/processes';
 import { AndroidArtifactType, detectAndroidArtifactTypeAsync } from '../utils/android/appArtifact';
 
-interface ArtifactInfo {
-  appName?: string;
-  applicationIdentifier?: string;
-  appVersion?: string;
-  appBuildVersion?: string;
+interface ArtifactInfo extends AppMetadata {
   debuggable: boolean;
 }
 
@@ -102,133 +99,153 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
       BuildStepOutput.createProvider({ id: 'build_number', required: false }),
     ],
     fn: async (stepsCtx, { inputs, outputs }) => {
-      const artifactPaths = (inputs.artifact_paths.value as string).split('\n').filter(Boolean);
-      const expectedArtifactType =
-        ARTIFACT_TYPE_BY_DISTRIBUTION[inputs.distribution.value as Distribution];
-      const expectedIdentifier = inputs.expected_identifier.value as string | undefined;
-      const expectedCertificateSha256 = inputs.expected_certificate_sha256.value as
-        | string
-        | undefined;
-      const expectedBuildNumber = inputs.expected_build_number.value as string | undefined;
-
-      const artifacts: Artifact[] = [];
-      for (const artifactPath of artifactPaths) {
-        const artifactName = path.relative(stepsCtx.global.projectTargetDirectory, artifactPath);
-        const artifactType = await detectAndroidArtifactTypeAsync(artifactPath);
-        artifacts.push({
-          path: artifactPath,
-          name: artifactName,
-          type: artifactType,
-          info:
-            artifactType === 'aab'
-              ? await readAabInfoAsync(artifactPath)
-              : await readApkInfoAsync(artifactPath),
-        });
-      }
-
-      const applicationIdentifiers = new Set(
-        artifacts.map(({ info }) => info.applicationIdentifier)
+      const [{ appName, appIdentifier, appVersion, appBuildVersion }] = await verifyAndroidAppAsync(
+        {
+          artifactPaths: (inputs.artifact_paths.value as string).split('\n').filter(Boolean),
+          distribution: inputs.distribution.value as Distribution,
+          expectedIdentifier: inputs.expected_identifier.value as string | undefined,
+          expectedCertificateSha256: inputs.expected_certificate_sha256.value as string | undefined,
+          expectedBuildNumber: inputs.expected_build_number.value as string | undefined,
+          repositoryDirectory: stepsCtx.global.projectTargetDirectory,
+          logger: stepsCtx.logger,
+        }
       );
-      if (applicationIdentifiers.size > 1) {
-        throw new UserError(
-          'ANDROID_ARTIFACTS_OF_SEVERAL_APPLICATIONS',
-          `The build produced artifacts of more than one application: ${artifacts
-            .map(({ name, info }) => `"${name}" (${info.applicationIdentifier})`)
-            .join(
-              ', '
-            )}. A build job builds one application. Set "gradle_command" to a task that names one module and one variant, such as ":app:${
-            expectedArtifactType === 'aab' ? 'bundle' : 'assemble'
-          }PaidRelease". To build another application, add a build job for it.`
-        );
-      }
-      const [applicationIdentifier] = applicationIdentifiers;
-      if (expectedIdentifier && applicationIdentifier !== expectedIdentifier) {
-        throw new UserError(
-          'ANDROID_ARTIFACT_IDENTIFIER_MISMATCH',
-          `The build produced the application "${applicationIdentifier}", but "app_identifier" is "${expectedIdentifier}". Set "app_identifier" to "${applicationIdentifier}", or set "gradle_command" to the task that builds "${expectedIdentifier}".`
-        );
-      }
-
-      for (const artifact of artifacts) {
-        if (artifact.type !== expectedArtifactType) {
-          stepsCtx.logger.warn(
-            artifact.type === 'apk'
-              ? `The build artifact "${artifact.name}" is an APK, and a build with "distribution: store" is expected to produce AABs. To build AABs only, set "gradle_command" to a bundle task, such as "bundleRelease". To build APKs, set "distribution: internal".`
-              : `The build artifact "${artifact.name}" is an AAB, and a build with "distribution: internal" is expected to produce APKs, because a device cannot install an AAB. To build APKs only, set "gradle_command" to an assemble task, such as "assembleRelease". To build AABs, set "distribution: store".`
-          );
-        } else if (artifact.type === 'aab' && artifact.info.debuggable) {
-          stepsCtx.logger.warn(
-            `The build artifact "${artifact.name}" is debuggable, and Google Play does not accept a debuggable AAB. Set "gradle_command" to the bundle task of a variant that is not debuggable, such as "bundleRelease".`
-          );
-        }
-
-        const certificateSha256s = await readCertificateSha256sAsync(stepsCtx.logger, artifact);
-        if (expectedCertificateSha256) {
-          if (certificateSha256s.length === 0) {
-            throw new UserError(
-              'ANDROID_ARTIFACT_SIGNATURE_NOT_VERIFIED',
-              `EAS could not verify a signature in the build artifact "${artifact.name}". ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
-            );
-          }
-          if (!certificateSha256s.includes(expectedCertificateSha256)) {
-            throw new UserError(
-              'ANDROID_ARTIFACT_CERTIFICATE_MISMATCH',
-              `The build artifact "${artifact.name}" is signed with the certificate ${certificateSha256s.join(', ')} (SHA-256), and the certificate of the keystore stored on EAS is ${expectedCertificateSha256}. ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
-            );
-          }
-        } else if (certificateSha256s.length === 0) {
-          stepsCtx.logger.warn(
-            `EAS could not verify a signature in the build artifact "${artifact.name}", ${
-              artifact.type === 'aab'
-                ? 'and an AAB must be signed before it is uploaded to Google Play. With "credentials: none" the project signs the build: add a signing configuration to the build type'
-                : 'and a device installs only an APK with a valid signature. With "credentials: none" the project signs the build: add a signing configuration to the build type, set "gradle_command" to a debug task such as "assembleDebug"'
-            }, or set "credentials: remote" to sign with the keystore stored on EAS.`
-          );
-        }
-        if (
-          artifact.type === 'aab' &&
-          certificateSha256s.length > 0 &&
-          (await hasUnsignedEntriesAsync(artifact.path))
-        ) {
-          const message = `The build artifact "${artifact.name}" has files that its signature does not cover. Most likely a task of the Gradle build changed the AAB after the Android Gradle plugin signed it. Remove that task, or run it before the signing task, such as "signReleaseBundle". To find the files, run "jarsigner -verify -verbose" on the AAB.`;
-          if (expectedCertificateSha256) {
-            throw new UserError('ANDROID_ARTIFACT_PARTIALLY_SIGNED', message);
-          }
-          stepsCtx.logger.warn(message);
-        }
-
-        if (expectedBuildNumber && artifact.info.appBuildVersion !== expectedBuildNumber) {
-          stepsCtx.logger.warn(
-            `EAS set the version code to ${expectedBuildNumber}, but the build artifact "${artifact.name}" has ${
-              artifact.info.appBuildVersion ?? 'no version code'
-            }. The build of the project does not use the number that EAS set. To use the version code that EAS set, remove the code in the Gradle build files that sets the version code of a build output, such as "versionCodeOverride". To build with the version code of the project, set "auto_increment: false".`
-          );
-        }
-        stepsCtx.logger.info(
-          `Checked "${artifact.name}": ${artifact.info.applicationIdentifier}${
-            artifact.info.debuggable ? ' (debuggable)' : ''
-          }, ${
-            certificateSha256s.length === 0
-              ? 'signature not verified'
-              : `signed with the certificate ${certificateSha256s.join(', ')} (SHA-256)`
-          }.`
-        );
-      }
-
-      const [firstArtifact] = artifacts;
-      outputs.app_name.set(firstArtifact.info.appName);
-      outputs.application_identifier.set(applicationIdentifier);
-      outputs.app_version.set(firstArtifact.info.appVersion);
-      outputs.build_number.set(firstArtifact.info.appBuildVersion);
+      outputs.app_name.set(appName);
+      outputs.application_identifier.set(appIdentifier);
+      outputs.app_version.set(appVersion);
+      outputs.build_number.set(appBuildVersion);
     },
   });
+}
+
+export async function verifyAndroidAppAsync({
+  artifactPaths,
+  distribution,
+  expectedIdentifier,
+  expectedCertificateSha256,
+  expectedBuildNumber,
+  repositoryDirectory,
+  logger,
+}: {
+  artifactPaths: string[];
+  distribution: Distribution;
+  expectedIdentifier?: string;
+  expectedCertificateSha256?: string;
+  expectedBuildNumber?: string;
+  repositoryDirectory: string;
+  logger: bunyan;
+}): Promise<ArtifactInfo[]> {
+  const expectedArtifactType = ARTIFACT_TYPE_BY_DISTRIBUTION[distribution];
+  const artifacts: Artifact[] = [];
+  for (const artifactPath of artifactPaths) {
+    const artifactName = path.relative(repositoryDirectory, artifactPath);
+    const artifactType = await detectAndroidArtifactTypeAsync(artifactPath);
+    artifacts.push({
+      path: artifactPath,
+      name: artifactName,
+      type: artifactType,
+      info:
+        artifactType === 'aab'
+          ? await readAabInfoAsync(artifactPath)
+          : await readApkInfoAsync(artifactPath),
+    });
+  }
+
+  const applicationIdentifiers = new Set(artifacts.map(({ info }) => info.appIdentifier));
+  if (applicationIdentifiers.size > 1) {
+    throw new UserError(
+      'ANDROID_ARTIFACTS_OF_SEVERAL_APPLICATIONS',
+      `The build produced artifacts of more than one application: ${artifacts
+        .map(({ name, info }) => `"${name}" (${info.appIdentifier})`)
+        .join(
+          ', '
+        )}. A build job builds one application. Set "gradle_command" to a task that names one module and one variant, such as ":app:${
+        expectedArtifactType === 'aab' ? 'bundle' : 'assemble'
+      }PaidRelease". To build another application, add a build job for it.`
+    );
+  }
+  const [applicationIdentifier] = applicationIdentifiers;
+  if (expectedIdentifier && applicationIdentifier !== expectedIdentifier) {
+    throw new UserError(
+      'ANDROID_ARTIFACT_IDENTIFIER_MISMATCH',
+      `The build produced the application "${applicationIdentifier}", but "app_identifier" is "${expectedIdentifier}". Set "app_identifier" to "${applicationIdentifier}", or set "gradle_command" to the task that builds "${expectedIdentifier}".`
+    );
+  }
+
+  for (const artifact of artifacts) {
+    if (artifact.type !== expectedArtifactType) {
+      logger.warn(
+        artifact.type === 'apk'
+          ? `The build artifact "${artifact.name}" is an APK, and a build with "distribution: store" is expected to produce AABs. To build AABs only, set "gradle_command" to a bundle task, such as "bundleRelease". To build APKs, set "distribution: internal".`
+          : `The build artifact "${artifact.name}" is an AAB, and a build with "distribution: internal" is expected to produce APKs, because a device cannot install an AAB. To build APKs only, set "gradle_command" to an assemble task, such as "assembleRelease". To build AABs, set "distribution: store".`
+      );
+    } else if (artifact.type === 'aab' && artifact.info.debuggable) {
+      logger.warn(
+        `The build artifact "${artifact.name}" is debuggable, and Google Play does not accept a debuggable AAB. Set "gradle_command" to the bundle task of a variant that is not debuggable, such as "bundleRelease".`
+      );
+    }
+
+    const certificateSha256s = await readCertificateSha256sAsync(logger, artifact);
+    if (expectedCertificateSha256) {
+      if (certificateSha256s.length === 0) {
+        throw new UserError(
+          'ANDROID_ARTIFACT_SIGNATURE_NOT_VERIFIED',
+          `EAS could not verify a signature in the build artifact "${artifact.name}". ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
+        );
+      }
+      if (!certificateSha256s.includes(expectedCertificateSha256)) {
+        throw new UserError(
+          'ANDROID_ARTIFACT_CERTIFICATE_MISMATCH',
+          `The build artifact "${artifact.name}" is signed with the certificate ${certificateSha256s.join(', ')} (SHA-256), and the certificate of the keystore stored on EAS is ${expectedCertificateSha256}. ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
+        );
+      }
+    } else if (certificateSha256s.length === 0) {
+      logger.warn(
+        `EAS could not verify a signature in the build artifact "${artifact.name}", ${
+          artifact.type === 'aab'
+            ? 'and an AAB must be signed before it is uploaded to Google Play. With "credentials: none" the project signs the build: add a signing configuration to the build type'
+            : 'and a device installs only an APK with a valid signature. With "credentials: none" the project signs the build: add a signing configuration to the build type, set "gradle_command" to a debug task such as "assembleDebug"'
+        }, or set "credentials: remote" to sign with the keystore stored on EAS.`
+      );
+    }
+    if (
+      artifact.type === 'aab' &&
+      certificateSha256s.length > 0 &&
+      (await hasUnsignedEntriesAsync(artifact.path))
+    ) {
+      const message = `The build artifact "${artifact.name}" has files that its signature does not cover. Most likely a task of the Gradle build changed the AAB after the Android Gradle plugin signed it. Remove that task, or run it before the signing task, such as "signReleaseBundle". To find the files, run "jarsigner -verify -verbose" on the AAB.`;
+      if (expectedCertificateSha256) {
+        throw new UserError('ANDROID_ARTIFACT_PARTIALLY_SIGNED', message);
+      }
+      logger.warn(message);
+    }
+
+    if (expectedBuildNumber && artifact.info.appBuildVersion !== expectedBuildNumber) {
+      logger.warn(
+        `EAS set the version code to ${expectedBuildNumber}, but the build artifact "${artifact.name}" has ${
+          artifact.info.appBuildVersion ?? 'no version code'
+        }. The build of the project does not use the number that EAS set. To use the version code that EAS set, remove the code in the Gradle build files that sets the version code of a build output, such as "versionCodeOverride". To build with the version code of the project, set "auto_increment: false".`
+      );
+    }
+    logger.info(
+      `Checked "${artifact.name}": ${artifact.info.appIdentifier}${
+        artifact.info.debuggable ? ' (debuggable)' : ''
+      }, ${
+        certificateSha256s.length === 0
+          ? 'signature not verified'
+          : `signed with the certificate ${certificateSha256s.join(', ')} (SHA-256)`
+      }.`
+    );
+  }
+
+  return artifacts.map(({ info }) => info);
 }
 
 async function readApkInfoAsync(apkPath: string): Promise<ArtifactInfo> {
   const badging = await dumpArtifactAsync(apkPath, 'aapt2', ['dump', 'badging', apkPath]);
   return {
     appName: /^application-label:'(.*)'$/m.exec(badging)?.[1],
-    applicationIdentifier: /^package: name='([^']+)'/m.exec(badging)?.[1],
+    appIdentifier: /^package: name='([^']+)'/m.exec(badging)?.[1],
     ...parseAaptOutput(badging),
     debuggable: /^application-debuggable$/m.test(badging),
   };
@@ -247,7 +264,7 @@ async function readAabInfoAsync(aabPath: string): Promise<ArtifactInfo> {
   const label = manifest?.application?.['@_android:label'];
   return {
     appName: label === undefined ? undefined : await resolveAabLabelAsync(aabPath, label),
-    applicationIdentifier: manifest?.['@_package'],
+    appIdentifier: manifest?.['@_package'],
     appVersion: manifest?.['@_android:versionName'],
     appBuildVersion: manifest?.['@_android:versionCode'],
     debuggable: manifest?.application?.['@_android:debuggable'] === 'true',

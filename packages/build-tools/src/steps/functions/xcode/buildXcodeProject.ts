@@ -2,6 +2,7 @@ import { UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
+  BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
   BuildStepOutput,
@@ -14,7 +15,10 @@ import path from 'node:path';
 
 import { GymfileArchiveTemplate } from '../../../templates/GymfileArchive';
 import { GymfileSimulatorTemplate } from '../../../templates/GymfileSimulator';
-import { InstalledIosCredentialsZ } from '../../utils/ios/credentials/installedCredentials';
+import {
+  InstalledIosCredentials,
+  InstalledIosCredentialsZ,
+} from '../../utils/ios/credentials/installedCredentials';
 import { DistributionType } from '../../utils/ios/credentials/provisioningProfile';
 import { runFastlaneGym } from '../../utils/ios/fastlane';
 import {
@@ -79,100 +83,137 @@ export function createBuildXcodeProjectBuildFunction(): BuildFunction {
     ],
     outputProviders: [BuildStepOutput.createProvider({ id: 'archive_path', required: true })],
     fn: async (stepsCtx, { inputs, outputs, env }) => {
-      const projectFilePath = inputs.project_file.value as string;
-      const scheme = inputs.scheme.value as string;
-      const buildConfiguration = inputs.build_configuration.value as string;
-      const destination = inputs.destination.value as string;
+      const { logger, workingDirectory, global } = stepsCtx;
       const [applicationTarget] = XcodeTargetsWithBundleIdentifierZ.parse(inputs.targets.value);
-
-      const exportOptions =
-        inputs.installed_credentials.value === undefined
-          ? undefined
-          : await resolveExportOptionsAsync(stepsCtx.logger, {
-              installedCredentials: inputs.installed_credentials.value,
-              applicationTargetName: applicationTarget.name,
-              entitlementsPath: inputs.entitlements_path.value as string | undefined,
-            });
-
-      const buildDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'xcode-build-'));
-      const derivedDataPath = path.join(buildDirectory, 'derived-data');
-      const outputDirectory = path.join(buildDirectory, 'output');
-      await fs.promises.writeFile(
-        path.join(buildDirectory, 'Gymfile'),
-        createGymfile({
-          scheme,
-          buildConfiguration,
-          destination,
-          derivedDataPath,
-          outputDirectory,
-          resultBundlePath: path.join(buildDirectory, 'build.xcresult'),
-          logsDirectory: stepsCtx.global.buildLogsDirectory,
-          exportOptions,
+      outputs.archive_path.set(
+        await buildXcodeProjectAsync({
+          workingDirectory,
+          projectFilePath: inputs.project_file.value as string,
+          scheme: inputs.scheme.value as string,
+          buildConfiguration: inputs.build_configuration.value as string,
+          destination: inputs.destination.value as string,
+          applicationTargetName: applicationTarget.name,
+          exportOptions:
+            inputs.installed_credentials.value === undefined
+              ? undefined
+              : await resolveExportOptionsAsync({
+                  installedCredentials: InstalledIosCredentialsZ.parse(
+                    inputs.installed_credentials.value
+                  ),
+                  applicationTargetName: applicationTarget.name,
+                  entitlementsPath: inputs.entitlements_path.value as string | undefined,
+                  logger,
+                }),
+          buildLogsDirectory: global.buildLogsDirectory,
+          env,
+          logger,
         })
       );
-      await fs.promises.mkdir(stepsCtx.global.buildLogsDirectory, { recursive: true });
-      try {
-        await runFastlaneGym({
-          workingDir: stepsCtx.workingDirectory,
-          gymfileDirectory: buildDirectory,
-          // fastlane takes an option from the command line before a GYM_* environment variable
-          // and before the Gymfile.
-          gymArgs: [
-            isWorkspace(projectFilePath) ? '--workspace' : '--project',
-            projectFilePath,
-            '--scheme',
-            scheme,
-            '--configuration',
-            buildConfiguration,
-            '--destination',
-            destination,
-          ],
-          logger: stepsCtx.logger,
-          buildLogsDirectory: stepsCtx.global.buildLogsDirectory,
-          env,
-        });
-      } catch (err) {
-        throw new UserError(
-          'XCODE_BUILD_FAILED',
-          `The Xcode build failed. The errors are in the "${STEP_NAME}" step. Refer to "Xcode Logs" below for additional, more detailed logs.`,
-          { cause: err }
-        );
-      }
-
-      const archivePath = exportOptions
-        ? (await fg('*.ipa', { cwd: outputDirectory, absolute: true }))[0]
-        : await readSimulatorAppPathAsync(applicationTarget.name, {
-            projectFilePath,
-            scheme,
-            buildConfiguration,
-            destination,
-            derivedDataPath,
-            env,
-            logger: stepsCtx.logger,
-          });
-      if (!archivePath || !fs.existsSync(archivePath)) {
-        throw new UserError(
-          'XCODE_NO_BUILD_OUTPUT',
-          exportOptions
-            ? `The build finished, but EAS found no ".ipa" in "${outputDirectory}". Check the Xcode logs for an export error.`
-            : `The build finished, but EAS found no app of the target "${applicationTarget.name}" at the path Xcode names for it${archivePath ? ` ("${archivePath}")` : ''}. Check in the Xcode logs which products the scheme "${scheme}" built.`
-        );
-      }
-      outputs.archive_path.set(archivePath);
     },
   });
 }
 
-async function resolveExportOptionsAsync(
-  logger: bunyan,
-  {
-    installedCredentials,
-    applicationTargetName,
-    entitlementsPath,
-  }: { installedCredentials: unknown; applicationTargetName: string; entitlementsPath?: string }
-): Promise<ExportOptions> {
-  const { keychainPath, distributionType, profileByTargetName } =
-    InstalledIosCredentialsZ.parse(installedCredentials);
+export async function buildXcodeProjectAsync({
+  workingDirectory,
+  projectFilePath,
+  scheme,
+  buildConfiguration,
+  destination,
+  applicationTargetName,
+  exportOptions,
+  buildLogsDirectory,
+  env,
+  logger,
+}: {
+  workingDirectory: string;
+  projectFilePath: string;
+  scheme: string;
+  buildConfiguration: string;
+  destination: string;
+  applicationTargetName: string;
+  exportOptions?: ExportOptions;
+  buildLogsDirectory: string;
+  env: BuildStepEnv;
+  logger: bunyan;
+}): Promise<string> {
+  const buildDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'xcode-build-'));
+  const derivedDataPath = path.join(buildDirectory, 'derived-data');
+  const outputDirectory = path.join(buildDirectory, 'output');
+  await fs.promises.writeFile(
+    path.join(buildDirectory, 'Gymfile'),
+    createGymfile({
+      scheme,
+      buildConfiguration,
+      destination,
+      derivedDataPath,
+      outputDirectory,
+      resultBundlePath: path.join(buildDirectory, 'build.xcresult'),
+      logsDirectory: buildLogsDirectory,
+      exportOptions,
+    })
+  );
+  await fs.promises.mkdir(buildLogsDirectory, { recursive: true });
+  try {
+    await runFastlaneGym({
+      workingDir: workingDirectory,
+      gymfileDirectory: buildDirectory,
+      // fastlane takes an option from the command line before a GYM_* environment variable
+      // and before the Gymfile.
+      gymArgs: [
+        isWorkspace(projectFilePath) ? '--workspace' : '--project',
+        projectFilePath,
+        '--scheme',
+        scheme,
+        '--configuration',
+        buildConfiguration,
+        '--destination',
+        destination,
+      ],
+      logger,
+      buildLogsDirectory,
+      env,
+    });
+  } catch (err) {
+    throw new UserError(
+      'XCODE_BUILD_FAILED',
+      `The Xcode build failed. The errors are in the "${STEP_NAME}" step. Refer to "Xcode Logs" below for additional, more detailed logs.`,
+      { cause: err }
+    );
+  }
+
+  const archivePath = exportOptions
+    ? (await fg('*.ipa', { cwd: outputDirectory, absolute: true }))[0]
+    : await readSimulatorAppPathAsync(applicationTargetName, {
+        projectFilePath,
+        scheme,
+        buildConfiguration,
+        destination,
+        derivedDataPath,
+        env,
+        logger,
+      });
+  if (!archivePath || !fs.existsSync(archivePath)) {
+    throw new UserError(
+      'XCODE_NO_BUILD_OUTPUT',
+      exportOptions
+        ? `The build finished, but EAS found no ".ipa" in "${outputDirectory}". Check the Xcode logs for an export error.`
+        : `The build finished, but EAS found no app of the target "${applicationTargetName}" at the path Xcode names for it${archivePath ? ` ("${archivePath}")` : ''}. Check in the Xcode logs which products the scheme "${scheme}" built.`
+    );
+  }
+  return archivePath;
+}
+
+export async function resolveExportOptionsAsync({
+  installedCredentials: { keychainPath, distributionType, profileByTargetName },
+  applicationTargetName,
+  entitlementsPath,
+  logger,
+}: {
+  installedCredentials: InstalledIosCredentials;
+  applicationTargetName: string;
+  entitlementsPath?: string;
+  logger: bunyan;
+}): Promise<ExportOptions> {
   return {
     keychainPath,
     distributionType,
