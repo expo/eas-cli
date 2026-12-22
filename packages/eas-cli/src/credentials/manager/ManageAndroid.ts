@@ -1,5 +1,3 @@
-import { Platform } from '@expo/eas-build-job';
-import { BuildProfile } from '@expo/eas-json';
 import assert from 'assert';
 
 import { ActionInfo, AndroidActionType, Scope } from './Actions';
@@ -15,10 +13,9 @@ import {
 import { CreateAndroidBuildCredentials } from './CreateAndroidBuildCredentials';
 import { Action, PressAnyKeyToContinue } from './HelperActions';
 import { SelectExistingAndroidBuildCredentials } from './SelectAndroidBuildCredentials';
-import { SelectBuildProfileFromEasJson } from './SelectBuildProfileFromEasJson';
 import { SetDefaultAndroidKeystore } from './SetDefaultAndroidKeystore';
 import Log, { learnMore } from '../../log';
-import { GradleBuildContext, resolveGradleBuildContextAsync } from '../../project/android/gradle';
+import { GradleBuildContext } from '../../project/android/gradle';
 import { promptAsync } from '../../prompts';
 import { AssignFcm } from '../android/actions/AssignFcm';
 import { AssignGoogleServiceAccountKeyForFcmV1 } from '../android/actions/AssignGoogleServiceAccountKeyForFcmV1';
@@ -40,70 +37,38 @@ import { SetUpGoogleServiceAccountKeyForFcmV1 } from '../android/actions/SetUpGo
 import { SetUpGoogleServiceAccountKeyForSubmissions } from '../android/actions/SetUpGoogleServiceAccountKeyForSubmissions';
 import { UpdateCredentialsJson } from '../android/actions/UpdateCredentialsJson';
 import { UseExistingGoogleServiceAccountKey } from '../android/actions/UseExistingGoogleServiceAccountKey';
-import {
-  displayAndroidAppCredentials,
-  displayEmptyAndroidCredentials,
-} from '../android/utils/printCredentials';
-import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
+import { createAndroidProjectContextAsync } from '../android/projectContext';
+import { displayAndroidAppCredentials } from '../android/utils/printCredentials';
+import { CredentialsContext } from '../context';
 import { AndroidPackageNotDefinedError } from '../errors';
 
 export class ManageAndroid {
   constructor(
     protected callingAction: Action,
-    protected projectDir: string
+    protected projectDir: string,
+    private readonly profileName?: string
   ) {}
 
   async runAsync(currentActions: ActionInfo[] = highLevelActions): Promise<void> {
-    const hasProjectContext = !!this.callingAction.projectInfo;
-    const buildProfile = hasProjectContext
-      ? await new SelectBuildProfileFromEasJson(this.projectDir, Platform.ANDROID).runAsync()
-      : null;
-    let projectInfo: CredentialsContextProjectInfo | null = null;
-    if (hasProjectContext) {
-      const { exp, projectId } = await this.callingAction.getDynamicPrivateProjectConfigAsync({
-        env: buildProfile?.env,
-      });
-      projectInfo = { exp, projectId };
-    }
-    const ctx = new CredentialsContext({
-      projectDir: process.cwd(),
-      projectInfo,
-      user: this.callingAction.actor,
-      graphqlClient: this.callingAction.graphqlClient,
-      analytics: this.callingAction.analytics,
-      env: buildProfile?.env,
+    const { ctx, gradleContext } = await createAndroidProjectContextAsync(this.callingAction, {
+      projectDir: this.projectDir,
+      profileName: this.profileName,
       nonInteractive: false,
-      vcsClient: this.callingAction.vcsClient,
     });
-
-    let gradleContext;
-    if (ctx.hasProjectContext) {
-      assert(buildProfile, 'buildProfile must be defined in a project context');
-      gradleContext = await this.createProjectContextAsync(ctx, buildProfile);
-    }
 
     while (true) {
       try {
-        if (ctx.hasProjectContext) {
-          const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
-          const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
-            ctx.graphqlClient,
-            appLookupParams
-          );
-          if (!appCredentials) {
-            displayEmptyAndroidCredentials(appLookupParams);
-          } else {
-            displayAndroidAppCredentials({ appLookupParams, appCredentials });
-          }
+        const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
+        const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
+          ctx.graphqlClient,
+          appLookupParams
+        );
+        displayAndroidAppCredentials({ appLookupParams, appCredentials });
 
-          // copy legacy credentials if user is new to EAS and has legacy credentials
-          const canCopyLegacyCredentials = await canCopyLegacyCredentialsAsync(
-            ctx,
-            appLookupParams
-          );
-          if (canCopyLegacyCredentials) {
-            await promptUserAndCopyLegacyCredentialsAsync(ctx, appLookupParams);
-          }
+        // copy legacy credentials if user is new to EAS and has legacy credentials
+        const canCopyLegacyCredentials = await canCopyLegacyCredentialsAsync(ctx, appLookupParams);
+        if (canCopyLegacyCredentials) {
+          await promptUserAndCopyLegacyCredentialsAsync(ctx, appLookupParams);
         }
         const { action: chosenAction } = await promptAsync({
           type: 'select',
@@ -166,14 +131,6 @@ export class ManageAndroid {
       }
       await new PressAnyKeyToContinue().runAsync();
     }
-  }
-
-  protected async createProjectContextAsync(
-    ctx: CredentialsContext,
-    buildProfile: BuildProfile<Platform.ANDROID>
-  ): Promise<GradleBuildContext | undefined> {
-    assert(ctx.hasProjectContext, 'createProjectContextAsync: must have project context.');
-    return await resolveGradleBuildContextAsync(ctx.projectDir, buildProfile, ctx.vcsClient);
   }
 
   protected async runProjectSpecificActionAsync(

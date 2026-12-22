@@ -14,18 +14,6 @@ import formatFields from '../../../utils/formatFields';
 import { sortBuildCredentials } from '../actions/BuildCredentialsUtils';
 import { AppLookupParams } from '../api/GraphqlClient';
 
-export function displayEmptyAndroidCredentials(appLookupParams: AppLookupParams): void {
-  const { projectName, androidApplicationIdentifier } = appLookupParams;
-  const fields = [
-    { label: 'Android Credentials', value: '' },
-    { label: 'Project', value: projectName },
-    { label: 'Application Identifier', value: androidApplicationIdentifier },
-  ];
-  Log.log(formatFields(fields, { labelFormat: chalk.cyan.bold }));
-  Log.log(formatFields([{ label: 'No credentials set up yet!', value: '' }]));
-  Log.newLine();
-}
-
 function displayAndroidFcmCredentials(appCredentials: CommonAndroidAppCredentialsFragment): void {
   const maybeFcm = appCredentials.androidFcm;
   Log.log(
@@ -205,6 +193,9 @@ export function displayAndroidAppCredentials({
     { label: 'Application Identifier', value: androidApplicationIdentifier },
   ];
   Log.log(formatFields(fields, { labelFormat: chalk.cyan.bold }));
+  if (!appCredentials) {
+    Log.log(formatFields([{ label: 'No credentials set up yet!', value: '' }]));
+  }
   Log.newLine();
 
   if (appCredentials) {

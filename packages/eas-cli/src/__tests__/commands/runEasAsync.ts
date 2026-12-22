@@ -1,0 +1,180 @@
+import * as expoConfig from '@expo/config/build/Config';
+import { EasJson } from '@expo/eas-json';
+import fs from 'fs-extra';
+import { fs as memfs, vol } from 'memfs';
+import prompts, { Choice, PromptObject } from 'prompts';
+import { Readable } from 'stream';
+import { format, stripVTControlCharacters } from 'util';
+
+import { FakeEasServer } from './fakeEasServer';
+import { getMockOclifConfig } from './utils';
+import * as graphqlClient from '../../commandUtils/context/contextUtils/createGraphqlClient';
+import { testAppJson } from '../../credentials/__tests__/fixtures-constants';
+import * as json from '../../utils/json';
+
+if (fs.readFileSync !== memfs.readFileSync) {
+  throw new Error(`runEasAsync needs a fake file system. Add "jest.mock('fs');" to the test file.`);
+}
+
+// The first run in a test file loads the command and everything that it imports.
+jest.setTimeout(30_000);
+
+const projectDir = process.cwd();
+Object.assign(process.env, {
+  DISABLE_EAS_ANALYTICS: '1',
+  EAS_PROJECT_ROOT: projectDir,
+  EXPO_TOKEN: 'test-token',
+});
+
+interface Options {
+  server: FakeEasServer;
+  /** The `build` part of `eas.json`. */
+  build?: EasJson['build'];
+  /** The app config, as a function of the environment. */
+  appConfig?: (env: NodeJS.ProcessEnv) => object;
+  /** Other project files, by relative path. */
+  files?: Record<string, string>;
+  /** The current directory of the person, relative to the project. It must exist in this package. */
+  directory?: string;
+  /**
+   * What a person selects in the terminal: the message of each prompt and the title of the choice
+   * (`yes` or `no` for a confirmation), in order. Without this option, stdin is not a terminal.
+   */
+  answers?: [message: string, answer: string][];
+  /** The text that another program pipes to stdin. */
+  stdin?: string;
+}
+
+/**
+ * Runs `eas <commandId> <argv>` with the real context and error handler of the command. Only the EAS
+ * API, the terminal, the file system and the evaluation of the app config are replaced.
+ * The test fails if the prompts are not exactly the prompts in `answers`.
+ */
+export async function runEasAsync(
+  commandId: string,
+  argv: string[],
+  {
+    server,
+    build = { production: {} },
+    appConfig = () => testAppJson,
+    files,
+    directory = '.',
+    answers,
+    stdin = '',
+  }: Options
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const { default: Command } = await import(`../../commands/${commandId.replaceAll(':', '/')}`);
+
+  vol.reset();
+  vol.fromJSON(
+    { 'package.json': '{}', 'app.json': '{}', 'eas.json': JSON.stringify({ build }), ...files },
+    projectDir
+  );
+
+  // oclif keeps the text from stdin for later commands of the same process.
+  delete (globalThis as any).oclif?.stdinCache;
+
+  process.chdir(directory);
+  const output = { stdout: '', stderr: '' };
+  let exitCode: number | undefined;
+  // `utils/json` keeps the redirect of stdout as module state, so each run needs a new copy.
+  let newJson!: typeof json;
+  jest.isolateModules(() => {
+    newJson = jest.requireActual('../../utils/json');
+  });
+  const spies = [
+    jest.spyOn(graphqlClient, 'createGraphqlClient').mockReturnValue(server.graphqlClient as any),
+    jest
+      .spyOn(expoConfig, 'getConfig')
+      .mockImplementation(() => ({ exp: appConfig(process.env) }) as any),
+    jest.spyOn(json, 'enableJsonOutput').mockImplementation(newJson.enableJsonOutput),
+    jest.spyOn(json, 'printJsonOnlyOutput').mockImplementation(newJson.printJsonOnlyOutput),
+    ...(['stdout', 'stderr'] as const).map(stream =>
+      jest.spyOn(process[stream], 'write').mockImplementation(chunk => {
+        // After `process.exit`, a real process prints nothing.
+        if (exitCode === undefined) {
+          output[stream] += chunk;
+        }
+        return true;
+      })
+    ),
+    jest.spyOn(process, 'exit').mockImplementation(code => {
+      exitCode ??= Number(code ?? 0);
+      throw new Error('process.exit');
+    }),
+  ];
+  // In a terminal, the text is a key press for "Press any key to continue...".
+  const newStdin = Object.assign(Readable.from([stdin]), {
+    isTTY: !!answers,
+    setRawMode: () => {},
+  });
+  const restoreProperties = [
+    replaceProperty(process, 'stdin', newStdin),
+    ...(['log', 'warn', 'error'] as const).map(method =>
+      replaceProperty(console, method, (...args: unknown[]) => {
+        const stream = method === 'log' ? process.stdout : process.stderr;
+        stream.write(`${format(...args)}\n`);
+      })
+    ),
+  ];
+  const expectPromptsAnswered = answerPrompts(answers ?? []);
+
+  try {
+    await new Command(argv, getMockOclifConfig())._run();
+    exitCode ??= Number(process.exitCode ?? 0);
+  } catch (error: any) {
+    exitCode ??= Number(error.oclif?.exit ?? 1);
+  } finally {
+    spies.forEach(spy => {
+      spy.mockRestore();
+    });
+    restoreProperties.forEach(restore => {
+      restore();
+    });
+    process.exitCode = undefined;
+    process.chdir(projectDir);
+  }
+
+  expectPromptsAnswered();
+  return {
+    stdout: stripVTControlCharacters(output.stdout),
+    stderr: stripVTControlCharacters(output.stderr),
+    exitCode,
+  };
+}
+
+/** Replaces a property, also if the command assigns another value to it, as `src/ora.ts` does. */
+function replaceProperty<T extends object>(object: T, key: keyof T, value: unknown): () => void {
+  const original = Object.getOwnPropertyDescriptor(object, key)!;
+  Object.defineProperty(object, key, { configurable: true, get: () => value, set: () => {} });
+  return () => {
+    Object.defineProperty(object, key, original);
+  };
+}
+
+const confirmChoices: Choice[] = [
+  { title: 'yes', value: true },
+  { title: 'no', value: false },
+];
+
+function answerPrompts(answers: NonNullable<Options['answers']>): () => void {
+  const remainingAnswers = [...answers];
+  const unexpectedPrompts: unknown[] = [];
+  jest.mocked(prompts).mockImplementation(async question => {
+    const { type, name, message, choices } = question as PromptObject;
+    const [expectedMessage, answer] = remainingAnswers.shift() ?? [];
+    const choice = (type === 'confirm' ? confirmChoices : ((choices as Choice[]) ?? [])).find(
+      ({ title }) => title === answer
+    );
+    if (message !== expectedMessage || !choice) {
+      unexpectedPrompts.push(message);
+      throw new Error(`Unexpected prompt: ${message}`);
+    }
+    return { [name as string]: choice.value };
+  });
+  // The command can catch the error of a prompt. Thus the check is after the run.
+  return () => {
+    expect(unexpectedPrompts).toEqual([]);
+    expect(remainingAnswers).toEqual([]);
+  };
+}

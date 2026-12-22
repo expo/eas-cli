@@ -19,7 +19,7 @@ import {
 import * as AndroidGraphqlClient from '../android/api/GraphqlClient';
 import { Keystore } from '../android/credentials';
 
-const now = new Date();
+const now = '2024-01-01T00:00:00.000Z';
 
 export const testKeystore: Keystore = {
   keystore: testKeystoreBase64,
@@ -135,6 +135,68 @@ export const testAndroidAppCredentialsFragment: CommonAndroidAppCredentialsFragm
   googleServiceAccountKeyForSubmissions: testGoogleServiceAccountKeyFragment,
   androidAppBuildCredentialsList: [testLegacyAndroidBuildCredentialsFragment],
 };
+
+/** Each value contains `SECRET`, so a test can search for this word in the output. */
+const secrets = {
+  keystore: 'SECRET+KEYSTORE/', // valid base64
+  keystorePassword: 'SECRET-KEYSTORE-PASSWORD',
+  keyPassword: 'SECRET-KEY-PASSWORD',
+  credential: 'SECRET-FCM-API-KEY',
+  // Stands for a secret that someone adds to a GraphQL fragment later.
+  addedLater: 'SECRET-ADDED-LATER',
+};
+
+/** Creates build credentials with `SECRET` in each secret field. */
+export function createBuildCredentials(
+  name: string,
+  overrides: Partial<AndroidAppBuildCredentialsFragment> = {}
+): AndroidAppBuildCredentialsFragment {
+  return {
+    ...testAndroidBuildCredentialsFragment,
+    ...secrets,
+    id: `${name}-id`,
+    name,
+    isDefault: false,
+    androidKeystore: { ...testJksAndroidKeystoreFragment, ...secrets, keyAlias: `${name}-alias` },
+    ...overrides,
+  };
+}
+
+/** Creates app credentials with `SECRET` in each secret field. */
+export function createAppCredentials(
+  overrides: Partial<CommonAndroidAppCredentialsFragment> = {}
+): CommonAndroidAppCredentialsFragment {
+  return {
+    ...testAndroidAppCredentialsFragment,
+    ...secrets,
+    androidFcm: { ...testLegacyAndroidFcmFragment, ...secrets },
+    googleServiceAccountKeyForFcmV1: null,
+    googleServiceAccountKeyForSubmissions: { ...testGoogleServiceAccountKeyFragment, ...secrets },
+    androidAppBuildCredentialsList: [createBuildCredentials('Main', { isDefault: true })],
+    ...overrides,
+  };
+}
+
+/** The files of a Gradle project with one flavor. */
+export function createGradleProjectFiles(
+  flavor: string,
+  applicationId: string
+): Record<string, string> {
+  return {
+    'android/app/src/main/AndroidManifest.xml': '<manifest />',
+    'android/app/build.gradle': `
+      android {
+        defaultConfig {
+          applicationId "com.example.default"
+        }
+        productFlavors {
+          ${flavor} {
+            applicationId "${applicationId}"
+          }
+        }
+      }`,
+  };
+}
 
 export function getNewAndroidApiMock(): { [key in keyof typeof AndroidGraphqlClient]?: any } {
   return {

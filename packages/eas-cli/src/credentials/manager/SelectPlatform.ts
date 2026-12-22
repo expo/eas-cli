@@ -16,7 +16,9 @@ export class SelectPlatform {
     public readonly analytics: Analytics,
     public readonly projectInfo: CredentialsContextProjectInfo | null,
     public readonly getDynamicPrivateProjectConfigAsync: DynamicConfigContextFn,
-    private readonly flagPlatform?: string
+    private readonly projectDir: string,
+    private readonly flagPlatform?: string,
+    private readonly flagProfile?: string
   ) {}
 
   async runAsync(): Promise<void> {
@@ -26,6 +28,6 @@ export class SelectPlatform {
       await new ManageIos(this, process.cwd()).runAsync();
       return;
     }
-    await new ManageAndroid(this, process.cwd()).runAsync();
+    await new ManageAndroid(this, this.projectDir, this.flagProfile).runAsync();
   }
 }

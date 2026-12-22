@@ -7,13 +7,17 @@ import { Actor } from '../../user/User';
 import { Client } from '../../vcs/vcs';
 import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
 
-export interface Action<T = void> {
+/** The values from the context of a command that the credentials code needs. */
+export interface CredentialsCommandContext {
   actor: Actor;
   graphqlClient: ExpoGraphqlClient;
   analytics: Analytics;
   vcsClient: Client;
-  projectInfo: CredentialsContextProjectInfo | null;
   getDynamicPrivateProjectConfigAsync: DynamicConfigContextFn;
+}
+
+export interface Action<T = void> extends CredentialsCommandContext {
+  projectInfo: CredentialsContextProjectInfo | null;
   runAsync(ctx: CredentialsContext): Promise<T>;
 }
 

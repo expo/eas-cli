@@ -39,7 +39,7 @@ export class DownloadKeystore {
     const projectFullName = formatProjectFullName(this.options.app);
     const keystorePath = this.options?.outputPath ?? `${projectFullName.replace('/', '__')}.jks`;
 
-    await maybeRenameExistingFileAsync(ctx.projectDir, keystorePath);
+    await maybeRenameExistingFileAsync(process.cwd(), keystorePath);
 
     Log.log(`Saving Keystore to ${keystorePath}`);
     await fs.writeFile(keystorePath, keystore.keystore, 'base64');

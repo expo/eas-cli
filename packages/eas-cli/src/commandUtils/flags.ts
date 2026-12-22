@@ -32,6 +32,15 @@ export function resolveNonInteractiveAndJsonFlags(flags: {
   return { json, nonInteractive };
 }
 
+export const CredentialsBuildProfileFlag = {
+  profile: Flags.string({
+    char: 'e',
+    description:
+      'Name of the build profile from eas.json. Required in non-interactive mode if eas.json has more than one build profile.',
+    helpValue: 'PROFILE_NAME',
+  }),
+};
+
 export const EasEnvironmentFlagParameters = {
   description: "Environment variable's environment, e.g. 'production', 'preview', 'development'",
 };

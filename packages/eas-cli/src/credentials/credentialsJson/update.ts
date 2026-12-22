@@ -1,6 +1,7 @@
 import fs from 'fs-extra';
 import nullthrows from 'nullthrows';
 import path from 'path';
+import slash from 'slash';
 
 import { readRawAsync } from './read';
 import {
@@ -14,7 +15,6 @@ import Log from '../../log';
 import { findApplicationTarget, findTargetByName } from '../../project/ios/target';
 import zipObject from '../../utils/expodash/zipObject';
 import GitClient from '../../vcs/clients/git';
-import { Client } from '../../vcs/vcs';
 import { CredentialsContext } from '../context';
 import { App, Target, TargetCredentials } from '../ios/types';
 
@@ -38,7 +38,7 @@ export async function updateAndroidCredentialsAsync(
     rawCredentialsJson?.android?.keystore?.keystorePath ?? 'credentials/android/keystore.jks';
   Log.log(`Writing Keystore to ${keystorePath}`);
   await updateFileAsync(ctx.projectDir, keystorePath, keystore.keystore);
-  const shouldWarnKeystore = await isFileUntrackedAsync(keystorePath, ctx.vcsClient);
+  const shouldWarnKeystore = await isFileUntrackedAsync(ctx, keystorePath);
 
   const androidCredentials: Partial<CredentialsJson['android']> = {
     keystore: {
@@ -52,7 +52,7 @@ export async function updateAndroidCredentialsAsync(
   await fs.writeJson(getCredentialsJsonPath(ctx.projectDir), rawCredentialsJson, {
     spaces: 2,
   });
-  const shouldWarnCredentialsJson = await isFileUntrackedAsync('credentials.json', ctx.vcsClient);
+  const shouldWarnCredentialsJson = await isFileUntrackedAsync(ctx, 'credentials.json');
 
   const newFilePaths = [];
   if (shouldWarnKeystore) {
@@ -137,14 +137,14 @@ export async function updateIosCredentialsAsync(
 
   const newFilePaths = [];
   for (const [, targetCredentials] of Object.entries(iosCredentials)) {
-    if (await isFileUntrackedAsync(targetCredentials.distributionCertificate.path, ctx.vcsClient)) {
+    if (await isFileUntrackedAsync(ctx, targetCredentials.distributionCertificate.path)) {
       newFilePaths.push(targetCredentials.distributionCertificate.path);
     }
-    if (await isFileUntrackedAsync(targetCredentials.provisioningProfilePath, ctx.vcsClient)) {
+    if (await isFileUntrackedAsync(ctx, targetCredentials.provisioningProfilePath)) {
       newFilePaths.push(targetCredentials.provisioningProfilePath);
     }
   }
-  if (await isFileUntrackedAsync('credentials.json', ctx.vcsClient)) {
+  if (await isFileUntrackedAsync(ctx, 'credentials.json')) {
     newFilePaths.push('credentials.json');
   }
   displayUntrackedFilesWarning(newFilePaths);
@@ -291,14 +291,16 @@ async function updateFileAsync(
     await fs.remove(absolutePath);
   }
   if (base64Data) {
-    await fs.mkdirp(path.dirname(filePath));
-    await fs.writeFile(filePath, Buffer.from(base64Data, 'base64'));
+    await fs.mkdirp(path.dirname(absolutePath));
+    await fs.writeFile(absolutePath, Buffer.from(base64Data, 'base64'));
   }
 }
 
-async function isFileUntrackedAsync(path: string, vcsClient: Client): Promise<boolean> {
-  if (vcsClient instanceof GitClient) {
-    return await vcsClient.isFileUntrackedAsync(path);
+async function isFileUntrackedAsync(ctx: CredentialsContext, filePath: string): Promise<boolean> {
+  if (ctx.vcsClient instanceof GitClient) {
+    // Git prints paths relative to the current directory, with slashes also on Windows.
+    const gitPath = slash(path.relative(process.cwd(), path.resolve(ctx.projectDir, filePath)));
+    return await ctx.vcsClient.isFileUntrackedAsync(gitPath);
   }
   return false;
 }

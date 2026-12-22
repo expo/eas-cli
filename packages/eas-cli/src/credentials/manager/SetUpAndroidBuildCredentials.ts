@@ -5,6 +5,7 @@ import { AndroidActionType } from './Actions';
 import { CheckBuildProfileFlagAgainstEasJson } from './CheckBuildProfileFlagAgainstEasJson';
 import { Action } from './HelperActions';
 import { ManageAndroid } from './ManageAndroid';
+import { resolveGradleBuildContextAsync } from '../../project/android/gradle';
 import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
 
 export class SetUpAndroidBuildCredentials extends ManageAndroid {
@@ -46,7 +47,11 @@ export class SetUpAndroidBuildCredentials extends ManageAndroid {
     let gradleContext;
     if (ctx.hasProjectContext) {
       assert(buildProfile, 'buildProfile must be defined in a project context');
-      gradleContext = await this.createProjectContextAsync(ctx, buildProfile);
+      gradleContext = await resolveGradleBuildContextAsync(
+        ctx.projectDir,
+        buildProfile,
+        ctx.vcsClient
+      );
     }
 
     if (this.setUpBuildCredentialsWithProfileNameFromFlag) {
