@@ -6,10 +6,8 @@ import { IosActionType } from './Actions';
 import { CheckBuildProfileFlagAgainstEasJson } from './CheckBuildProfileFlagAgainstEasJson';
 import { Action } from './HelperActions';
 import { ManageIos } from './ManageIos';
-import { AccountFragment } from '../../graphql/generated';
-import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
-import { UserQuery } from '../../graphql/queries/UserQuery';
+import { resolveIosAppAndTargetsAsync } from '../ios/projectContext';
 
 export class SetUpIosBuildCredentials extends ManageIos {
   constructor(
@@ -50,21 +48,11 @@ export class SetUpIosBuildCredentials extends ManageIos {
 
     await ctx.bestEffortAppStoreAuthenticateAsync();
 
-    const getAccountForProjectAsync = async (projectId: string): Promise<AccountFragment> => {
-      return await getOwnerAccountForProjectIdAsync(ctx.graphqlClient, projectId);
-    };
-
-    const account = ctx.hasProjectContext
-      ? await getAccountForProjectAsync(await ctx.getProjectIdAsync())
-      : await UserQuery.requireCurrentUserPrimaryAccountAsync(ctx.graphqlClient);
-
     let app = null;
     let targets = null;
     if (ctx.hasProjectContext) {
       assert(buildProfile, 'buildProfile must be defined in project context');
-      const projectContext = await this.createProjectContextAsync(ctx, account, buildProfile);
-      app = projectContext.app;
-      targets = projectContext.targets;
+      ({ app, targets } = await resolveIosAppAndTargetsAsync(ctx, buildProfile));
     }
 
     await this.runProjectSpecificActionAsync(

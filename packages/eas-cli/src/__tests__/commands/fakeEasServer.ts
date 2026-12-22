@@ -10,6 +10,7 @@ export interface FakeEasResource {
 
 /** Stands for the EAS servers. It has one user, one app, and the resources that a test gives it. */
 export class FakeEasServer {
+  public app = testAppQueryByIdResponse;
   private readonly operations: FakeEasResource['operations'];
   private readonly failingOperations = new Set<string>();
 
@@ -17,8 +18,8 @@ export class FakeEasServer {
     this.operations = Object.assign(
       {
         CurrentUser: () => ({ meActor: jester }),
-        AppByIdQuery: () => ({ app: { byId: testAppQueryByIdResponse } }),
-        AppByFullNameQuery: () => ({ app: { byFullName: testAppQueryByIdResponse } }),
+        AppByIdQuery: () => ({ app: { byId: this.app } }),
+        AppByFullNameQuery: () => ({ app: { byFullName: this.app } }),
       },
       ...resources.map(({ operations }) => operations)
     );

@@ -3,7 +3,7 @@ import { Platform } from '@expo/eas-build-job';
 import { GradleBuildContext, resolveGradleBuildContextAsync } from '../../project/android/gradle';
 import { CredentialsContext } from '../context';
 import { CredentialsCommandContext } from '../manager/HelperActions';
-import { SelectBuildProfileFromEasJson } from '../manager/SelectBuildProfileFromEasJson';
+import { ProjectContextOptions, createCredentialsContextAsync } from '../projectContext';
 
 export interface AndroidProjectContext {
   ctx: CredentialsContext;
@@ -16,33 +16,17 @@ export interface AndroidProjectContext {
  */
 export async function createAndroidProjectContextAsync(
   commandContext: CredentialsCommandContext,
-  options: {
-    projectDir: string;
-    /** Value of the `--profile` flag. */
-    profileName?: string;
-    nonInteractive: boolean;
-  }
+  options: ProjectContextOptions
 ): Promise<AndroidProjectContext> {
-  const { actor, graphqlClient, analytics, vcsClient } = commandContext;
-  const { projectDir, nonInteractive } = options;
-  const buildProfile = await new SelectBuildProfileFromEasJson(
-    projectDir,
+  const { ctx, buildProfile } = await createCredentialsContextAsync(
+    commandContext,
     Platform.ANDROID,
     options
-  ).runAsync();
-  const { exp, projectId } = await commandContext.getDynamicPrivateProjectConfigAsync({
-    env: buildProfile.env,
-  });
-  const ctx = new CredentialsContext({
-    projectDir,
-    projectInfo: { exp, projectId },
-    user: actor,
-    graphqlClient,
-    analytics,
-    env: buildProfile.env,
-    nonInteractive,
-    vcsClient,
-  });
-  const gradleContext = await resolveGradleBuildContextAsync(projectDir, buildProfile, vcsClient);
+  );
+  const gradleContext = await resolveGradleBuildContextAsync(
+    ctx.projectDir,
+    buildProfile,
+    ctx.vcsClient
+  );
   return { ctx, gradleContext };
 }

@@ -11,7 +11,7 @@ import {
 import { getOwnerAccountForProjectIdAsync } from '../../../project/projectUtils';
 import { CredentialsContext } from '../../context';
 import { AppLookupParams } from '../api/graphql/types/AppLookupParams';
-import { App, Target } from '../types';
+import { App, IosAppCredentialsMap, Target } from '../types';
 
 export async function getAllBuildCredentialsAsync(
   ctx: CredentialsContext,
@@ -107,4 +107,20 @@ export async function getAppLookupParamsFromContextAsync(
 ): Promise<AppLookupParams> {
   const app = await getAppFromContextAsync(ctx);
   return { ...app, bundleIdentifier: target.bundleIdentifier };
+}
+
+/** Gets the credentials of each target from EAS servers, by target name. */
+export async function getIosAppCredentialsMapAsync(
+  ctx: CredentialsContext,
+  app: App,
+  targets: Target[]
+): Promise<IosAppCredentialsMap> {
+  const iosAppCredentialsMap: IosAppCredentialsMap = {};
+  for (const { targetName, bundleIdentifier } of targets) {
+    iosAppCredentialsMap[targetName] = await ctx.ios.getIosAppCredentialsWithCommonFieldsAsync(
+      ctx.graphqlClient,
+      { ...app, bundleIdentifier }
+    );
+  }
+  return iosAppCredentialsMap;
 }

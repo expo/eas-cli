@@ -1,7 +1,9 @@
 import { UserRole } from '@expo/apple-utils';
+import path from 'path';
 
 import { getMockViewerUserPermission } from '../../__tests__/viewerUserPermission';
 import { testProvisioningProfileBase64 } from './fixtures-base64-data';
+import { testAppJson } from './fixtures-constants';
 import {
   AppFragment,
   AppStoreConnectApiKeyFragment,
@@ -162,6 +164,103 @@ export const testCommonIosAppCredentialsFragment: CommonIosAppCredentialsFragmen
 export const testAppleTeam = {
   id: 'test-team-id',
 };
+
+/** Each value contains `SECRET`, so a test can search for this word in the output. */
+const secrets = {
+  // The files are valid base64, so that a test can compare the file that the CLI saves.
+  certificateP12: 'SECRET+DISTRIBUTION+CERTIFICATE+',
+  certificatePassword: 'SECRET-CERTIFICATE-PASSWORD',
+  provisioningProfile: 'SECRET+PROVISIONING+PROFILE+',
+  // Stands for a secret that someone adds to a GraphQL fragment later.
+  addedLater: 'SECRET-ADDED-LATER',
+};
+const dates = {
+  updatedAt: '2024-01-01T00:00:00.000Z',
+  validityNotAfter: '2030-01-01T00:00:00.000Z',
+  expiration: '2030-01-01T00:00:00.000Z',
+};
+
+/** Creates build credentials with `SECRET` in each secret field. */
+export function createIosBuildCredentials(
+  iosDistributionType: IosDistributionType,
+  overrides: Partial<IosAppBuildCredentialsFragment> = {}
+): IosAppBuildCredentialsFragment {
+  return {
+    ...secrets,
+    id: `${iosDistributionType}-id`,
+    iosDistributionType,
+    distributionCertificate: {
+      ...testDistCertFragmentNoDependencies,
+      ...secrets,
+      ...dates,
+      serialNumber: `${iosDistributionType}-serial`,
+    },
+    provisioningProfile: {
+      ...testProvisioningProfileFragment,
+      ...secrets,
+      ...dates,
+      developerPortalIdentifier: `${iosDistributionType}-profile`,
+    },
+    ...overrides,
+  };
+}
+
+/** Creates app credentials with `SECRET` in each secret field. */
+export function createIosAppCredentials(
+  overrides: Partial<CommonIosAppCredentialsFragment> = {}
+): CommonIosAppCredentialsFragment {
+  return {
+    ...testCommonIosAppCredentialsFragment,
+    ...secrets,
+    pushKey: { ...testPushKey, ...secrets, ...dates },
+    appStoreConnectApiKeyForSubmissions: { ...testAscApiKeyFragment, ...secrets, ...dates },
+    iosAppBuildCredentialsList: [createIosBuildCredentials(IosDistributionType.AppStore)],
+    ...overrides,
+  };
+}
+
+const testIosExtension = {
+  targetName: 'NotificationServiceExtension',
+  bundleIdentifier: 'test.com.app.notifications',
+};
+
+export const testAppJsonWithExtension = {
+  ...testAppJson,
+  extra: {
+    eas: {
+      ...testAppJson.extra.eas,
+      build: { experimental: { ios: { appExtensions: [testIosExtension] } } },
+    },
+  },
+};
+
+/**
+ * The files of an Xcode project with 2 schemes. The archive of `Alpha` has the bundle identifier
+ * `com.example.alpha`, and the archive of `Zeta` has `com.example.zeta`.
+ */
+export function createXcodeProjectFiles(): Record<string, string> {
+  const pbxproj: string = jest
+    .requireActual('fs')
+    .readFileSync(
+      path.join(__dirname, '../../project/ios/__tests__/fixtures/pbxproj/project.pbxproj'),
+      'utf8'
+    );
+  const createScheme = (buildConfiguration: string): string => `
+    <Scheme>
+      <BuildAction><BuildActionEntries><BuildActionEntry>
+        <BuildableReference BuildableName="testproject.app" BlueprintName="testproject" />
+      </BuildActionEntry></BuildActionEntries></BuildAction>
+      <ArchiveAction buildConfiguration="${buildConfiguration}" />
+    </Scheme>`;
+  return {
+    // The first bundle identifier is for `Debug`, and the second one is for `Release`.
+    'ios/app.xcodeproj/project.pbxproj': pbxproj
+      .replace('org.name.testproject', 'com.example.alpha')
+      .replace('org.name.testproject', 'com.example.zeta'),
+    'ios/app.xcodeproj/xcshareddata/xcschemes/Alpha.xcscheme': createScheme('Debug'),
+    'ios/app.xcodeproj/xcshareddata/xcschemes/Zeta.xcscheme': createScheme('Release'),
+  };
+}
 
 export function getNewIosApiMock(): { [key in keyof typeof IosGraphqlClient]?: any } {
   return {

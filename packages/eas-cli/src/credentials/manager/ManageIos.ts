@@ -1,7 +1,5 @@
 import { Platform } from '@expo/eas-build-job';
 import { BuildProfile } from '@expo/eas-json';
-import assert from 'assert';
-import nullthrows from 'nullthrows';
 
 import { ActionInfo, IosActionType, Scope } from './Actions';
 import { Action, PressAnyKeyToContinue } from './HelperActions';
@@ -12,7 +10,6 @@ import {
   getPushKeyActions,
   highLevelActions,
 } from './IosActions';
-import { SelectBuildProfileFromEasJson } from './SelectBuildProfileFromEasJson';
 import { SelectIosDistributionTypeGraphqlFromBuildProfile } from './SelectIosDistributionTypeGraphqlFromBuildProfile';
 import {
   AccountFragment,
@@ -21,18 +18,18 @@ import {
   IosDistributionType as IosDistributionTypeGraphql,
 } from '../../graphql/generated';
 import Log, { learnMore } from '../../log';
-import { resolveXcodeBuildContextAsync } from '../../project/ios/scheme';
-import { resolveTargetsAsync } from '../../project/ios/target';
-import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { confirmAsync, promptAsync, selectAsync } from '../../prompts';
-import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
+import { CredentialsContext } from '../context';
 import {
   AppStoreApiKeyPurpose,
   selectAscApiKeysFromAccountAsync,
 } from '../ios/actions/AscApiKeyUtils';
 import { AssignAscApiKey } from '../ios/actions/AssignAscApiKey';
 import { AssignPushKey } from '../ios/actions/AssignPushKey';
-import { getAppLookupParamsFromContextAsync } from '../ios/actions/BuildCredentialsUtils';
+import {
+  getAppLookupParamsFromContextAsync,
+  getIosAppCredentialsMapAsync,
+} from '../ios/actions/BuildCredentialsUtils';
 import { CreateAscApiKey } from '../ios/actions/CreateAscApiKey';
 import { CreateDistributionCertificate } from '../ios/actions/CreateDistributionCertificate';
 import { CreatePushKey } from '../ios/actions/CreatePushKey';
@@ -50,77 +47,36 @@ import { SetUpProvisioningProfile } from '../ios/actions/SetUpProvisioningProfil
 import { SetUpPushKey } from '../ios/actions/SetUpPushKey';
 import { UpdateCredentialsJson } from '../ios/actions/UpdateCredentialsJson';
 import { AppLookupParams } from '../ios/api/graphql/types/AppLookupParams';
-import { App, IosAppCredentialsMap, Target } from '../ios/types';
+import { resolveIosAppAndTargetsAsync } from '../ios/projectContext';
+import { App, Target } from '../ios/types';
 import { displayIosCredentials } from '../ios/utils/printCredentials';
-import { UserQuery } from '../../graphql/queries/UserQuery';
+import { createCredentialsContextAsync } from '../projectContext';
 
 export class ManageIos {
   constructor(
     protected callingAction: Action,
-    protected projectDir: string
+    protected projectDir: string,
+    private readonly profileName?: string
   ) {}
 
   async runAsync(currentActions: ActionInfo[] = highLevelActions): Promise<void> {
-    const buildProfile = this.callingAction.projectInfo
-      ? await new SelectBuildProfileFromEasJson(this.projectDir, Platform.IOS).runAsync()
-      : null;
-
-    let projectInfo: CredentialsContextProjectInfo | null = null;
-    if (this.callingAction.projectInfo) {
-      const { exp, projectId } = await this.callingAction.getDynamicPrivateProjectConfigAsync({
-        env: buildProfile?.env,
-      });
-      projectInfo = { exp, projectId };
-    }
-
-    const ctx = new CredentialsContext({
-      projectDir: process.cwd(),
-      projectInfo,
-      user: this.callingAction.actor,
-      graphqlClient: this.callingAction.graphqlClient,
-      analytics: this.callingAction.analytics,
-      env: buildProfile?.env,
-      nonInteractive: false,
-      vcsClient: this.callingAction.vcsClient,
-    });
+    const { ctx, buildProfile } = await createCredentialsContextAsync(
+      this.callingAction,
+      Platform.IOS,
+      { projectDir: this.projectDir, profileName: this.profileName, nonInteractive: false }
+    );
     const buildCredentialsActions = getBuildCredentialsActions(ctx);
     const pushKeyActions = getPushKeyActions(ctx);
     const ascApiKeyActions = getAscApiKeyActions(ctx);
 
     await ctx.bestEffortAppStoreAuthenticateAsync();
 
-    const getAccountForProjectAsync = async (projectId: string): Promise<AccountFragment> => {
-      return await getOwnerAccountForProjectIdAsync(ctx.graphqlClient, projectId);
-    };
-
-    const account = ctx.hasProjectContext
-      ? await getAccountForProjectAsync(await ctx.getProjectIdAsync())
-      : await UserQuery.requireCurrentUserPrimaryAccountAsync(ctx.graphqlClient);
-
-    let app = null;
-    let targets = null;
-    if (ctx.hasProjectContext) {
-      assert(buildProfile, 'buildProfile must be defined in project context');
-      const projectContext = await this.createProjectContextAsync(ctx, account, buildProfile);
-      app = projectContext.app;
-      targets = projectContext.targets;
-    }
+    const { app, targets } = await resolveIosAppAndTargetsAsync(ctx, buildProfile);
 
     while (true) {
       try {
-        if (ctx.hasProjectContext) {
-          assert(targets && app);
-          const iosAppCredentialsMap: IosAppCredentialsMap = {};
-          for (const target of targets) {
-            const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, target);
-            iosAppCredentialsMap[target.targetName] =
-              await ctx.ios.getIosAppCredentialsWithCommonFieldsAsync(
-                ctx.graphqlClient,
-                appLookupParams
-              );
-          }
-          displayIosCredentials(app, iosAppCredentialsMap, targets);
-        }
+        const appCredentialsMap = await getIosAppCredentialsMapAsync(ctx, app, targets);
+        displayIosCredentials(app, appCredentialsMap, targets);
 
         const { action: chosenAction } = await promptAsync({
           type: 'select',
@@ -158,19 +114,9 @@ export class ManageIos {
             return;
           }
         } else if (actionInfo.scope === Scope.Project) {
-          assert(
-            ctx.hasProjectContext,
-            'You must be in your project directory in order to perform this action'
-          );
-          await this.runProjectSpecificActionAsync(
-            ctx,
-            nullthrows(app, 'app must be defined in project context'),
-            nullthrows(targets, 'targets must be defined in project context'),
-            nullthrows(buildProfile, 'buildProfile must be defined in project context'),
-            chosenAction
-          );
+          await this.runProjectSpecificActionAsync(ctx, app, targets, buildProfile, chosenAction);
         } else if (actionInfo.scope === Scope.Account) {
-          await this.runAccountSpecificActionAsync(ctx, account, chosenAction);
+          await this.runAccountSpecificActionAsync(ctx, app.account, chosenAction);
         } else {
           throw new Error('Unknown action selected');
         }
@@ -183,40 +129,6 @@ export class ManageIos {
       }
       await new PressAnyKeyToContinue().runAsync();
     }
-  }
-
-  protected async createProjectContextAsync(
-    ctx: CredentialsContext,
-    account: AccountFragment,
-    buildProfile: BuildProfile<Platform.IOS>
-  ): Promise<{
-    app: App;
-    targets: Target[];
-  }> {
-    assert(ctx.hasProjectContext, 'createProjectContextAsync: must have project context.');
-
-    const exp = await ctx.getExpoConfigAsync();
-    const app = { account, projectName: exp.slug };
-    const xcodeBuildContext = await resolveXcodeBuildContextAsync(
-      {
-        projectDir: ctx.projectDir,
-        nonInteractive: ctx.nonInteractive,
-        exp,
-        vcsClient: ctx.vcsClient,
-      },
-      buildProfile
-    );
-    const targets = await resolveTargetsAsync({
-      exp,
-      projectDir: ctx.projectDir,
-      xcodeBuildContext,
-      env: buildProfile.env,
-      vcsClient: ctx.vcsClient,
-    });
-    return {
-      app,
-      targets,
-    };
   }
 
   protected async runAccountSpecificActionAsync(
