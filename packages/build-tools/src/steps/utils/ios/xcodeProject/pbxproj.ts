@@ -115,11 +115,40 @@ export function findDependencyTargets(
       dependencyTargetById.set(id, { id, name: unquote(target.name) });
       visit(target);
     }
+    for (const [id, target] of listTargetsEmbeddedForEveryPlatform(project, parentTarget)) {
+      if (!dependencyTargetById.has(id)) {
+        dependencyTargetById.set(id, { id, name: unquote(target.name) });
+        visit(target);
+      }
+    }
   };
   if (rootTarget) {
     visit(rootTarget);
   }
   return [...dependencyTargetById.values()];
+}
+
+// Xcode also builds a target that has no target dependency when the parent embeds its product. When
+// several targets have a product of that name, Xcode takes any of them and warns.
+function listTargetsEmbeddedForEveryPlatform(
+  project: XcodeProject,
+  parentTarget: PBXNativeTarget
+): ReturnType<typeof getNativeTargets> {
+  return listCopyFilesEntries(project, parentTarget)
+    .filter(({ platformFilter, platformFilters }) => !platformFilter && !platformFilters)
+    .map(({ fileRef }) => readBuiltProductPath(findObject(project, 'PBXFileReference', fileRef)))
+    .filter(
+      productPath =>
+        productPath && PROVISIONED_PRODUCT_EXTENSIONS.includes(path.extname(productPath))
+    )
+    .flatMap(productPath => {
+      const targets = listNativeTargets(project).filter(
+        ([, { productReference }]) =>
+          readBuiltProductPath(findObject(project, 'PBXFileReference', productReference)) ===
+          productPath
+      );
+      return targets.length === 1 ? targets : [];
+    });
 }
 
 export function findEmbeddedProductNotBuiltBy(

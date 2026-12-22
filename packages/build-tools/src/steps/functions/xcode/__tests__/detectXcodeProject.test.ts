@@ -847,7 +847,7 @@ describe(createDetectXcodeProjectBuildFunction, () => {
     });
   });
 
-  describe('a product that the application embeds and that none of its dependency targets builds', () => {
+  describe('a product that the application embeds without a target dependency', () => {
     const PBXPROJ_WITHOUT_WIDGET_DEPENDENCY = FIXTURE_PBXPROJ.replace(
       /\n\t+E3FBA1ECC518F70A99D92C03 \/\* PBXTargetDependency \*\/,/,
       ''
@@ -856,18 +856,23 @@ describe(createDetectXcodeProjectBuildFunction, () => {
       '/* Widget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; ',
       '/* Widget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; platformFilters = (tvos, ); '
     );
+    const TARGETS_WITH_WIDGET = [
+      { id: APPLICATION_TARGET_ID, name: 'NativeApp', bundleIdentifier: 'dev.expo.nativeapp' },
+      {
+        id: '5CAE5500641C3F327B201839',
+        name: 'Widget',
+        bundleIdentifier: 'dev.expo.nativeapp.widget',
+      },
+    ];
 
-    it('fails a signed build', async () => {
+    it('signs the target that builds the product, because Xcode builds it too', async () => {
       writeProject({ 'NativeApp.xcodeproj/project.pbxproj': PBXPROJ_WITHOUT_WIDGET_DEPENDENCY });
-      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
+      mockBuildSettings(BUILD_SETTINGS_BY_TARGET_NAME);
       const step = createDetectStep({ job: signedJob });
 
-      await expect(step.executeAsync()).rejects.toMatchObject({
-        errorCode: 'XCODE_EMBEDDED_PRODUCT_TARGET_NOT_FOUND',
-        message: expect.stringMatching(
-          /^The target "NativeApp" embeds "Widget\.appex".*The target that builds "Widget\.appex" must be in "NativeApp\.xcodeproj" and in the target dependencies of "NativeApp"/
-        ),
-      });
+      await step.executeAsync();
+
+      expect(JSON.parse(step.outputById.targets.value as string)).toEqual(TARGETS_WITH_WIDGET);
     });
 
     it('does not fail a signed iOS build when the application embeds the product only for tvOS', async () => {
@@ -903,6 +908,27 @@ describe(createDetectXcodeProjectBuildFunction, () => {
 
       await expect(step.executeAsync()).rejects.toMatchObject({
         errorCode: 'XCODE_EMBEDDED_PRODUCT_TARGET_NOT_FOUND',
+      });
+    });
+
+    it('fails a signed build when no target of the project builds the product', async () => {
+      const PBXPROJ_THAT_EMBEDS_UNKNOWN_PRODUCT = FIXTURE_PBXPROJ.replace(
+        'fileRef = 51A5C364F3CFE932AF83CAB2 /* Widget.appex */;',
+        'fileRef = EEEE00000000000000000001 /* Partner.appex */;'
+      ).replace(
+        '/* Begin PBXFileReference section */',
+        `/* Begin PBXFileReference section */
+		EEEE00000000000000000001 /* Partner.appex */ = {isa = PBXFileReference; path = Partner.appex; sourceTree = BUILT_PRODUCTS_DIR; };`
+      );
+      writeProject({ 'NativeApp.xcodeproj/project.pbxproj': PBXPROJ_THAT_EMBEDS_UNKNOWN_PRODUCT });
+      mockBuildSettings(BUILD_SETTINGS_BY_TARGET_NAME);
+      const step = createDetectStep({ job: signedJob });
+
+      await expect(step.executeAsync()).rejects.toMatchObject({
+        errorCode: 'XCODE_EMBEDDED_PRODUCT_TARGET_NOT_FOUND',
+        message: expect.stringMatching(
+          /^The target "NativeApp" embeds "Partner\.appex".*The target that builds "Partner\.appex" must be in "NativeApp\.xcodeproj" and in the target dependencies of "NativeApp"/
+        ),
       });
     });
 
