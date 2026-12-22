@@ -69,6 +69,7 @@ export function createXcodeBuildBuildFunction(): BuildFunction {
         : builtAppPath;
 
       logger.info(`Built "${archivePath}".`);
+      getSharedStepResults(global).compiledApps.push({ files: [archivePath], sdk: project.sdk });
       outputs.application_archive_path.set(archivePath);
     },
   });

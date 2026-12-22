@@ -79,7 +79,7 @@ export async function configureGradleSigningAsync(
   return { certificateSha256 };
 }
 
-async function writeKeystoreFileAsync(
+export async function writeKeystoreFileAsync(
   ctx: CustomBuildContext<BuildJob>,
   keystore: Android.Keystore,
   { env, logger }: { env: BuildStepEnv; logger: bunyan }
@@ -107,7 +107,7 @@ async function writeKeystoreFileAsync(
   return { keystorePath, certificateSha256 };
 }
 
-function describeKeystoreSource({ metadata }: CustomBuildContext<BuildJob>): KeystoreSource {
+export function describeKeystoreSource({ metadata }: CustomBuildContext<BuildJob>): KeystoreSource {
   return metadata?.credentialsSource === 'local'
     ? { name: 'the keystore of "credentials.json"', place: 'in "credentials.json"' }
     : {

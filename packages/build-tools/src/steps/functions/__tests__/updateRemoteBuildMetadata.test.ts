@@ -309,6 +309,7 @@ describe(saveBuildNumberInBuildMetadataAsync, () => {
   it.each([
     ['the default flow', {}],
     ['"eas/build" in "steps"', { steps: [{ uses: 'eas/build' }] }],
+    ['"eas/upload_app" in "steps"', { steps: [{ uses: 'eas/upload_app' }] }],
   ])('leaves the number of the build to %s', async (_description, job) => {
     const graphqlClient = createGraphqlClient(updatedBuildResult);
 
