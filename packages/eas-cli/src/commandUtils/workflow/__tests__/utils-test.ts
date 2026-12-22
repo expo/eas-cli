@@ -10,6 +10,7 @@ import {
 import { groupLogLinesIntoSteps, parseLogLines } from '../../logs/parseLogs';
 import { JobLogs, RawLogLine } from '../../logs/types';
 import {
+  choiceFromWorkflowRun,
   computeTriggerInfoForWorkflowRun,
   formatActiveWorkflowRun,
   formatFailedWorkflowRun,
@@ -196,6 +197,18 @@ describe(computeTriggerInfoForWorkflowRun, () => {
     }
   );
 
+  test('reports the label name after the pull request number for a labeled pull request', () => {
+    const run = getMockWorkflowRunFragment(WorkflowRunStatus.Success, {
+      triggerEventType: WorkflowRunTriggerEventType.GithubPullRequestLabeled,
+      pullRequestNumber: 12,
+      triggeringLabelName: 'example-label',
+    });
+    expect(computeTriggerInfoForWorkflowRun(run)).toEqual({
+      triggerType: 'GitHub',
+      trigger: 'PR labeled #12 example-label',
+    });
+  });
+
   test('reports the git ref of a run as gitRef', () => {
     const [run] = processWorkflowRuns([
       getMockWorkflowRunFragment(WorkflowRunStatus.Success, { requestedGitRef: 'refs/heads/main' }),
@@ -262,5 +275,30 @@ describe(computeTriggerInfoForWorkflowRun, () => {
       triggerEventType: 'SOME_FUTURE_EVENT' as WorkflowRunTriggerEventType,
     });
     expect(computeTriggerInfoForWorkflowRun(run)).toEqual({ triggerType: 'Other', trigger: '' });
+  });
+});
+
+describe(choiceFromWorkflowRun, () => {
+  test('ends the title with the git ref', () => {
+    const [run] = processWorkflowRuns([
+      getMockWorkflowRunFragment(WorkflowRunStatus.Success, {
+        triggerEventType: WorkflowRunTriggerEventType.GithubPush,
+        requestedGitRef: 'refs/heads/main',
+      }),
+    ]);
+    expect(choiceFromWorkflowRun(run).title).toBe(
+      'build.yml - SUCCESS - 2022-01-01T00:00:00.000Z - GitHub - Push - refs/heads/main'
+    );
+  });
+
+  test('leaves the git ref out of the title for a run without one', () => {
+    const [run] = processWorkflowRuns([
+      getMockWorkflowRunFragment(WorkflowRunStatus.Success, {
+        triggerEventType: WorkflowRunTriggerEventType.GithubPush,
+      }),
+    ]);
+    expect(choiceFromWorkflowRun(run).title).toBe(
+      'build.yml - SUCCESS - 2022-01-01T00:00:00.000Z - GitHub - Push'
+    );
   });
 });

@@ -25,6 +25,7 @@ import { sleepAsync } from '../../utils/promise';
 import { ExpoGraphqlClient } from '../context/contextUtils/createGraphqlClient';
 import nullthrows from 'nullthrows';
 
+// A missing label makes the actor the trigger. An empty label leaves the trigger empty.
 const triggerTypeByEventType: Record<
   WorkflowRunTriggerEventType,
   { triggerType: WorkflowTriggerType; label?: string }
@@ -168,10 +169,12 @@ export function computeTriggerInfoForWorkflowRun(run: WorkflowRunFragment): {
   if (label === undefined) {
     return { triggerType, trigger: actorTrigger };
   }
-  return {
-    triggerType,
-    trigger: run.pullRequestNumber ? `${label} #${run.pullRequestNumber}` : label,
-  };
+  const triggerParts = [
+    label,
+    run.pullRequestNumber ? `#${run.pullRequestNumber}` : null,
+    run.triggeringLabelName,
+  ];
+  return { triggerType, trigger: triggerParts.filter(Boolean).join(' ') };
 }
 
 export function choiceFromWorkflowRun(run: WorkflowRunResult): Choice {
@@ -182,6 +185,9 @@ export function choiceFromWorkflowRun(run: WorkflowRunResult): Choice {
     run.triggerType,
     run.trigger,
   ];
+  if (run.gitRef) {
+    titleArray.push(run.gitRef);
+  }
   return {
     title: titleArray.join(' - '),
     value: run.id,
