@@ -186,7 +186,9 @@ export function choiceFromWorkflowRun(run: WorkflowRunResult): Choice {
     run.trigger,
   ];
   if (run.gitRef) {
-    titleArray.push(run.gitRef);
+    // A run can have a full commit hash as its git ref.
+    const isCommitHash = /^[0-9a-f]{40}$/.test(run.gitRef);
+    titleArray.push(isCommitHash ? run.gitRef.substring(0, 12) : run.gitRef);
   }
   return {
     title: titleArray.join(' - '),

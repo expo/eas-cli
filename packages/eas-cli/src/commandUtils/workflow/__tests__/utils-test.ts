@@ -291,6 +291,18 @@ describe(choiceFromWorkflowRun, () => {
     );
   });
 
+  test('shortens a git ref that is a full commit hash to 12 characters', () => {
+    const [run] = processWorkflowRuns([
+      getMockWorkflowRunFragment(WorkflowRunStatus.Success, {
+        requestedGitRef: '7a59b801b2c28b2ab1446b5f25b03e8823fc8d16',
+        actor: { __typename: 'User', id: 'user-id', username: 'example-user' },
+      }),
+    ]);
+    expect(choiceFromWorkflowRun(run).title).toBe(
+      'build.yml - SUCCESS - 2022-01-01T00:00:00.000Z - Manual - example-user - 7a59b801b2c2'
+    );
+  });
+
   test('leaves the git ref out of the title for a run without one', () => {
     const [run] = processWorkflowRuns([
       getMockWorkflowRunFragment(WorkflowRunStatus.Success, {
