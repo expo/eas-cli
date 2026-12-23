@@ -1,3 +1,4 @@
+import { getBuildCredentialsByNameAsync } from './SelectAndroidBuildCredentials';
 import { AndroidAppBuildCredentialsFragment } from '../../graphql/generated';
 import Log from '../../log';
 import { promptAsync } from '../../prompts';
@@ -35,10 +36,25 @@ export class SetDefaultAndroidKeystore {
     if (!buildCredentialsResult?.androidKeystore) {
       return;
     }
+    return await this.setDefaultAsync(ctx, buildCredentialsResult);
+  }
 
+  /** Does not ask. */
+  async runWithNameAsync(
+    ctx: CredentialsContext,
+    name: string
+  ): Promise<AndroidAppBuildCredentialsFragment> {
+    const [buildCredentials] = await getBuildCredentialsByNameAsync(ctx, this.app, name);
+    return await this.setDefaultAsync(ctx, buildCredentials);
+  }
+
+  private async setDefaultAsync(
+    ctx: CredentialsContext,
+    buildCredentials: AndroidAppBuildCredentialsFragment
+  ): Promise<AndroidAppBuildCredentialsFragment> {
     Log.log('Updating the default build credentials for this project...');
     return await ctx.android.setDefaultAndroidAppBuildCredentialsAsync(ctx.graphqlClient, {
-      ...buildCredentialsResult,
+      ...buildCredentials,
       isDefault: true,
     });
   }
