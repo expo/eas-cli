@@ -36,7 +36,7 @@ export function serializeAndroidAppCredentials(
   };
 }
 
-function serializeAndroidBuildCredentials({
+export function serializeAndroidBuildCredentials({
   name,
   isDefault,
   androidKeystore,

@@ -1,4 +1,7 @@
-import { AndroidAppBuildCredentialsFragment } from '../../graphql/generated';
+import {
+  AndroidAppBuildCredentialsFragment,
+  AndroidKeystoreFragment,
+} from '../../graphql/generated';
 import Log from '../../log';
 import { promptAsync } from '../../prompts';
 import { promptForNameAsync, sortBuildCredentials } from '../android/actions/BuildCredentialsUtils';
@@ -118,4 +121,46 @@ export class SelectExistingAndroidBuildCredentials {
       })
     ).buildCredentials;
   }
+}
+
+type AndroidBuildCredentialsWithKeystore = AndroidAppBuildCredentialsFragment & {
+  androidKeystore: AndroidKeystoreFragment;
+};
+
+/** Returns all build credentials that have this name and a keystore. Fails if there are none. */
+export async function getBuildCredentialsWithKeystoreByNameAsync(
+  ctx: CredentialsContext,
+  app: AppLookupParams,
+  name: string
+): Promise<AndroidBuildCredentialsWithKeystore[]> {
+  const { androidApplicationIdentifier } = app;
+  const buildCredentialsList = await ctx.android.getAndroidAppBuildCredentialsListAsync(
+    ctx.graphqlClient,
+    app
+  );
+  if (buildCredentialsList.length === 0) {
+    throw new Error(
+      `${androidApplicationIdentifier} has no build credentials. If this is not the correct app, select another build profile with --profile.`
+    );
+  }
+
+  const matches = buildCredentialsList.filter(buildCredentials => buildCredentials.name === name);
+  if (matches.length === 0) {
+    const names = sortBuildCredentials(buildCredentialsList).map(
+      buildCredentials => `"${buildCredentials.name}"`
+    );
+    throw new Error(
+      `${androidApplicationIdentifier} has no build credentials with the name "${name}". Available build credentials: [${names.join(', ')}]`
+    );
+  }
+
+  const matchesWithKeystore = matches.filter(
+    (match): match is AndroidBuildCredentialsWithKeystore => !!match.androidKeystore
+  );
+  if (matchesWithKeystore.length === 0) {
+    throw new Error(
+      `The build credentials "${name}" of ${androidApplicationIdentifier} have no keystore. To see the build credentials that have a keystore, run \`eas credentials:android --non-interactive --profile PROFILE_NAME\`.`
+    );
+  }
+  return matchesWithKeystore;
 }

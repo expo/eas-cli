@@ -5,6 +5,19 @@ export function isNonInteractiveByDefault(): boolean {
   return isCI() || !process.stdin.isTTY;
 }
 
+/** The `parse` option for an argument or flag that does not accept an empty value. */
+// eslint-disable-next-line async-protect/async-suffix
+export async function parseNonEmptyString(
+  value: string,
+  _context: unknown,
+  { name }: { name: string }
+): Promise<string> {
+  if (value === '') {
+    throw new Error(`The value of "${name}" must not be empty.`);
+  }
+  return value;
+}
+
 export const EasNonInteractiveAndJsonFlags = {
   json: Flags.boolean({
     description:

@@ -119,6 +119,20 @@ export class FakeAndroidCredentials implements FakeEasResource {
         .androidAppBuildCredentialsList.push(buildCredentials);
       return { androidAppBuildCredentials: { createAndroidAppBuildCredentials: buildCredentials } };
     },
+    SetDefaultAndroidAppBuildCredentialsMutation: ({ androidAppBuildCredentialsId, isDefault }) => {
+      const buildCredentialsList = Object.values(this.appCredentials)
+        .map(({ androidAppBuildCredentialsList }) => androidAppBuildCredentialsList)
+        .find(list => list.some(({ id }) => id === androidAppBuildCredentialsId))!;
+      // An app has only one default.
+      buildCredentialsList.forEach(buildCredentials => {
+        buildCredentials.isDefault = false;
+      });
+      const setDefault = buildCredentialsList.find(
+        ({ id }) => id === androidAppBuildCredentialsId
+      )!;
+      setDefault.isDefault = isDefault;
+      return { androidAppBuildCredentials: { setDefault } };
+    },
   };
 
   private findBuildCredentials(
