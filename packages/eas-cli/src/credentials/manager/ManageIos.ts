@@ -258,15 +258,7 @@ export class ManageIos {
         return;
       }
       case IosActionType.SetUpPushKey: {
-        const setupPushKeyAction = new SetUpPushKey(appLookupParams);
-        const isPushKeySetup = await setupPushKeyAction.isPushKeySetupAsync(ctx);
-        if (isPushKeySetup) {
-          Log.log(
-            `Push Key is already set up for ${appLookupParams.projectName} ${appLookupParams.bundleIdentifier}`
-          );
-        } else {
-          await new SetUpPushKey(appLookupParams).runAsync(ctx);
-        }
+        await new SetUpPushKey(appLookupParams).runAsync(ctx);
         return;
       }
       case IosActionType.CreatePushKey: {

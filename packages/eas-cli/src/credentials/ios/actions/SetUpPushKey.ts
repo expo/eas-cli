@@ -29,6 +29,9 @@ export class SetUpPushKey {
 
     const isPushKeySetup = await this.isPushKeySetupAsync(ctx);
     if (isPushKeySetup) {
+      Log.log(
+        `Push Key is already set up for ${this.app.projectName} ${this.app.bundleIdentifier}`
+      );
       return await ctx.ios.getIosAppCredentialsWithCommonFieldsAsync(ctx.graphqlClient, this.app);
     }
 
