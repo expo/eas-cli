@@ -169,40 +169,6 @@ describe('Android credentials menu', () => {
     expect(stdout).toContain('Android part of your local credentials.json is synced');
     expect(stdout).not.toContain('com.example.changed');
   });
-
-  it('copies the classic credentials of an app without EAS credentials', async () => {
-    const server = new FakeEasServer(
-      new FakeAndroidCredentials(
-        {},
-        createAppCredentials({
-          isLegacy: true,
-          androidFcm: null,
-          androidAppBuildCredentialsList: [createBuildCredentials('Classic', { isLegacy: true })],
-        })
-      )
-    );
-    const menu = await runEasAsync('credentials', ['-p', 'android'], {
-      ...project,
-      server,
-      answers: [
-        ['Which build profile do you want to configure?', 'production'],
-        ['What do you want to do?', 'Exit'],
-      ],
-    });
-    expect(menu.stdout).toContain('No credentials set up yet!');
-    expect(menu.exitCode).toBe(0);
-
-    const { stdout } = await runEasAsync('credentials:android', ['--json', '-e', 'production'], {
-      ...project,
-      server,
-    });
-    expect(JSON.parse(stdout).buildCredentials).toEqual([
-      expect.objectContaining({
-        isDefault: true,
-        keystore: expect.objectContaining({ keyAlias: 'Classic-alias' }),
-      }),
-    ]);
-  });
 });
 
 describe('iOS credentials menu', () => {

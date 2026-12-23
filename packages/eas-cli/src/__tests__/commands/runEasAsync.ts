@@ -42,9 +42,9 @@ interface Options {
   /** The current directory of the person, relative to the project. It must exist in this package. */
   directory?: string;
   /**
-   * What a person selects in the terminal: the message of each prompt and the first line of the
-   * choice (`yes` or `no` for a confirmation), in order. Without this option, stdin is not a
-   * terminal.
+   * What a person selects or types in the terminal: the message of each prompt, and the first line
+   * of the choice (`yes`, `no` or `default` for a confirmation) or the text, in order. Without this
+   * option, stdin is not a terminal.
    */
   answers?: [message: string, answer: string][];
   /** The text that another program pipes to stdin. */
@@ -175,11 +175,6 @@ function replaceProperty<T extends object>(object: T, key: keyof T, value: unkno
   };
 }
 
-const confirmChoices: Choice[] = [
-  { title: 'yes', value: true },
-  { title: 'no', value: false },
-];
-
 function answerPrompts(
   answers: NonNullable<Options['answers']>,
   onUnexpectedPrompt: () => void
@@ -187,11 +182,19 @@ function answerPrompts(
   const remainingAnswers = [...answers];
   const unexpectedPrompts: unknown[] = [];
   jest.mocked(prompts).mockImplementation(async question => {
-    const { type, name, message, choices } = question as PromptObject;
+    const { type, name, message, choices, initial } = question as PromptObject;
+    const confirmChoices: Choice[] = [
+      { title: 'yes', value: true },
+      { title: 'no', value: false },
+      { title: 'default', value: initial },
+    ];
     const [expectedMessage, answer] = remainingAnswers.shift() ?? [];
-    const choice = (type === 'confirm' ? confirmChoices : ((choices as Choice[]) ?? [])).find(
-      ({ title }) => stripVTControlCharacters(title).split('\n')[0] === answer
-    );
+    const isText = type === 'text' || type === 'password';
+    const choice = isText
+      ? { value: answer }
+      : (type === 'confirm' ? confirmChoices : ((choices as Choice[]) ?? [])).find(
+          ({ title }) => stripVTControlCharacters(title).split('\n')[0] === answer
+        );
     if (message !== expectedMessage || !choice) {
       unexpectedPrompts.push(message);
       onUnexpectedPrompt();

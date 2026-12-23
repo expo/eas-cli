@@ -5,10 +5,13 @@ import { runEasAsync } from '../../../__tests__/commands/runEasAsync';
 import {
   createAppCredentials,
   createBuildCredentials,
+  createClassicAppCredentials,
   createGradleProjectFiles,
+  testLegacyAndroidFcmFragment,
 } from '../../../credentials/__tests__/fixtures-android';
 import { testAppJson } from '../../../credentials/__tests__/fixtures-constants';
 import { testAppJsonWithExtension } from '../../../credentials/__tests__/fixtures-ios';
+import { AndroidFcmVersion } from '../../../graphql/generated';
 
 jest.mock('fs');
 
@@ -68,6 +71,53 @@ describe('eas credentials:configure-build', () => {
     expect(exitCode).toBe(1);
     expect(credentials.appCredentials).toEqual({});
   });
+
+  it('fails with the reason and the solution when EAS refuses the classic keystore', async () => {
+    const credentials = new FakeAndroidCredentials({}, createClassicAppCredentials());
+    credentials.refused.push('SECRET+KEYSTORE/');
+    const { stdout, stderr, exitCode } = await runEasAsync(
+      'credentials:configure-build',
+      ['-p', 'android', '-e', 'production'],
+      { server: new FakeEasServer(credentials), answers: [] }
+    );
+    expect(stdout).toContain('EAS refused the classic keystore of this app');
+    expect(stderr).toContain('run "eas credentials:android"');
+    expect(stdout + stderr).not.toContain('SECRET');
+    expect(exitCode).toBe(1);
+  });
+
+  it.each([
+    ['EAS refuses it', AndroidFcmVersion.Legacy, 'SECRET-FCM-API-KEY', true],
+    ['it is not a text', AndroidFcmVersion.Legacy, { private_key: 'SECRET' }, true],
+    ['its version is V1', AndroidFcmVersion.V1, { private_key: 'SECRET' }, false],
+  ])(
+    'copies the classic keystore without the FCM key when %s, and says once that the key is not on EAS',
+    async (_, version, credential, isSentToEas) => {
+      const androidFcm = { ...testLegacyAndroidFcmFragment, version, credential };
+      const credentials = new FakeAndroidCredentials(
+        {},
+        createClassicAppCredentials({ androidFcm })
+      );
+      credentials.refused.push('SECRET-FCM-API-KEY');
+      const server = new FakeEasServer(credentials);
+      const argv = ['-p', 'android', '-e', 'production'];
+      const first = await runEasAsync('credentials:configure-build', argv, { server });
+      const second = await runEasAsync('credentials:configure-build', argv, { server });
+
+      expect(first.stdout).toContain('EAS CLI does not try to copy it again');
+      expect(first.stdout.includes('EAS refused the classic FCM API Key')).toBe(isSentToEas);
+      expect(first.stdout + first.stderr).not.toContain('SECRET');
+      expect(first.stdout + first.stderr).not.toContain('Credentials copied to EAS.');
+      expect(second.stdout).not.toContain('FCM API Key');
+      expect([first.exitCode, second.exitCode]).toEqual([0, 0]);
+      expect(Object.values(credentials.appCredentials)).toMatchObject([
+        {
+          androidFcm: null,
+          androidAppBuildCredentialsList: [{ androidKeystore: { keyAlias: 'Classic-alias' } }],
+        },
+      ]);
+    }
+  );
 
   it('starts when the app config needs the env of the build profile', async () => {
     const { exitCode } = await runEasAsync(

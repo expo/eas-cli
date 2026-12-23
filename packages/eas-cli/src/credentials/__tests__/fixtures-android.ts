@@ -109,15 +109,6 @@ export const testLegacyAndroidBuildCredentialsFragment: AndroidAppBuildCredentia
   androidKeystore: testJksAndroidKeystoreFragment,
 };
 
-export const testLegacyAndroidAppCredentialsFragment: CommonAndroidAppCredentialsFragment = {
-  id: 'test-id',
-  applicationIdentifier: null,
-  isLegacy: true,
-  app: testAppFragment,
-  androidFcm: testLegacyAndroidFcmFragment,
-  androidAppBuildCredentialsList: [testLegacyAndroidBuildCredentialsFragment],
-};
-
 export const testAndroidBuildCredentialsFragment: AndroidAppBuildCredentialsFragment = {
   id: 'test-id',
   isDefault: true,
@@ -175,6 +166,19 @@ export function createAppCredentials(
     androidAppBuildCredentialsList: [createBuildCredentials('Main', { isDefault: true })],
     ...overrides,
   };
+}
+
+/** Creates the classic credentials of an app: a keystore and an FCM key. */
+export function createClassicAppCredentials(
+  overrides: Partial<CommonAndroidAppCredentialsFragment> = {}
+): CommonAndroidAppCredentialsFragment {
+  return createAppCredentials({
+    applicationIdentifier: null,
+    isLegacy: true,
+    googleServiceAccountKeyForSubmissions: null,
+    androidAppBuildCredentialsList: [createBuildCredentials('Classic', { isLegacy: true })],
+    ...overrides,
+  });
 }
 
 /** The files of a Gradle project with one flavor. */

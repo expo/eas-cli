@@ -1,9 +1,9 @@
 import nullthrows from 'nullthrows';
 
 import {
-  canCopyLegacyCredentialsAsync,
+  copyLegacyCredentialsIfPossibleAsync,
   createOrUpdateDefaultAndroidAppBuildCredentialsAsync,
-  promptUserAndCopyLegacyCredentialsAsync,
+  getUncopiedLegacyKeystoreAsync,
 } from './BuildCredentialsUtils';
 import { CreateKeystore } from './CreateKeystore';
 import {
@@ -30,11 +30,13 @@ export class SetUpBuildCredentials {
   async runAsync(ctx: CredentialsContext): Promise<AndroidAppBuildCredentialsFragment> {
     const { app, name: maybeName } = this.options;
 
-    if (!ctx.nonInteractive) {
-      const canCopyLegacyCredentials = await canCopyLegacyCredentialsAsync(ctx, app);
-      if (canCopyLegacyCredentials) {
-        await promptUserAndCopyLegacyCredentialsAsync(ctx, app);
-      }
+    await copyLegacyCredentialsIfPossibleAsync(ctx, app);
+    if (await getUncopiedLegacyKeystoreAsync(ctx, app)) {
+      throw new Error(
+        'The classic keystore of this app is not on EAS. EAS CLI does not generate a new keystore, because a build with a different keystore cannot update the app in the store. ' +
+          'To set up a keystore, run "eas credentials:android" and select "Keystore: Manage everything needed to build your project", then "Set up a new keystore".' +
+          (maybeName ? ` Name the build credentials "${maybeName}".` : '')
+      );
     }
 
     const alreadySetupBuildCredentials = await this.getFullySetupBuildCredentialsAsync({

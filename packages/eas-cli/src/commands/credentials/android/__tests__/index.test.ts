@@ -6,6 +6,7 @@ import { runEasAsync } from '../../../../__tests__/commands/runEasAsync';
 import {
   createAppCredentials,
   createBuildCredentials,
+  createClassicAppCredentials,
   createGradleProjectFiles,
   testGoogleServiceAccountKeyFragment,
 } from '../../../../credentials/__tests__/fixtures-android';
@@ -145,7 +146,7 @@ describe('eas credentials:android in non-interactive mode', () => {
     let credentials: FakeAndroidCredentials;
 
     beforeEach(() => {
-      credentials = new FakeAndroidCredentials({}, createAppCredentials({ isLegacy: true }));
+      credentials = new FakeAndroidCredentials({}, createClassicAppCredentials());
     });
 
     // The menu copies classic credentials to EAS. A command that shows credentials must not do that.

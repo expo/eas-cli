@@ -27,7 +27,8 @@ export interface AppLookupParams {
 
 export async function getAndroidAppCredentialsWithCommonFieldsAsync(
   graphqlClient: ExpoGraphqlClient,
-  appLookupParams: AppLookupParams
+  appLookupParams: AppLookupParams,
+  { useCache }: { useCache?: boolean } = {}
 ): Promise<CommonAndroidAppCredentialsFragment | null> {
   const { androidApplicationIdentifier } = appLookupParams;
   const projectFullName = formatProjectFullName(appLookupParams);
@@ -37,6 +38,7 @@ export async function getAndroidAppCredentialsWithCommonFieldsAsync(
     {
       androidApplicationIdentifier,
       legacyOnly: false,
+      useCache,
     }
   );
 }
@@ -90,14 +92,22 @@ export async function createOrGetExistingAndroidAppCredentialsWithBuildCredentia
   if (maybeAndroidAppCredentials) {
     return maybeAndroidAppCredentials;
   } else {
-    const app = await getAppAsync(graphqlClient, appLookupParams);
-    return await AndroidAppCredentialsMutation.createAndroidAppCredentialsAsync(
-      graphqlClient,
-      {},
-      app.id,
-      appLookupParams.androidApplicationIdentifier
-    );
+    return await createAndroidAppCredentialsAsync(graphqlClient, appLookupParams);
   }
+}
+
+export async function createAndroidAppCredentialsAsync(
+  graphqlClient: ExpoGraphqlClient,
+  appLookupParams: AppLookupParams,
+  { fcmId }: { fcmId?: string } = {}
+): Promise<CommonAndroidAppCredentialsFragment> {
+  const app = await getAppAsync(graphqlClient, appLookupParams);
+  return await AndroidAppCredentialsMutation.createAndroidAppCredentialsAsync(
+    graphqlClient,
+    { fcmId },
+    app.id,
+    appLookupParams.androidApplicationIdentifier
+  );
 }
 
 export async function updateAndroidAppCredentialsAsync(

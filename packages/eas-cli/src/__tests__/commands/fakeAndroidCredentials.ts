@@ -1,19 +1,29 @@
+import { GraphQLError } from 'graphql';
+
 import { FakeEasResource } from './fakeEasServer';
-import { testJksAndroidKeystoreFragment } from '../../credentials/__tests__/fixtures-android';
+import {
+  testJksAndroidKeystoreFragment,
+  testLegacyAndroidFcmFragment,
+} from '../../credentials/__tests__/fixtures-android';
 import { testAppQueryByIdResponse } from '../../credentials/__tests__/fixtures-constants';
 import {
+  AndroidAppBuildCredentialsFragment,
+  AndroidFcmFragment,
   AndroidKeystoreFragment,
   CommonAndroidAppCredentialsFragment,
 } from '../../graphql/generated';
 
 /** The Android credentials of the project on the fake EAS servers. */
 export class FakeAndroidCredentials implements FakeEasResource {
+  /** The keystores and FCM keys (their secret content) that EAS refuses. */
+  public readonly refused: string[] = [];
   private readonly keystores: Record<string, AndroidKeystoreFragment> = {};
+  private readonly fcmKeys: Record<string, AndroidFcmFragment> = {};
 
   constructor(
     /** EAS credentials, by application ID. */
     public readonly appCredentials: Record<string, CommonAndroidAppCredentialsFragment> = {},
-    public readonly classicAppCredentials: CommonAndroidAppCredentialsFragment | null = null
+    private readonly classicAppCredentials: CommonAndroidAppCredentialsFragment | null = null
   ) {}
 
   public readonly operations: FakeEasResource['operations'] = {
@@ -25,11 +35,41 @@ export class FakeAndroidCredentials implements FakeEasResource {
         app: { byFullName: { androidAppCredentials: appCredentials ? [appCredentials] : [] } },
       };
     },
-    CreateAndroidAppCredentialsMutation: ({ applicationIdentifier }) => {
+    CreateAndroidFcmMutation: ({ androidFcmInput }) => {
+      if (typeof androidFcmInput.credential !== 'string') {
+        // GraphQL prints a value of a wrong type, also if it is a secret.
+        const value = JSON.stringify(androidFcmInput.credential);
+        throw new GraphQLError(`Variable "$androidFcmInput" got invalid value ${value}`);
+      }
+      this.refuseIfListed(androidFcmInput.credential);
+      if (!androidFcmInput.credential) {
+        // The real server also answers an empty key with a server error.
+        throw new GraphQLError('Unexpected server error', { extensions: { errorType: 'SYSTEM' } });
+      }
+      const id = 'copied-fcm-id';
+      this.fcmKeys[id] = { ...testLegacyAndroidFcmFragment, ...androidFcmInput, id };
+      return { androidFcm: { createAndroidFcm: this.fcmKeys[id] } };
+    },
+    DeleteAndroidFcmMutation: ({ androidFcmId: id }) => {
+      for (const appCredentials of Object.values(this.appCredentials)) {
+        if (appCredentials.androidFcm?.id === id) {
+          appCredentials.androidFcm = null;
+        }
+      }
+      return { androidFcm: { deleteAndroidFcm: { id } } };
+    },
+    CreateAndroidAppCredentialsMutation: ({
+      applicationIdentifier,
+      androidAppCredentialsInput: { fcmId },
+    }) => {
+      if (this.appCredentials[applicationIdentifier]) {
+        throw new GraphQLError('Android application identifier already exists for this app');
+      }
       const appCredentials = {
         id: `${applicationIdentifier}-id`,
         isLegacy: false,
         app: testAppQueryByIdResponse,
+        androidFcm: this.fcmKeys[fcmId] ?? null,
         androidAppBuildCredentialsList: [],
       };
       this.appCredentials[applicationIdentifier] = appCredentials;
@@ -37,6 +77,7 @@ export class FakeAndroidCredentials implements FakeEasResource {
     },
     CreateAndroidKeystoreMutation: ({ androidKeystoreInput }) => {
       const { base64EncodedKeystore, ...input } = androidKeystoreInput;
+      this.refuseIfListed(base64EncodedKeystore);
       const id = `${input.keyAlias}-id`;
       this.keystores[id] = {
         ...testJksAndroidKeystoreFragment,
@@ -45,6 +86,22 @@ export class FakeAndroidCredentials implements FakeEasResource {
         keystore: base64EncodedKeystore,
       };
       return { androidKeystore: { createAndroidKeystore: this.keystores[id] } };
+    },
+    SetKeystoreMutation: ({ androidAppBuildCredentialsId, keystoreId }) => {
+      const buildCredentials = this.findBuildCredentials(
+        ({ id }) => id === androidAppBuildCredentialsId
+      )[0];
+      buildCredentials.androidKeystore = this.keystores[keystoreId];
+      return { androidAppBuildCredentials: { setKeystore: buildCredentials } };
+    },
+    // The build credentials stay on EAS without a keystore.
+    DeleteAndroidKeystoreMutation: ({ androidKeystoreId: id }) => {
+      this.findBuildCredentials(({ androidKeystore }) => androidKeystore?.id === id).forEach(
+        buildCredentials => {
+          buildCredentials.androidKeystore = null;
+        }
+      );
+      return { androidKeystore: { deleteAndroidKeystore: { id } } };
     },
     CreateAndroidAppBuildCredentialsMutation: ({
       androidAppBuildCredentialsInput: { name, isDefault, keystoreId },
@@ -63,4 +120,18 @@ export class FakeAndroidCredentials implements FakeEasResource {
       return { androidAppBuildCredentials: { createAndroidAppBuildCredentials: buildCredentials } };
     },
   };
+
+  private findBuildCredentials(
+    predicate: (buildCredentials: AndroidAppBuildCredentialsFragment) => boolean
+  ): AndroidAppBuildCredentialsFragment[] {
+    return Object.values(this.appCredentials)
+      .flatMap(({ androidAppBuildCredentialsList }) => androidAppBuildCredentialsList)
+      .filter(predicate);
+  }
+
+  private refuseIfListed(content: string): void {
+    if (this.refused.includes(content)) {
+      throw new GraphQLError('EAS refuses this credential', { extensions: { errorType: 'USER' } });
+    }
+  }
 }

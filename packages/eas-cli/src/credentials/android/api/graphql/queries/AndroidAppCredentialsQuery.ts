@@ -17,9 +17,11 @@ export const AndroidAppCredentialsQuery = {
     {
       androidApplicationIdentifier,
       legacyOnly,
+      useCache = true,
     }: {
       androidApplicationIdentifier?: string;
       legacyOnly?: boolean;
+      useCache?: boolean;
     }
   ): Promise<CommonAndroidAppCredentialsFragment | null> {
     const data = await withErrorHandlingAsync(
@@ -54,6 +56,7 @@ export const AndroidAppCredentialsQuery = {
             legacyOnly,
           },
           {
+            requestPolicy: useCache ? 'cache-first' : 'network-only',
             additionalTypenames: [
               'AndroidAppCredentials',
               'AndroidAppBuildCredentials',

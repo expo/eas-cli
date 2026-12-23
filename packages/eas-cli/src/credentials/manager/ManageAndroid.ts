@@ -13,14 +13,14 @@ import { Action, PressAnyKeyToContinue } from './HelperActions';
 import { SelectExistingAndroidBuildCredentials } from './SelectAndroidBuildCredentials';
 import { SetDefaultAndroidKeystore } from './SetDefaultAndroidKeystore';
 import Log, { learnMore } from '../../log';
-import { promptAsync } from '../../prompts';
+import { confirmAsync, promptAsync } from '../../prompts';
 import { AssignFcm } from '../android/actions/AssignFcm';
 import { AssignGoogleServiceAccountKeyForFcmV1 } from '../android/actions/AssignGoogleServiceAccountKeyForFcmV1';
 import { AssignGoogleServiceAccountKeyForSubmissions } from '../android/actions/AssignGoogleServiceAccountKeyForSubmissions';
 import {
-  canCopyLegacyCredentialsAsync,
+  copyLegacyCredentialsIfPossibleAsync,
   getAppLookupParamsFromContextAsync,
-  promptUserAndCopyLegacyCredentialsAsync,
+  getUncopiedLegacyKeystoreAsync,
 } from '../android/actions/BuildCredentialsUtils';
 import { CreateFcm } from '../android/actions/CreateFcm';
 import { CreateGoogleServiceAccountKey } from '../android/actions/CreateGoogleServiceAccountKey';
@@ -54,16 +54,13 @@ export class ManageAndroid {
     });
     const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
 
+    let mustRetryLegacyCopy = !(await this.tryToCopyLegacyCredentialsAsync(ctx, appLookupParams));
+
     while (true) {
       try {
         const view = await getAndroidCredentialsViewAsync(ctx, appLookupParams);
         view.display();
 
-        // copy legacy credentials if user is new to EAS and has legacy credentials
-        const canCopyLegacyCredentials = await canCopyLegacyCredentialsAsync(ctx, appLookupParams);
-        if (canCopyLegacyCredentials) {
-          await promptUserAndCopyLegacyCredentialsAsync(ctx, appLookupParams);
-        }
         const { action: chosenAction } = await promptAsync({
           type: 'select',
           name: 'action',
@@ -109,7 +106,23 @@ export class ManageAndroid {
           }
         }
 
-        await this.runProjectSpecificActionAsync(ctx, appLookupParams, chosenAction);
+        // An action can create the record on EAS that ends the copy, so the copy must finish first.
+        if (mustRetryLegacyCopy) {
+          mustRetryLegacyCopy = !(await this.tryToCopyLegacyCredentialsAsync(ctx, appLookupParams));
+        }
+        const setsUpKeystore =
+          chosenAction === AndroidActionType.CreateKeystore ||
+          chosenAction === AndroidActionType.SetUpBuildCredentialsFromCredentialsJson;
+        if (mustRetryLegacyCopy && !setsUpKeystore) {
+          Log.warn(
+            'The action did not start, because the copy of the classic credentials to EAS is not complete. Select the action again to retry.'
+          );
+        } else if (
+          !setsUpKeystore ||
+          (await this.confirmKeystoreSetUpAsync(ctx, appLookupParams, mustRetryLegacyCopy))
+        ) {
+          await this.runProjectSpecificActionAsync(ctx, appLookupParams, chosenAction);
+        }
       } catch (err) {
         Log.error(err);
         if (process.env.DEBUG) {
@@ -119,6 +132,35 @@ export class ManageAndroid {
       }
       await new PressAnyKeyToContinue().runAsync();
     }
+  }
+
+  /** Shows an error and returns false, so that the menu opens without the classic credentials. */
+  private async tryToCopyLegacyCredentialsAsync(
+    ctx: CredentialsContext,
+    app: AppLookupParams
+  ): Promise<boolean> {
+    try {
+      await copyLegacyCredentialsIfPossibleAsync(ctx, app);
+      return true;
+    } catch (err) {
+      Log.error(err);
+      return false;
+    }
+  }
+
+  /** Asks only if a new keystore would replace classic credentials that are not on EAS. */
+  private async confirmKeystoreSetUpAsync(
+    ctx: CredentialsContext,
+    app: AppLookupParams,
+    didLegacyCopyFail: boolean
+  ): Promise<boolean> {
+    if (!didLegacyCopyFail && !(await getUncopiedLegacyKeystoreAsync(ctx, app))) {
+      return true;
+    }
+    Log.warn(
+      'The copy of the classic credentials of this app to EAS is not complete. If you set up a keystore now, EAS CLI does not copy the rest later. If the app in the store is signed with a classic keystore, a build with a different keystore cannot update it.'
+    );
+    return await confirmAsync({ message: 'Do you want to continue?', initial: false });
   }
 
   protected async runProjectSpecificActionAsync(
