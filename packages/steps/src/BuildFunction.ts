@@ -1,4 +1,4 @@
-import { HookAnchorId } from '@expo/eas-build-job';
+import { FunctionStep, HookAnchorId } from '@expo/eas-build-job';
 import assert from 'assert';
 
 import { BuildRuntimePlatform } from './BuildRuntimePlatform';
@@ -28,6 +28,19 @@ export function createBuildFunctionByIdMapping(
     buildFunctionById[fullId] = buildFunction;
   }
   return buildFunctionById;
+}
+
+export function createBuildStepsFromFunctionSteps(
+  ctx: BuildStepGlobalContext,
+  steps: readonly FunctionStep[],
+  buildFunctions: readonly BuildFunction[]
+): BuildStep[] {
+  const buildFunctionById = createBuildFunctionByIdMapping(buildFunctions);
+  return steps.map(step => {
+    const buildFunction = buildFunctionById[step.uses];
+    assert(buildFunction, `Build function with id ${step.uses} is not defined.`);
+    return buildFunction.createBuildStepFromFunctionStep(ctx, step);
+  });
 }
 
 export class BuildFunction {
@@ -106,6 +119,22 @@ export class BuildFunction {
 
   public getFullId(): string {
     return this.namespace === undefined ? this.id : `${this.namespace}/${this.id}`;
+  }
+
+  public createBuildStepFromFunctionStep(
+    ctx: BuildStepGlobalContext,
+    step: FunctionStep
+  ): BuildStep {
+    return this.createBuildStepFromFunctionCall(ctx, {
+      id: step.id,
+      name: step.name,
+      callInputs: step.with,
+      interpolableInputIds: step.__interpolable_inputs,
+      workingDirectory: step.working_directory,
+      shell: step.shell,
+      env: step.env,
+      ifCondition: step.if,
+    });
   }
 
   public createBuildStepFromFunctionCall(

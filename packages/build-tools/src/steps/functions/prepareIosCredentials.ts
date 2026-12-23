@@ -1,4 +1,4 @@
-import { Ios } from '@expo/eas-build-job';
+import { BuildJob, Ios } from '@expo/eas-build-job';
 import {
   BuildFunction,
   BuildStepInput,
@@ -13,7 +13,7 @@ import IosCredentialsManager from '../utils/ios/credentials/manager';
 import { resolveStoredIosBuildCredentialsAsync } from '../utils/ios/credentials/storedCredentials';
 
 export function createPrepareIosCredentialsBuildFunction(
-  ctx: CustomBuildContext<Ios.Job>
+  ctx: CustomBuildContext<BuildJob>
 ): BuildFunction {
   return new BuildFunction({
     namespace: 'eas',

@@ -1,5 +1,5 @@
 import { BuildMode, ErrorCode, Ios } from '@expo/eas-build-job';
-import { BuildStepGlobalContext, StepsConfigParser } from '@expo/steps';
+import { BuildStepGlobalContext, BuildWorkflow, StepsConfigParser } from '@expo/steps';
 import { vol } from 'memfs';
 
 import { createTestBuildContext } from '../../__tests__/utils/context';
@@ -7,15 +7,18 @@ import { createTestXcodeJob, createTestXcodeSimulatorJob } from '../../__tests__
 import { prepareProjectSourcesAsync } from '../../common/projectSources';
 import { CustomBuildContext } from '../../customBuildContext';
 import { findAndUploadXcodeBuildLogsAsync } from '../../ios/xcodeBuildLogs';
-import { validateBuilderJob } from '../builderWorkflow';
-import { createXcodeWorkflowAsync, runXcodeBuildAsync } from '../xcode';
+import {
+  createBuilderWorkflowAsync,
+  runBuilderWorkflowAsync,
+  validateBuilderJob,
+} from '../builderWorkflow';
 
 jest.mock('../../common/projectSources');
 jest.mock('../../ios/xcodeBuildLogs');
 
-async function createWorkflowAsync(job: Ios.Job): ReturnType<typeof createXcodeWorkflowAsync> {
+async function createWorkflowAsync(job: Ios.Job): Promise<BuildWorkflow> {
   const customBuildCtx = new CustomBuildContext(createTestBuildContext(job));
-  return await createXcodeWorkflowAsync(
+  return await createBuilderWorkflowAsync(
     new BuildStepGlobalContext(customBuildCtx, false),
     customBuildCtx,
     job.hooks
@@ -62,7 +65,7 @@ describe(validateBuilderJob, () => {
   });
 });
 
-describe(createXcodeWorkflowAsync, () => {
+describe('xcodeBuilderDefinition', () => {
   it('builds a valid workflow from the public and the private functions', async () => {
     const workflow = await createWorkflowAsync(createTestXcodeJob());
 
@@ -372,11 +375,11 @@ describe(createXcodeWorkflowAsync, () => {
   });
 });
 
-describe(runXcodeBuildAsync, () => {
+describe(runBuilderWorkflowAsync, () => {
   it('validates the job before it prepares the project', async () => {
     const ctx = createTestBuildContext(createTestXcodeJob({ builder: 'unknown' }));
 
-    await expect(runXcodeBuildAsync(ctx)).rejects.toMatchObject({
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       trackingCode: 'INVALID_BUILDER_JOB',
     });
     expect(prepareProjectSourcesAsync).not.toHaveBeenCalled();
@@ -391,7 +394,7 @@ describe(runXcodeBuildAsync, () => {
       createTestXcodeSimulatorJob({ hooks: { after_checkout: [{ run: 'echo Hello' }] } })
     );
 
-    await expect(runXcodeBuildAsync(ctx)).rejects.toBe(parseError);
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toBe(parseError);
     parseSpy.mockRestore();
   });
 
@@ -408,7 +411,7 @@ describe(runXcodeBuildAsync, () => {
       })
     );
 
-    await expect(runXcodeBuildAsync(ctx)).rejects.toMatchObject({
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       errorCode: ErrorCode.HOOKS_ERROR,
       message:
         'The job\'s hooks are invalid: Duplicated step IDs: "same". Hooks use the same syntax as workflow steps.',
@@ -423,7 +426,7 @@ describe(runXcodeBuildAsync, () => {
     });
     const ctx = createTestBuildContext(createTestXcodeSimulatorJob());
 
-    await expect(runXcodeBuildAsync(ctx)).rejects.toMatchObject({
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       errorCode: 'XCODE_PROJECT_FILE_NOT_FOUND',
       artifacts: ctx.artifacts,
     });

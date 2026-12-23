@@ -1,15 +1,20 @@
 import { BuildJob, ErrorCode, JobSchema, SystemError, UserError } from '@expo/eas-build-job';
-import { BuildStepGlobalContext, BuildWorkflow, errors } from '@expo/steps';
+import {
+  BuildStepGlobalContext,
+  BuildWorkflow,
+  StepsConfigParser,
+  createLocalCompositeFunctionLoader,
+  errors,
+} from '@expo/steps';
+import assert from 'node:assert';
+import path from 'node:path';
 
+import { builderDefinitions } from './builderDefinitions';
 import { prepareProjectForStepsAsync } from './prepareProjectForSteps';
 import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
-
-type CreateWorkflowAsync<TJob extends BuildJob> = (
-  globalContext: BuildStepGlobalContext,
-  customBuildCtx: CustomBuildContext<TJob>,
-  hooks: TJob['hooks']
-) => Promise<BuildWorkflow>;
+import { getEasFunctionGroups } from '../steps/easFunctionGroups';
+import { getEasFunctions } from '../steps/easFunctions';
 
 export function validateBuilderJob(job: BuildJob): void {
   const { error } = JobSchema.validate(job, {
@@ -25,42 +30,39 @@ export function validateBuilderJob(job: BuildJob): void {
   }
 }
 
-export async function runBuilderWorkflowAsync<TJob extends BuildJob>(
-  ctx: BuildContext<TJob>,
-  createWorkflowAsync: CreateWorkflowAsync<TJob>,
-  afterRunAsync?: () => Promise<void>
-): Promise<Artifacts> {
+export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Promise<Artifacts> {
   validateBuilderJob(ctx.job);
+  const { builder } = ctx.job;
+  assert(builder !== undefined, 'The builder workflow runs jobs with a builder only.');
 
-  const { customBuildCtx, workflow } = await prepareBuilderWorkflowAsync(ctx, createWorkflowAsync);
+  const { customBuildCtx, workflow } = await prepareBuilderWorkflowAsync(ctx);
   try {
     await workflow.executeAsync();
   } catch (err: any) {
     err.artifacts = ctx.artifacts;
     throw err;
   } finally {
-    await afterRunAsync?.();
+    await builderDefinitions[builder].afterRunAsync?.(ctx);
     await customBuildCtx.drainPendingMetricUploads();
   }
   return ctx.artifacts;
 }
 
-async function prepareBuilderWorkflowAsync<TJob extends BuildJob>(
-  ctx: BuildContext<TJob>,
-  createWorkflowAsync: CreateWorkflowAsync<TJob>
-): Promise<{ customBuildCtx: CustomBuildContext<TJob>; workflow: BuildWorkflow }> {
+async function prepareBuilderWorkflowAsync(
+  ctx: BuildContext<BuildJob>
+): Promise<{ customBuildCtx: CustomBuildContext<BuildJob>; workflow: BuildWorkflow }> {
   const customBuildCtx = new CustomBuildContext(ctx);
   await prepareProjectForStepsAsync(ctx, customBuildCtx.projectSourceDirectory);
   const globalContext = new BuildStepGlobalContext(customBuildCtx, /* skipCleanup */ false);
   try {
     return {
       customBuildCtx,
-      workflow: await createWorkflowAsync(globalContext, customBuildCtx, ctx.job.hooks),
+      workflow: await createBuilderWorkflowAsync(globalContext, customBuildCtx, ctx.job.hooks),
     };
   } catch (parseError) {
     const reasons: unknown[] =
       parseError instanceof errors.BuildWorkflowError ? parseError.errors : [parseError];
-    if (await isWorkflowValidWithoutHooksAsync(customBuildCtx, createWorkflowAsync)) {
+    if (await isWorkflowValidWithoutHooksAsync(customBuildCtx)) {
       throw new UserError(
         ErrorCode.HOOKS_ERROR,
         `The job's hooks are invalid: ${reasons
@@ -78,12 +80,11 @@ async function prepareBuilderWorkflowAsync<TJob extends BuildJob>(
   }
 }
 
-async function isWorkflowValidWithoutHooksAsync<TJob extends BuildJob>(
-  customBuildCtx: CustomBuildContext<TJob>,
-  createWorkflowAsync: CreateWorkflowAsync<TJob>
+async function isWorkflowValidWithoutHooksAsync(
+  customBuildCtx: CustomBuildContext<BuildJob>
 ): Promise<boolean> {
   try {
-    await createWorkflowAsync(
+    await createBuilderWorkflowAsync(
       new BuildStepGlobalContext(customBuildCtx, /* skipCleanup */ false),
       customBuildCtx,
       /* hooks */ undefined
@@ -92,4 +93,24 @@ async function isWorkflowValidWithoutHooksAsync<TJob extends BuildJob>(
   } catch {
     return false;
   }
+}
+
+export async function createBuilderWorkflowAsync(
+  globalContext: BuildStepGlobalContext,
+  customBuildCtx: CustomBuildContext<BuildJob>,
+  hooks: BuildJob['hooks']
+): Promise<BuildWorkflow> {
+  return await new StepsConfigParser(globalContext, {
+    steps: [{ uses: 'eas/build' }],
+    hooks,
+    externalFunctions: getEasFunctions(customBuildCtx),
+    externalFunctionGroups: getEasFunctionGroups(customBuildCtx),
+    loadCompositeFunction: createLocalCompositeFunctionLoader(
+      path.join(
+        customBuildCtx.projectSourceDirectory,
+        customBuildCtx.job.projectRootDirectory ?? '.'
+      ),
+      { logger: customBuildCtx.logger }
+    ),
+  }).parseAsync();
 }

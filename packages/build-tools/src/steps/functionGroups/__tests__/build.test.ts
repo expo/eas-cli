@@ -1,6 +1,7 @@
 import { BuildJob, Platform } from '@expo/eas-build-job';
 
-import { createGlobalContextMock } from '../../../__tests__/utils/context';
+import { createGlobalContextMock, createTestBuildContext } from '../../../__tests__/utils/context';
+import { createTestXcodeSimulatorJob } from '../../../__tests__/utils/job';
 import { createMockLogger } from '../../../__tests__/utils/logger';
 import { CustomBuildContext } from '../../../customBuildContext';
 import { createEasBuildBuildFunctionGroup } from '../build';
@@ -234,6 +235,60 @@ describe(createEasBuildBuildFunctionGroup, () => {
       for (const step of nonCheckoutSteps) {
         expect(step.ctx.relativeWorkingDirectory).toBe('./my-app');
       }
+    });
+  });
+
+  describe('in a job with a builder', () => {
+    function getWorkingDirectoryByFunction(
+      projectDirectory: string | undefined,
+      workingDirectory: string | undefined
+    ): Record<string, string | undefined> {
+      const functionGroup = createEasBuildBuildFunctionGroup(
+        new CustomBuildContext(
+          createTestBuildContext(createTestXcodeSimulatorJob({ projectDirectory }))
+        )
+      );
+      const steps = functionGroup.createBuildStepsFromFunctionGroupCall(
+        createGlobalContextMock({ logger: createMockLogger() }),
+        {
+          callInputs: workingDirectory === undefined ? {} : { working_directory: workingDirectory },
+        }
+      );
+      return Object.fromEntries(
+        steps.map(step => [step.__metricsId, step.ctx.relativeWorkingDirectory])
+      );
+    }
+
+    it('runs the steps of the builder, from its own functions and the EAS functions', () => {
+      expect(Object.keys(getWorkingDirectoryByFunction('ios', undefined))).toEqual([
+        'eas/checkout',
+        'eas/install_xcode_pods',
+        'eas/detect_xcode_project',
+        'eas/build_xcode_project',
+        'eas/verify_ios_app',
+        'eas/update_remote_build_metadata',
+        'eas/upload_artifact',
+      ]);
+    });
+
+    it.each([
+      ['the project directory of the job without working_directory', 'ios', undefined, 'ios'],
+      ['the project directory of the job under working_directory', 'ios', './my-app', 'my-app/ios'],
+      ['working_directory when the job has no project directory', undefined, './my-app', 'my-app'],
+      ['a project directory from the repository root as it is', '/ios', './my-app', '/ios'],
+    ])('builds in %s', (_description, projectDirectory, workingDirectory, expectedDirectory) => {
+      const workingDirectoryByFunction = getWorkingDirectoryByFunction(
+        projectDirectory,
+        workingDirectory
+      );
+
+      expect(workingDirectoryByFunction).toMatchObject({
+        'eas/checkout': undefined,
+        'eas/install_xcode_pods': expectedDirectory,
+        'eas/detect_xcode_project': expectedDirectory,
+        'eas/build_xcode_project': expectedDirectory,
+        'eas/verify_ios_app': undefined,
+      });
     });
   });
 

@@ -1,5 +1,5 @@
 import { Android, BuildMode, ErrorCode } from '@expo/eas-build-job';
-import { BuildStepGlobalContext } from '@expo/steps';
+import { BuildStepGlobalContext, BuildWorkflow } from '@expo/steps';
 import { vol } from 'memfs';
 
 import { createTestBuildContext } from '../../__tests__/utils/context';
@@ -7,10 +7,13 @@ import { createTestAndroidJob, createTestGradleJob } from '../../__tests__/utils
 import { prepareProjectSourcesAsync } from '../../common/projectSources';
 import { CustomBuildContext } from '../../customBuildContext';
 import androidBuilder from '../android';
-import { validateBuilderJob } from '../builderWorkflow';
+import {
+  createBuilderWorkflowAsync,
+  runBuilderWorkflowAsync,
+  validateBuilderJob,
+} from '../builderWorkflow';
 import { runBuilderWithHooksAsync } from '../common';
 import { runCustomBuildAsync } from '../custom';
-import { createGradleWorkflowAsync, runGradleBuildAsync } from '../gradle';
 
 jest.mock('../common', () => ({ runBuilderWithHooksAsync: jest.fn(async () => ({})) }));
 jest.mock('../custom', () => ({ runCustomBuildAsync: jest.fn(async () => ({})) }));
@@ -19,19 +22,16 @@ jest.mock('../../utils/prepareBuildExecutable', () => ({ prepareExecutableAsync:
 
 const PROJECT_SIGNED_JOB_OVERRIDES = { credentials: 'none', appIdentifier: undefined };
 
-async function createWorkflowAsync(job: Android.Job): ReturnType<typeof createGradleWorkflowAsync> {
+async function createWorkflowAsync(job: Android.Job): Promise<BuildWorkflow> {
   const customBuildCtx = new CustomBuildContext(createTestBuildContext(job));
-  return await createGradleWorkflowAsync(
+  return await createBuilderWorkflowAsync(
     new BuildStepGlobalContext(customBuildCtx, false),
     customBuildCtx,
     job.hooks
   );
 }
 
-function rawInputsOf(
-  workflow: Awaited<ReturnType<typeof createGradleWorkflowAsync>>,
-  metricsId: string
-): Record<string, unknown> {
+function rawInputsOf(workflow: BuildWorkflow, metricsId: string): Record<string, unknown> {
   return Object.fromEntries(
     (workflow.buildSteps.find(step => step.__metricsId === metricsId)!.inputs ?? []).map(input => [
       input.id,
@@ -102,7 +102,7 @@ describe(validateBuilderJob, () => {
   });
 });
 
-describe(createGradleWorkflowAsync, () => {
+describe('gradleBuilderDefinition', () => {
   it('builds a valid workflow from the public and the private functions', async () => {
     const workflow = await createWorkflowAsync(createTestGradleJob());
 
@@ -401,11 +401,11 @@ describe(androidBuilder, () => {
   });
 });
 
-describe(runGradleBuildAsync, () => {
+describe(runBuilderWorkflowAsync, () => {
   it('validates the job before it prepares the project', async () => {
     const ctx = createTestBuildContext(createTestGradleJob({ builder: 'unknown' }));
 
-    await expect(runGradleBuildAsync(ctx)).rejects.toMatchObject({
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       trackingCode: 'INVALID_BUILDER_JOB',
     });
     expect(prepareProjectSourcesAsync).not.toHaveBeenCalled();
@@ -424,7 +424,7 @@ describe(runGradleBuildAsync, () => {
       })
     );
 
-    await expect(runGradleBuildAsync(ctx)).rejects.toMatchObject({
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       errorCode: ErrorCode.HOOKS_ERROR,
       message:
         'The job\'s hooks are invalid: Duplicated step IDs: "same". Hooks use the same syntax as workflow steps.',
@@ -435,7 +435,7 @@ describe(runGradleBuildAsync, () => {
     mockProjectSources();
     const ctx = createTestBuildContext(createTestGradleJob(PROJECT_SIGNED_JOB_OVERRIDES));
 
-    await expect(runGradleBuildAsync(ctx)).rejects.toMatchObject({
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
       errorCode: 'GRADLE_WRAPPER_NOT_FOUND',
       artifacts: ctx.artifacts,
     });
