@@ -20,16 +20,14 @@ import {
 import Log, { learnMore } from '../../log';
 import { confirmAsync, promptAsync, selectAsync } from '../../prompts';
 import { CredentialsContext } from '../context';
+import { getIosCredentialsViewAsync } from '../credentialsView';
 import {
   AppStoreApiKeyPurpose,
   selectAscApiKeysFromAccountAsync,
 } from '../ios/actions/AscApiKeyUtils';
 import { AssignAscApiKey } from '../ios/actions/AssignAscApiKey';
 import { AssignPushKey } from '../ios/actions/AssignPushKey';
-import {
-  getAppLookupParamsFromContextAsync,
-  getIosAppCredentialsMapAsync,
-} from '../ios/actions/BuildCredentialsUtils';
+import { getAppLookupParamsFromContextAsync } from '../ios/actions/BuildCredentialsUtils';
 import { CreateAscApiKey } from '../ios/actions/CreateAscApiKey';
 import { CreateDistributionCertificate } from '../ios/actions/CreateDistributionCertificate';
 import { CreatePushKey } from '../ios/actions/CreatePushKey';
@@ -49,7 +47,6 @@ import { UpdateCredentialsJson } from '../ios/actions/UpdateCredentialsJson';
 import { AppLookupParams } from '../ios/api/graphql/types/AppLookupParams';
 import { resolveIosAppAndTargetsAsync } from '../ios/projectContext';
 import { App, Target } from '../ios/types';
-import { displayIosCredentials } from '../ios/utils/printCredentials';
 import { createCredentialsContextAsync } from '../projectContext';
 
 export class ManageIos {
@@ -75,8 +72,8 @@ export class ManageIos {
 
     while (true) {
       try {
-        const appCredentialsMap = await getIosAppCredentialsMapAsync(ctx, app, targets);
-        displayIosCredentials(app, appCredentialsMap, targets);
+        const view = await getIosCredentialsViewAsync(ctx, app, targets);
+        view.display();
 
         const { action: chosenAction } = await promptAsync({
           type: 'select',

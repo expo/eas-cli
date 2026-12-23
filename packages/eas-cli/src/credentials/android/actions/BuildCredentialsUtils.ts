@@ -5,13 +5,9 @@ import { AndroidAppBuildCredentialsFragment } from '../../../graphql/generated';
 import { ora } from '../../../ora';
 import { getApplicationIdAsync } from '../../../project/android/applicationId';
 import { GradleBuildContext } from '../../../project/android/gradle';
-import {
-  getOwnerAccountForProjectIdAsync,
-  getProjectConfigDescription,
-} from '../../../project/projectUtils';
+import { getOwnerAccountForProjectIdAsync } from '../../../project/projectUtils';
 import { promptAsync } from '../../../prompts';
 import { CredentialsContext } from '../../context';
-import { AndroidPackageNotDefinedError } from '../../errors';
 import { AppLookupParams } from '../api/GraphqlClient';
 
 /**
@@ -113,11 +109,7 @@ export async function getAppLookupParamsFromContextAsync(
     gradleContext
   );
   if (!androidApplicationIdentifier) {
-    throw new AndroidPackageNotDefinedError(
-      `android.package needs to be defined in your ${getProjectConfigDescription(
-        ctx.projectDir
-      )} file`
-    );
+    throw new Error('Could not read applicationId from Android project.');
   }
 
   return { account, projectName, androidApplicationIdentifier };

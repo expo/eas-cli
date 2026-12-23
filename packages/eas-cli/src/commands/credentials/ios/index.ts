@@ -6,9 +6,7 @@ import {
   resolveNonInteractiveAndJsonFlags,
 } from '../../../commandUtils/flags';
 import CredentialsCommand from '../../../credentials/CredentialsCommand';
-import { getIosAppCredentialsMapAsync } from '../../../credentials/ios/actions/BuildCredentialsUtils';
-import { displayIosCredentials } from '../../../credentials/ios/utils/printCredentials';
-import { serializeIosCredentials } from '../../../credentials/ios/utils/serializeCredentials';
+import { getIosCredentialsViewAsync } from '../../../credentials/credentialsView';
 import { printJsonOnlyOutput } from '../../../utils/json';
 
 export default class CredentialsIos extends CredentialsCommand {
@@ -33,13 +31,11 @@ export default class CredentialsIos extends CredentialsCommand {
     }
 
     const { ctx, app, targets, json } = await this.getIosAppContextAsync(flags);
-    const appCredentialsMap = await getIosAppCredentialsMapAsync(ctx, app, targets);
+    const view = await getIosCredentialsViewAsync(ctx, app, targets);
     if (json) {
-      printJsonOnlyOutput(serializeIosCredentials(app, appCredentialsMap, targets), {
-        preserveNulls: true,
-      });
+      printJsonOnlyOutput(view.toJson(), { preserveNulls: true });
     } else {
-      displayIosCredentials(app, appCredentialsMap, targets);
+      view.display();
     }
   }
 }

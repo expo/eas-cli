@@ -2,6 +2,7 @@ import { AndroidActionType } from './Actions';
 import { CheckBuildProfileFlagAgainstEasJson } from './CheckBuildProfileFlagAgainstEasJson';
 import { Action } from './HelperActions';
 import { ManageAndroid } from './ManageAndroid';
+import { getAppLookupParamsFromContextAsync } from '../android/actions/BuildCredentialsUtils';
 import { createAndroidProjectContextAsync } from '../android/projectContext';
 
 export class SetUpAndroidBuildCredentials extends ManageAndroid {
@@ -27,8 +28,8 @@ export class SetUpAndroidBuildCredentials extends ManageAndroid {
     if (this.setUpBuildCredentialsWithProfileNameFromFlag) {
       await this.runProjectSpecificActionAsync(
         ctx,
-        AndroidActionType.SetUpBuildCredentials,
-        gradleContext
+        await getAppLookupParamsFromContextAsync(ctx, gradleContext),
+        AndroidActionType.SetUpBuildCredentials
       );
     }
   }

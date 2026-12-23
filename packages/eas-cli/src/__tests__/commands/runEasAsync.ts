@@ -5,6 +5,7 @@ import fs from 'fs-extra';
 import { fs as memfs, vol } from 'memfs';
 import prompts, { Choice, PromptObject } from 'prompts';
 import { Readable } from 'stream';
+import { setImmediate } from 'timers/promises';
 import { format, stripVTControlCharacters } from 'util';
 
 import { FakeAppleAccount } from './fakeAppleAccount';
@@ -70,6 +71,9 @@ export async function runEasAsync(
   }: Options
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const { default: Command } = await import(`../../commands/${commandId.replaceAll(':', '/')}`);
+  // Each test file that loads oclif adds a listener to `process.stdout`. The 11th file in a Jest
+  // worker causes a Node warning after the load. Let Node print it before the capture of the output.
+  await setImmediate();
 
   vol.reset();
   vol.fromJSON(
@@ -116,7 +120,12 @@ export async function runEasAsync(
   // In a terminal, the text is a key press for "Press any key to continue...".
   const newStdin = Object.assign(Readable.from([stdin]), {
     isTTY: !!answers,
-    setRawMode: () => {},
+    setRawMode: () => {
+      // A run has only one key press. Report the second wait for a key as an unexpected prompt.
+      if (newStdin.readableEnded) {
+        void prompts({ type: 'invisible', name: 'key', message: 'Press any key to continue...' });
+      }
+    },
   });
   const restoreProperties = [
     replaceProperty(process, 'stdin', newStdin),
@@ -127,10 +136,14 @@ export async function runEasAsync(
       })
     ),
   ];
-  const expectPromptsAnswered = answerPrompts(answers ?? []);
+  let endRun!: () => void;
+  const unexpectedPrompt = new Promise<void>(resolve => {
+    endRun = resolve;
+  });
+  const expectPromptsAnswered = answerPrompts(answers ?? [], endRun);
 
   try {
-    await new Command(argv, getMockOclifConfig())._run();
+    await Promise.race([new Command(argv, getMockOclifConfig())._run(), unexpectedPrompt]);
     exitCode ??= Number(process.exitCode ?? 0);
   } catch (error: any) {
     exitCode ??= Number(error.oclif?.exit ?? 1);
@@ -167,7 +180,10 @@ const confirmChoices: Choice[] = [
   { title: 'no', value: false },
 ];
 
-function answerPrompts(answers: NonNullable<Options['answers']>): () => void {
+function answerPrompts(
+  answers: NonNullable<Options['answers']>,
+  onUnexpectedPrompt: () => void
+): () => void {
   const remainingAnswers = [...answers];
   const unexpectedPrompts: unknown[] = [];
   jest.mocked(prompts).mockImplementation(async question => {
@@ -178,11 +194,12 @@ function answerPrompts(answers: NonNullable<Options['answers']>): () => void {
     );
     if (message !== expectedMessage || !choice) {
       unexpectedPrompts.push(message);
-      throw new Error(`Unexpected prompt: ${message}`);
+      onUnexpectedPrompt();
+      // A menu catches an error and asks again. Thus the command stays at this prompt.
+      return await new Promise(() => {});
     }
     return { [name as string]: choice.value };
   });
-  // The command can catch the error of a prompt. Thus the check is after the run.
   return () => {
     expect(unexpectedPrompts).toEqual([]);
     expect(remainingAnswers).toEqual([]);

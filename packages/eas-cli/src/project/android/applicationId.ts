@@ -18,6 +18,7 @@ import {
 } from '../../project/projectUtils';
 import { promptAsync } from '../../prompts';
 import { Client } from '../../vcs/vcs';
+import { AppIdentifierNotDefinedError } from '../appIdentifierNotDefinedError';
 import { resolveWorkflowAsync } from '../workflow';
 
 export const INVALID_APPLICATION_ID_MESSAGE = `Invalid format of Android applicationId. Only alphanumeric characters, '.' and '_' are allowed, and each '.' must be followed by a letter.`;
@@ -124,14 +125,14 @@ export async function getApplicationIdAsync(
   } else {
     const applicationId = AndroidConfig.Package.getPackage(exp);
     if (!applicationId || !isApplicationIdValid(applicationId)) {
-      if (applicationId) {
-        Log.warn(INVALID_APPLICATION_ID_MESSAGE);
+      const message = `Specify "android.package" in ${getProjectConfigDescription(
+        projectDir
+      )} and run this command again.`;
+      if (!applicationId) {
+        throw new AppIdentifierNotDefinedError(message);
       }
-      throw new Error(
-        `Specify "android.package" in ${getProjectConfigDescription(
-          projectDir
-        )} and run this command again.`
-      );
+      Log.warn(INVALID_APPLICATION_ID_MESSAGE);
+      throw new Error(message);
     } else {
       return applicationId;
     }

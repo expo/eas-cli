@@ -35,7 +35,10 @@ export class CredentialsContext {
   public readonly vcsClient: Client;
   public readonly easJsonCliConfig?: EasJson['cli'];
   public readonly usesBroadcastPushNotifications: boolean;
-  /** The EAS environment variables and the `env` of the build profile, as in `eas build`. */
+  /**
+   * The EAS environment variables and the `env` of the build profile. Undefined if the command has
+   * no build profile, for example in `eas submit`.
+   */
   public readonly env?: Env;
 
   private shouldAskAuthenticateAppStore: boolean = true;

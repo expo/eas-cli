@@ -13,7 +13,6 @@ import { Action, PressAnyKeyToContinue } from './HelperActions';
 import { SelectExistingAndroidBuildCredentials } from './SelectAndroidBuildCredentials';
 import { SetDefaultAndroidKeystore } from './SetDefaultAndroidKeystore';
 import Log, { learnMore } from '../../log';
-import { GradleBuildContext } from '../../project/android/gradle';
 import { promptAsync } from '../../prompts';
 import { AssignFcm } from '../android/actions/AssignFcm';
 import { AssignGoogleServiceAccountKeyForFcmV1 } from '../android/actions/AssignGoogleServiceAccountKeyForFcmV1';
@@ -35,10 +34,10 @@ import { SetUpGoogleServiceAccountKeyForFcmV1 } from '../android/actions/SetUpGo
 import { SetUpGoogleServiceAccountKeyForSubmissions } from '../android/actions/SetUpGoogleServiceAccountKeyForSubmissions';
 import { UpdateCredentialsJson } from '../android/actions/UpdateCredentialsJson';
 import { UseExistingGoogleServiceAccountKey } from '../android/actions/UseExistingGoogleServiceAccountKey';
+import { AppLookupParams } from '../android/api/GraphqlClient';
 import { createAndroidProjectContextAsync } from '../android/projectContext';
-import { displayAndroidAppCredentials } from '../android/utils/printCredentials';
 import { CredentialsContext } from '../context';
-import { AndroidPackageNotDefinedError } from '../errors';
+import { getAndroidCredentialsViewAsync } from '../credentialsView';
 
 export class ManageAndroid {
   constructor(
@@ -53,15 +52,12 @@ export class ManageAndroid {
       profileName: this.profileName,
       nonInteractive: false,
     });
+    const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
 
     while (true) {
       try {
-        const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
-        const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
-          ctx.graphqlClient,
-          appLookupParams
-        );
-        displayAndroidAppCredentials({ appLookupParams, appCredentials });
+        const view = await getAndroidCredentialsViewAsync(ctx, appLookupParams);
+        view.display();
 
         // copy legacy credentials if user is new to EAS and has legacy credentials
         const canCopyLegacyCredentials = await canCopyLegacyCredentialsAsync(ctx, appLookupParams);
@@ -113,14 +109,8 @@ export class ManageAndroid {
           }
         }
 
-        await this.runProjectSpecificActionAsync(ctx, chosenAction, gradleContext);
+        await this.runProjectSpecificActionAsync(ctx, appLookupParams, chosenAction);
       } catch (err) {
-        if (err instanceof AndroidPackageNotDefinedError) {
-          err.message += `\n${learnMore(
-            'https://docs.expo.dev/workflow/configuration/'
-          )} about configuration with app.json/app.config.js`;
-          throw err; // breaks out of the loop to avoid failing again after continuation
-        }
         Log.error(err);
         if (process.env.DEBUG) {
           throw err; // breaks out of the loop so we can get stack trace
@@ -133,10 +123,9 @@ export class ManageAndroid {
 
   protected async runProjectSpecificActionAsync(
     ctx: CredentialsContext,
-    action: AndroidActionType,
-    gradleContext?: GradleBuildContext
+    appLookupParams: AppLookupParams,
+    action: AndroidActionType
   ): Promise<void> {
-    const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
     if (action === AndroidActionType.CreateKeystore) {
       await new CreateAndroidBuildCredentials(appLookupParams).runAsync(ctx);
     } else if (action === AndroidActionType.SetDefaultKeystore) {

@@ -6,8 +6,7 @@ import {
   resolveNonInteractiveAndJsonFlags,
 } from '../../../commandUtils/flags';
 import CredentialsCommand from '../../../credentials/CredentialsCommand';
-import { displayAndroidAppCredentials } from '../../../credentials/android/utils/printCredentials';
-import { serializeAndroidAppCredentials } from '../../../credentials/android/utils/serializeCredentials';
+import { getAndroidCredentialsViewAsync } from '../../../credentials/credentialsView';
 import { printJsonOnlyOutput } from '../../../utils/json';
 
 export default class CredentialsAndroid extends CredentialsCommand {
@@ -32,16 +31,11 @@ export default class CredentialsAndroid extends CredentialsCommand {
     }
 
     const { ctx, app, json } = await this.getAndroidAppContextAsync(flags);
-    const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
-      ctx.graphqlClient,
-      app
-    );
+    const view = await getAndroidCredentialsViewAsync(ctx, app);
     if (json) {
-      printJsonOnlyOutput(serializeAndroidAppCredentials(app, appCredentials), {
-        preserveNulls: true,
-      });
+      printJsonOnlyOutput(view.toJson(), { preserveNulls: true });
     } else {
-      displayAndroidAppCredentials({ appLookupParams: app, appCredentials });
+      view.display();
     }
   }
 }

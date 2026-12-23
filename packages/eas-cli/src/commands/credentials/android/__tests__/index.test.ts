@@ -231,7 +231,7 @@ describe('eas credentials:android in non-interactive mode', () => {
             server,
             build: {
               production: {},
-              preview: { distribution: 'internal', env: { PROFILE_KEY: 'SECRET' } },
+              preview: { environment: 'preview', env: { PROFILE_KEY: 'SECRET' } },
             },
             appConfig: getAppConfig,
           }
@@ -288,6 +288,19 @@ describe('eas credentials:android in non-interactive mode', () => {
       [],
       { appConfig: () => ({ ...testAppJson, android: undefined }) },
       'Specify "android.package" in app.json and run this command again.',
+    ],
+    [
+      'the CLI cannot read the Gradle project and the application ID in its file is empty',
+      [],
+      {
+        // The CLI cannot read the project, because the flavor in `gradleCommand` does not exist.
+        build: { production: { android: { gradleCommand: ':app:bundleBetaRelease' } } },
+        files: {
+          'android/app/src/main/AndroidManifest.xml': '<manifest />',
+          'android/app/build.gradle': 'android { defaultConfig { applicationId "" } }',
+        },
+      },
+      'Could not read applicationId from Android project.',
     ],
     [
       'the project is not linked to an EAS project',

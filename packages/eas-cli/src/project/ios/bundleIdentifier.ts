@@ -11,6 +11,7 @@ import env from '../../env';
 import Log, { learnMore } from '../../log';
 import { promptAsync } from '../../prompts';
 import { Client } from '../../vcs/vcs';
+import { AppIdentifierNotDefinedError } from '../appIdentifierNotDefinedError';
 import { getOwnerAccountForProjectIdAsync, getProjectConfigDescription } from '../projectUtils';
 import { resolveWorkflowAsync } from '../workflow';
 import { sanitizedNameForProject } from './sanitizedName';
@@ -114,14 +115,14 @@ export async function getBundleIdentifierAsync(
     );
     const bundleIdentifier = IOSConfig.BundleIdentifier.getBundleIdentifier(exp);
     if (!bundleIdentifier || !isBundleIdentifierValid(bundleIdentifier)) {
-      if (bundleIdentifier) {
-        Log.warn(INVALID_BUNDLE_IDENTIFIER_MESSAGE);
+      const message = `Specify "ios.bundleIdentifier" in ${getProjectConfigDescription(
+        projectDir
+      )} and run this command again.`;
+      if (!bundleIdentifier) {
+        throw new AppIdentifierNotDefinedError(message);
       }
-      throw new Error(
-        `Specify "ios.bundleIdentifier" in ${getProjectConfigDescription(
-          projectDir
-        )} and run this command again.`
-      );
+      Log.warn(INVALID_BUNDLE_IDENTIFIER_MESSAGE);
+      throw new Error(message);
     } else {
       return bundleIdentifier;
     }

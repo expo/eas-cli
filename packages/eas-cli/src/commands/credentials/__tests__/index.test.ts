@@ -1,4 +1,5 @@
 import fs from 'fs-extra';
+import { vol } from 'memfs';
 
 import { FakeAndroidCredentials } from '../../../__tests__/commands/fakeAndroidCredentials';
 import { FakeEasServer } from '../../../__tests__/commands/fakeEasServer';
@@ -7,6 +8,7 @@ import { runEasAsync } from '../../../__tests__/commands/runEasAsync';
 import {
   createAppCredentials,
   createBuildCredentials,
+  createGradleProjectFiles,
 } from '../../../credentials/__tests__/fixtures-android';
 import { jester, testAppJson } from '../../../credentials/__tests__/fixtures-constants';
 import {
@@ -81,6 +83,48 @@ describe('Android credentials menu', () => {
     expect(exitCode).toBe(0);
   });
 
+  it('opens after only the platform question with -e', async () => {
+    const { stdout, exitCode } = await runEasAsync('credentials', ['-e', 'preview'], {
+      ...project,
+      server: new FakeEasServer(new FakeAndroidCredentials()),
+      answers: [
+        ['Select platform', 'Android'],
+        ['What do you want to do?', 'Exit'],
+      ],
+    });
+    expect(stdout).toContain('com.example.preview');
+    expect(exitCode).toBe(0);
+  });
+
+  it('fails at once when the app config has no Android package', async () => {
+    const { stderr, exitCode } = await runEasAsync('credentials', ['-p', 'android'], {
+      server: new FakeEasServer(new FakeAndroidCredentials()),
+      appConfig: () => ({ ...testAppJson, android: undefined }),
+      answers: [],
+    });
+    expect(stderr).toContain('Specify "android.package" in app.json and run this command again.');
+    expect(exitCode).toBe(1);
+  });
+
+  it('returns to the iOS menu when the app config has no Android package after "Go back"', async () => {
+    const { stdout, exitCode } = await runEasAsync('credentials', [], {
+      server: new FakeEasServer(new FakeIosCredentials()),
+      appConfig: () => ({ ...testAppJson, android: undefined }),
+      stdin: 'x',
+      answers: [
+        ['Select platform', 'iOS'],
+        ['Do you want to log in to your Apple account?', 'no'],
+        ['What do you want to do?', 'Go back'],
+        ['Select platform', 'Android'],
+        ['What do you want to do?', 'Exit'],
+      ],
+    });
+    expect(stdout).toMatch(
+      /iOS Credentials[^]*Specify "android\.package" in app\.json[^]*Press any key[^]*iOS Credentials/
+    );
+    expect(exitCode).toBe(0);
+  });
+
   it('opens when the app config needs the env of the build profile', async () => {
     const { stdout } = await runEasAsync('credentials', ['-p', 'android'], {
       server: new FakeEasServer(new FakeAndroidCredentials()),
@@ -94,6 +138,36 @@ describe('Android credentials menu', () => {
       answers: [['What do you want to do?', 'Exit']],
     });
     expect(stdout).toContain('com.example.profile');
+  });
+
+  it('runs an action for the app that it shows, also when the Gradle file changes', async () => {
+    const { operations } = new FakeAndroidCredentials({
+      'com.example.beta': createAppCredentials(),
+    });
+    const operationName =
+      'CommonAndroidAppCredentialsWithBuildCredentialsByApplicationIdentifierQuery';
+    const changeGradleFileAndGetCredentials = (variables: object): object => {
+      vol.fromJSON(createGradleProjectFiles('beta', 'com.example.changed'), process.cwd());
+      return operations[operationName](variables);
+    };
+    const { stdout } = await runEasAsync('credentials:android', [], {
+      server: new FakeEasServer({
+        operations: { ...operations, [operationName]: changeGradleFileAndGetCredentials },
+      }),
+      build: { production: { android: { gradleCommand: ':app:bundleBetaRelease' } } },
+      files: createGradleProjectFiles('beta', 'com.example.beta'),
+      answers: [
+        [
+          'What do you want to do?',
+          'credentials.json: Upload/Download credentials between EAS servers and your local json ',
+        ],
+        ['What do you want to do?', 'Download credentials from EAS to credentials.json'],
+        ['What do you want to do?', 'Go back'],
+        ['What do you want to do?', 'Exit'],
+      ],
+    });
+    expect(stdout).toContain('Android part of your local credentials.json is synced');
+    expect(stdout).not.toContain('com.example.changed');
   });
 
   it('copies the classic credentials of an app without EAS credentials', async () => {
@@ -341,6 +415,160 @@ describe('credentials menu with EAS environment variables', () => {
       answers: [],
     });
     expect(stderr).toContain('EAS server error');
+    expect(exitCode).toBe(1);
+  });
+});
+
+describe('eas credentials in non-interactive mode', () => {
+  const android = { package: 'com.example.android' };
+  const ios = { bundleIdentifier: 'com.example.ios' };
+  let server: FakeEasServer;
+
+  beforeEach(() => {
+    server = new FakeEasServer(
+      new FakeAndroidCredentials({ 'com.example.android': createAppCredentials() }),
+      new FakeIosCredentials({ 'com.example.ios': createIosAppCredentials() })
+    );
+  });
+
+  it('prints the JSON output of both platform commands, without secrets', async () => {
+    const project = { server, appConfig: () => ({ ...testAppJson, android, ios }), answers: [] };
+    const both = await runEasAsync('credentials', ['--json'], project);
+    const onlyAndroid = await runEasAsync('credentials:android', ['--json'], project);
+    const onlyIos = await runEasAsync('credentials:ios', ['--json'], project);
+
+    expect(JSON.parse(both.stdout)).toEqual({
+      android: JSON.parse(onlyAndroid.stdout),
+      ios: JSON.parse(onlyIos.stdout),
+    });
+    expect(both.stdout).toContain('Main-alias');
+    expect(both.stdout).toContain('APP_STORE-serial');
+    expect(both.stdout + both.stderr).not.toContain('SECRET');
+    expect(both.exitCode).toBe(0);
+  });
+
+  it.each([
+    ['android', { applicationIdentifier: 'com.example.android' }],
+    ['ios', { targets: [expect.objectContaining({ bundleIdentifier: 'com.example.ios' })] }],
+  ])('prints only the platform from --platform %s', async (platform, output) => {
+    const { stdout } = await runEasAsync('credentials', ['--json', '--platform', platform], {
+      server,
+      appConfig: () => ({ ...testAppJson, android, ios }),
+    });
+    expect(JSON.parse(stdout)).toEqual({ [platform]: expect.objectContaining(output) });
+  });
+
+  it('prints both platforms as text, without flags and without a terminal', async () => {
+    const { stdout, exitCode } = await runEasAsync('credentials', [], {
+      server,
+      appConfig: () => ({ ...testAppJson, android, ios }),
+    });
+    expect(stdout).toMatch(
+      /Android Credentials[^]*Main-alias[^]*iOS Credentials[^]*APP_STORE-serial/
+    );
+    expect(exitCode).toBe(0);
+  });
+
+  it('prints null for a platform without an app identifier, but not for an app without credentials', async () => {
+    const { stdout, stderr, exitCode } = await runEasAsync('credentials', ['--json'], {
+      server: new FakeEasServer(new FakeAndroidCredentials(), new FakeIosCredentials()),
+      appConfig: () => ({ ...testAppJson, android, ios: undefined }),
+    });
+    expect(JSON.parse(stdout)).toEqual({
+      android: expect.objectContaining({
+        applicationIdentifier: 'com.example.android',
+        buildCredentials: [],
+      }),
+      ios: null,
+    });
+    expect(stderr).toContain(
+      'iOS credentials are not shown, because the app config has no "ios.bundleIdentifier".'
+    );
+    expect(exitCode).toBe(0);
+  });
+
+  it('prints the text of the other platform when one platform has no app identifier', async () => {
+    const { stdout, stderr, exitCode } = await runEasAsync('credentials', ['--non-interactive'], {
+      server,
+      appConfig: () => ({ ...testAppJson, android: undefined, ios }),
+    });
+    expect(stdout).toContain('APP_STORE-serial');
+    expect(stdout).not.toContain('android.package');
+    expect(stderr).toContain(
+      'Android credentials are not shown, because the app config has no "android.package".'
+    );
+    expect(exitCode).toBe(0);
+  });
+
+  it('uses the environment that the build profile has for each platform', async () => {
+    server.environmentVariables.development = { APP_ID: 'com.example.development' };
+    server.environmentVariables.production = { APP_ID: 'com.example.production' };
+    const { stdout } = await runEasAsync('credentials', ['--json', '--profile', 'preview'], {
+      server,
+      build: {
+        production: {},
+        preview: {
+          android: { environment: 'development' },
+          ios: { env: { APP_ID: 'com.example.profile' } },
+        },
+      },
+      appConfig: ({ APP_ID }) => ({
+        ...testAppJson,
+        android: { package: APP_ID },
+        ios: { bundleIdentifier: APP_ID },
+      }),
+    });
+    expect(JSON.parse(stdout)).toEqual({
+      android: expect.objectContaining({ applicationIdentifier: 'com.example.development' }),
+      ios: expect.objectContaining({
+        targets: [expect.objectContaining({ bundleIdentifier: 'com.example.profile' })],
+      }),
+    });
+  });
+
+  it.each([
+    [
+      'no platform has an app identifier',
+      [],
+      { android: undefined, ios: undefined },
+      'Specify "android.package" or "ios.bundleIdentifier" in the app config',
+    ],
+    [
+      'the platform from --platform has no app identifier',
+      ['--platform', 'ios'],
+      { android, ios: undefined },
+      'Specify "ios.bundleIdentifier" in app.json',
+    ],
+    [
+      'the Android package is not valid',
+      [],
+      { android: { package: 'not-valid' }, ios },
+      'Specify "android.package" in app.json',
+    ],
+    [
+      'the bundle identifier is not valid',
+      [],
+      { android, ios: { bundleIdentifier: 'not_valid' } },
+      'Specify "ios.bundleIdentifier" in app.json',
+    ],
+  ])('fails when %s', async (_, argv, appIdentifiers, message) => {
+    const { stdout, stderr, exitCode } = await runEasAsync('credentials', ['--json', ...argv], {
+      server,
+      appConfig: () => ({ ...testAppJson, ...appIdentifiers }),
+    });
+    expect(stderr).toContain(message);
+    expect(stdout).toBe('');
+    expect(exitCode).toBe(1);
+  });
+
+  it('prints no credentials when EAS cannot return the credentials of one platform', async () => {
+    server.failOn('CommonIosAppCredentialsWithBuildCredentialsByAppIdentifierIdQuery');
+    const { stdout, stderr, exitCode } = await runEasAsync('credentials', ['--non-interactive'], {
+      server,
+      appConfig: () => ({ ...testAppJson, android, ios }),
+    });
+    expect(stderr).toContain('EAS server error');
+    expect(stdout).not.toContain('Android Credentials');
     expect(exitCode).toBe(1);
   });
 });
