@@ -25,6 +25,7 @@ import { Analytics, Event, logProjectDependenciesAsync } from './external/analyt
 import { maskJobSecrets } from './logger';
 import { prepareRuntimeEnvironment, prepareXcodeBuildEnvAsync } from './runtimeEnvironment';
 import { startSshSessionPhaseAsync } from './sshSession';
+import { createUnknownJobError } from './unknownJobError';
 import { cleanUpWorkingdir } from './workingdir';
 
 export async function build({
@@ -108,7 +109,7 @@ export async function build({
       'mode' in job &&
       (job.builder !== undefined || ![BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode))
     ) {
-      logBuildError(logger, analytics, err);
+      logBuildError(job, logger, analytics, err);
     }
     throw err;
   } finally {
@@ -122,7 +123,7 @@ export async function build({
   }
 }
 
-function logBuildError(logger: bunyan, analytics: Analytics, err: Error): void {
+function logBuildError(job: BuildJob, logger: bunyan, analytics: Analytics, err: Error): void {
   const l = logger.child({ phase: BuildPhase.FAIL_BUILD });
   l.info({ marker: LogMarker.START_PHASE }, `Start phase: ${BuildPhase.FAIL_BUILD}`);
 
@@ -142,7 +143,7 @@ function logBuildError(logger: bunyan, analytics: Analytics, err: Error): void {
     // This can only happen when error is thrown outside of a build phase.
     analytics.logEvent(Event.WORKER_BUILD_FAIL, {
       reason: maskJobSecrets(err?.message),
-      error_code: errors.ErrorCode.UNKNOWN_ERROR,
+      error_code: createUnknownJobError(job).errorCode,
     });
     l.error({ err }, `Build failed\n`);
   }

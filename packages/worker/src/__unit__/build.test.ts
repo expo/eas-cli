@@ -88,21 +88,34 @@ describe(build, () => {
   });
 
   it.each([
-    ['reports', 'a build job with a builder and steps', { builder: Builder.XCODE }, 1],
-    ['does not report', 'an Expo build with steps', {}, 0],
-  ])('%s the failure of %s to analytics', async (_verb, _description, jobOverrides, callCount) => {
+    [
+      'reports',
+      'a build job with a builder',
+      { mode: BuildMode.BUILD, builder: Builder.XCODE },
+      [errors.ErrorCode.UNKNOWN_ERROR],
+    ],
+    [
+      'reports',
+      'a build job with a builder and steps',
+      { mode: BuildMode.CUSTOM, builder: Builder.XCODE },
+      [errors.ErrorCode.UNKNOWN_CUSTOM_BUILD_ERROR],
+    ],
+    ['does not report', 'an Expo build with steps', { mode: BuildMode.CUSTOM }, []],
+  ])('%s the failure of %s to analytics', async (_verb, _description, jobOverrides, errorCodes) => {
     jest.mocked(Builders.iosBuilder).mockRejectedValueOnce(new Error('A step failed.'));
 
     await expect(
       build({
-        ctx: createContext({ platform: Platform.IOS, mode: BuildMode.CUSTOM, ...jobOverrides }),
+        ctx: createContext({ platform: Platform.IOS, ...jobOverrides }),
         buildId: 'id',
         analytics,
       })
     ).rejects.toThrow('A step failed.');
 
     expect(
-      analytics.logEvent.mock.calls.filter(([event]: [string]) => event === 'fail')
-    ).toHaveLength(callCount);
+      analytics.logEvent.mock.calls
+        .filter(([event]: [string]) => event === 'fail')
+        .map(([, properties]: [string, Record<string, unknown>]) => properties.error_code)
+    ).toEqual(errorCodes);
   });
 });

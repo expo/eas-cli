@@ -35,6 +35,7 @@ import { LauncherMessage, Worker, WorkerMessage } from './external/turtle';
 import logger, { createBuildLoggerWithSecretsFilter, maskJobSecrets } from './logger';
 import sentry from './sentry';
 import State from './state';
+import { createUnknownJobError } from './unknownJobError';
 import { WebSocketServer } from './utils/WebSocketServer';
 
 export const HANGING_WORKER_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -338,12 +339,7 @@ export default class BuildService {
       await this.finishSuccess(artifacts);
     } catch (error: any) {
       const maybeArtifacts = (error.artifacts as Artifacts | undefined) ?? null;
-      const err =
-        error instanceof errors.ExpoError
-          ? error
-          : 'mode' in job && [BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode)
-            ? new errors.UnknownCustomBuildError()
-            : new errors.UnknownBuildError();
+      const err = error instanceof errors.ExpoError ? error : createUnknownJobError(job);
       const maybeRawError =
         error instanceof errors.ExpoError && error.cause instanceof Error ? error.cause : error;
 
