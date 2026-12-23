@@ -74,7 +74,7 @@ function buildFcmApiKeyJson({ version, snippet, updatedAt }: AndroidFcmFragment)
   };
 }
 
-function buildGoogleServiceAccountKeyJson({
+export function buildGoogleServiceAccountKeyJson({
   projectIdentifier,
   clientEmail,
   clientIdentifier,

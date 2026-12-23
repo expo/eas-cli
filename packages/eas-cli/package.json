@@ -212,6 +212,9 @@
       "credentials:android": {
         "description": "manage Android credentials"
       },
+      "credentials:android:google-service-account-key": {
+        "description": "manage the Google Service Account Keys for submissions and push notifications"
+      },
       "credentials:android:keystore": {
         "description": "manage the Android keystores of the app"
       },
