@@ -127,15 +127,45 @@ export async function getBuildCredentialsByNameAsync(
   app: AppLookupParams,
   name: string
 ): Promise<AndroidAppBuildCredentialsFragment[]> {
-  const buildCredentialsList = (
-    await ctx.android.getAndroidAppBuildCredentialsListAsync(ctx.graphqlClient, app)
-  ).filter(buildCredentials => buildCredentials.androidKeystore);
+  const buildCredentialsList = await getBuildCredentialsWithKeystoreAsync(ctx, app);
   const matches = buildCredentialsList.filter(buildCredentials => buildCredentials.name === name);
   if (matches.length === 0) {
-    const names = buildCredentialsList.map(buildCredentials => buildCredentials.name).join(', ');
     throw new EasCommandError(
-      `${app.androidApplicationIdentifier} has no build credentials with the name "${name}" and a keystore. Available names: ${names || 'none'}.`
+      `${app.androidApplicationIdentifier} has no build credentials with the name "${name}" and a keystore. Available names: ${formatNames(buildCredentialsList)}.`
     );
   }
   return matches;
+}
+
+/** Returns the default build credentials, or the only ones that have a keystore. */
+export async function getDefaultBuildCredentialsAsync(
+  ctx: CredentialsContext,
+  app: AppLookupParams
+): Promise<AndroidAppBuildCredentialsFragment> {
+  const buildCredentialsList = await getBuildCredentialsWithKeystoreAsync(ctx, app);
+  if (buildCredentialsList.length === 1) {
+    return buildCredentialsList[0];
+  }
+  const defaultBuildCredentials = buildCredentialsList.find(({ isDefault }) => isDefault);
+  if (!defaultBuildCredentials) {
+    throw new EasCommandError(
+      `${app.androidApplicationIdentifier} has no default keystore. Available names: ${formatNames(buildCredentialsList)}.`
+    );
+  }
+  return defaultBuildCredentials;
+}
+
+async function getBuildCredentialsWithKeystoreAsync(
+  ctx: CredentialsContext,
+  app: AppLookupParams
+): Promise<AndroidAppBuildCredentialsFragment[]> {
+  const buildCredentialsList = await ctx.android.getAndroidAppBuildCredentialsListAsync(
+    ctx.graphqlClient,
+    app
+  );
+  return buildCredentialsList.filter(buildCredentials => buildCredentials.androidKeystore);
+}
+
+function formatNames(buildCredentialsList: AndroidAppBuildCredentialsFragment[]): string {
+  return buildCredentialsList.map(({ name }) => name).join(', ') || 'none';
 }
