@@ -103,7 +103,7 @@ export function buildPushKeyJson({
   };
 }
 
-function buildAscApiKeyJson({
+export function buildAscApiKeyJson({
   keyIdentifier,
   issuerIdentifier,
   name,
