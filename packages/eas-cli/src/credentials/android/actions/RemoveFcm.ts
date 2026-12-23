@@ -1,3 +1,4 @@
+import { AndroidFcmFragment } from '../../../graphql/generated';
 import Log from '../../../log';
 import { confirmAsync } from '../../../prompts';
 import { CredentialsContext } from '../../context';
@@ -6,12 +7,8 @@ import { AppLookupParams, formatProjectFullName } from '../api/GraphqlClient';
 export class RemoveFcm {
   constructor(private readonly app: AppLookupParams) {}
 
-  async runAsync(ctx: CredentialsContext): Promise<void> {
-    if (ctx.nonInteractive) {
-      throw new Error(
-        "Deleting an FCM API Key is a destructive operation. Start the CLI without the '--non-interactive' flag to delete the credentials."
-      );
-    }
+  /** Asks only in interactive mode. Returns the deleted key, or null if nothing was deleted. */
+  async runAsync(ctx: CredentialsContext): Promise<AndroidFcmFragment | null> {
     const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
       ctx.graphqlClient,
       this.app
@@ -23,18 +20,21 @@ export class RemoveFcm {
           this.app.androidApplicationIdentifier
         }`
       );
-      return;
+      return null;
     }
 
-    const confirm = await confirmAsync({
-      message: 'Permanently delete the FCM API Key from Expo servers?',
-      initial: false,
-    });
-    if (!confirm) {
-      return;
+    if (!ctx.nonInteractive) {
+      const confirm = await confirmAsync({
+        message: 'Permanently delete the FCM API Key from Expo servers?',
+        initial: false,
+      });
+      if (!confirm) {
+        return null;
+      }
     }
 
     await ctx.android.deleteFcmAsync(ctx.graphqlClient, fcm);
     Log.succeed('FCM API Key removed');
+    return fcm;
   }
 }
