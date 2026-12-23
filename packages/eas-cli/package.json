@@ -236,6 +236,9 @@
       "credentials:ios:push-key": {
         "description": "manage the push keys of the account"
       },
+      "credentials:local": {
+        "description": "sync credentials between EAS and credentials.json"
+      },
       "device": {
         "description": "manage Apple devices for Internal Distribution"
       },
