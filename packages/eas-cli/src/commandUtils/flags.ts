@@ -26,6 +26,14 @@ export const EasBuildProfileFlag = {
   }),
 };
 
+export const EasIosTargetFlag = {
+  target: Flags.string({
+    description:
+      'Name of the iOS target. Required in non-interactive mode if the app has more than one target.',
+    helpValue: 'TARGET_NAME',
+  }),
+};
+
 export const EasProjectIdFlag = {
   'project-id': Flags.string({
     description: 'EAS project ID (defaults to the project ID of the current directory)',
