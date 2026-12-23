@@ -1,12 +1,8 @@
-import { Platform } from '@expo/eas-build-job';
-import assert from 'assert';
-
 import { AndroidActionType } from './Actions';
 import { CheckBuildProfileFlagAgainstEasJson } from './CheckBuildProfileFlagAgainstEasJson';
 import { Action } from './HelperActions';
 import { ManageAndroid } from './ManageAndroid';
-import { resolveGradleBuildContextAsync } from '../../project/android/gradle';
-import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
+import { createAndroidProjectContextAsync } from '../android/projectContext';
 
 export class SetUpAndroidBuildCredentials extends ManageAndroid {
   constructor(
@@ -18,41 +14,15 @@ export class SetUpAndroidBuildCredentials extends ManageAndroid {
   }
 
   override async runAsync(): Promise<void> {
-    const hasProjectContext = !!this.callingAction.projectInfo;
-    const buildProfile = hasProjectContext
-      ? await new CheckBuildProfileFlagAgainstEasJson(
-          this.projectDir,
-          Platform.ANDROID,
-          this.setUpBuildCredentialsWithProfileNameFromFlag
-        ).runAsync()
-      : null;
-    let projectInfo: CredentialsContextProjectInfo | null = null;
-    if (hasProjectContext) {
-      const { exp, projectId } = await this.callingAction.getDynamicPrivateProjectConfigAsync({
-        env: buildProfile?.env,
-      });
-      projectInfo = { exp, projectId };
-    }
-    const ctx = new CredentialsContext({
-      projectDir: process.cwd(),
-      projectInfo,
-      user: this.callingAction.actor,
-      graphqlClient: this.callingAction.graphqlClient,
-      analytics: this.callingAction.analytics,
-      env: buildProfile?.env,
+    const profileName = await new CheckBuildProfileFlagAgainstEasJson(
+      this.projectDir,
+      this.setUpBuildCredentialsWithProfileNameFromFlag
+    ).getProfileNameFromEasConfigAsync();
+    const { ctx, gradleContext } = await createAndroidProjectContextAsync(this.callingAction, {
+      projectDir: this.projectDir,
+      profileName,
       nonInteractive: false,
-      vcsClient: this.callingAction.vcsClient,
     });
-
-    let gradleContext;
-    if (ctx.hasProjectContext) {
-      assert(buildProfile, 'buildProfile must be defined in a project context');
-      gradleContext = await resolveGradleBuildContextAsync(
-        ctx.projectDir,
-        buildProfile,
-        ctx.vcsClient
-      );
-    }
 
     if (this.setUpBuildCredentialsWithProfileNameFromFlag) {
       await this.runProjectSpecificActionAsync(

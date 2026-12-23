@@ -65,9 +65,9 @@ export class ManageIos {
       Platform.IOS,
       { projectDir: this.projectDir, profileName: this.profileName, nonInteractive: false }
     );
-    const buildCredentialsActions = getBuildCredentialsActions(ctx);
-    const pushKeyActions = getPushKeyActions(ctx);
-    const ascApiKeyActions = getAscApiKeyActions(ctx);
+    const buildCredentialsActions = getBuildCredentialsActions();
+    const pushKeyActions = getPushKeyActions();
+    const ascApiKeyActions = getAscApiKeyActions();
 
     await ctx.bestEffortAppStoreAuthenticateAsync();
 
@@ -138,12 +138,6 @@ export class ManageIos {
   ): Promise<void> {
     if (action === IosActionType.RemoveDistributionCertificate) {
       await new SelectAndRemoveDistributionCertificate(account).runAsync(ctx);
-    } else if (action === IosActionType.CreateDistributionCertificate) {
-      await new CreateDistributionCertificate(account).runAsync(ctx);
-    } else if (action === IosActionType.CreatePushKey) {
-      await new CreatePushKey(account).runAsync(ctx);
-    } else if (action === IosActionType.CreateAscApiKeyForSubmissions) {
-      await new CreateAscApiKey(account).runAsync(ctx, AppStoreApiKeyPurpose.SUBMISSION_SERVICE);
     } else if (action === IosActionType.RemovePushKey) {
       await new SelectAndRemovePushKey(account).runAsync(ctx);
     } else if (action === IosActionType.RemoveAscApiKey) {

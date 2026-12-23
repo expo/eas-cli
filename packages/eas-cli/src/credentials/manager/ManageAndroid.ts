@@ -1,5 +1,3 @@
-import assert from 'assert';
-
 import { ActionInfo, AndroidActionType, Scope } from './Actions';
 import {
   buildCredentialsActions,
@@ -138,10 +136,6 @@ export class ManageAndroid {
     action: AndroidActionType,
     gradleContext?: GradleBuildContext
   ): Promise<void> {
-    assert(
-      ctx.hasProjectContext,
-      'You must be in your project directory in order to perform this action'
-    );
     const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
     if (action === AndroidActionType.CreateKeystore) {
       await new CreateAndroidBuildCredentials(appLookupParams).runAsync(ctx);

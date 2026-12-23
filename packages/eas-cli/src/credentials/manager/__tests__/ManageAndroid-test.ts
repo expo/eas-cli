@@ -3,18 +3,19 @@ import { BuildProfile, EasJsonUtils } from '@expo/eas-json';
 
 import { Analytics } from '../../../analytics/AnalyticsManager';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
+import { EnvironmentVariablesQuery } from '../../../graphql/queries/EnvironmentVariablesQuery';
 import { learnMore } from '../../../log';
 import { getProjectConfigDescription } from '../../../project/projectUtils';
 import { pressAnyKeyToContinueAsync } from '../../../prompts';
 import { Actor } from '../../../user/User';
 import { Client } from '../../../vcs/vcs';
 import { getAppLookupParamsFromContextAsync } from '../../android/actions/BuildCredentialsUtils';
-import { CredentialsContextProjectInfo } from '../../context';
 import { AndroidPackageNotDefinedError } from '../../errors';
 import { Action } from '../HelperActions';
 import { ManageAndroid } from '../ManageAndroid';
 
 jest.mock('../../android/actions/BuildCredentialsUtils');
+jest.mock('../../../graphql/queries/EnvironmentVariablesQuery');
 jest.mock('../../../prompts', () => {
   return {
     ...jest.requireActual('../../../prompts'),
@@ -27,7 +28,6 @@ describe('runAsync', () => {
   describe('"android.package" missing in app.json', () => {
     const manageAndroid = new ManageAndroid(
       {
-        projectInfo: {} as CredentialsContextProjectInfo,
         actor: {} as Actor,
         graphqlClient: {} as ExpoGraphqlClient,
         analytics: {} as Analytics,
@@ -44,6 +44,7 @@ describe('runAsync', () => {
       jest
         .spyOn(EasJsonUtils, 'getBuildProfileAsync')
         .mockResolvedValue({} as BuildProfile<Platform.ANDROID>);
+      jest.mocked(EnvironmentVariablesQuery.byAppIdWithSensitiveAsync).mockResolvedValue([]);
       jest.mocked(getProjectConfigDescription).mockReturnValue('app.json');
       jest.mocked(getAppLookupParamsFromContextAsync).mockImplementation(() => {
         throw new AndroidPackageNotDefinedError(

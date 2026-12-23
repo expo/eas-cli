@@ -26,7 +26,7 @@ export async function resolveIosAppAndTargetsAsync(
     exp,
     projectDir,
     xcodeBuildContext,
-    env: buildProfile.env,
+    env: ctx.env,
     vcsClient,
   });
   return { app, targets };

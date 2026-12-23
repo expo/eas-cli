@@ -15,7 +15,7 @@ export class SelectBuildProfileFromEasJson<T extends Platform> {
     this.easJsonAccessor = EasJsonAccessor.fromProjectPath(projectDir);
   }
 
-  async runAsync(): Promise<BuildProfile<T>> {
+  async runAsync(): Promise<{ buildProfile: BuildProfile<T>; buildProfileName: string }> {
     const profileName = await this.getProfileNameFromEasConfigAsync();
     const easConfig = await EasJsonUtils.getBuildProfileAsync<T>(
       this.easJsonAccessor,
@@ -23,7 +23,7 @@ export class SelectBuildProfileFromEasJson<T extends Platform> {
       profileName
     );
     Log.succeed(`Using build profile: ${profileName}`);
-    return easConfig;
+    return { buildProfile: easConfig, buildProfileName: profileName };
   }
 
   async getProfileNameFromEasConfigAsync(): Promise<string> {

@@ -11,7 +11,7 @@ export interface AndroidProjectContext {
 }
 
 /**
- * Selects the build profile and resolves the Android project with the env of that profile.
+ * Selects the build profile and resolves the Android project with the environment of that profile.
  * Pass the result to `getAppLookupParamsFromContextAsync` to identify the app on EAS servers.
  */
 export async function createAndroidProjectContextAsync(

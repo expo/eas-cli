@@ -81,6 +81,21 @@ describe('Android credentials menu', () => {
     expect(exitCode).toBe(0);
   });
 
+  it('opens when the app config needs the env of the build profile', async () => {
+    const { stdout } = await runEasAsync('credentials', ['-p', 'android'], {
+      server: new FakeEasServer(new FakeAndroidCredentials()),
+      build: { production: { env: { APP_ID: 'com.example.profile' } } },
+      appConfig: ({ APP_ID }) => {
+        if (!APP_ID) {
+          throw new Error('APP_ID is not set');
+        }
+        return { ...testAppJson, android: { package: APP_ID } };
+      },
+      answers: [['What do you want to do?', 'Exit']],
+    });
+    expect(stdout).toContain('com.example.profile');
+  });
+
   it('copies the classic credentials of an app without EAS credentials', async () => {
     const server = new FakeEasServer(
       new FakeAndroidCredentials(
@@ -280,5 +295,52 @@ describe('iOS credentials menu', () => {
     });
     expect(stdout).toContain('Removed App Store Connect API Key');
     expect(credentials.ascApiKeys).toEqual({ jester: [createKey('personal-key')], other: [] });
+  });
+});
+
+describe('credentials menu with EAS environment variables', () => {
+  const project = {
+    build: { production: {}, preview: { distribution: 'internal' as const } },
+    appConfig: ({ APP_ID }: NodeJS.ProcessEnv) => ({
+      ...testAppJson,
+      android: { package: APP_ID },
+      ios: { bundleIdentifier: APP_ID },
+    }),
+  };
+
+  it('shows the app that they select for each platform and build profile, also after "Go back"', async () => {
+    const server = new FakeEasServer(new FakeAndroidCredentials(), new FakeIosCredentials());
+    server.environmentVariables.production = { APP_ID: 'com.example.production' };
+    server.environmentVariables.preview = { APP_ID: 'com.example.preview' };
+    const { stdout, exitCode } = await runEasAsync('credentials', [], {
+      ...project,
+      server,
+      answers: [
+        ['Select platform', 'Android'],
+        ['Which build profile do you want to configure?', 'preview'],
+        ['What do you want to do?', 'Go back'],
+        ['Select platform', 'iOS'],
+        ['Which build profile do you want to configure?', 'production'],
+        ['Do you want to log in to your Apple account?', 'no'],
+        ['What do you want to do?', 'Exit'],
+      ],
+    });
+    expect(stdout).toMatch(
+      /Android Credentials[^]*com\.example\.preview[^]*iOS Credentials[^]*com\.example\.production/
+    );
+    expect(exitCode).toBe(0);
+  });
+
+  it('does not open when EAS cannot return them', async () => {
+    const server = new FakeEasServer(new FakeAndroidCredentials());
+    server.failOn('EnvironmentVariablesIncludingSensitiveByAppId');
+    const { stderr, exitCode } = await runEasAsync('credentials', ['-p', 'android'], {
+      ...project,
+      server,
+      build: { production: {} },
+      answers: [],
+    });
+    expect(stderr).toContain('EAS server error');
+    expect(exitCode).toBe(1);
   });
 });

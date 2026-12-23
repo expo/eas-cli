@@ -204,6 +204,66 @@ describe('eas credentials:android in non-interactive mode', () => {
     });
   });
 
+  describe('with EAS environment variables', () => {
+    let server: FakeEasServer;
+
+    beforeEach(() => {
+      server = new FakeEasServer(
+        new FakeAndroidCredentials({
+          'com.example.app': createAppCredentials(),
+          'com.example.production': createAppCredentials(),
+          'com.example.preview': createAppCredentials({
+            androidAppBuildCredentialsList: [createBuildCredentials('Preview')],
+          }),
+        })
+      );
+      server.environmentVariables.production = { APP_ID: 'com.example.production' };
+      server.environmentVariables.preview = { APP_ID: 'com.example.preview', EAS_KEY: 'SECRET' };
+    });
+
+    it.each(['--json', '--non-interactive'])(
+      'shows the app that they select for the build profile, and prints their names but not their values (%s)',
+      async flag => {
+        const { stdout, stderr } = await runEasAsync(
+          'credentials:android',
+          [flag, '-e', 'preview'],
+          {
+            server,
+            build: {
+              production: {},
+              preview: { distribution: 'internal', env: { PROFILE_KEY: 'SECRET' } },
+            },
+            appConfig: getAppConfig,
+          }
+        );
+        expect(stdout).toContain('com.example.preview');
+        expect(stdout).toContain('Preview-alias');
+        expect(stdout + stderr).toMatch(/EAS_KEY[^]*PROFILE_KEY/);
+        expect(stdout + stderr).not.toContain('SECRET');
+      }
+    );
+
+    it('prefers the env of the build profile', async () => {
+      const { stdout } = await runEasAsync('credentials:android', ['--json'], {
+        server,
+        build: { production: { env: { APP_ID: 'com.example.profile' } } },
+        appConfig: getAppConfig,
+      });
+      expect(JSON.parse(stdout).applicationIdentifier).toBe('com.example.profile');
+    });
+
+    it('fails when EAS cannot return them', async () => {
+      server.failOn('EnvironmentVariablesIncludingSensitiveByAppId');
+      const { stdout, stderr, exitCode } = await runEasAsync('credentials:android', ['--json'], {
+        server,
+        appConfig: getAppConfig,
+      });
+      expect(stderr).toContain('EAS server error');
+      expect(stdout).toBe('');
+      expect(exitCode).toBe(1);
+    });
+  });
+
   it.each([
     [
       '--profile is missing and eas.json has 2 build profiles',

@@ -5,7 +5,6 @@ import { DynamicConfigContextFn } from '../../commandUtils/context/DynamicProjec
 import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { Actor } from '../../user/User';
 import { Client } from '../../vcs/vcs';
-import { CredentialsContextProjectInfo } from '../context';
 import { SetUpAndroidBuildCredentials } from '../manager/SetUpAndroidBuildCredentials';
 import { SetUpIosBuildCredentials } from '../manager/SetUpIosBuildCredentials';
 
@@ -15,7 +14,6 @@ export class SetUpBuildCredentialsCommandAction {
     public readonly graphqlClient: ExpoGraphqlClient,
     public readonly vcsClient: Client,
     public readonly analytics: Analytics,
-    public readonly projectInfo: CredentialsContextProjectInfo | null,
     public readonly getDynamicPrivateProjectConfigAsync: DynamicConfigContextFn,
     private readonly platform: Platform,
     private readonly profileName: string,

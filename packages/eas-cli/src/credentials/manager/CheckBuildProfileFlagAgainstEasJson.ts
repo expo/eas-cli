@@ -1,28 +1,13 @@
-import { Platform } from '@expo/eas-build-job';
-import { BuildProfile, EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
+import { EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
 
-import Log from '../../log';
-
-export class CheckBuildProfileFlagAgainstEasJson<T extends Platform> {
+export class CheckBuildProfileFlagAgainstEasJson {
   private readonly easJsonAccessor: EasJsonAccessor;
 
   constructor(
     projectDir: string,
-    private readonly platform: T,
     private readonly profileNameFromFlag: string
   ) {
     this.easJsonAccessor = EasJsonAccessor.fromProjectPath(projectDir);
-  }
-
-  async runAsync(): Promise<BuildProfile<T>> {
-    const profileName = await this.getProfileNameFromEasConfigAsync();
-    const easConfig = await EasJsonUtils.getBuildProfileAsync<T>(
-      this.easJsonAccessor,
-      this.platform,
-      profileName
-    );
-    Log.succeed(`Using build profile: ${profileName}`);
-    return easConfig;
   }
 
   async getProfileNameFromEasConfigAsync(): Promise<string> {

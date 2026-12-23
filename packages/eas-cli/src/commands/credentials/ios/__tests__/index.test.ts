@@ -257,6 +257,23 @@ describe('eas credentials:ios in non-interactive mode', () => {
     ]);
   });
 
+  it('shows the app that the EAS environment variables select', async () => {
+    const server = new FakeEasServer(
+      new FakeIosCredentials({ 'com.example.eas': createIosAppCredentials() })
+    );
+    server.environmentVariables.production = { APP_ID: 'com.example.eas' };
+    const { stdout } = await runEasAsync('credentials:ios', ['--json'], {
+      server,
+      appConfig: env => ({ ...testAppJson, ios: { bundleIdentifier: env.APP_ID } }),
+    });
+    expect(JSON.parse(stdout).targets).toEqual([
+      expect.objectContaining({
+        bundleIdentifier: 'com.example.eas',
+        buildCredentials: [expect.objectContaining({ distributionType: 'APP_STORE' })],
+      }),
+    ]);
+  });
+
   it.each(['.', 'src'])(
     'uses the first scheme of an Xcode project with 2 schemes, in the directory %s',
     async directory => {

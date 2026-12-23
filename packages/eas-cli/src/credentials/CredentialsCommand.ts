@@ -34,17 +34,7 @@ export default abstract class CredentialsCommand extends EasCommand {
     const { commandContext, projectDir } = await this.getCommandContextAsync({
       nonInteractive: false,
     });
-    await new SelectPlatform(
-      commandContext.actor,
-      commandContext.graphqlClient,
-      commandContext.vcsClient,
-      commandContext.analytics,
-      await commandContext.getDynamicPrivateProjectConfigAsync(),
-      commandContext.getDynamicPrivateProjectConfigAsync,
-      projectDir,
-      platform,
-      profileName
-    ).runAsync();
+    await new SelectPlatform(commandContext, { projectDir, platform, profileName }).runAsync();
   }
 
   /**

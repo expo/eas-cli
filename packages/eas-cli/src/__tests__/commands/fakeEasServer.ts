@@ -11,6 +11,8 @@ export interface FakeEasResource {
 /** Stands for the EAS servers. It has one user, one app, and the resources that a test gives it. */
 export class FakeEasServer {
   public app = testAppQueryByIdResponse;
+  /** The EAS environment variables of the app, by environment. */
+  public readonly environmentVariables: Record<string, Record<string, string>> = {};
   private readonly operations: FakeEasResource['operations'];
   private readonly failingOperations = new Set<string>();
 
@@ -20,6 +22,14 @@ export class FakeEasServer {
         CurrentUser: () => ({ meActor: jester }),
         AppByIdQuery: () => ({ app: { byId: this.app } }),
         AppByFullNameQuery: () => ({ app: { byFullName: this.app } }),
+        EnvironmentVariablesIncludingSensitiveByAppId: ({ environment }: any) => {
+          const variables = Object.entries(this.environmentVariables[environment] ?? {});
+          const environmentVariablesIncludingSensitive = variables.map(([name, value]) => ({
+            name,
+            value,
+          }));
+          return { app: { byId: { environmentVariablesIncludingSensitive } } };
+        },
       },
       ...resources.map(({ operations }) => operations)
     );

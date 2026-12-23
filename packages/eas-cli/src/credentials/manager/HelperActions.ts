@@ -5,7 +5,7 @@ import Log from '../../log';
 import { pressAnyKeyToContinueAsync } from '../../prompts';
 import { Actor } from '../../user/User';
 import { Client } from '../../vcs/vcs';
-import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
+import { CredentialsContext } from '../context';
 
 /** The values from the context of a command that the credentials code needs. */
 export interface CredentialsCommandContext {
@@ -17,7 +17,6 @@ export interface CredentialsCommandContext {
 }
 
 export interface Action<T = void> extends CredentialsCommandContext {
-  projectInfo: CredentialsContextProjectInfo | null;
   runAsync(ctx: CredentialsContext): Promise<T>;
 }
 

@@ -23,7 +23,7 @@ export default class InitializeBuildCredentials extends EasCommand {
 
   static override contextDefinition = {
     ...this.ContextOptions.LoggedIn,
-    ...this.ContextOptions.ProjectConfig,
+    ...this.ContextOptions.ProjectDir,
     ...this.ContextOptions.DynamicProjectConfig,
     ...this.ContextOptions.Analytics,
     ...this.ContextOptions.Vcs,
@@ -33,7 +33,7 @@ export default class InitializeBuildCredentials extends EasCommand {
     const { flags } = await this.parse(InitializeBuildCredentials);
     const {
       loggedIn: { actor, graphqlClient },
-      privateProjectConfig,
+      projectDir,
       getDynamicPrivateProjectConfigAsync,
       analytics,
       vcsClient,
@@ -47,7 +47,7 @@ export default class InitializeBuildCredentials extends EasCommand {
     const buildProfile =
       flags.profile ??
       (await new SelectBuildProfileFromEasJson(
-        privateProjectConfig.projectDir,
+        projectDir,
         Platform.IOS
       ).getProfileNameFromEasConfigAsync());
 
@@ -56,7 +56,6 @@ export default class InitializeBuildCredentials extends EasCommand {
       graphqlClient,
       vcsClient,
       analytics,
-      privateProjectConfig ?? null,
       getDynamicPrivateProjectConfigAsync,
       platform,
       buildProfile,
