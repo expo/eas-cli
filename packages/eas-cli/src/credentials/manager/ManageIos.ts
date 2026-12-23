@@ -4,7 +4,7 @@ import assert from 'assert';
 import nullthrows from 'nullthrows';
 
 import { ActionInfo, IosActionType, Scope } from './Actions';
-import { Action, PressAnyKeyToContinue } from './HelperActions';
+import { Action, ManageOptions, PressAnyKeyToContinue } from './HelperActions';
 import {
   credentialsJsonActions,
   getAscApiKeyActions,
@@ -25,6 +25,7 @@ import { resolveXcodeBuildContextAsync } from '../../project/ios/scheme';
 import { resolveTargetsAsync } from '../../project/ios/target';
 import { getOwnerAccountForProjectIdAsync } from '../../project/projectUtils';
 import { confirmAsync, promptAsync, selectAsync } from '../../prompts';
+import { printJsonOnlyOutput } from '../../utils/json';
 import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
 import {
   AppStoreApiKeyPurpose,
@@ -51,18 +52,24 @@ import { SetUpPushKey } from '../ios/actions/SetUpPushKey';
 import { UpdateCredentialsJson } from '../ios/actions/UpdateCredentialsJson';
 import { AppLookupParams } from '../ios/api/graphql/types/AppLookupParams';
 import { App, IosAppCredentialsMap, Target } from '../ios/types';
+import { buildIosAppCredentialsJson } from '../ios/utils/formatCredentials';
 import { displayIosCredentials } from '../ios/utils/printCredentials';
 import { UserQuery } from '../../graphql/queries/UserQuery';
 
 export class ManageIos {
   constructor(
     protected callingAction: Action,
-    protected projectDir: string
+    protected projectDir: string,
+    private readonly options: ManageOptions = {}
   ) {}
 
   async runAsync(currentActions: ActionInfo[] = highLevelActions): Promise<void> {
     const buildProfile = this.callingAction.projectInfo
-      ? await new SelectBuildProfileFromEasJson(this.projectDir, Platform.IOS).runAsync()
+      ? await new SelectBuildProfileFromEasJson(
+          this.projectDir,
+          Platform.IOS,
+          this.options
+        ).runAsync()
       : null;
 
     let projectInfo: CredentialsContextProjectInfo | null = null;
@@ -80,7 +87,7 @@ export class ManageIos {
       graphqlClient: this.callingAction.graphqlClient,
       analytics: this.callingAction.analytics,
       env: buildProfile?.env,
-      nonInteractive: false,
+      nonInteractive: this.options.nonInteractive ?? false,
       vcsClient: this.callingAction.vcsClient,
     });
     const buildCredentialsActions = getBuildCredentialsActions(ctx);
@@ -106,20 +113,20 @@ export class ManageIos {
       targets = projectContext.targets;
     }
 
+    if (this.options.nonInteractive) {
+      await this.showCredentialsAsync(
+        ctx,
+        nullthrows(app, 'app must be defined in project context'),
+        nullthrows(targets, 'targets must be defined in project context')
+      );
+      return;
+    }
+
     while (true) {
       try {
         if (ctx.hasProjectContext) {
           assert(targets && app);
-          const iosAppCredentialsMap: IosAppCredentialsMap = {};
-          for (const target of targets) {
-            const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, target);
-            iosAppCredentialsMap[target.targetName] =
-              await ctx.ios.getIosAppCredentialsWithCommonFieldsAsync(
-                ctx.graphqlClient,
-                appLookupParams
-              );
-          }
-          displayIosCredentials(app, iosAppCredentialsMap, targets);
+          await this.showCredentialsAsync(ctx, app, targets);
         }
 
         const { action: chosenAction } = await promptAsync({
@@ -182,6 +189,26 @@ export class ManageIos {
         Log.error(`Cryptic error? ${learnMore('https://expo.fyi/cryptic-error-eas')}`);
       }
       await new PressAnyKeyToContinue().runAsync();
+    }
+  }
+
+  private async showCredentialsAsync(
+    ctx: CredentialsContext,
+    app: App,
+    targets: Target[]
+  ): Promise<void> {
+    const iosAppCredentialsMap: IosAppCredentialsMap = {};
+    for (const target of targets) {
+      const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, target);
+      iosAppCredentialsMap[target.targetName] =
+        await ctx.ios.getIosAppCredentialsWithCommonFieldsAsync(ctx.graphqlClient, appLookupParams);
+    }
+    if (this.options.json) {
+      printJsonOnlyOutput(buildIosAppCredentialsJson(app, iosAppCredentialsMap, targets), {
+        preserveNulls: true,
+      });
+    } else {
+      displayIosCredentials(app, iosAppCredentialsMap, targets);
     }
   }
 
