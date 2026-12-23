@@ -2,7 +2,11 @@ import { EasCommandError } from '../../commandUtils/errors';
 import { AndroidAppBuildCredentialsFragment } from '../../graphql/generated';
 import Log from '../../log';
 import { promptAsync } from '../../prompts';
-import { promptForNameAsync, sortBuildCredentials } from '../android/actions/BuildCredentialsUtils';
+import {
+  generateRandomName,
+  promptForNameAsync,
+  sortBuildCredentials,
+} from '../android/actions/BuildCredentialsUtils';
 import { AppLookupParams } from '../android/api/GraphqlClient';
 import { AndroidAppBuildCredentialsMetadataInput } from '../android/api/graphql/mutations/AndroidAppBuildCredentialsMutation';
 import { CredentialsContext } from '../context';
@@ -11,22 +15,23 @@ export enum SelectAndroidBuildCredentialsResultType {
   CREATE_REQUEST,
   EXISTING_CREDENTIALS,
 }
+type SelectAndroidBuildCredentialsResult =
+  | {
+      resultType: SelectAndroidBuildCredentialsResultType.CREATE_REQUEST;
+      result: AndroidAppBuildCredentialsMetadataInput;
+    }
+  | {
+      resultType: SelectAndroidBuildCredentialsResultType.EXISTING_CREDENTIALS;
+      result: AndroidAppBuildCredentialsFragment;
+    };
+
 /**
  * Return a selected Android Build Credential, or a request to make a new one
  */
 export class SelectAndroidBuildCredentials {
   constructor(private readonly app: AppLookupParams) {}
 
-  async runAsync(ctx: CredentialsContext): Promise<
-    | {
-        resultType: SelectAndroidBuildCredentialsResultType.CREATE_REQUEST;
-        result: AndroidAppBuildCredentialsMetadataInput;
-      }
-    | {
-        resultType: SelectAndroidBuildCredentialsResultType.EXISTING_CREDENTIALS;
-        result: AndroidAppBuildCredentialsFragment;
-      }
-  > {
+  async runAsync(ctx: CredentialsContext): Promise<SelectAndroidBuildCredentialsResult> {
     const buildCredentialsList = await ctx.android.getAndroidAppBuildCredentialsListAsync(
       ctx.graphqlClient,
       this.app
@@ -82,6 +87,33 @@ export class SelectAndroidBuildCredentials {
       result: {
         isDefault: !defaultCredentialsExists, // make default if there isn't one
         name: await promptForNameAsync(),
+      },
+    };
+  }
+
+  /** Does not ask. Without a name, it selects the default build credentials. */
+  async runWithNameAsync(
+    ctx: CredentialsContext,
+    name?: string
+  ): Promise<SelectAndroidBuildCredentialsResult> {
+    const buildCredentialsList = await ctx.android.getAndroidAppBuildCredentialsListAsync(
+      ctx.graphqlClient,
+      this.app
+    );
+    const existingBuildCredentials = buildCredentialsList.find(buildCredentials =>
+      name !== undefined ? buildCredentials.name === name : buildCredentials.isDefault
+    );
+    if (existingBuildCredentials) {
+      return {
+        resultType: SelectAndroidBuildCredentialsResultType.EXISTING_CREDENTIALS,
+        result: existingBuildCredentials,
+      };
+    }
+    return {
+      resultType: SelectAndroidBuildCredentialsResultType.CREATE_REQUEST,
+      result: {
+        isDefault: !buildCredentialsList.some(buildCredentials => buildCredentials.isDefault),
+        name: name ?? generateRandomName(),
       },
     };
   }

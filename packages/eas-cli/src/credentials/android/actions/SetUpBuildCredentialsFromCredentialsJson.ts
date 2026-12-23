@@ -1,4 +1,9 @@
-import { BackupKeystore } from './DownloadKeystore';
+import {
+  canCopyLegacyCredentialsAsync,
+  promptUserAndCopyLegacyCredentialsAsync,
+} from './BuildCredentialsUtils';
+import { BackupKeystore, KeystoreBackup } from './DownloadKeystore';
+import { EasCommandError } from '../../../commandUtils/errors';
 import {
   AndroidAppBuildCredentialsFragment,
   AndroidKeystoreType,
@@ -12,18 +17,22 @@ import {
   SelectAndroidBuildCredentialsResultType,
 } from '../../manager/SelectAndroidBuildCredentials';
 import { AppLookupParams } from '../api/GraphqlClient';
-import { getKeystoreWithType } from '../utils/keystoreNew';
+import { getKeystoreWithType, validateKeystore } from '../utils/keystoreNew';
 
 export class SetUpBuildCredentialsFromCredentialsJson {
-  constructor(private readonly app: AppLookupParams) {}
+  constructor(
+    private readonly app: AppLookupParams,
+    private readonly name?: string
+  ) {}
 
-  async runAsync(ctx: CredentialsContext): Promise<AndroidAppBuildCredentialsFragment | null> {
-    if (ctx.nonInteractive) {
-      throw new Error(
-        'Setting up build credentials from credentials.json is only available in interactive mode'
-      );
-    }
-
+  /**
+   * In interactive mode, it asks before it replaces a keystore, and without a name it asks for the
+   * build credentials. Returns `null` if the user says no.
+   */
+  async runAsync(ctx: CredentialsContext): Promise<{
+    buildCredentials: AndroidAppBuildCredentialsFragment;
+    backup: KeystoreBackup | null;
+  } | null> {
     let localCredentials;
     try {
       localCredentials = await readAndroidCredentialsAsync(ctx.projectDir);
@@ -34,26 +43,46 @@ export class SetUpBuildCredentialsFromCredentialsJson {
       throw error;
     }
 
-    const selectBuildCredentialsResult = await new SelectAndroidBuildCredentials(this.app).runAsync(
-      ctx
-    );
+    const providedKeystoreWithType = getKeystoreWithType(localCredentials.keystore);
+    const isUnknownKeystore = providedKeystoreWithType.type === AndroidKeystoreType.Unknown;
+    if (ctx.nonInteractive) {
+      if (isUnknownKeystore) {
+        throw new EasCommandError(
+          'The keystore in credentials.json cannot be parsed. Check the keystore file and its password.'
+        );
+      }
+      validateKeystore(providedKeystoreWithType);
+    }
+
+    // The menu did this already. A command must do it before it creates the first EAS record.
+    if (await canCopyLegacyCredentialsAsync(ctx, this.app)) {
+      await promptUserAndCopyLegacyCredentialsAsync(ctx, this.app);
+    }
+
+    const select = new SelectAndroidBuildCredentials(this.app);
+    const selectBuildCredentialsResult =
+      this.name !== undefined || ctx.nonInteractive
+        ? await select.runWithNameAsync(ctx, this.name)
+        : await select.runAsync(ctx);
+    let backup: KeystoreBackup | null = null;
     if (
       selectBuildCredentialsResult.resultType ===
         SelectAndroidBuildCredentialsResultType.EXISTING_CREDENTIALS &&
       selectBuildCredentialsResult.result.androidKeystore
     ) {
       const buildCredentials = selectBuildCredentialsResult.result;
-      const confirmOverwrite = await confirmAsync({
-        message: `The build configuration ${buildCredentials.name} already has a keystore configured. Overwrite?`,
-      });
-      if (!confirmOverwrite) {
-        return null;
+      if (!ctx.nonInteractive) {
+        const confirmOverwrite = await confirmAsync({
+          message: `The build configuration ${buildCredentials.name} already has a keystore configured. Overwrite?`,
+        });
+        if (!confirmOverwrite) {
+          return null;
+        }
       }
-      await new BackupKeystore(this.app).runAsync(ctx, buildCredentials);
+      backup = await new BackupKeystore(this.app).runAsync(ctx, buildCredentials);
     }
 
-    const providedKeystoreWithType = getKeystoreWithType(localCredentials.keystore);
-    if (providedKeystoreWithType.type === AndroidKeystoreType.Unknown) {
+    if (isUnknownKeystore) {
       const confirmKeystoreIsSketchy = await confirmAsync({
         message: `The keystore you provided could not be parsed and may be corrupt. Proceed anyway?`,
       });
@@ -89,6 +118,6 @@ export class SetUpBuildCredentialsFromCredentialsJson {
       );
     }
     Log.succeed('Keystore updated');
-    return buildCredentials;
+    return { buildCredentials, backup };
   }
 }

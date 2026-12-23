@@ -141,14 +141,4 @@ describe(SetUpBuildCredentialsFromCredentialsJson, () => {
     // expect existing build credentials to be updated
     expect(ctx.android.updateAndroidAppBuildCredentialsAsync).toHaveBeenCalledTimes(1);
   });
-  it('errors in Non-Interactive Mode', async () => {
-    const ctx = createCtxMock({
-      nonInteractive: true,
-    });
-    const appLookupParams = await getAppLookupParamsFromContextAsync(ctx);
-    const setupBuildCredentialsAction = new SetUpBuildCredentialsFromCredentialsJson(
-      appLookupParams
-    );
-    await expect(setupBuildCredentialsAction.runAsync(ctx)).rejects.toThrowError();
-  });
 });
