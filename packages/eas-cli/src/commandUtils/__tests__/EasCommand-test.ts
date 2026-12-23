@@ -84,6 +84,22 @@ const createTestEasCommand = (): any => {
 // instance and calling run() like other command tests, because they cover
 // oclif's catch and finally wiring, which only runs inside the static path.
 describe('EasCommand', () => {
+  it('does not load the project config code before a command needs it', () => {
+    const loadExpoConfig = jest.fn(() => ({}));
+    const loadEasJson = jest.fn(() => ({}));
+
+    jest.isolateModules(() => {
+      jest.doMock('../../project/expoConfig', loadExpoConfig);
+      jest.doMock('@expo/eas-json', loadEasJson);
+      require('../EasCommand');
+    });
+    jest.dontMock('../../project/expoConfig');
+    jest.dontMock('@expo/eas-json');
+
+    expect(loadExpoConfig).not.toHaveBeenCalled();
+    expect(loadEasJson).not.toHaveBeenCalled();
+  });
+
   describe('parent command', () => {
     const originalParentCommand = process.env.__EXPO_PARENT_COMMAND;
 

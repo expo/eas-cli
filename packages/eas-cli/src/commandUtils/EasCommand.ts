@@ -8,19 +8,10 @@ import AnalyticsContextField from './context/AnalyticsContextField';
 import ContextField from './context/ContextField';
 import DynamicLoggedInContextField from './context/DynamicLoggedInContextField';
 import ExperimentationContextField from './context/ExperimentationContextField';
-import {
-  DynamicPrivateProjectConfigContextField,
-  DynamicPublicProjectConfigContextField,
-} from './context/DynamicProjectConfigContextField';
+import LazyContextField from './context/LazyContextField';
 import LoggedInContextField from './context/LoggedInContextField';
 import MaybeLoggedInContextField from './context/MaybeLoggedInContextField';
-import { OptionalPrivateProjectConfigContextField } from './context/OptionalPrivateProjectConfigContextField';
-import { PrivateProjectConfigContextField } from './context/PrivateProjectConfigContextField';
-import ProjectDirContextField from './context/ProjectDirContextField';
-import { ProjectIdContextField } from './context/ProjectIdContextField';
-import { ServerSideEnvironmentVariablesContextField } from './context/ServerSideEnvironmentVariablesContextField';
 import SessionManagementContextField from './context/SessionManagementContextField';
-import VcsClientContextField from './context/VcsClientContextField';
 import { EasCommandError } from './errors';
 import {
   AnalyticsWithOrchestration,
@@ -106,22 +97,36 @@ export default abstract class EasCommand extends Command {
      * run within a project directory, null otherwise.
      */
     OptionalProjectConfig: {
-      optionalPrivateProjectConfig: new OptionalPrivateProjectConfigContextField(),
+      optionalPrivateProjectConfig: new LazyContextField(
+        async () =>
+          (await import('./context/OptionalPrivateProjectConfigContextField'))
+            .OptionalPrivateProjectConfigContextField
+      ),
     },
     /**
      * Require this command to be run in a project directory. Return the project directory in the context.
      */
     ProjectDir: {
-      projectDir: new ProjectDirContextField(),
+      projectDir: new LazyContextField(
+        async () => (await import('./context/ProjectDirContextField')).default
+      ),
     },
     /**
      * Provides functions to load the project config when dynamic config options are needed (custom Env for example).
      */
     DynamicProjectConfig: {
       // eslint-disable-next-line async-protect/async-suffix
-      getDynamicPublicProjectConfigAsync: new DynamicPublicProjectConfigContextField(),
+      getDynamicPublicProjectConfigAsync: new LazyContextField(
+        async () =>
+          (await import('./context/DynamicProjectConfigContextField'))
+            .DynamicPublicProjectConfigContextField
+      ),
       // eslint-disable-next-line async-protect/async-suffix
-      getDynamicPrivateProjectConfigAsync: new DynamicPrivateProjectConfigContextField(),
+      getDynamicPrivateProjectConfigAsync: new LazyContextField(
+        async () =>
+          (await import('./context/DynamicProjectConfigContextField'))
+            .DynamicPrivateProjectConfigContextField
+      ),
     },
     /**
      * Require the project to be identified and registered on server. Returns the project config in the context.
@@ -130,7 +135,11 @@ export default abstract class EasCommand extends Command {
      */
     ProjectConfig: {
       loggedIn: new LoggedInContextField(),
-      privateProjectConfig: new PrivateProjectConfigContextField(),
+      privateProjectConfig: new LazyContextField(
+        async () =>
+          (await import('./context/PrivateProjectConfigContextField'))
+            .PrivateProjectConfigContextField
+      ),
     },
     /**
      * Analytics manager. Returns the analytics manager in the context for use by the command.
@@ -139,17 +148,25 @@ export default abstract class EasCommand extends Command {
       analytics: new AnalyticsContextField(),
     },
     Vcs: {
-      vcsClient: new VcsClientContextField(),
+      vcsClient: new LazyContextField(
+        async () => (await import('./context/VcsClientContextField')).default
+      ),
     },
     ServerSideEnvironmentVariables: {
       // eslint-disable-next-line async-protect/async-suffix
-      getServerSideEnvironmentVariablesAsync: new ServerSideEnvironmentVariablesContextField(),
+      getServerSideEnvironmentVariablesAsync: new LazyContextField(
+        async () =>
+          (await import('./context/ServerSideEnvironmentVariablesContextField'))
+            .ServerSideEnvironmentVariablesContextField
+      ),
     },
     /**
      * Require the project to be identified and registered on server. Returns the project ID evaluated from the app config.
      */
     ProjectId: {
-      projectId: new ProjectIdContextField(),
+      projectId: new LazyContextField(
+        async () => (await import('./context/ProjectIdContextField')).ProjectIdContextField
+      ),
     },
     /**
      * Experimentation client for user, account, and device experiments.
