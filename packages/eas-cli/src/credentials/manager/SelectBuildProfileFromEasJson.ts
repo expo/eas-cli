@@ -1,6 +1,7 @@
 import { Platform } from '@expo/eas-build-job';
 import { BuildProfile, EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
 
+import { EasCommandError } from '../../commandUtils/errors';
 import Log from '../../log';
 import { promptAsync } from '../../prompts';
 
@@ -9,13 +10,15 @@ export class SelectBuildProfileFromEasJson<T extends Platform> {
 
   constructor(
     projectDir: string,
-    private readonly platform: T
+    private readonly platform: T,
+    private readonly options: { profileNameFromFlag?: string; nonInteractive?: boolean } = {}
   ) {
     this.easJsonAccessor = EasJsonAccessor.fromProjectPath(projectDir);
   }
 
   async runAsync(): Promise<BuildProfile<T>> {
-    const profileName = await this.getProfileNameFromEasConfigAsync();
+    const profileName =
+      this.options.profileNameFromFlag ?? (await this.getProfileNameFromEasConfigAsync());
     const easConfig = await EasJsonUtils.getBuildProfileAsync<T>(
       this.easJsonAccessor,
       this.platform,
@@ -33,6 +36,11 @@ export class SelectBuildProfileFromEasJson<T extends Platform> {
       );
     } else if (buildProfileNames.length === 1) {
       return buildProfileNames[0];
+    }
+    if (this.options.nonInteractive) {
+      throw new EasCommandError(
+        `--profile is required in non-interactive mode if eas.json has more than one build profile. Available profiles: ${buildProfileNames.join(', ')}.`
+      );
     }
     const { profileName } = await promptAsync({
       type: 'select',
