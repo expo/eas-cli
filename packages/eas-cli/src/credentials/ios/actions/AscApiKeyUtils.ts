@@ -94,15 +94,17 @@ export async function getMinimalAscApiKeyAsync(ascApiKey: AscApiKey): Promise<Mi
 
 export async function provideOrGenerateAscApiKeyAsync(
   ctx: CredentialsContext,
-  purpose: AppStoreApiKeyPurpose
+  purpose: AppStoreApiKeyPurpose,
+  { role }: { role?: UserRole } = {}
 ): Promise<MinimalAscApiKey> {
   if (ctx.nonInteractive) {
     throw new Error(`A new App Store Connect API Key cannot be created in non-interactive mode.`);
   }
 
-  // When auto-accepting credentials, always auto-generate without asking for user input
-  if (ctx.autoAcceptCredentialReuse) {
-    return await generateAscApiKeyAsync(ctx, purpose);
+  // When auto-accepting credentials, always auto-generate without asking for user input.
+  // A role is only for a generated key.
+  if (ctx.autoAcceptCredentialReuse || role) {
+    return await generateAscApiKeyAsync(ctx, purpose, { role });
   }
 
   const userProvided = await promptForAscApiKeyAsync(ctx, purpose);
@@ -135,13 +137,13 @@ export async function provideOrGenerateAscApiKeyAsync(
 
 async function generateAscApiKeyAsync(
   ctx: CredentialsContext,
-  purpose: AppStoreApiKeyPurpose
+  purpose: AppStoreApiKeyPurpose,
+  { role }: { role?: UserRole } = {}
 ): Promise<MinimalAscApiKey> {
   await ctx.appStore.ensureAuthenticatedAsync();
-  const role = await selectRoleForGeneratedAscApiKeyAsync();
   const ascApiKey = await ctx.appStore.createAscApiKeyAsync(ctx.analytics, {
     nickname: getAscApiKeyName(purpose),
-    roles: [role],
+    roles: [role ?? (await selectRoleForGeneratedAscApiKeyAsync())],
   });
   return await getMinimalAscApiKeyAsync(ascApiKey);
 }
