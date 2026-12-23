@@ -169,7 +169,7 @@ export default class BuildService {
 
     this.state.setAbortReason(reason);
     const wasBuildCanceled = reason === LauncherMessage.AbortReason.CANCEL;
-    logger.info('Job aborted - ' + wasBuildCanceled ? 'canceled by user' : 'build timed out');
+    logger.info('Job aborted - ' + (wasBuildCanceled ? 'canceled by user' : 'build timed out'));
     await this.maybeUploadXCodeLogs();
     this.state.finish(Worker.Status.ABORTED, {
       applicationArchiveName: null,
@@ -180,6 +180,7 @@ export default class BuildService {
       wasBuildCanceled &&
       this.buildContext &&
       'mode' in this.buildContext.job &&
+      this.buildContext.job.builder === undefined &&
       ![BuildMode.CUSTOM, BuildMode.REPACK].includes(this.buildContext.job.mode)
     ) {
       const projectDir = this.buildContext.getReactNativeProjectDirectory();

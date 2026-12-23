@@ -2,10 +2,13 @@ import { BuildMode, ErrorCode, Ios } from '@expo/eas-build-job';
 import { BuildStepGlobalContext, BuildWorkflow, StepsConfigParser } from '@expo/steps';
 import { vol } from 'memfs';
 
+import {
+  createWorkflowAsync,
+  mockEmptyProjectSources,
+} from '../../__tests__/utils/builderWorkflow';
 import { createTestBuildContext } from '../../__tests__/utils/context';
 import { createTestXcodeJob, createTestXcodeSimulatorJob } from '../../__tests__/utils/job';
 import { prepareProjectSourcesAsync } from '../../common/projectSources';
-import { CustomBuildContext } from '../../customBuildContext';
 import { findAndUploadXcodeBuildLogsAsync } from '../../ios/xcodeBuildLogs';
 import {
   createBuilderWorkflowAsync,
@@ -15,15 +18,6 @@ import {
 
 jest.mock('../../common/projectSources');
 jest.mock('../../ios/xcodeBuildLogs');
-
-async function createWorkflowAsync(job: Ios.Job): Promise<BuildWorkflow> {
-  const customBuildCtx = new CustomBuildContext(createTestBuildContext(job));
-  return await createBuilderWorkflowAsync(
-    new BuildStepGlobalContext(customBuildCtx, false),
-    customBuildCtx,
-    job.hooks
-  );
-}
 
 afterEach(() => {
   vol.reset();
@@ -42,7 +36,8 @@ describe(validateBuilderJob, () => {
 
   it.each([
     ['an unknown builder', { builder: 'unknown' }, '"builder" must be [xcode]'],
-    ['a mode other than build', { mode: BuildMode.CUSTOM }, '"mode" must be [build]'],
+    ['mode custom without steps', { mode: BuildMode.CUSTOM }, '"steps" is required'],
+    ['steps without mode custom', { steps: [{ run: 'echo Hello' }] }, '"steps" is not allowed'],
     ['a field forbidden on jobs with a builder', { buildProfile: 'production' }, '"buildProfile"'],
     ['a value of another type', { simulator: 'false' }, '"simulator" must be a boolean'],
     [
@@ -419,11 +414,7 @@ describe(runBuilderWorkflowAsync, () => {
   });
 
   it('runs the steps, uploads the Xcode logs once and attaches the artifacts to a failure', async () => {
-    jest.mocked(prepareProjectSourcesAsync).mockImplementation(async () => {
-      vol.mkdirSync('/workingdir/env', { recursive: true });
-      vol.fromJSON({ 'README.md': '' }, '/workingdir/temporary-custom-build');
-      return { handled: true };
-    });
+    mockEmptyProjectSources();
     const ctx = createTestBuildContext(createTestXcodeSimulatorJob());
 
     await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({

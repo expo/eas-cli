@@ -104,7 +104,10 @@ export async function build({
 
     return artifacts;
   } catch (err: any) {
-    if ('mode' in job && ![BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode)) {
+    if (
+      'mode' in job &&
+      (job.builder !== undefined || ![BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode))
+    ) {
       logBuildError(logger, analytics, err);
     }
     throw err;

@@ -8,6 +8,7 @@ import {
   BuildTrigger,
   Builder,
   BuilderJobForbiddenKeys,
+  BuilderJobModeKeys,
   Cache,
   CacheSchema,
   CustomBuildConfigSchema,
@@ -260,10 +261,10 @@ const JobWithoutBuilderSchema = BaseJobSchema.concat(CustomBuildConfigSchema);
 
 const JobWithBuilderSchema = BaseJobSchema.keys({
   ...BuilderJobForbiddenKeys,
+  ...BuilderJobModeKeys,
   applicationArchivePath: Joi.forbidden(),
   resign: Joi.forbidden(),
   refreshAdHocProvisioningProfile: Joi.forbidden(),
-  mode: Joi.string().valid(BuildMode.BUILD).default(BuildMode.BUILD),
   type: Joi.string().valid(Workflow.GENERIC).required(),
   builder: Joi.string().valid(Builder.XCODE).required(),
   secrets: SecretsSchema.keys({ buildCredentials: Joi.forbidden() }).required(),

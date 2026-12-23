@@ -83,6 +83,7 @@ export function createTestBuildContext<TJob extends Job>(job: TJob): BuildContex
     logger: createMockLogger(),
     uploadArtifact: jest.fn(),
     workingdir: '/workingdir',
+    expoApiV2BaseUrl: 'http://api.expo.test/v2/',
   });
 }
 

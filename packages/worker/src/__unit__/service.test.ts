@@ -1,5 +1,5 @@
 import { Datadog, Sentry } from '@expo/build-tools';
-import { Job, errors } from '@expo/eas-build-job';
+import { BuildMode, Builder, Job, errors } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
 import path from 'path';
@@ -132,6 +132,34 @@ describe('BuildService error report', () => {
       }),
     });
     expect(service.finishError).toHaveBeenCalled();
+    capture.mockRestore();
+  });
+
+  it.each([
+    [
+      'a build job with a builder',
+      { mode: BuildMode.BUILD, builder: Builder.XCODE },
+      errors.UnknownBuildError,
+    ],
+    [
+      'a build job with a builder and steps',
+      { mode: BuildMode.CUSTOM, builder: Builder.XCODE },
+      errors.UnknownCustomBuildError,
+    ],
+  ])('reports an unknown error of %s as %p', async (_description, job, errorClass) => {
+    const capture = jest.spyOn(Sentry, 'capture').mockImplementation(() => {});
+    createBuildLoggerWithSecretsFilterMock.mockRejectedValue(new Error('A step failed.'));
+    const service = new BuildService();
+    service.finishError = jest.fn(async () => {});
+
+    await (service as any).startBuildInternal({
+      job: job as Job,
+      metadata: {},
+      projectId: 'project-id',
+      initiatingUserId: 'user-id',
+    });
+
+    expect(service.finishError).toHaveBeenCalledWith(expect.any(errorClass), null);
     capture.mockRestore();
   });
 

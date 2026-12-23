@@ -5,6 +5,7 @@ import {
   ArchiveSourceType,
   EasCliVersionsFetchTimeoutError,
   EnvSchema,
+  JobOutputsSchema,
   SshSettingsZ,
   StaticWorkflowInterpolationContextZ,
   fetchEasCliVersionsAsync,
@@ -21,6 +22,12 @@ describe('EnvSchema', () => {
 
     expect(error).toBeUndefined();
     expect(value).toEqual(env);
+  });
+});
+
+describe('JobOutputsSchema', () => {
+  it('accepts an output with an empty value', () => {
+    expect(JobOutputsSchema.validate({ notes: '' }).error).toBeUndefined();
   });
 });
 
