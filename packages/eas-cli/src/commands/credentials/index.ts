@@ -12,7 +12,6 @@ export default class Credentials extends EasCommand {
 
   static override contextDefinition = {
     ...this.ContextOptions.LoggedIn,
-    ...this.ContextOptions.OptionalProjectConfig,
     ...this.ContextOptions.DynamicProjectConfig,
     ...this.ContextOptions.Analytics,
     ...this.ContextOptions.Vcs,
@@ -20,25 +19,11 @@ export default class Credentials extends EasCommand {
 
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(Credentials);
-    const {
-      loggedIn: { actor, graphqlClient },
-      optionalPrivateProjectConfig: privateProjectConfig,
-      getDynamicPrivateProjectConfigAsync,
-      analytics,
-      vcsClient,
-    } = await this.getContextAsync(Credentials, {
+    const commandContext = await this.getContextAsync(Credentials, {
       nonInteractive: false,
       withServerSideEnvironment: null,
     });
 
-    await new SelectPlatform(
-      actor,
-      graphqlClient,
-      vcsClient,
-      analytics,
-      privateProjectConfig ?? null,
-      getDynamicPrivateProjectConfigAsync,
-      flags.platform
-    ).runAsync();
+    await new SelectPlatform(commandContext, flags.platform).runAsync();
   }
 }

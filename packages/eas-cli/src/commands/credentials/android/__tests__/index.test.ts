@@ -13,6 +13,7 @@ import {
 import { AndroidAppCredentialsQuery } from '../../../../credentials/android/api/graphql/queries/AndroidAppCredentialsQuery';
 import { AndroidActionType } from '../../../../credentials/manager/Actions';
 import { AppQuery } from '../../../../graphql/queries/AppQuery';
+import { EnvironmentVariablesQuery } from '../../../../graphql/queries/EnvironmentVariablesQuery';
 import Log from '../../../../log';
 import { promptAsync } from '../../../../prompts';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../../../utils/json';
@@ -21,6 +22,7 @@ import CredentialsAndroid from '../index';
 jest.mock('fs');
 jest.mock('../../../../credentials/android/api/graphql/queries/AndroidAppCredentialsQuery');
 jest.mock('../../../../graphql/queries/AppQuery');
+jest.mock('../../../../graphql/queries/EnvironmentVariablesQuery');
 jest.mock('../../../../log');
 jest.mock('../../../../prompts');
 jest.mock('../../../../utils/json');
@@ -45,6 +47,7 @@ describe(CredentialsAndroid, () => {
       projectId: testProjectId,
     });
     jest.mocked(AppQuery.byIdAsync).mockResolvedValue(testAppQueryByIdResponse);
+    jest.mocked(EnvironmentVariablesQuery.byAppIdWithSensitiveAsync).mockResolvedValue([]);
     jest
       .mocked(AndroidAppCredentialsQuery.withCommonFieldsByApplicationIdentifierAsync)
       .mockResolvedValue(testAndroidAppCredentialsFragment);
@@ -55,7 +58,6 @@ describe(CredentialsAndroid, () => {
     // @ts-expect-error
     jest.spyOn(command, 'getContextAsync').mockReturnValue({
       loggedIn: { actor: jester, graphqlClient: {} },
-      privateProjectConfig: { exp: testAppJson, projectId: testProjectId, projectDir: '.' },
       getDynamicPrivateProjectConfigAsync,
       analytics: {},
       vcsClient: {},

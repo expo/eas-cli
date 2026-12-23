@@ -20,7 +20,7 @@ export default class CredentialsIos extends EasCommand {
   };
 
   static override contextDefinition = {
-    ...this.ContextOptions.ProjectConfig,
+    ...this.ContextOptions.LoggedIn,
     ...this.ContextOptions.DynamicProjectConfig,
     ...this.ContextOptions.Analytics,
     ...this.ContextOptions.Vcs,
@@ -33,26 +33,15 @@ export default class CredentialsIos extends EasCommand {
       enableJsonOutput();
     }
 
-    const {
-      loggedIn: { actor, graphqlClient },
-      privateProjectConfig,
-      getDynamicPrivateProjectConfigAsync,
-      analytics,
-      vcsClient,
-    } = await this.getContextAsync(CredentialsIos, {
+    const commandContext = await this.getContextAsync(CredentialsIos, {
       nonInteractive,
       withServerSideEnvironment: null,
     });
 
-    await new SelectPlatform(
-      actor,
-      graphqlClient,
-      vcsClient,
-      analytics,
-      privateProjectConfig,
-      getDynamicPrivateProjectConfigAsync,
-      Platform.IOS,
-      { profileNameFromFlag: flags.profile, nonInteractive, json }
-    ).runAsync();
+    await new SelectPlatform(commandContext, Platform.IOS, {
+      profileNameFromFlag: flags.profile,
+      nonInteractive,
+      json,
+    }).runAsync();
   }
 }
