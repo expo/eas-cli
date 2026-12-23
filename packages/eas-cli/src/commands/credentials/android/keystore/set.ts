@@ -7,7 +7,7 @@ import {
 } from '../../../../commandUtils/flags';
 import CredentialsCommand from '../../../../credentials/CredentialsCommand';
 import { serializeAndroidBuildCredentials } from '../../../../credentials/android/utils/serializeCredentials';
-import { getBuildCredentialsWithKeystoreByNameAsync } from '../../../../credentials/manager/SelectAndroidBuildCredentials';
+import { SelectAndroidBuildCredentialsWithKeystore } from '../../../../credentials/manager/SelectAndroidBuildCredentials';
 import Log from '../../../../log';
 import { printJsonOnlyOutput } from '../../../../utils/json';
 
@@ -41,8 +41,7 @@ export default class CredentialsAndroidKeystoreSet extends CredentialsCommand {
     } = await this.parse(CredentialsAndroidKeystoreSet);
     const { ctx, app, json } = await this.getAndroidAppContextAsync(flags);
 
-    // Any build credentials with this name and a keystore are correct, so use the first.
-    const [selected] = await getBuildCredentialsWithKeystoreByNameAsync(ctx, app, name);
+    const selected = await new SelectAndroidBuildCredentialsWithKeystore(app, name).runAsync(ctx);
     const buildCredentials = await ctx.android.setDefaultAndroidAppBuildCredentialsAsync(
       ctx.graphqlClient,
       selected

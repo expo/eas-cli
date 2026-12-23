@@ -9,23 +9,30 @@ function getRenamedFilename(filename: string, num: number): string {
   return `${basename}_OLD_${num}${ext}`;
 }
 
-export async function maybeRenameExistingFileAsync(
-  projectDir: string,
-  filename: string
-): Promise<void> {
-  const desiredFilePath = path.resolve(projectDir, filename);
+/**
+ * Saves a file that contains secrets, so only the current user gets access to it. An existing file
+ * at the path keeps its content and gets a new name. Returns the absolute path.
+ */
+export async function writePrivateFileAsync(filename: string, data: Buffer): Promise<string> {
+  const filePath = path.resolve(filename);
+  await maybeRenameExistingFileAsync(filePath);
+  await fs.writeFile(filePath, data, { mode: 0o600 });
+  return filePath;
+}
 
-  if (await fs.pathExists(desiredFilePath)) {
-    let num = 1;
-    while (await fs.pathExists(path.resolve(projectDir, getRenamedFilename(filename, num)))) {
-      num++;
-    }
-    Log.log(
-      `\nA file already exists at "${desiredFilePath}"\n  Renaming the existing file to ${getRenamedFilename(
-        filename,
-        num
-      )}\n`
-    );
-    await fs.rename(desiredFilePath, path.resolve(projectDir, getRenamedFilename(filename, num)));
+async function maybeRenameExistingFileAsync(filePath: string): Promise<void> {
+  // Do not rename a directory. The write to this path then fails and changes nothing.
+  if (!(await fs.pathExists(filePath)) || !(await fs.stat(filePath)).isFile()) {
+    return;
   }
+  const directory = path.dirname(filePath);
+  let num = 1;
+  while (await fs.pathExists(path.join(directory, getRenamedFilename(filePath, num)))) {
+    num++;
+  }
+  const newFilename = getRenamedFilename(filePath, num);
+  Log.log(
+    `\nA file already exists at "${filePath}"\n  Renaming the existing file to ${newFilename}\n`
+  );
+  await fs.rename(filePath, path.join(directory, newFilename));
 }

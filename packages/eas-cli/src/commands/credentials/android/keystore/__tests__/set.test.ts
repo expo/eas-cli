@@ -5,7 +5,10 @@ import {
   createAppCredentials,
   createBuildCredentials,
 } from '../../../../../credentials/__tests__/fixtures-android';
-import { testAppJson } from '../../../../../credentials/__tests__/fixtures-constants';
+import {
+  createAppJsonWithAppId,
+  testAppJson,
+} from '../../../../../credentials/__tests__/fixtures-constants';
 
 jest.mock('fs');
 
@@ -121,10 +124,7 @@ describe('eas credentials:android:keystore:set', () => {
     const { stdout, exitCode } = await runEasAsync('credentials:android:keystore:set', argv, {
       server,
       build: { production: {}, preview: { environment: 'preview' } },
-      appConfig: ({ APP_ID = 'test.com.app' }) => ({
-        ...testAppJson,
-        android: { package: APP_ID },
-      }),
+      appConfig: createAppJsonWithAppId,
       answers,
     });
 
@@ -190,5 +190,23 @@ describe('eas credentials:android:keystore:set', () => {
     expect(stderr).toContain('EAS server error');
     expect(stdout).not.toContain('are now');
     expect(exitCode).toBe(1);
+  });
+
+  it.each([
+    ['makes the selected build credentials the only default', 'Upload Key', ['Upload Key-id']],
+    ['changes nothing after "Cancel"', 'Cancel', ['Main-id']],
+  ])('%s in the menu', async (_, answer, defaultIds) => {
+    const { exitCode } = await runEasAsync('credentials:android', [], {
+      server,
+      answers: [
+        ['What do you want to do?', 'Keystore: Manage everything needed to build your project'],
+        ['What do you want to do?', 'Change default keystore'],
+        ['Select build credentials', answer],
+        ['What do you want to do?', 'Go back'],
+        ['What do you want to do?', 'Exit'],
+      ],
+    });
+    expect(getDefaultIds(credentials)).toEqual(defaultIds);
+    expect(exitCode).toBe(0);
   });
 });

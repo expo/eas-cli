@@ -176,8 +176,15 @@ export class ManageAndroid {
       const buildCredentials = await new SelectExistingAndroidBuildCredentials(
         appLookupParams
       ).runAsync(ctx);
-      if (buildCredentials) {
-        await new DownloadKeystore({ app: appLookupParams }).runAsync(ctx, buildCredentials);
+      if (buildCredentials?.androidKeystore) {
+        await new DownloadKeystore({ app: appLookupParams }).runAsync(
+          ctx,
+          buildCredentials.androidKeystore
+        );
+      } else if (buildCredentials) {
+        Log.warn(
+          `There is no valid Keystore defined for build credentials: ${buildCredentials.name}`
+        );
       }
     } else if (action === AndroidActionType.RemoveKeystore) {
       const buildCredentials = await new SelectExistingAndroidBuildCredentials(

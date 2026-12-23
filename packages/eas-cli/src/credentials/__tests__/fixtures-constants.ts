@@ -83,6 +83,11 @@ export const testAppJson = {
   },
 };
 
+/** The app config of a project that sets its Android package with the variable `APP_ID`. */
+export function createAppJsonWithAppId({ APP_ID = testPackageName }: NodeJS.ProcessEnv): object {
+  return { ...testAppJson, android: { package: APP_ID } };
+}
+
 export const testAppJsonWithDifferentOwner = {
   ...testAppJson,
   owner: jester2.username,
