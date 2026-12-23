@@ -153,6 +153,21 @@ export function createBuildCredentials(
   };
 }
 
+/** Creates a Google Service Account Key with `SECRET` in each secret field. */
+export function createGoogleServiceAccountKey(
+  privateKeyIdentifier: string,
+  overrides: Partial<GoogleServiceAccountKeyFragment> = {}
+): GoogleServiceAccountKeyFragment {
+  return {
+    ...testGoogleServiceAccountKeyFragment,
+    ...secrets,
+    id: `${privateKeyIdentifier}-id`,
+    privateKeyIdentifier,
+    clientEmail: `${privateKeyIdentifier}@example.com`,
+    ...overrides,
+  };
+}
+
 /** Creates app credentials with `SECRET` in each secret field. */
 export function createAppCredentials(
   overrides: Partial<CommonAndroidAppCredentialsFragment> = {}

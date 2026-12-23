@@ -1,6 +1,6 @@
 import nullthrows from 'nullthrows';
 
-import { AssignGoogleServiceAccountKeyForSubmissions } from './AssignGoogleServiceAccountKeyForSubmissions';
+import { AssignGoogleServiceAccountKey } from './AssignGoogleServiceAccountKey';
 import { CreateGoogleServiceAccountKey } from './CreateGoogleServiceAccountKey';
 import { UseExistingGoogleServiceAccountKey } from './UseExistingGoogleServiceAccountKey';
 import {
@@ -12,14 +12,32 @@ import { promptAsync } from '../../../prompts';
 import { CredentialsContext } from '../../context';
 import { MissingCredentialsNonInteractiveError } from '../../errors';
 import { AppLookupParams } from '../api/GraphqlClient';
+import {
+  GoogleServiceAccountKeyPurpose,
+  googleServiceAccountKeyPurposes,
+} from '../googleServiceAccountKeyPurposes';
 
-export class SetUpGoogleServiceAccountKeyForSubmissions {
-  constructor(private readonly app: AppLookupParams) {}
+const texts: Record<GoogleServiceAccountKeyPurpose, { alreadySetUp: string; selectKey: string }> = {
+  submissions: {
+    alreadySetUp: 'Google Service Account Key already set up.',
+    selectKey: 'Select the Google Service Account Key to use for your project:',
+  },
+  'fcm-v1': {
+    alreadySetUp: 'Google Service Account Key for FCM V1 already set up.',
+    selectKey: 'Select the Google Service Account Key to use for FCM V1:',
+  },
+};
+
+export class SetUpGoogleServiceAccountKey {
+  constructor(
+    private readonly app: AppLookupParams,
+    private readonly purpose: GoogleServiceAccountKeyPurpose
+  ) {}
 
   public async runAsync(ctx: CredentialsContext): Promise<CommonAndroidAppCredentialsFragment> {
     const isKeySetup = await this.isGoogleServiceAccountKeySetupAsync(ctx);
     if (isKeySetup) {
-      Log.succeed('Google Service Account Key already set up.');
+      Log.succeed(texts[this.purpose].alreadySetUp);
       return nullthrows(
         await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
           ctx.graphqlClient,
@@ -46,7 +64,7 @@ export class SetUpGoogleServiceAccountKeyForSubmissions {
     } else {
       googleServiceAccountKey = await this.createOrUseExistingKeyAsync(ctx);
     }
-    return await new AssignGoogleServiceAccountKeyForSubmissions(this.app).runAsync(
+    return await new AssignGoogleServiceAccountKey(this.app, this.purpose).runAsync(
       ctx,
       googleServiceAccountKey
     );
@@ -57,7 +75,7 @@ export class SetUpGoogleServiceAccountKeyForSubmissions {
       ctx.graphqlClient,
       this.app
     );
-    return !!appCredentials?.googleServiceAccountKeyForSubmissions;
+    return !!appCredentials?.[googleServiceAccountKeyPurposes[this.purpose].field];
   }
 
   private async createOrUseExistingKeyAsync(
@@ -66,7 +84,7 @@ export class SetUpGoogleServiceAccountKeyForSubmissions {
     const { action } = await promptAsync({
       type: 'select',
       name: 'action',
-      message: 'Select the Google Service Account Key to use for your project:',
+      message: texts[this.purpose].selectKey,
       choices: [
         {
           title: '[Choose an existing key]',

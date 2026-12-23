@@ -15,8 +15,7 @@ import { SetDefaultAndroidKeystore } from './SetDefaultAndroidKeystore';
 import Log, { learnMore } from '../../log';
 import { confirmAsync, promptAsync } from '../../prompts';
 import { AssignFcm } from '../android/actions/AssignFcm';
-import { AssignGoogleServiceAccountKeyForFcmV1 } from '../android/actions/AssignGoogleServiceAccountKeyForFcmV1';
-import { AssignGoogleServiceAccountKeyForSubmissions } from '../android/actions/AssignGoogleServiceAccountKeyForSubmissions';
+import { AssignGoogleServiceAccountKey } from '../android/actions/AssignGoogleServiceAccountKey';
 import {
   copyLegacyCredentialsIfPossibleAsync,
   getAppLookupParamsFromContextAsync,
@@ -30,11 +29,11 @@ import { SelectAndRemoveGoogleServiceAccountKey } from '../android/actions/Remov
 import { RemoveKeystore } from '../android/actions/RemoveKeystore';
 import { SetUpBuildCredentials } from '../android/actions/SetUpBuildCredentials';
 import { SetUpBuildCredentialsFromCredentialsJson } from '../android/actions/SetUpBuildCredentialsFromCredentialsJson';
-import { SetUpGoogleServiceAccountKeyForFcmV1 } from '../android/actions/SetUpGoogleServiceAccountKeyForFcmV1';
-import { SetUpGoogleServiceAccountKeyForSubmissions } from '../android/actions/SetUpGoogleServiceAccountKeyForSubmissions';
+import { SetUpGoogleServiceAccountKey } from '../android/actions/SetUpGoogleServiceAccountKey';
 import { UpdateCredentialsJson } from '../android/actions/UpdateCredentialsJson';
 import { UseExistingGoogleServiceAccountKey } from '../android/actions/UseExistingGoogleServiceAccountKey';
 import { AppLookupParams } from '../android/api/GraphqlClient';
+import { GoogleServiceAccountKeyPurpose } from '../android/googleServiceAccountKeyPurposes';
 import { createAndroidProjectContextAsync } from '../android/projectContext';
 import { CredentialsContext } from '../context';
 import { getAndroidCredentialsViewAsync } from '../credentialsView';
@@ -199,26 +198,13 @@ export class ManageAndroid {
     } else if (action === AndroidActionType.RemoveFcm) {
       await new RemoveFcm(appLookupParams).runAsync(ctx);
     } else if (action === AndroidActionType.SetUpGsaKeyForSubmissions) {
-      await new SetUpGoogleServiceAccountKeyForSubmissions(appLookupParams).runAsync(ctx);
+      await new SetUpGoogleServiceAccountKey(appLookupParams, 'submissions').runAsync(ctx);
     } else if (action === AndroidActionType.UseExistingGsaKeyForSubmissions) {
-      const gsaKey = await new UseExistingGoogleServiceAccountKey(appLookupParams.account).runAsync(
-        ctx
-      );
-      if (gsaKey) {
-        await new AssignGoogleServiceAccountKeyForSubmissions(appLookupParams).runAsync(
-          ctx,
-          gsaKey
-        );
-      }
+      await this.useExistingGoogleServiceAccountKeyAsync(ctx, appLookupParams, 'submissions');
     } else if (action === AndroidActionType.SetUpGsaKeyForFcmV1) {
-      await new SetUpGoogleServiceAccountKeyForFcmV1(appLookupParams).runAsync(ctx);
+      await new SetUpGoogleServiceAccountKey(appLookupParams, 'fcm-v1').runAsync(ctx);
     } else if (action === AndroidActionType.UseExistingGsaKeyForFcmV1) {
-      const gsaKey = await new UseExistingGoogleServiceAccountKey(appLookupParams.account).runAsync(
-        ctx
-      );
-      if (gsaKey) {
-        await new AssignGoogleServiceAccountKeyForFcmV1(appLookupParams).runAsync(ctx, gsaKey);
-      }
+      await this.useExistingGoogleServiceAccountKeyAsync(ctx, appLookupParams, 'fcm-v1');
     } else if (action === AndroidActionType.CreateGsaKey) {
       await new CreateGoogleServiceAccountKey(appLookupParams.account).runAsync(ctx);
     } else if (action === AndroidActionType.RemoveGsaKey) {
@@ -234,6 +220,17 @@ export class ManageAndroid {
       await new SetUpBuildCredentialsFromCredentialsJson(appLookupParams).runAsync(ctx);
     } else if (action === AndroidActionType.SetUpBuildCredentials) {
       await new SetUpBuildCredentials({ app: appLookupParams }).runAsync(ctx);
+    }
+  }
+
+  private async useExistingGoogleServiceAccountKeyAsync(
+    ctx: CredentialsContext,
+    app: AppLookupParams,
+    purpose: GoogleServiceAccountKeyPurpose
+  ): Promise<void> {
+    const key = await new UseExistingGoogleServiceAccountKey(app.account).runAsync(ctx);
+    if (key) {
+      await new AssignGoogleServiceAccountKey(app, purpose).runAsync(ctx, key);
     }
   }
 }

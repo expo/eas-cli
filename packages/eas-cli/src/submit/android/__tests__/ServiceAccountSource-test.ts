@@ -6,12 +6,10 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { Analytics } from '../../../analytics/AnalyticsManager';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
-import { testAndroidAppCredentialsFragment } from '../../../credentials/__tests__/fixtures-android';
 import {
   jester as mockJester,
   testProjectId,
 } from '../../../credentials/__tests__/fixtures-constants';
-import { SetUpGoogleServiceAccountKeyForSubmissions } from '../../../credentials/android/actions/SetUpGoogleServiceAccountKeyForSubmissions';
 import { createTestProject } from '../../../project/__tests__/project-utils';
 import { getOwnerAccountForProjectIdAsync } from '../../../project/projectUtils';
 import { promptAsync } from '../../../prompts';
@@ -27,7 +25,6 @@ import {
 jest.mock('fs');
 jest.mock('../../../prompts');
 jest.mock('../../../project/projectUtils');
-jest.mock('../../../credentials/android/actions/SetUpGoogleServiceAccountKeyForSubmissions');
 jest.mock('../../../user/User', () => ({
   getUserAsync: jest.fn(() => mockJester),
 }));
@@ -54,9 +51,6 @@ beforeAll(() => {
     '/project_dir/another-service-account.json': mockDetectableServiceAccountJson,
     '/other_dir/invalid_file.txt': 'this is not even a JSON',
   });
-  jest
-    .spyOn(SetUpGoogleServiceAccountKeyForSubmissions.prototype, 'runAsync')
-    .mockImplementation(async () => testAndroidAppCredentialsFragment);
 });
 afterAll(() => {
   vol.reset();
@@ -222,40 +216,6 @@ describe(getServiceAccountKeyResultAsync, () => {
         path: '/project_dir/subdir/service-account.json',
         email: 'beep-boop@iam.gserviceaccount.com',
       },
-    });
-  });
-
-  it('returns a remote Service Account Key file with a ServiceAccountSourceType.credentialService source', async () => {
-    const graphqlClient = instance(mock<ExpoGraphqlClient>());
-    const analytics = instance(mock<Analytics>());
-    const ctx = await createSubmissionContextAsync({
-      platform: Platform.ANDROID,
-      projectDir: testProject.projectRoot,
-      archiveFlags: {
-        url: 'http://expo.dev/fake.apk',
-      },
-      profile: {
-        track: 'internal',
-        releaseStatus: AndroidReleaseStatus.draft,
-        changesNotSentForReview: false,
-      },
-      nonInteractive: true,
-      isVerboseFastlaneEnabled: false,
-      groups: [],
-      actor: mockJester,
-      graphqlClient,
-      analytics,
-      exp: testProject.appJSON.expo,
-      projectId,
-      vcsClient,
-    });
-    const serviceAccountResult = await getServiceAccountKeyResultAsync(ctx, {
-      sourceType: ServiceAccountSourceType.credentialsService,
-      androidApplicationIdentifier: 'test.application.identiifer',
-    });
-    expect(serviceAccountResult).toMatchObject({
-      result: { googleServiceAccountKeyId: 'test-id' },
-      summary: { source: 'EAS servers', email: 'quin@expo.io' },
     });
   });
 });

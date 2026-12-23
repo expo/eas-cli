@@ -2,18 +2,20 @@ import { GraphQLError } from 'graphql';
 
 import { FakeEasResource } from './fakeEasServer';
 import {
+  createGoogleServiceAccountKey,
   testJksAndroidKeystoreFragment,
   testLegacyAndroidFcmFragment,
 } from '../../credentials/__tests__/fixtures-android';
-import { testAppQueryByIdResponse } from '../../credentials/__tests__/fixtures-constants';
+import { jester, testAppQueryByIdResponse } from '../../credentials/__tests__/fixtures-constants';
 import {
   AndroidAppBuildCredentialsFragment,
   AndroidFcmFragment,
   AndroidKeystoreFragment,
   CommonAndroidAppCredentialsFragment,
+  GoogleServiceAccountKeyFragment,
 } from '../../graphql/generated';
 
-/** The Android credentials of the project on the fake EAS servers. */
+/** The Android credentials of the project and of the accounts on the fake EAS servers. */
 export class FakeAndroidCredentials implements FakeEasResource {
   /** The keystores and FCM keys (their secret content) that EAS refuses. */
   public readonly refused: string[] = [];
@@ -23,7 +25,9 @@ export class FakeAndroidCredentials implements FakeEasResource {
   constructor(
     /** EAS credentials, by application ID. */
     public readonly appCredentials: Record<string, CommonAndroidAppCredentialsFragment> = {},
-    private readonly classicAppCredentials: CommonAndroidAppCredentialsFragment | null = null
+    private readonly classicAppCredentials: CommonAndroidAppCredentialsFragment | null = null,
+    /** By account name. */
+    public readonly googleServiceAccountKeys: Record<string, GoogleServiceAccountKeyFragment[]> = {}
   ) {}
 
   public readonly operations: FakeEasResource['operations'] = {
@@ -133,6 +137,39 @@ export class FakeAndroidCredentials implements FakeEasResource {
       setDefault.isDefault = isDefault;
       return { androidAppBuildCredentials: { setDefault } };
     },
+    GoogleServiceAccountKeysPaginatedByAccountQuery: ({ accountName }) => {
+      const keys = this.googleServiceAccountKeys[accountName] ?? [];
+      const edges = keys.map(node => ({ cursor: node.id, node }));
+      const pageInfo = { hasNextPage: false, hasPreviousPage: false };
+      return { account: { byName: { googleServiceAccountKeysPaginated: { edges, pageInfo } } } };
+    },
+    CreateGoogleServiceAccountKeyMutation: ({
+      googleServiceAccountKeyInput: { jsonKey },
+      accountId,
+    }) => {
+      const { name } = jester.accounts.find(({ id }) => id === accountId)!;
+      const key = createGoogleServiceAccountKey(jsonKey.private_key_id, {
+        clientEmail: jsonKey.client_email,
+      });
+      (this.googleServiceAccountKeys[name] ??= []).push(key);
+      return { googleServiceAccountKey: { createGoogleServiceAccountKey: key } };
+    },
+    SetGoogleServiceAccountKeyForSubmissionsMutation: variables => ({
+      androidAppCredentials: {
+        setGoogleServiceAccountKeyForSubmissions: this.setGoogleServiceAccountKey(
+          'googleServiceAccountKeyForSubmissions',
+          variables
+        ),
+      },
+    }),
+    SetGoogleServiceAccountKeyForFcmV1Mutation: variables => ({
+      androidAppCredentials: {
+        setGoogleServiceAccountKeyForFcmV1: this.setGoogleServiceAccountKey(
+          'googleServiceAccountKeyForFcmV1',
+          variables
+        ),
+      },
+    }),
   };
 
   private findBuildCredentials(
@@ -147,5 +184,18 @@ export class FakeAndroidCredentials implements FakeEasResource {
     if (this.refused.includes(content)) {
       throw new GraphQLError('EAS refuses this credential', { extensions: { errorType: 'USER' } });
     }
+  }
+
+  private setGoogleServiceAccountKey(
+    field: 'googleServiceAccountKeyForSubmissions' | 'googleServiceAccountKeyForFcmV1',
+    { androidAppCredentialsId, googleServiceAccountKeyId }: any
+  ): CommonAndroidAppCredentialsFragment {
+    const appCredentials = Object.values(this.appCredentials).find(
+      ({ id }) => id === androidAppCredentialsId
+    )!;
+    appCredentials[field] = Object.values(this.googleServiceAccountKeys)
+      .flat()
+      .find(({ id }) => id === googleServiceAccountKeyId);
+    return appCredentials;
   }
 }
