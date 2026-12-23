@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 
-import { BackupKeystore } from './DownloadKeystore';
+import { BackupKeystore, KeystoreBackup } from './DownloadKeystore';
 import { AndroidAppBuildCredentialsFragment } from '../../../graphql/generated';
 import Log from '../../../log';
 import { confirmAsync } from '../../../prompts';
@@ -10,35 +10,34 @@ import { AppLookupParams } from '../api/GraphqlClient';
 export class RemoveKeystore {
   constructor(private readonly app: AppLookupParams) {}
 
+  /** Asks for confirmation only in interactive mode. Returns `null` if it did not delete anything. */
   async runAsync(
     ctx: CredentialsContext,
     buildCredentials: AndroidAppBuildCredentialsFragment
-  ): Promise<void> {
-    if (ctx.nonInteractive) {
-      throw new Error(
-        "Deleting a keystore is a destructive operation. Start the CLI without the '--non-interactive' flag to delete the credentials."
-      );
-    }
+  ): Promise<KeystoreBackup | null> {
     const keystore = buildCredentials.androidKeystore;
     if (!keystore) {
       Log.warn(
         `There is no valid Keystore defined for build credentials: ${buildCredentials.name}`
       );
-      return;
+      return null;
     }
 
-    this.displayWarning();
-    const confirm = await confirmAsync({
-      message: 'Permanently delete the Android Keystore?',
-      initial: false,
-    });
-    if (!confirm) {
-      return;
+    if (!ctx.nonInteractive) {
+      this.displayWarning();
+      const confirm = await confirmAsync({
+        message: 'Permanently delete the Android Keystore?',
+        initial: false,
+      });
+      if (!confirm) {
+        return null;
+      }
     }
-    await new BackupKeystore(this.app).runAsync(ctx, buildCredentials);
+    const backup = await new BackupKeystore(this.app).runAsync(ctx, buildCredentials);
 
     await ctx.android.deleteKeystoreAsync(ctx.graphqlClient, keystore);
     Log.succeed('Keystore removed');
+    return backup;
   }
 
   displayWarning(): void {
@@ -58,7 +57,9 @@ export class RemoveKeystore {
     );
     Log.newLine();
     Log.warn(
-      chalk.bold('Your Keystore will be backed up to your current directory if you continue.')
+      chalk.bold(
+        'Your Keystore and its passwords will be backed up to your current directory if you continue.'
+      )
     );
     Log.newLine();
   }
