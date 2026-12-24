@@ -2,6 +2,8 @@ import {
   ClaimInputSchema,
   type LauncherState,
   WarmSessionInfoSchema,
+  createControllerLivenessChecker,
+  readLauncherStateAsync,
   updateLauncherStateAsync,
   waitForLauncherStateAsync,
 } from '../utils/state';
@@ -22,9 +24,10 @@ export async function claimAsync(
   const deadline = startedAt + 420_000;
   let lastWaitLogAt: number | undefined;
   let controller: LauncherState | undefined;
+  const readyControllerLiveness = createControllerLivenessChecker();
   const ready = await waitForLauncherStateAsync(
     bootUuid,
-    state => {
+    async (state, remainingMs) => {
       if (state?.status === 'stopping' || state?.status === 'disabled' || state?.error) {
         throw new Error(
           `Simulator preparation was interrupted; cleanup may still be running.${state.error ? ` ${state.error}` : ''}`
@@ -46,6 +49,18 @@ export async function claimAsync(
         throw new Error('The Simulator launcher returned a different session or engine.');
       }
       controller = state;
+      const { running } = await readyControllerLiveness.checkAsync(
+        state.controllerPid,
+        state.controllerStartTime,
+        remainingMs
+      );
+      if (!running) {
+        const latest = await readLauncherStateAsync(bootUuid);
+        const detail = latest?.error;
+        throw new Error(
+          `Simulator preparation was interrupted; cleanup may still be running.${detail ? ` ${detail}` : ` The Simulator launcher controller (PID ${state.controllerPid}) exited unexpectedly.`}`
+        );
+      }
       if (state.status === 'starting') {
         const now = Date.now();
         if (lastWaitLogAt === undefined || now - lastWaitLogAt >= 30_000) {
@@ -83,9 +98,10 @@ export async function claimAsync(
       `Warm Simulator became ready after waiting ${Math.floor((Date.now() - startedAt) / 1_000)}s.\n`
     );
   }
+  const claimControllerLiveness = createControllerLivenessChecker();
   const claimed = await waitForLauncherStateAsync(
     bootUuid,
-    state => {
+    async (state, remainingMs) => {
       if (!state || state.status === 'stopping' || state.status === 'disabled') {
         throw new Error(
           `Simulator preparation was interrupted; cleanup may still be running.${state?.error ? ` ${state.error}` : ''}`
@@ -97,6 +113,34 @@ export async function claimAsync(
         state.engine !== engine
       ) {
         throw new Error('The Simulator launcher returned a different session or engine.');
+      }
+      if (acquired.controllerPid !== undefined) {
+        const { running, checkedIdentity } = await claimControllerLiveness.checkAsync(
+          acquired.controllerPid,
+          acquired.controllerStartTime,
+          remainingMs
+        );
+        if (!running) {
+          const latest = await readLauncherStateAsync(bootUuid);
+          const detail = latest?.error;
+          throw new Error(
+            `Simulator preparation was interrupted; cleanup may still be running.${detail ? ` ${detail}` : ` The Simulator launcher controller (PID ${acquired.controllerPid}) exited unexpectedly.`}`
+          );
+        }
+        if (checkedIdentity && state.status === 'claimed') {
+          const latest = await readLauncherStateAsync(bootUuid);
+          if (
+            !latest ||
+            latest.status !== 'claimed' ||
+            latest.controllerPid !== acquired.controllerPid ||
+            latest.controllerStartTime !== acquired.controllerStartTime ||
+            latest.engine !== engine
+          ) {
+            throw new Error(
+              `Simulator preparation was interrupted; cleanup may still be running.${latest?.error ? ` ${latest.error}` : ''}`
+            );
+          }
+        }
       }
       return state.status === 'claimed';
     },
@@ -123,9 +167,10 @@ export async function prepareToolsAsync(bootUuid: string): Promise<number> {
     WarmSessionInfoSchema.parse(state);
     return { ...state, prepareToolsRequested: true };
   });
+  const toolsControllerLiveness = createControllerLivenessChecker();
   const ready = await waitForLauncherStateAsync(
     bootUuid,
-    state => {
+    async (state, remainingMs) => {
       if (
         !state ||
         state.status !== 'claimed' ||
@@ -137,6 +182,34 @@ export async function prepareToolsAsync(bootUuid: string): Promise<number> {
         throw new Error(
           'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
         );
+      }
+      if (acquired.controllerPid !== undefined) {
+        const { running, checkedIdentity } = await toolsControllerLiveness.checkAsync(
+          acquired.controllerPid,
+          acquired.controllerStartTime,
+          remainingMs
+        );
+        if (!running) {
+          throw new Error(
+            'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
+          );
+        }
+        if (checkedIdentity && state.toolsReady === true) {
+          const latest = await readLauncherStateAsync(bootUuid);
+          if (
+            !latest ||
+            latest.status !== 'claimed' ||
+            latest.controllerPid !== acquired.controllerPid ||
+            latest.controllerStartTime !== acquired.controllerStartTime ||
+            latest.device?.udid !== acquired.device?.udid ||
+            latest.engine !== acquired.engine ||
+            latest.toolsReady !== true
+          ) {
+            throw new Error(
+              'Warm Simulator tool preparation was interrupted; cleanup may still be running.'
+            );
+          }
+        }
       }
       return state.toolsReady === true;
     },

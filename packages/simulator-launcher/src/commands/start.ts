@@ -10,6 +10,8 @@ import { getConfiguredToolVersions } from '../utils/packageSpecs';
 import {
   type ChildProcessHandle,
   commands,
+  getNormalizedPsEnv,
+  isProcessRunningWithStartTimeAsync,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
 import { getServeSimLogPath, startServeSim, waitForServeSimReadyAsync } from '../utils/serveSim';
@@ -28,6 +30,7 @@ import {
   type PreinstalledApp,
   type SimulatorDevice,
   type ToolServer,
+  type WarmServer,
   type WarmSessionInfo,
   readLauncherStateAsync,
   updateLauncherStateAsync,
@@ -35,13 +38,16 @@ import {
 import { type StartedTool, type WarmTool, startTool } from '../utils/tools';
 
 const LAUNCHER_VERSION: string = require('../../package.json').version;
+// Match build-tools' SERVE_SIM_STOP_GRACE_PERIOD_MS (120s recording finalization + 10s margin).
+// Adopted stops get a matching 210s budget in stop.ts for SIGKILL drain and Simulator shutdown.
+const ADOPTED_SERVER_SIGTERM_GRACE_MS = 130_000;
 
 type WarmSimulatorSession = {
   prepareAsync(): Promise<WarmSessionInfo>;
   waitForWarmupAsync(): Promise<void>;
   claimAsync(request: ClaimInput): Promise<{ device: SimulatorDevice }>;
   prepareToolsAsync(): Promise<{ preinstalledExpoGo?: PreinstalledApp; tools?: ToolServer }>;
-  stopAsync(): Promise<void>;
+  stopAsync(options?: { adopted?: boolean }): Promise<void>;
 };
 
 export async function startAsync(bootUuid: string, warmup = false): Promise<number> {
@@ -87,6 +93,7 @@ export async function runWarmSimulatorSessionAsync(
   const watcherAbort = new AbortController();
   let sessionError: unknown;
   let warm: WarmSessionInfo | undefined;
+  let controllerStartTime: string | undefined;
   function requireOwnedState(
     state: LauncherState | undefined,
     expected?: LauncherState['status']
@@ -94,11 +101,14 @@ export async function runWarmSimulatorSessionAsync(
     if (state?.status === 'stopping' || state?.status === 'disabled') {
       requestShutdown();
     }
+    const expectedStartTime = warm?.controllerStartTime ?? controllerStartTime;
     if (
       !state ||
       state.controllerPid !== process.pid ||
       (expected && state.status !== expected) ||
-      (warm && state.controllerStartTime && state.controllerStartTime !== warm.controllerStartTime)
+      (expectedStartTime &&
+        state.controllerStartTime &&
+        state.controllerStartTime !== expectedStartTime)
     ) {
       throw interruption;
     }
@@ -113,6 +123,17 @@ export async function runWarmSimulatorSessionAsync(
     signal,
     warmup,
     throwIfStoppingAsync,
+    async onControllerStartTimeAsync(startTime) {
+      controllerStartTime = startTime;
+      await updateLauncherStateAsync(
+        bootUuid,
+        state => ({
+          ...requireOwnedState(state, 'starting'),
+          controllerStartTime: startTime,
+        }),
+        signal
+      );
+    },
     onPreparationFailure(error) {
       if (!signal.aborted) {
         sessionError = error;
@@ -179,20 +200,30 @@ export async function runWarmSimulatorSessionAsync(
   }
 
   async function finishSessionAsync(): Promise<void> {
-    await updateLauncherStateAsync(bootUuid, state => ({
+    const stoppingState = await updateLauncherStateAsync(bootUuid, state => ({
       ...requireOwnedState(state),
+      ...(controllerStartTime ? { controllerStartTime } : {}),
       status: 'stopping',
       ...(sessionError !== undefined
         ? { error: sessionError instanceof Error ? sessionError.message : String(sessionError) }
         : {}),
     })).catch(error => {
       sessionError ??= error;
+      return undefined;
     });
+    const persistedState =
+      stoppingState ?? (await readLauncherStateAsync(bootUuid).catch(() => undefined));
+    const persistedAdopted = Boolean(
+      persistedState?.adoptionStarted ||
+      persistedState?.prepareToolsRequested ||
+      persistedState?.toolsReady
+    );
     try {
-      await session.stopAsync();
+      await session.stopAsync({ adopted: persistedAdopted });
     } catch (error) {
       await updateLauncherStateAsync(bootUuid, state => ({
         ...requireOwnedState(state),
+        ...(controllerStartTime ? { controllerStartTime } : {}),
         status: 'stopping',
         error: error instanceof Error ? error.message : String(error),
       })).catch(() => {});
@@ -267,11 +298,13 @@ export function createWarmSimulatorSession({
   signal: parentSignal,
   warmup = false,
   throwIfStoppingAsync,
+  onControllerStartTimeAsync,
   onPreparationFailure,
 }: {
   signal: AbortSignal;
   warmup?: boolean;
   throwIfStoppingAsync(): Promise<void>;
+  onControllerStartTimeAsync?(startTime: string): Promise<void> | void;
   onPreparationFailure(error: unknown): void;
 }): WarmSimulatorSession {
   const lifetime = new AbortController();
@@ -283,10 +316,12 @@ export function createWarmSimulatorSession({
   const simulatorSetups = new Map<string, Promise<void>>();
   let preparation: Promise<WarmSessionInfo> | undefined;
   let server: ChildProcessHandle | undefined;
+  let verifiedServer: WarmServer | undefined;
   let info: WarmSessionInfo;
   let availableDevices: SimulatorDevice[];
   let warmDevices: SimulatorDevice[] = [];
   let request: ClaimInput | undefined;
+  let adoptedToolsPrepared = false;
   let stopping = false;
   let expoGo: ReturnType<typeof startExpoGoPreinstall> | undefined;
   let selectedPreinstall: Promise<PreinstalledApp | undefined> = Promise.resolve(undefined);
@@ -380,7 +415,9 @@ export function createWarmSimulatorSession({
     signal.throwIfAborted();
     warmDevices = selectWarmupSimulators(availableDevices, process.env.EXPO_SIMULATOR_DEVICE);
     const controllerStartTime = (
-      await commands.runAsync('ps', ['-p', String(process.pid), '-o', 'lstart='], signal)
+      await commands.runAsync('ps', ['-p', String(process.pid), '-o', 'lstart='], signal, {
+        env: getNormalizedPsEnv(),
+      })
     ).trim();
     signal.throwIfAborted();
     if (!controllerStartTime) {
@@ -388,16 +425,28 @@ export function createWarmSimulatorSession({
         'Could not read the Simulator launcher process start time; the warm session cannot be verified.'
       );
     }
+    await onControllerStartTimeAsync?.(controllerStartTime);
+    signal.throwIfAborted();
     const first = warmDevices[0];
     // serve-sim owns all boot/selection work, including partial boots during failed adoption.
     server = startServeSim(
       warmDevices.map(device => device.udid),
       signal
     );
+    if (typeof server.child.once === 'function') {
+      server.child.once('exit', () => {
+        if (verifiedServer && !stopping && !signal.aborted) {
+          onPreparationFailure(new Error('serve-sim exited unexpectedly.'));
+        }
+      });
+    }
     for (const device of warmDevices) {
       ownedDevices.add(device.udid);
     }
-    const ready = waitForServeSimReadyAsync(first.udid, server, signal);
+    const ready = waitForServeSimReadyAsync(first.udid, server, signal).then(serverInfo => {
+      verifiedServer = serverInfo;
+      return serverInfo;
+    });
     void ready.catch(() => {});
     if (process.env.EXPO_SIMULATOR_PREINSTALL_EXPO_GO !== '0') {
       expoGo = startExpoGoPreinstall(signal, preparedExpoGo, warmup);
@@ -499,6 +548,9 @@ export function createWarmSimulatorSession({
       if (!request || stopping || !server) {
         throw new Error('Claim a warm Simulator session before preparing its tools.');
       }
+      // build-tools invokes prepare-tools right after `--adopt` succeeds, so recording may already
+      // be active on serve-sim even if prepare-tools is interrupted before finishing.
+      adoptedToolsPrepared = true;
       const { engine } = request;
       // This phase cannot start a runner against the old device before private adoption finishes.
       const adopted = await waitForServeSimReadyAsync(
@@ -515,6 +567,7 @@ export function createWarmSimulatorSession({
       ) {
         throw new Error('The adopted serve-sim process does not match the claimed warm server.');
       }
+      verifiedServer = adopted;
       // A device outside the warm list still needs its setup. A started setup is reused. This
       // runs in the background but is joined before teardown.
       startSimulatorsSetupAsync([info.device.udid], Promise.resolve()).catch(() => {});
@@ -550,39 +603,70 @@ export function createWarmSimulatorSession({
         ...(tools ? { tools } : {}),
       };
     },
-    async stopAsync() {
+    async stopAsync({ adopted = false } = {}) {
       stopping = true;
       const cancellations = [...startedTools.values()].map(tool => tool.cancelAsync());
       lifetime.abort();
-      await Promise.allSettled(cancellations);
-      await preparation?.catch(() => {});
-      await Promise.allSettled(simulatorSetups.values());
-      const preinstall = await Promise.allSettled(
+      await Promise.allSettled([
+        ...cancellations,
+        preparation?.catch(() => {}),
+        ...simulatorSetups.values(),
+        launcherCachePriming.catch(() => {}),
+      ]);
+      const preinstall = Promise.allSettled(
         warmDevices.map(device => expoGo?.stopAsync(device.udid))
       );
-      await toolRetirement;
-      await launcherCachePriming.catch(() => {});
-      const errors = preinstall.flatMap(result =>
-        result.status === 'rejected' ? [result.reason] : []
-      );
+      const errors: unknown[] = [];
       const attemptAsync = async (operation: Promise<void>) => {
         await operation.catch(error => errors.push(error));
       };
-      // Keep handles after failure so terminal cleanup never mistakes wrapper exit for drain.
-      for (const started of startedTools.values()) {
-        await attemptAsync(started.stopAsync());
-      }
-      for (const tool of warmTools) {
-        if (!startedTools.has(tool) && server) {
-          await attemptAsync(tool.stopAsync());
-        }
-      }
-      if (server) {
-        await attemptAsync(
-          stopProcessAndDescendantsAsync(server).then(() => {
-            server = undefined;
-          })
+      const hadServer = server !== undefined;
+      const stopTools = (async () => {
+        // Keep handles after failure so terminal cleanup never mistakes wrapper exit for drain.
+        const stopStartedTools = Promise.all(
+          [...startedTools.values()].map(started => attemptAsync(started.stopAsync()))
         );
+        await toolRetirement;
+        await Promise.all([
+          stopStartedTools,
+          ...warmTools
+            .filter(tool => !startedTools.has(tool) && hadServer)
+            .map(tool => attemptAsync(tool.stopAsync())),
+        ]);
+      })();
+      const knownServer = verifiedServer ?? info?.server;
+      const currentServer = server;
+      const stopServer = currentServer
+        ? attemptAsync(
+            (adopted || adoptedToolsPrepared
+              ? stopProcessAndDescendantsAsync(
+                  currentServer,
+                  false,
+                  ADOPTED_SERVER_SIGTERM_GRACE_MS
+                )
+              : stopProcessAndDescendantsAsync(currentServer)
+            ).then(async () => {
+              if (
+                knownServer &&
+                (currentServer.child.exitCode != null || currentServer.child.signalCode != null) &&
+                (await isProcessRunningWithStartTimeAsync(
+                  knownServer.pid,
+                  knownServer.nativeStartTime
+                ))
+              ) {
+                throw new Error(
+                  `Warm serve-sim process ${knownServer.pid} is still running outside its launcher process group; cleanup could not be confirmed.`
+                );
+              }
+              server = undefined;
+            })
+          )
+        : Promise.resolve();
+      await Promise.all([stopTools, stopServer]);
+      for (const result of await preinstall) {
+        if (result.status === 'rejected') {
+          errors.push(result.reason);
+        }
       }
       await Promise.all(
         [...ownedDevices].map(udid =>
@@ -599,9 +683,12 @@ export function createWarmSimulatorSession({
         errors.push(error);
       }
       if (errors.length) {
+        const details = errors
+          .map(error => (error instanceof Error ? error.message : String(error)))
+          .join('; ');
         throw new AggregateError(
           errors,
-          'Warm Simulator cleanup could not be confirmed; services or devices may still be running.'
+          `Warm Simulator cleanup could not be confirmed; services or devices may still be running. (${details})`
         );
       }
     },

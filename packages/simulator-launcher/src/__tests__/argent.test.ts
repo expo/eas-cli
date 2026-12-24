@@ -6,6 +6,7 @@ import { createArgentTool } from '../utils/argent';
 import {
   commands,
   isProcessOwnedByServiceAsync,
+  isProcessRunningWithStartTimeAsync,
   stopProcessAndDescendantsAsync,
 } from '../utils/processes';
 import { type WarmTool } from '../utils/tools';
@@ -34,6 +35,7 @@ beforeEach(() => {
   const createTool: (onFailure: (error: unknown) => void) => WarmTool = createArgentTool;
   tool = createTool(onFailure);
   jest.mocked(commands.start).mockReturnValue({ child, resultPromise: result.promise });
+  jest.mocked(commands.runAsync).mockResolvedValue('Fri Dec 18 11:00:00 2026\n');
   jest.mocked(isProcessOwnedByServiceAsync).mockResolvedValue(true);
   jest.mocked(fs.readdir).mockResolvedValue(['tool-server.json'] as never);
   jest
@@ -187,4 +189,17 @@ it('rejects an exit during the final ownership check before publishing readiness
   owned.resolve(true);
   await expect(started).rejects.toThrow('Argent exited before its server became ready');
   expect(onFailure).not.toHaveBeenCalled();
+});
+
+it('fails closed in stopAsync when the verified Argent server survives outside an exited wrapper group', async () => {
+  await tool.startAsync('PHONE', controller.signal);
+  Object.assign(child, { exitCode: 1 });
+  jest.mocked(isProcessRunningWithStartTimeAsync).mockResolvedValueOnce(true);
+  await expect(tool.stopAsync()).rejects.toThrow(
+    /Argent server process 90001 is still running outside its launcher process group/
+  );
+  // Because stopAsync failed, the handle remains retained and retries still run cleanup.
+  jest.mocked(isProcessRunningWithStartTimeAsync).mockResolvedValueOnce(false);
+  await expect(tool.stopAsync()).resolves.toBeUndefined();
+  expect(stopProcessAndDescendantsAsync).toHaveBeenCalledTimes(2);
 });

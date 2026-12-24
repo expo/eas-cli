@@ -114,15 +114,19 @@ it.each([
   expect(String(error)).not.toContain('creds');
 });
 
-it('reports a cancellation as a cancellation', async () => {
+it('reports a cancellation as a cancellation and marks adoption before invoking --adopt', async () => {
+  const markAdoptionStarted = jest.fn();
+  warm.markAdoptionStarted = markAdoptionStarted;
   const controller = new AbortController();
   jest.mocked(spawn).mockImplementation((() => {
+    expect(markAdoptionStarted).toHaveBeenCalledTimes(1);
     controller.abort(new Error('cancelled'));
     return Promise.reject(new Error('killed'));
   }) as never);
   await expect(
     createWarmDeviceSessionServer(ctx, logger, warm).startAsync(launch(controller.signal))
   ).rejects.toThrow('cancelled');
+  expect(markAdoptionStarted).toHaveBeenCalledTimes(1);
 });
 
 describe(runOnWarmIosSimulatorAsync, () => {
