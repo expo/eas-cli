@@ -22,7 +22,8 @@ export type AnalyticsEvent =
   | MetadataEvent
   | BillingEvent
   | SimulatorEvent
-  | ExperimentationEvent;
+  | ExperimentationEvent
+  | AgentSetupEvent;
 
 export enum CommandEvent {
   ACTION = 'action', // generic event type which is used to determine the 'daily active user' stat, include an `action: eas ${subcommand}` property inside of the event properties object
@@ -30,6 +31,11 @@ export enum CommandEvent {
 
 export enum ExperimentationEvent {
   EXPERIMENT_VIEWED = 'Experiment Viewed',
+}
+
+export enum AgentSetupEvent {
+  TIP_SHOWN = 'cli agent setup tip shown',
+  STATE = 'cli agent setup state',
 }
 
 export enum BillingEvent {

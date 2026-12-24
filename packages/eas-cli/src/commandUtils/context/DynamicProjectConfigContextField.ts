@@ -1,6 +1,7 @@
 import { ExpoConfig } from '@expo/config';
 
 import ContextField, { ContextOptions } from './ContextField';
+import { recordAgentSetupTipProject } from '../agentSetupTip';
 import { createGraphqlClient } from './contextUtils/createGraphqlClient';
 import { findProjectDirAndVerifyProjectSetupAsync } from './contextUtils/findProjectDirAndVerifyProjectSetupAsync';
 import { getProjectIdAsync, isProjectIdInAppConfig } from './contextUtils/getProjectIdAsync';
@@ -40,6 +41,7 @@ async function createDynamicConfigFnAsync(
       nonInteractive,
       env: options?.env,
     });
+    recordAgentSetupTipProject({ projectDir, projectId });
     if (withServerSideEnvironment) {
       const { authenticationInfo } = await sessionManager.ensureLoggedInAsync({
         nonInteractive,

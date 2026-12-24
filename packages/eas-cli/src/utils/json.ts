@@ -12,6 +12,10 @@ export function enableJsonOutput(): void {
   process.stdout.write = process.stderr.write.bind(process.stderr);
 }
 
+export function isJsonOutputEnabled(): boolean {
+  return stdoutWrite !== undefined;
+}
+
 export function printJsonOnlyOutput(
   value: object,
   { preserveNulls = false }: { preserveNulls?: boolean } = {}
