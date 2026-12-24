@@ -3,6 +3,7 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 import { prefetchAsync } from './prefetch';
 import { createAgentDeviceTool } from '../utils/agentDevice';
+import { WarmupCleanupError, warmWebDriverAgentAsync } from '../utils/appiumWarmup';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { readPreparedExpoGoAsync } from '../utils/preparedExpoGo';
@@ -293,6 +294,10 @@ export function createWarmSimulatorSession({
   let launcherCachePriming: Promise<void> = Promise.resolve();
   let simulatorPreparation: Promise<void> = Promise.resolve();
   let toolRetirement: Promise<PromiseSettledResult<void>[]> = Promise.resolve([]);
+  // Rejects only when Appium or WDA may still run. A claim that does not use XCTest on the default
+  // device cancels it.
+  let wdaWarmup: Promise<void> = Promise.resolve();
+  const wdaWarmupCancellation = new AbortController();
 
   /**
    * Sets up each device once `ready` settles and the device booted: disable apsd and preinstall
@@ -402,8 +407,30 @@ export function createWarmSimulatorSession({
     if (process.env.EXPO_SIMULATOR_PREINSTALL_EXPO_GO !== '0') {
       expoGo = startExpoGoPreinstall(signal, preparedExpoGo, warmup);
     }
+    if (!warmup && process.env.EXPO_SIMULATOR_WARM_WDA !== '0') {
+      const wdaSignal = AbortSignal.any([signal, wdaWarmupCancellation.signal]);
+      wdaWarmup = ready.then(
+        async () => {
+          try {
+            await warmWebDriverAgentAsync(first.udid, wdaSignal);
+          } catch (error) {
+            if (error instanceof WarmupCleanupError) {
+              onPreparationFailure(error);
+              throw error;
+            }
+            if (!wdaSignal.aborted) {
+              process.stderr.write(`Could not warm WebDriverAgent on ${first.udid}: ${error}\n`);
+            }
+          }
+        },
+        () => {}
+      );
+      void wdaWarmup.catch(() => {});
+    }
     for (const tool of warmTools) {
-      startedTools.set(tool, startTool(tool, first.udid, ready, signal, onPreparationFailure));
+      // Two XCTest runners conflict, so the agent-device runner starts after WDA has stopped.
+      const toolReady = tool.name === 'agent-device' ? ready.then(() => wdaWarmup) : ready;
+      startedTools.set(tool, startTool(tool, first.udid, toolReady, signal, onPreparationFailure));
     }
     simulatorPreparation = startSimulatorsSetupAsync(
       warmDevices.map(device => device.udid),
@@ -476,6 +503,9 @@ export function createWarmSimulatorSession({
       ownedDevices.add(selected.udid);
       const requestedTool = warmTools.find(tool => tool.name === input.engine);
       const sameDevice = selected.udid === warmDevices[0].udid;
+      if (!sameDevice || (input.engine !== 'appium' && input.engine !== 'agent-device')) {
+        wdaWarmupCancellation.abort();
+      }
       toolRetirement = Promise.allSettled(
         [...startedTools]
           .filter(
@@ -527,6 +557,8 @@ export function createWarmSimulatorSession({
           throw failed.reason;
         }
       }
+      // The job's Appium must not start WDA while the warm-up session still owns it.
+      await wdaWarmup;
       await throwIfStoppingAsync();
       let tools: ToolServer | void = undefined;
       if (tool) {
@@ -556,6 +588,10 @@ export function createWarmSimulatorSession({
       lifetime.abort();
       await Promise.allSettled(cancellations);
       await preparation?.catch(() => {});
+      const wdaCleanup = await wdaWarmup.then(
+        () => [],
+        error => [error]
+      );
       await Promise.allSettled(simulatorSetups.values());
       const preinstall = await Promise.allSettled(
         warmDevices.map(device => expoGo?.stopAsync(device.udid))
@@ -584,13 +620,26 @@ export function createWarmSimulatorSession({
           })
         );
       }
+      const shutDownDevices = new Set<string>();
       await Promise.all(
         [...ownedDevices].map(udid =>
           attemptAsync(
             shutdownSimulatorAsync(udid).then(() => {
               ownedDevices.delete(udid);
+              shutDownDevices.add(udid);
             })
           )
+        )
+      );
+      // A confirmed shutdown stops WDA too. An Appium process that may still run stays a failure.
+      errors.push(
+        ...wdaCleanup.filter(
+          error =>
+            !(
+              error instanceof WarmupCleanupError &&
+              error.webDriverAgentOnlyUdid !== undefined &&
+              shutDownDevices.has(error.webDriverAgentOnlyUdid)
+            )
         )
       );
       try {
