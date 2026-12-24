@@ -152,10 +152,9 @@ export class SetUpAdhocProvisioningProfile {
       currentBuildCredentials?.provisioningProfile?.appleDevices ?? []
     ).map(i => i.identifier);
     const applePlatform = getApplePlatformFromTarget(target);
-    const chosenDevices =
-      ctx.nonInteractive && ctx.refreshAdHocProvisioningProfile
-        ? filterDevicesForApplePlatform(registeredAppleDevices, applePlatform)
-        : await chooseDevicesAsync(registeredAppleDevices, provisionedDeviceIdentifiers);
+    const chosenDevices = ctx.nonInteractive
+      ? filterDevicesForApplePlatform(registeredAppleDevices, applePlatform)
+      : await chooseDevicesAsync(registeredAppleDevices, provisionedDeviceIdentifiers);
 
     // 4. Reuse or create the profile on Apple Developer Portal
     const profileType =
@@ -211,9 +210,7 @@ export class SetUpAdhocProvisioningProfile {
       Log.log(
         'Most commonly devices fail to to be provisioned while they are still being processed by Apple, which can take up to 24-72 hours. Check your Apple Developer Portal page at https://developer.apple.com/account/resources/devices/list, the devices in "Processing" status cannot be provisioned yet'
       );
-      if (ctx.nonInteractive && ctx.refreshAdHocProvisioningProfile) {
-        // Continue without prompting in non-interactive refresh mode.
-      } else {
+      if (!ctx.nonInteractive) {
         const shouldContinue = await selectAsync(
           'Do you want to continue without provisioning these devices?',
           [

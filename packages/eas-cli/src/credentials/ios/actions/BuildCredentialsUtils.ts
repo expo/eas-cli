@@ -1,6 +1,7 @@
 import nullthrows from 'nullthrows';
 
 import { resolveAppleTeamIfAuthenticatedAsync } from './AppleTeamUtils';
+import { EasCommandError } from '../../../commandUtils/errors';
 import {
   AppleDistributionCertificateFragment,
   AppleProvisioningProfileFragment,
@@ -9,6 +10,7 @@ import {
   IosAppBuildCredentialsFragment,
 } from '../../../graphql/generated';
 import { getOwnerAccountForProjectIdAsync } from '../../../project/projectUtils';
+import { selectAsync } from '../../../prompts';
 import { CredentialsContext } from '../../context';
 import { AppLookupParams } from '../api/graphql/types/AppLookupParams';
 import { App, IosAppCredentialsMap, Target } from '../types';
@@ -107,6 +109,38 @@ export async function getAppLookupParamsFromContextAsync(
 ): Promise<AppLookupParams> {
   const app = await getAppFromContextAsync(ctx);
   return { ...app, bundleIdentifier: target.bundleIdentifier };
+}
+
+/** Asks only in interactive mode, and only if the app has more than one target. */
+export async function selectTargetAsync(
+  targets: Target[],
+  { targetNameFromFlag, nonInteractive }: { targetNameFromFlag?: string; nonInteractive?: boolean }
+): Promise<Target> {
+  const targetNames = targets.map(({ targetName }) => targetName).join(', ');
+  if (targetNameFromFlag !== undefined) {
+    const target = targets.find(({ targetName }) => targetName === targetNameFromFlag);
+    if (!target) {
+      throw new EasCommandError(
+        `The app has no target "${targetNameFromFlag}". Available targets: ${targetNames}.`
+      );
+    }
+    return target;
+  }
+  if (targets.length === 1) {
+    return targets[0];
+  }
+  if (nonInteractive) {
+    throw new EasCommandError(
+      `--target is required in non-interactive mode if the app has more than one target. Available targets: ${targetNames}.`
+    );
+  }
+  return await selectAsync<Target>(
+    'Which target do you want to use?',
+    targets.map(target => ({
+      title: `${target.targetName} (Bundle Identifier: ${target.bundleIdentifier})`,
+      value: target,
+    }))
+  );
 }
 
 /** Returns the credentials of each target by target name. */

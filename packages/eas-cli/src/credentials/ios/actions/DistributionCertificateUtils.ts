@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import dateformat from 'dateformat';
 
 import { formatAppleTeam } from './AppleTeamFormatting';
+import { EasCommandError } from '../../../commandUtils/errors';
 import { AccountFragment, AppleDistributionCertificateFragment } from '../../../graphql/generated';
 import Log, { learnMore } from '../../../log';
 import { promptAsync } from '../../../prompts';
@@ -149,6 +150,26 @@ export async function selectValidDistributionCertificateAsync(
     `${validDistCerts.length}/${distCertsForAccount.length} Distribution Certificates are currently valid for Apple Team ${ctx.appStore.authCtx?.team.id}.`
   );
   return await selectDistributionCertificateAsync(validDistCerts);
+}
+
+/** Returns more than one certificate if EAS has the same one more than once. */
+export async function getDistributionCertificatesBySerialNumberAsync(
+  ctx: CredentialsContext,
+  account: AccountFragment,
+  serialNumber: string
+): Promise<AppleDistributionCertificateFragment[]> {
+  const distCerts = await ctx.ios.getDistributionCertificatesForAccountAsync(
+    ctx.graphqlClient,
+    account
+  );
+  const matches = distCerts.filter(distCert => distCert.serialNumber === serialNumber);
+  if (matches.length === 0) {
+    const serialNumbers = distCerts.map(distCert => distCert.serialNumber).join(', ');
+    throw new EasCommandError(
+      `The account ${account.name} has no distribution certificate with the serial number "${serialNumber}". Available serial numbers: ${serialNumbers || 'none'}.`
+    );
+  }
+  return matches;
 }
 
 const APPLE_DIST_CERTS_TOO_MANY_GENERATED_ERROR = `

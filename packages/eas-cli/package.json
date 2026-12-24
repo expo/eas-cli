@@ -221,6 +221,12 @@
       "credentials:android:keystore": {
         "description": "manage the Android keystores of the app"
       },
+      "credentials:ios": {
+        "description": "manage iOS credentials"
+      },
+      "credentials:ios:distribution-certificate": {
+        "description": "manage the iOS distribution certificates of the account"
+      },
       "device": {
         "description": "manage Apple devices for Internal Distribution"
       },
