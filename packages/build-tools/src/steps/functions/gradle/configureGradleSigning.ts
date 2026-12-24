@@ -20,6 +20,11 @@ import { resolveGradleUserHome } from '../../utils/android/gradleUserHome';
 
 const KEYSTORE_PASSWORD_ENV = 'EAS_KEYSTORE_PASSWORD';
 
+interface KeystoreSource {
+  name: string;
+  place: string;
+}
+
 export function createConfigureGradleSigningBuildFunction(
   ctx: CustomBuildContext<BuildJob>
 ): BuildFunction {
@@ -69,7 +74,7 @@ export async function configureGradleSigningAsync(
   });
   await writeSigningPropertiesAsync(gradleUserHome, keystorePath, keystore);
   logger.info(
-    `Gradle signs the build with the key "${keystore.keyAlias}" of the stored keystore. SHA-256 of its certificate: ${certificateSha256}.`
+    `Gradle signs the build with the key "${keystore.keyAlias}" of ${describeKeystoreSource(ctx).name}. SHA-256 of its certificate: ${certificateSha256}.`
   );
   return { certificateSha256 };
 }
@@ -95,10 +100,20 @@ async function writeKeystoreFileAsync(
     keystorePath,
     keystorePassword: keystore.keystorePassword,
     keyAlias: keystore.keyAlias,
+    source: describeKeystoreSource(ctx),
     env,
     logger,
   });
   return { keystorePath, certificateSha256 };
+}
+
+function describeKeystoreSource({ metadata }: CustomBuildContext<BuildJob>): KeystoreSource {
+  return metadata?.credentialsSource === 'local'
+    ? { name: 'the keystore of "credentials.json"', place: 'in "credentials.json"' }
+    : {
+        name: 'the stored keystore',
+        place: 'on the Credentials page of the project on expo.dev',
+      };
 }
 
 async function writeSigningPropertiesAsync(
@@ -130,12 +145,14 @@ async function readCertificateSha256Async({
   keystorePath,
   keystorePassword,
   keyAlias,
+  source,
   env,
   logger,
 }: {
   keystorePath: string;
   keystorePassword: string;
   keyAlias: string;
+  source: KeystoreSource;
   env: BuildStepEnv;
   logger: bunyan;
 }): Promise<string> {
@@ -162,7 +179,7 @@ async function readCertificateSha256Async({
     logger.error([stdout, stderr].join('\n').trim());
     throw new UserError(
       'ANDROID_CREDENTIALS_NOT_USABLE',
-      `EAS cannot read the key "${keyAlias}" from the stored keystore. The keytool output above has the reason. Check the keystore, its password and the key alias on the Credentials page of the project on expo.dev.`,
+      `EAS cannot read the key "${keyAlias}" from ${source.name}. The keytool output above has the reason. Check the keystore, its password and the key alias ${source.place}.`,
       { cause: error }
     );
   }

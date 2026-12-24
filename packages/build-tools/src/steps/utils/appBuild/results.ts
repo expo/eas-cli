@@ -1,12 +1,22 @@
 import { UserError } from '@expo/eas-build-job';
 import { BuildStepGlobalContext } from '@expo/steps';
 
+import { ExportOptions } from '../../functions/xcode/buildXcodeProject';
 import { PackagedVariant } from '../android/gradleVariants';
+import { XcodeTargetWithBundleIdentifier } from '../ios/xcodeProject/pbxproj';
+
+interface XcodeSigning {
+  xcodeprojPath: string;
+  buildConfiguration: string;
+  targets: XcodeTargetWithBundleIdentifier[];
+  exportOptions: ExportOptions;
+}
 
 interface SharedStepResults {
   reservedBuildNumbers: { applicationIdentifier: string; buildNumber: string }[];
   appliedBuildNumber?: { applicationIdentifiers: string[]; buildNumber: string };
   packagedVariantsByDryRun: Map<string, PackagedVariant[]>;
+  xcodeSignings: XcodeSigning[];
 }
 
 const resultsByGlobalContext = new WeakMap<BuildStepGlobalContext, SharedStepResults>();
@@ -14,7 +24,11 @@ const resultsByGlobalContext = new WeakMap<BuildStepGlobalContext, SharedStepRes
 export function getSharedStepResults(global: BuildStepGlobalContext): SharedStepResults {
   let results = resultsByGlobalContext.get(global);
   if (!results) {
-    results = { reservedBuildNumbers: [], packagedVariantsByDryRun: new Map() };
+    results = {
+      reservedBuildNumbers: [],
+      packagedVariantsByDryRun: new Map(),
+      xcodeSignings: [],
+    };
     resultsByGlobalContext.set(global, results);
   }
   return results;
