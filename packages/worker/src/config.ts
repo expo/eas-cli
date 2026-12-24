@@ -39,6 +39,10 @@ export default {
         transform: createBase64EnvTransformer('gcsSignedUploadUrlForLogs'),
         defaultValue: null,
       }),
+      signedUploadUrlForInitialLogs: env<SignedUrl | null>('WORKER_RUNTIME_CONFIG_BASE64', {
+        transform: createBase64EnvTransformer('gcsSignedUploadUrlForInitialLogs'),
+        defaultValue: null,
+      }),
       signedUploadUrlForXcodeBuildLogs: env<SignedUrl | null>('WORKER_RUNTIME_CONFIG_BASE64', {
         transform: createBase64EnvTransformer('gcsSignedUploadUrlForXcodeBuildLogs'),
         defaultValue: null,

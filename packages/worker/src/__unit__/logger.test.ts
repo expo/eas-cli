@@ -61,6 +61,8 @@ jest.mock('@expo/build-tools', () => {
   };
 });
 
+jest.mock('../sentry', () => ({ __esModule: true, default: { capture: jest.fn() } }));
+
 type BuildToolsMock = {
   HttpLogStream: { instances: Array<{ config: Record<string, unknown>; writes: any[] }> };
 };
@@ -69,6 +71,8 @@ let config: typeof import('../config').default;
 let defaultLogger: typeof import('../logger').default;
 let createBuildLoggerWithSecretsFilter: typeof import('../logger').createBuildLoggerWithSecretsFilter;
 let HttpLogStream: BuildToolsMock['HttpLogStream'];
+let RemoteLoggerStream: typeof import('@expo/build-tools').RemoteLoggerStream;
+let sentry: typeof import('../sentry').default;
 
 async function waitForStreamFlush(): Promise<void> {
   await new Promise(resolve => setImmediate(resolve));
@@ -82,7 +86,8 @@ describe('logger', () => {
     jest.resetModules();
     config = require('../config').default;
     ({ default: defaultLogger, createBuildLoggerWithSecretsFilter } = require('../logger'));
-    ({ HttpLogStream } = jest.requireMock('@expo/build-tools'));
+    ({ HttpLogStream, RemoteLoggerStream } = jest.requireMock('@expo/build-tools'));
+    sentry = require('../sentry').default;
     stdoutRecords = [];
     stdoutWrite = jest.spyOn(process.stdout, 'write').mockImplementation(chunk => {
       stdoutRecords.push(JSON.parse(String(chunk)));
@@ -92,6 +97,75 @@ describe('logger', () => {
 
   afterEach(() => {
     stdoutWrite.mockRestore();
+  });
+
+  it.each(['failure', 'success'] as const)(
+    'continues logger setup and reports only a failed create-only upload (%s)',
+    async result => {
+      const { SignedUrlUploadApiError } = jest.requireActual('@expo/build-tools');
+      config.loggers.gcs.signedUploadUrlForLogs = {
+        url: 'https://storage.example.com/logs?signature=normal',
+        headers: {},
+      };
+      const createOnlySignedUrl = {
+        url: 'https://storage.example.com/logs?signature=initial',
+        headers: { 'x-goog-if-generation-match': '0' },
+      };
+      config.loggers.gcs.signedUploadUrlForInitialLogs = createOnlySignedUrl;
+      const init = jest
+        .spyOn(RemoteLoggerStream.prototype, 'init')
+        .mockImplementation(async opts => {
+          if (result === 'failure') {
+            opts?.onFailure({
+              error: new SignedUrlUploadApiError({
+                status: 503,
+                statusText: 'Service Unavailable',
+              }),
+              timedOut: false,
+              elapsedMs: 300,
+            });
+          }
+        });
+
+      const { cleanUp } = await createBuildLoggerWithSecretsFilter({});
+      await cleanUp();
+
+      expect(init).toHaveBeenCalledWith({
+        createOnlySignedUrl,
+        timeoutMs: 5_000,
+        onFailure: expect.any(Function),
+      });
+      if (result === 'success') {
+        expect(sentry.capture).not.toHaveBeenCalled();
+      } else {
+        expect(sentry.capture).toHaveBeenCalledTimes(1);
+        expect(sentry.capture).toHaveBeenCalledWith('Initial worker log upload failed', {
+          level: 'warning',
+          includeBreadcrumbs: false,
+          tags: { phase: 'worker-log-initial-upload', reason: 'http' },
+          extras: {
+            buildId: config.buildId,
+            elapsedMs: 300,
+            httpStatus: 503,
+          },
+        });
+      }
+    }
+  );
+
+  it('uses legacy logger setup when the runtime config has only the normal upload URL', async () => {
+    config.loggers.gcs.signedUploadUrlForLogs = {
+      url: 'https://storage.example.com/logs?signature=normal',
+      headers: {},
+    };
+    config.loggers.gcs.signedUploadUrlForInitialLogs = null;
+    const init = jest.spyOn(RemoteLoggerStream.prototype, 'init');
+
+    const { cleanUp } = await createBuildLoggerWithSecretsFilter({});
+    await cleanUp();
+
+    expect(init).toHaveBeenCalledWith(undefined);
+    expect(sentry.capture).not.toHaveBeenCalled();
   });
 
   it('obfuscates secrets in logs', async () => {
