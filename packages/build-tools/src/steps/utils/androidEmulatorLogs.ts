@@ -11,6 +11,7 @@ import {
 } from '../../utils/androidEmulatorLogCapture';
 import { AndroidEmulatorLogFiles } from '../../utils/androidEmulatorLogFiles';
 import { type AndroidEmulatorLogSource } from '../../utils/androidEmulatorLogSources';
+import { uploadAndroidEmulatorCrashDumpsAsync } from './androidEmulatorCrashDumps';
 import { uploadDeviceRunSessionFileAsync } from './uploadDeviceRunSessionFile';
 
 const UPLOAD_TIMEOUT_MS = 30_000;
@@ -21,6 +22,10 @@ const LOG_SOURCE_DETAILS = {
 
 type Collection = {
   capture: AndroidEmulatorLogCapture;
+  /** Before the first emulator launch of the workflow; older crash dumps are not this workflow's. */
+  startedAt: Date;
+  /** The emulator writes its crash dumps under `ANDROID_TMP` when set. */
+  androidTmp: string | undefined;
   upload?: Promise<void>;
 };
 
@@ -40,6 +45,8 @@ export function getAndroidEmulatorLogCapture(
       capture: env.DEVICE_RUN_SESSION_ID
         ? new AndroidEmulatorLogRing({ sources })
         : new AndroidEmulatorLogFiles({ sources }),
+      startedAt: new Date(),
+      androidTmp: env.ANDROID_TMP,
     };
     collections.set(global, collection);
   }
@@ -100,6 +107,12 @@ async function uploadCapturedLogsAsync(
       logger.warn({ err }, `Could not upload Android log ${filename}; other logs will continue.`);
     }
   }
+  await uploadAndroidEmulatorCrashDumpsAsync(ctx, {
+    deviceRunSessionId,
+    androidTmp: collection.androidTmp,
+    since: collection.startedAt,
+    logger,
+  });
 }
 
 async function uploadLogAsync(
