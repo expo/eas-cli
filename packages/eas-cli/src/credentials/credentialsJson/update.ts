@@ -14,6 +14,7 @@ import Log from '../../log';
 import { findApplicationTarget, findTargetByName } from '../../project/ios/target';
 import zipObject from '../../utils/expodash/zipObject';
 import GitClient from '../../vcs/clients/git';
+import { doesGitRepoExistAsync } from '../../vcs/git';
 import { Client } from '../../vcs/vcs';
 import { CredentialsContext } from '../context';
 import { App, Target, TargetCredentials } from '../ios/types';
@@ -296,14 +297,14 @@ async function updateFileAsync(
   }
 }
 
-async function isFileUntrackedAsync(path: string, vcsClient: Client): Promise<boolean> {
-  if (vcsClient instanceof GitClient) {
+export async function isFileUntrackedAsync(path: string, vcsClient: Client): Promise<boolean> {
+  if (vcsClient instanceof GitClient && (await doesGitRepoExistAsync(undefined))) {
     return await vcsClient.isFileUntrackedAsync(path);
   }
   return false;
 }
 
-function displayUntrackedFilesWarning(newFilePaths: string[]): void {
+export function displayUntrackedFilesWarning(newFilePaths: string[]): void {
   if (newFilePaths.length === 1) {
     Log.warn(
       `File ${newFilePaths[0]} is currently untracked, remember to add it to .gitignore, or to encrypt it (e.g. with git-crypt).`
