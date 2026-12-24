@@ -1,6 +1,23 @@
 import { BuildStepContext } from '@expo/steps';
 import path from 'node:path';
 
+export interface ProjectLocation {
+  projectDirectory: string;
+  baseDirectory: string;
+  repositoryDirectory: string;
+}
+
+export function locateProjectInWorkingDirectory({
+  workingDirectory,
+  global,
+}: BuildStepContext): ProjectLocation {
+  return {
+    projectDirectory: workingDirectory,
+    baseDirectory: global.defaultWorkingDirectory,
+    repositoryDirectory: global.projectTargetDirectory,
+  };
+}
+
 export function resolveProjectDirectory(
   { workingDirectory, global }: BuildStepContext,
   projectDirectory: string | undefined
@@ -20,9 +37,6 @@ export function pathFromRepositoryRoot(repositoryDirectory: string, absolutePath
 export function describeHowToSetProjectDirectory({
   baseDirectory,
   repositoryDirectory,
-}: {
-  baseDirectory: string;
-  repositoryDirectory: string;
-}): string {
+}: Omit<ProjectLocation, 'projectDirectory'>): string {
   return `"project_directory" is read from the app's base directory, which is "${pathFromRepositoryRoot(repositoryDirectory, baseDirectory)}". Set "project_directory" to a path relative to the base directory, or to a path from the repository root that starts with "/".`;
 }

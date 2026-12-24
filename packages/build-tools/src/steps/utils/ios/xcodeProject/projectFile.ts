@@ -2,7 +2,11 @@ import { UserError } from '@expo/eas-build-job';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { describeHowToSetProjectDirectory, pathFromRepositoryRoot } from '../../projectDirectory';
+import {
+  ProjectLocation,
+  describeHowToSetProjectDirectory,
+  pathFromRepositoryRoot,
+} from '../../projectDirectory';
 
 const WORKSPACE_EXTENSION = '.xcworkspace';
 const PROJECT_EXTENSION = '.xcodeproj';
@@ -16,12 +20,7 @@ export async function resolveProjectFilePathAsync({
   baseDirectory,
   repositoryDirectory,
   projectFile,
-}: {
-  projectDirectory: string;
-  baseDirectory: string;
-  repositoryDirectory: string;
-  projectFile?: string;
-}): Promise<string> {
+}: ProjectLocation & { projectFile?: string }): Promise<string> {
   const fromRepositoryRoot = (absolutePath: string): string =>
     pathFromRepositoryRoot(repositoryDirectory, absolutePath);
   const searchedDirectory = `"${fromRepositoryRoot(projectDirectory)}" (a path from the repository root)`;

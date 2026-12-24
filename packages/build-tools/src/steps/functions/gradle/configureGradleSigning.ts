@@ -16,6 +16,7 @@ import path from 'node:path';
 import { CustomBuildContext } from '../../../customBuildContext';
 import { throwIfToolDidNotFinish } from '../../../utils/processes';
 import { resolveStoredAndroidKeystoreAsync } from '../../utils/android/credentials/storedKeystore';
+import { resolveGradleUserHome } from '../../utils/android/gradleUserHome';
 
 const KEYSTORE_PASSWORD_ENV = 'EAS_KEYSTORE_PASSWORD';
 
@@ -47,53 +48,82 @@ export function createConfigureGradleSigningBuildFunction(
         applicationIdentifier: inputs.application_identifier.value as string,
         keystoreName: inputs.keystore_name.value as string | undefined,
       });
-      const keyPassword = keystore.keyPassword ?? keystore.keystorePassword;
-      for (const password of [keystore.keystorePassword, keyPassword]) {
-        ctx.runtimeApi.addBuildLogMask?.(password);
-        ctx.runtimeApi.addBuildLogMask?.(escapePropertyValue(password));
-      }
-
-      const keystorePath = path.join(
-        await fs.promises.mkdtemp(path.join(os.tmpdir(), 'android-keystore-')),
-        'keystore'
-      );
-      await fs.promises.writeFile(keystorePath, Buffer.from(keystore.dataBase64, 'base64'), {
-        mode: 0o600,
-      });
-      const certificateSha256 = await readCertificateSha256Async({
-        keystorePath,
-        keystorePassword: keystore.keystorePassword,
-        keyAlias: keystore.keyAlias,
+      const { certificateSha256 } = await configureGradleSigningAsync(ctx, keystore, {
+        gradleUserHome: resolveGradleUserHome(stepsCtx.workingDirectory, env),
         env,
         logger: stepsCtx.logger,
       });
-
-      // Gradle reads a relative GRADLE_USER_HOME from the directory that it runs in.
-      const gradleUserHome = path.resolve(
-        stepsCtx.workingDirectory,
-        env.GRADLE_USER_HOME ?? path.join(os.homedir(), '.gradle')
-      );
-      await fs.promises.mkdir(gradleUserHome, { recursive: true });
-      // The Android Gradle plugin signs every variant with these properties, in place of the signing
-      // configuration of the project.
-      await fs.promises.appendFile(
-        path.join(gradleUserHome, 'gradle.properties'),
-        `\n${Object.entries({
-          'android.injected.signing.store.file': keystorePath,
-          'android.injected.signing.store.password': keystore.keystorePassword,
-          'android.injected.signing.key.alias': keystore.keyAlias,
-          'android.injected.signing.key.password': keyPassword,
-        })
-          .map(([name, value]) => `${name}=${escapePropertyValue(value)}`)
-          .join('\n')}\n`
-      );
-
-      stepsCtx.logger.info(
-        `Gradle signs the build with the key "${keystore.keyAlias}" of the stored keystore. SHA-256 of its certificate: ${certificateSha256}.`
-      );
       outputs.certificate_sha256.set(certificateSha256);
     },
   });
+}
+
+export async function configureGradleSigningAsync(
+  ctx: CustomBuildContext<BuildJob>,
+  keystore: Android.Keystore,
+  { gradleUserHome, env, logger }: { gradleUserHome: string; env: BuildStepEnv; logger: bunyan }
+): Promise<{ certificateSha256: string }> {
+  const { keystorePath, certificateSha256 } = await writeKeystoreFileAsync(ctx, keystore, {
+    env,
+    logger,
+  });
+  await writeSigningPropertiesAsync(gradleUserHome, keystorePath, keystore);
+  logger.info(
+    `Gradle signs the build with the key "${keystore.keyAlias}" of the stored keystore. SHA-256 of its certificate: ${certificateSha256}.`
+  );
+  return { certificateSha256 };
+}
+
+async function writeKeystoreFileAsync(
+  ctx: CustomBuildContext<BuildJob>,
+  keystore: Android.Keystore,
+  { env, logger }: { env: BuildStepEnv; logger: bunyan }
+): Promise<{ keystorePath: string; certificateSha256: string }> {
+  for (const password of [keystore.keystorePassword, getKeyPassword(keystore)]) {
+    ctx.runtimeApi.addBuildLogMask?.(password);
+    ctx.runtimeApi.addBuildLogMask?.(escapePropertyValue(password));
+  }
+
+  const keystorePath = path.join(
+    await fs.promises.mkdtemp(path.join(os.tmpdir(), 'android-keystore-')),
+    'keystore'
+  );
+  await fs.promises.writeFile(keystorePath, Buffer.from(keystore.dataBase64, 'base64'), {
+    mode: 0o600,
+  });
+  const certificateSha256 = await readCertificateSha256Async({
+    keystorePath,
+    keystorePassword: keystore.keystorePassword,
+    keyAlias: keystore.keyAlias,
+    env,
+    logger,
+  });
+  return { keystorePath, certificateSha256 };
+}
+
+async function writeSigningPropertiesAsync(
+  gradleUserHome: string,
+  keystorePath: string,
+  keystore: Android.Keystore
+): Promise<void> {
+  await fs.promises.mkdir(gradleUserHome, { recursive: true });
+  // The Android Gradle plugin signs every variant with these properties, in place of the signing
+  // configuration of the project.
+  await fs.promises.appendFile(
+    path.join(gradleUserHome, 'gradle.properties'),
+    `\n${Object.entries({
+      'android.injected.signing.store.file': keystorePath,
+      'android.injected.signing.store.password': keystore.keystorePassword,
+      'android.injected.signing.key.alias': keystore.keyAlias,
+      'android.injected.signing.key.password': getKeyPassword(keystore),
+    })
+      .map(([name, value]) => `${name}=${escapePropertyValue(value)}`)
+      .join('\n')}\n`
+  );
+}
+
+function getKeyPassword({ keyPassword, keystorePassword }: Android.Keystore): string {
+  return keyPassword ?? keystorePassword;
 }
 
 async function readCertificateSha256Async({
