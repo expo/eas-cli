@@ -18,19 +18,21 @@ on:
         required: true
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
+      contents: read
+    outputs:
+      worker_exists: ${{ steps.check_worker_exists.outputs.worker_exists }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-mise
 
       - name: Install eas-cli
         run: npm install --global eas-cli@latest
-
-      - uses: ./.github/internal-actions/setup-gcloud
 
       - name: Check if worker already exists
         id: check_worker_exists
@@ -187,18 +189,54 @@ jobs:
             eas workflow:cancel "$WORKFLOW_RUN_ID" --non-interactive
           fi
 
-      - name: Upload worker tarballs to GCP
-        # Upload when deploying if we built something new
-        # Don't upload PR builds (no environment) or when using cached tarballs
+      - name: Download worker tarballs from EAS
         if: inputs.environment != '' && steps.check_worker_exists.outputs.worker_exists == 'false'
         run: |
           IOS_GCP_TARBALL="worker-ios-sha1-$GITHUB_SHA.tar.gz"
           ANDROID_GCP_TARBALL="worker-android-sha1-$GITHUB_SHA.tar.gz"
-          curl -L "${{ steps.eas_artifacts.outputs.download_ios_url }}" | gsutil cp - "gs://eas-build-worker-tarballs/$IOS_GCP_TARBALL"
-          curl -L "${{ steps.eas_artifacts.outputs.download_android_url }}" | gsutil cp - "gs://eas-build-worker-tarballs/$ANDROID_GCP_TARBALL"
+          curl -L "${{ steps.eas_artifacts.outputs.download_ios_url }}" -o "$IOS_GCP_TARBALL"
+          curl -L "${{ steps.eas_artifacts.outputs.download_android_url }}" -o "$ANDROID_GCP_TARBALL"
+
+      - name: Upload worker tarballs
+        if: inputs.environment != '' && steps.check_worker_exists.outputs.worker_exists == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: worker-tarballs-${{ inputs.environment }}
+          path: |
+            worker-ios-sha1-${{ github.sha }}.tar.gz
+            worker-android-sha1-${{ github.sha }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    if: inputs.environment != ''
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/internal-actions/setup-gcloud
+
+      - name: Download worker tarballs
+        if: needs.build.outputs.worker_exists == 'false'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: worker-tarballs-${{ inputs.environment }}
+
+      - name: Upload worker tarballs to GCP
+        if: needs.build.outputs.worker_exists == 'false'
+        run: |
+          for platform in android ios; do
+            GCP_TARBALL="worker-$platform-sha1-$GITHUB_SHA.tar.gz"
+
+            gsutil -h "Content-Type:application/octet-stream" cp "$GCP_TARBALL" "gs://eas-build-worker-tarballs/$GCP_TARBALL"
+          done
 
       - name: Promote worker to ${{ inputs.environment }}
-        if: inputs.environment != ''
         run: |
           for platform in android ios; do
             GCP_TARBALL="worker-$platform-sha1-$GITHUB_SHA.tar.gz"
