@@ -1,4 +1,17 @@
+import { BuildStepContext } from '@expo/steps';
 import path from 'node:path';
+
+export function resolveProjectDirectory(
+  { workingDirectory, global }: BuildStepContext,
+  projectDirectory: string | undefined
+): string {
+  if (!projectDirectory) {
+    return workingDirectory;
+  }
+  return path.isAbsolute(projectDirectory)
+    ? path.join(global.projectTargetDirectory, projectDirectory)
+    : path.join(workingDirectory, projectDirectory);
+}
 
 export function pathFromRepositoryRoot(repositoryDirectory: string, absolutePath: string): string {
   return `/${path.relative(repositoryDirectory, absolutePath)}`;
