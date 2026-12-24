@@ -175,7 +175,7 @@ export namespace IosSimulatorUtils {
     deviceIdentifier: IosSimulatorUuid | IosSimulatorName;
     env: NodeJS.ProcessEnv;
   }): Promise<void> {
-    await waitForWarmSimulatorCleanupAsync(env);
+    const warmCleanup = await waitForWarmSimulatorCleanupAsync(env);
     try {
       const devices = await getAvailableDevicesAsync({ env, filter: 'available' });
       const device = devices.find(
@@ -190,6 +190,11 @@ export namespace IosSimulatorUtils {
         );
       }
       if (device.state !== 'Shutdown') {
+        if (warmCleanup === 'unconfirmed') {
+          throw new SystemError(
+            `Warm Simulator cleanup was unconfirmed. The iOS Simulator "${deviceIdentifier}" is ${device.state} and must be shut down to update accessibility settings.`
+          );
+        }
         throw new UserError(
           'EAS_IOS_SIMULATOR_NOT_SHUTDOWN',
           `Expected iOS Simulator "${deviceIdentifier}" to be shutdown before updating accessibility settings, but it is ${device.state}.`

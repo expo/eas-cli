@@ -1,3 +1,4 @@
+import { killProcessGroup } from '@expo/build-tools/dist/utils/processes';
 import { type Job } from '@expo/eas-build-job';
 import spawn from '@expo/turtle-spawn';
 import fs from 'node:fs/promises';
@@ -5,6 +6,7 @@ import fs from 'node:fs/promises';
 import { maybeStopWarmSimulatorAsync } from '../warmSimulator';
 
 jest.mock('@expo/turtle-spawn');
+jest.mock('@expo/build-tools/dist/utils/processes');
 jest.mock('node:fs/promises', () => ({ access: jest.fn(), readFile: jest.fn() }));
 
 const baseJob = {} as Job;
@@ -17,16 +19,7 @@ beforeEach(() => {
   delete process.env.EAS_OVERRIDE_PACKAGE_MANAGER;
   delete process.env.EAS_FALLBACK_PACKAGE_MANAGER;
   jest.mocked(fs.access).mockReset().mockResolvedValue();
-  jest
-    .mocked(fs.readFile)
-    .mockReset()
-    .mockResolvedValue(
-      JSON.stringify({
-        bootUuid: 'current-boot',
-        status: 'disabled',
-        launcherVersion: '25.3.0',
-      })
-    );
+  jest.mocked(fs.readFile).mockReset();
   jest
     .mocked(spawn)
     .mockReset()
@@ -39,13 +32,16 @@ afterEach(() => {
 });
 
 it('delegates state and boot handling to one launcher stop command', async () => {
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(true);
   expect(fs.readFile).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenCalledTimes(1);
   expect(spawn).toHaveBeenCalledWith('bun', ['x', '@expo/simulator-launcher@latest', 'stop'], {
-    env: expect.objectContaining({ PATH: process.env.PATH }),
+    env: expect.objectContaining({
+      PATH: process.env.PATH,
+      EAS_WARM_SIMULATOR_BACKGROUND_STOP: '1',
+    }),
     stdio: 'pipe',
-    timeout: 150_000,
+    detached: true,
   });
 });
 
@@ -70,6 +66,31 @@ it('waits for the launcher to confirm cleanup', async () => {
   expect(finished).toBe(true);
 });
 
+it('stops only the package command group when the command never finishes', async () => {
+  jest.useFakeTimers();
+  const child = { pid: 12345 };
+  const error = new Error('Package command was killed');
+  let rejectSpawn!: (error: Error) => void;
+  const command = Object.assign(
+    new Promise((_, reject) => {
+      rejectSpawn = reject;
+    }),
+    { child }
+  );
+  jest.mocked(spawn).mockReturnValue(command as ReturnType<typeof spawn>);
+  jest.mocked(killProcessGroup).mockImplementationOnce(() => rejectSpawn(error));
+  try {
+    const stopping = expect(maybeStopWarmSimulatorAsync(baseJob)).rejects.toBe(error);
+    await jest.advanceTimersByTimeAsync(149_999);
+    expect(killProcessGroup).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(killProcessGroup).toHaveBeenCalledWith(child, 'SIGKILL');
+    await stopping;
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it.each(['cleanup failed', "Could not find an existing 'simulator-launcher' binary --no-install"])(
   'propagates stop failure without retrying: %s',
   async stderr => {
@@ -82,19 +103,21 @@ it.each(['cleanup failed', "Could not find an existing 'simulator-launcher' bina
 
 it('does nothing on non-Darwin', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(false);
   expect(fs.access).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
 });
 it('keeps warmup only for the job opt-in, independently of the host flag', async () => {
-  await maybeStopWarmSimulatorAsync({
-    ...baseJob,
-    builderEnvironment: { image: 'test-image', env: { EAS_USE_WARM_SIMULATOR: '1' } },
-  });
+  await expect(
+    maybeStopWarmSimulatorAsync({
+      ...baseJob,
+      builderEnvironment: { image: 'test-image', env: { EAS_USE_WARM_SIMULATOR: '1' } },
+    })
+  ).resolves.toBe(false);
   expect(fs.access).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
   process.env.EAS_USE_WARM_SIMULATOR = '1';
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(true);
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 it.each([startup, state])('stops when the image has only %s', async present => {
@@ -103,12 +126,12 @@ it.each([startup, state])('stops when the image has only %s', async present => {
       throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     }
   });
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(true);
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 it('makes no package-manager call on an image with neither warmup file', async () => {
   jest.mocked(fs.access).mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
-  await maybeStopWarmSimulatorAsync({} as Job);
+  await expect(maybeStopWarmSimulatorAsync({} as Job)).resolves.toBe(false);
   expect(spawn).not.toHaveBeenCalled();
 });
 it.each([startup, state])('fails closed if checking %s fails', async inaccessible => {
@@ -130,6 +153,27 @@ it('preserves the job package-manager override and environment', async () => {
   expect(spawn).toHaveBeenCalledWith('npx', ['--yes', '@expo/simulator-launcher@latest', 'stop'], {
     env: expect.objectContaining({ EAS_OVERRIDE_PACKAGE_MANAGER: 'npm', PATH: process.env.PATH }),
     stdio: 'pipe',
-    timeout: 150_000,
+    detached: true,
   });
+});
+
+it('uses the worker locale and time zone for the legacy launcher PID checks', async () => {
+  Object.assign(process.env, { TZ: 'UTC', LANG: 'en_US.UTF-8', LC_TIME: 'C' });
+  delete process.env.LC_ALL;
+  await maybeStopWarmSimulatorAsync({
+    ...baseJob,
+    builderEnvironment: {
+      image: 'test-image',
+      env: {
+        TZ: 'America/Los_Angeles',
+        LANG: 'de_DE.UTF-8',
+        LC_ALL: 'de_DE.UTF-8',
+        LC_TIME: 'de_DE.UTF-8',
+      },
+    },
+  });
+
+  const [, , options] = jest.mocked(spawn).mock.calls[0];
+  expect(options?.env).toMatchObject({ TZ: 'UTC', LANG: 'en_US.UTF-8', LC_TIME: 'C' });
+  expect(options?.env).not.toHaveProperty('LC_ALL');
 });
