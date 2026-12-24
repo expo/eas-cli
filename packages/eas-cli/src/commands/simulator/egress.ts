@@ -12,6 +12,7 @@ import {
   getSimulatorCommandAliases,
   getSimulatorCommandHiddenAliases,
 } from '../../simulator/commandAliases';
+import { isLocalSimulatorSessionId } from '../../simulator/local/session';
 
 export default class SimulatorEgress extends EasCommand {
   static override aliases = getSimulatorCommandAliases('egress');
@@ -39,8 +40,13 @@ export default class SimulatorEgress extends EasCommand {
       await loadSimulatorEnvAsync(projectDir);
     }
 
-    const egress = readLocalEgressConfigFromEnv(process.env);
     const deviceRunSessionId = process.env[EAS_SIMULATOR_SESSION_ID];
+    if (isLocalSimulatorSessionId(deviceRunSessionId)) {
+      throw new Error(
+        `${deviceRunSessionId} is a local session. Its device uses this machine's network directly, so it needs no egress client.`
+      );
+    }
+    const egress = readLocalEgressConfigFromEnv(process.env);
 
     Log.log(
       `Starting the local egress client${
