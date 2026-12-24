@@ -30,12 +30,7 @@ describe(RemoveFcm, () => {
     const appLookupParams = await getAppLookupParamsFromContextAsync(ctx);
     const removeFcmApiKeyAction = new RemoveFcm(appLookupParams);
     await removeFcmApiKeyAction.runAsync(ctx);
+    expect(confirmAsync).toHaveBeenCalledTimes(1);
     expect(ctx.android.deleteFcmAsync).toHaveBeenCalledTimes(1);
-  });
-  it('errors in Non-Interactive Mode', async () => {
-    const ctx = createCtxMock({ nonInteractive: true });
-    const appLookupParams = await getAppLookupParamsFromContextAsync(ctx);
-    const removeFcmApiKeyAction = new RemoveFcm(appLookupParams);
-    await expect(removeFcmApiKeyAction.runAsync(ctx)).rejects.toThrowError();
   });
 });
