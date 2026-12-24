@@ -180,6 +180,6 @@ export function sortBuildCredentials(
   });
 }
 
-function generateRandomName(): string {
+export function generateRandomName(): string {
   return `Build Credentials ${nanoid(10)}`;
 }
