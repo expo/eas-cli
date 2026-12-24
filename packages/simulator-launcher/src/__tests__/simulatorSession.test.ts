@@ -1,10 +1,10 @@
 import { type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
 
 import { createWarmSimulatorSession } from '../commands/start';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { readPreparedExpoGoAsync } from '../utils/preparedExpoGo';
-import { getConfiguredToolVersions } from '../utils/packageSpecs';
 import {
   type ChildProcessHandle,
   commands,
@@ -20,7 +20,6 @@ import { deferred, until } from './helpers';
 
 jest.mock('../utils/expoGo');
 jest.mock('../utils/preparedExpoGo');
-jest.mock('../utils/packageSpecs');
 jest.mock('../utils/argent');
 jest.mock('../utils/processes');
 jest.mock('../utils/serveSim');
@@ -74,13 +73,10 @@ function mockDefaultExpoGoInstall(install: Promise<void>) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.spyOn(fs, 'readFile').mockResolvedValue('{"version":"0.21.36"}');
   jest.mocked(readPreparedExpoGoAsync).mockResolvedValue(undefined);
-  jest.mocked(getConfiguredToolVersions).mockReturnValue({
-    serveSimVersion: '0.13.3',
-    agentDeviceVersion: '0.21.36',
-    argentVersion: '0.32.0',
-  });
   env = { ...process.env };
+  delete process.env.AGENT_DEVICE_VERSION;
   process.env.EXPO_SIMULATOR_DEVICE = 'iPhone Duo,iPhone 18';
   process.env.AGENT_DEVICE_STATE_DIR = '/fixture/agent';
   process.env.ARGENT_EVENT_LOG = '/fixture/argent-events';
@@ -417,6 +413,74 @@ it('reuses the default runner after adoption without preparing it twice', async 
   preparation.resolve('');
   await tools;
   expect(starts('prepare')).toHaveLength(1);
+  await session.stopAsync();
+});
+
+it('rejects an hourly refresh after a job has claimed the runner', async () => {
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'agent-device' });
+  await expect(
+    session.refreshAgentDeviceAsync('0.21.37', new AbortController().signal)
+  ).rejects.toThrow('Only an idle warm Simulator can refresh agent-device.');
+  expect(await session.prepareToolsAsync()).toMatchObject({ agentDeviceVersion: '0.21.36' });
+  expect(starts('prepare')).toHaveLength(1);
+  await session.stopAsync();
+});
+
+it.each(['initial', 'hourly'])(
+  'cancels a pending %s pin when the job requests a different version',
+  async phase => {
+    const pending = deferred<string>();
+    const preparing = { ...handle(13), resultPromise: pending.promise };
+    const start = jest.mocked(commands.start);
+    const original = start.getMockImplementation()!;
+    start.mockImplementation((file, args, options) =>
+      args.includes('agent-device@0.21.37') ? preparing : original(file, args, options)
+    );
+    if (phase === 'initial') {
+      process.env.AGENT_DEVICE_VERSION = '0.21.37';
+    }
+    const session = createSession();
+    await session.prepareAsync();
+    if (phase === 'hourly') {
+      await session.refreshAgentDeviceAsync('0.21.37', new AbortController().signal);
+    }
+    try {
+      await until(() =>
+        starts('prepare').some(([, args]) => args.includes('agent-device@0.21.37'))
+      );
+      await session.claimAsync({ engine: 'agent-device', requestedAgentDeviceVersion: '0.21.36' });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stopProcessAndDescendantsAsync).toHaveBeenCalledWith(preparing, true);
+      await expect(session.prepareToolsAsync()).resolves.toMatchObject({
+        agentDeviceVersion: '0.21.36',
+      });
+      expect(starts('prepare').at(-1)?.[1][0]).toBe('agent-device@0.21.36');
+    } finally {
+      pending.resolve('');
+      await session.stopAsync();
+    }
+  }
+);
+
+it('replaces a stale runner once on early claim and rejects the wrong replacement version', async () => {
+  const preparation = deferred<string>();
+  const start = jest.mocked(commands.start);
+  const original = start.getMockImplementation()!;
+  start.mockImplementation((file, args, options) =>
+    args.includes('prepare') && starts('prepare').length === 1
+      ? { ...agent, resultPromise: preparation.promise }
+      : original(file, args, options)
+  );
+  const session = createSession();
+  await session.prepareAsync();
+  await session.claimAsync({ engine: 'agent-device', requestedAgentDeviceVersion: '0.21.37' });
+  const tools = session.prepareToolsAsync();
+  preparation.resolve('');
+  await expect(tools).rejects.toThrow('does not match');
+  expect(starts('prepare')).toHaveLength(2);
+  expect(shutdownSimulatorAsync).not.toHaveBeenCalled();
   await session.stopAsync();
 });
 
