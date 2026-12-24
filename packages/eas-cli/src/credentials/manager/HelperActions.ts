@@ -22,7 +22,7 @@ export interface Action<T = void> {
 
 export interface ManageOptions {
   profileNameFromFlag?: string;
-  /** Show the credentials and return, instead of opening the menu. */
+  /** Never ask. Instead of opening the menu, show the credentials and return. */
   nonInteractive?: boolean;
   json?: boolean;
 }

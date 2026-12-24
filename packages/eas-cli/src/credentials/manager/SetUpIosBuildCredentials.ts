@@ -21,5 +21,8 @@ export class SetUpIosBuildCredentials extends ManageIos {
       buildProfile,
       IosActionType.SetUpBuildCredentials
     );
+    if (this.options.json) {
+      await this.showCredentialsAsync(ctx, app, targets);
+    }
   }
 }
