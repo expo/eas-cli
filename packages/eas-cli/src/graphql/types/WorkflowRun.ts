@@ -7,6 +7,7 @@ export const WorkflowRunFragmentNode = gql`
     gitCommitMessage
     gitCommitHash
     requestedGitRef
+    pullRequestNumber
     actor {
       id
       __typename
