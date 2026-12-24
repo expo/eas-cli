@@ -224,6 +224,9 @@
       "credentials:ios": {
         "description": "manage iOS credentials"
       },
+      "credentials:ios:asc-api-key": {
+        "description": "manage the App Store Connect API Keys of the account"
+      },
       "credentials:ios:distribution-certificate": {
         "description": "manage the iOS distribution certificates of the account"
       },
