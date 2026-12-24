@@ -13,13 +13,14 @@ import {
   highLevelActions,
 } from './AndroidActions';
 import { CreateAndroidBuildCredentials } from './CreateAndroidBuildCredentials';
-import { Action, PressAnyKeyToContinue } from './HelperActions';
+import { Action, ManageOptions, PressAnyKeyToContinue } from './HelperActions';
 import { SelectExistingAndroidBuildCredentials } from './SelectAndroidBuildCredentials';
 import { SelectBuildProfileFromEasJson } from './SelectBuildProfileFromEasJson';
 import { SetDefaultAndroidKeystore } from './SetDefaultAndroidKeystore';
 import Log, { learnMore } from '../../log';
 import { GradleBuildContext, resolveGradleBuildContextAsync } from '../../project/android/gradle';
 import { promptAsync } from '../../prompts';
+import { printJsonOnlyOutput } from '../../utils/json';
 import { AssignFcm } from '../android/actions/AssignFcm';
 import { AssignGoogleServiceAccountKeyForFcmV1 } from '../android/actions/AssignGoogleServiceAccountKeyForFcmV1';
 import { AssignGoogleServiceAccountKeyForSubmissions } from '../android/actions/AssignGoogleServiceAccountKeyForSubmissions';
@@ -40,6 +41,8 @@ import { SetUpGoogleServiceAccountKeyForFcmV1 } from '../android/actions/SetUpGo
 import { SetUpGoogleServiceAccountKeyForSubmissions } from '../android/actions/SetUpGoogleServiceAccountKeyForSubmissions';
 import { UpdateCredentialsJson } from '../android/actions/UpdateCredentialsJson';
 import { UseExistingGoogleServiceAccountKey } from '../android/actions/UseExistingGoogleServiceAccountKey';
+import { AppLookupParams } from '../android/api/GraphqlClient';
+import { buildAndroidAppCredentialsJson } from '../android/utils/formatCredentials';
 import {
   displayAndroidAppCredentials,
   displayEmptyAndroidCredentials,
@@ -50,13 +53,18 @@ import { AndroidPackageNotDefinedError } from '../errors';
 export class ManageAndroid {
   constructor(
     protected callingAction: Action,
-    protected projectDir: string
+    protected projectDir: string,
+    private readonly options: ManageOptions = {}
   ) {}
 
   async runAsync(currentActions: ActionInfo[] = highLevelActions): Promise<void> {
     const hasProjectContext = !!this.callingAction.projectInfo;
     const buildProfile = hasProjectContext
-      ? await new SelectBuildProfileFromEasJson(this.projectDir, Platform.ANDROID).runAsync()
+      ? await new SelectBuildProfileFromEasJson(
+          this.projectDir,
+          Platform.ANDROID,
+          this.options
+        ).runAsync()
       : null;
     let projectInfo: CredentialsContextProjectInfo | null = null;
     if (hasProjectContext) {
@@ -72,7 +80,7 @@ export class ManageAndroid {
       graphqlClient: this.callingAction.graphqlClient,
       analytics: this.callingAction.analytics,
       env: buildProfile?.env,
-      nonInteractive: false,
+      nonInteractive: this.options.nonInteractive ?? false,
       vcsClient: this.callingAction.vcsClient,
     });
 
@@ -82,19 +90,19 @@ export class ManageAndroid {
       gradleContext = await this.createProjectContextAsync(ctx, buildProfile);
     }
 
+    if (this.options.nonInteractive) {
+      await this.showCredentialsAsync(
+        ctx,
+        await getAppLookupParamsFromContextAsync(ctx, gradleContext)
+      );
+      return;
+    }
+
     while (true) {
       try {
         if (ctx.hasProjectContext) {
           const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
-          const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
-            ctx.graphqlClient,
-            appLookupParams
-          );
-          if (!appCredentials) {
-            displayEmptyAndroidCredentials(appLookupParams);
-          } else {
-            displayAndroidAppCredentials({ appLookupParams, appCredentials });
-          }
+          await this.showCredentialsAsync(ctx, appLookupParams);
 
           // copy legacy credentials if user is new to EAS and has legacy credentials
           const canCopyLegacyCredentials = await canCopyLegacyCredentialsAsync(
@@ -165,6 +173,25 @@ export class ManageAndroid {
         Log.error(`Cryptic error? ${learnMore('https://expo.fyi/cryptic-error-eas')}`);
       }
       await new PressAnyKeyToContinue().runAsync();
+    }
+  }
+
+  private async showCredentialsAsync(
+    ctx: CredentialsContext,
+    appLookupParams: AppLookupParams
+  ): Promise<void> {
+    const appCredentials = await ctx.android.getAndroidAppCredentialsWithCommonFieldsAsync(
+      ctx.graphqlClient,
+      appLookupParams
+    );
+    if (this.options.json) {
+      printJsonOnlyOutput(buildAndroidAppCredentialsJson(appLookupParams, appCredentials), {
+        preserveNulls: true,
+      });
+    } else if (!appCredentials) {
+      displayEmptyAndroidCredentials(appLookupParams);
+    } else {
+      displayAndroidAppCredentials({ appLookupParams, appCredentials });
     }
   }
 
