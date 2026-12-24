@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 
 import { formatAppleTeam } from './AppleTeamFormatting';
+import { EasCommandError } from '../../../commandUtils/errors';
 import { AccountFragment, ApplePushKeyFragment } from '../../../graphql/generated';
 import Log, { learnMore } from '../../../log';
 import { confirmAsync, promptAsync } from '../../../prompts';
@@ -128,6 +129,23 @@ export async function selectPushKeyAsync(
 
   const validPushKeys = await getValidAndTrackedPushKeysOnEasServersAsync(ctx, pushKeysForAccount);
   return await selectPushKeysAsync(pushKeysForAccount, validPushKeys);
+}
+
+/** Returns all push keys of the account that have this key ID. A key ID is not always unique on EAS. */
+export async function getPushKeysByKeyIdAsync(
+  ctx: CredentialsContext,
+  account: AccountFragment,
+  keyId: string
+): Promise<ApplePushKeyFragment[]> {
+  const pushKeys = await ctx.ios.getPushKeysForAccountAsync(ctx.graphqlClient, account);
+  const matches = pushKeys.filter(pushKey => pushKey.keyIdentifier === keyId);
+  if (matches.length === 0) {
+    const keyIds = pushKeys.map(pushKey => pushKey.keyIdentifier).join(', ');
+    throw new EasCommandError(
+      `The account ${account.name} has no push key with the ID "${keyId}" on EAS. Available key IDs: ${keyIds || 'none'}.`
+    );
+  }
+  return matches;
 }
 
 export async function getValidAndTrackedPushKeysOnEasServersAsync(
