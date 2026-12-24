@@ -17,17 +17,11 @@ describe(RemoveGoogleServiceAccountKey, () => {
         ...getNewAndroidApiMock(),
       },
     });
-    const removeGoogleServiceAccountKeyAction = new RemoveGoogleServiceAccountKey(
-      testGoogleServiceAccountKeyFragment
-    );
+    const removeGoogleServiceAccountKeyAction = new RemoveGoogleServiceAccountKey([
+      testGoogleServiceAccountKeyFragment,
+    ]);
     await removeGoogleServiceAccountKeyAction.runAsync(ctx);
+    expect(confirmAsync).toHaveBeenCalledTimes(1);
     expect(ctx.android.deleteGoogleServiceAccountKeyAsync).toHaveBeenCalledTimes(1);
-  });
-  it('errors in Non-Interactive Mode', async () => {
-    const ctx = createCtxMock({ nonInteractive: true });
-    const removeGoogleServiceAccountKeyAction = new RemoveGoogleServiceAccountKey(
-      testGoogleServiceAccountKeyFragment
-    );
-    await expect(removeGoogleServiceAccountKeyAction.runAsync(ctx)).rejects.toThrowError();
   });
 });

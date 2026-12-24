@@ -24,33 +24,36 @@ export class SelectAndRemoveGoogleServiceAccountKey {
     }
 
     const selected = await selectGoogleServiceAccountKeyAsync(gsaKeyFragments);
-    await new RemoveGoogleServiceAccountKey(selected).runAsync(ctx);
+    await new RemoveGoogleServiceAccountKey([selected]).runAsync(ctx);
     Log.succeed('Removed Google Service Account Key.');
     Log.newLine();
   }
 }
 
 export class RemoveGoogleServiceAccountKey {
-  constructor(private readonly googleServiceAccountKey: GoogleServiceAccountKeyFragment) {}
+  /** EAS can have more than one record of the same key. */
+  constructor(private readonly googleServiceAccountKeys: GoogleServiceAccountKeyFragment[]) {}
 
-  public async runAsync(ctx: CredentialsContext): Promise<void> {
-    if (ctx.nonInteractive) {
-      throw new Error(`Cannot remove Google Service Account Keys in non-interactive mode`);
-    }
-
-    // TODO(quin): add an extra edge on GoogleServiceAccountKey to find the apps using it
-    const confirm = await confirmAsync({
-      message: `Deleting this Google Service Account Key may affect your projects that rely on it. Do you want to continue?`,
-    });
-    if (!confirm) {
-      Log.log('Aborting');
-      return;
+  /** Asks only in interactive mode. Returns false if the user does not confirm. */
+  public async runAsync(ctx: CredentialsContext): Promise<boolean> {
+    if (!ctx.nonInteractive) {
+      // TODO(quin): add an extra edge on GoogleServiceAccountKey to find the apps using it
+      const confirm = await confirmAsync({
+        message: `Deleting this Google Service Account Key may affect your projects that rely on it. Do you want to continue?`,
+      });
+      if (!confirm) {
+        Log.log('Aborting');
+        return false;
+      }
     }
 
     Log.log('Removing Google Service Account Key.');
-    await ctx.android.deleteGoogleServiceAccountKeyAsync(
-      ctx.graphqlClient,
-      this.googleServiceAccountKey
-    );
+    for (const googleServiceAccountKey of this.googleServiceAccountKeys) {
+      await ctx.android.deleteGoogleServiceAccountKeyAsync(
+        ctx.graphqlClient,
+        googleServiceAccountKey
+      );
+    }
+    return true;
   }
 }
