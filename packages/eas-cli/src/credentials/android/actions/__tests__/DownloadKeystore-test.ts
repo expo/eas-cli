@@ -1,4 +1,5 @@
 import fs from 'fs-extra';
+import path from 'path';
 
 import { AppQuery } from '../../../../graphql/queries/AppQuery';
 import { testAndroidBuildCredentialsFragment } from '../../../__tests__/fixtures-android';
@@ -24,9 +25,9 @@ describe(DownloadKeystore, () => {
     await downloadKeystoreAction.runAsync(ctx, testAndroidBuildCredentialsFragment);
     expect(fsWriteFileSpy).toHaveBeenCalledTimes(1);
     expect(fsWriteFileSpy).toHaveBeenCalledWith(
-      `@${appLookupParams.account.name}__${appLookupParams.projectName}.jks`,
+      path.resolve(`@${appLookupParams.account.name}__${appLookupParams.projectName}.jks`),
       testAndroidBuildCredentialsFragment.androidKeystore?.keystore,
-      'base64'
+      { encoding: 'base64', mode: 0o600 }
     );
     fsWriteFileSpy.mockRestore();
   });
