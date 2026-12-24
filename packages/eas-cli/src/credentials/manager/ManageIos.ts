@@ -29,7 +29,10 @@ import {
 } from '../ios/actions/AscApiKeyUtils';
 import { AssignAscApiKey } from '../ios/actions/AssignAscApiKey';
 import { AssignPushKey } from '../ios/actions/AssignPushKey';
-import { getAppLookupParamsFromContextAsync } from '../ios/actions/BuildCredentialsUtils';
+import {
+  getAppLookupParamsFromContextAsync,
+  getIosAppCredentialsMapAsync,
+} from '../ios/actions/BuildCredentialsUtils';
 import { CreateAscApiKey } from '../ios/actions/CreateAscApiKey';
 import { CreateDistributionCertificate } from '../ios/actions/CreateDistributionCertificate';
 import { CreatePushKey } from '../ios/actions/CreatePushKey';
@@ -47,7 +50,7 @@ import { SetUpProvisioningProfile } from '../ios/actions/SetUpProvisioningProfil
 import { SetUpPushKey } from '../ios/actions/SetUpPushKey';
 import { UpdateCredentialsJson } from '../ios/actions/UpdateCredentialsJson';
 import { AppLookupParams } from '../ios/api/graphql/types/AppLookupParams';
-import { App, IosAppCredentialsMap, Target } from '../ios/types';
+import { App, Target } from '../ios/types';
 import { buildIosAppCredentialsJson } from '../ios/utils/formatCredentials';
 import { displayIosCredentials } from '../ios/utils/printCredentials';
 
@@ -145,12 +148,7 @@ export class ManageIos {
     app: App,
     targets: Target[]
   ): Promise<void> {
-    const iosAppCredentialsMap: IosAppCredentialsMap = {};
-    for (const target of targets) {
-      const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, target);
-      iosAppCredentialsMap[target.targetName] =
-        await ctx.ios.getIosAppCredentialsWithCommonFieldsAsync(ctx.graphqlClient, appLookupParams);
-    }
+    const iosAppCredentialsMap = await getIosAppCredentialsMapAsync(ctx, app, targets);
     if (this.options.json) {
       printJsonOnlyOutput(buildIosAppCredentialsJson(app, iosAppCredentialsMap, targets), {
         preserveNulls: true,
