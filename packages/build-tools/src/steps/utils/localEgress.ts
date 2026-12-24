@@ -328,10 +328,9 @@ export function buildNetworksetupProxyArgs({
 }
 
 /**
- * Point the macOS system HTTP and HTTPS proxy at the loopback egress port. The
- * simulator reads these settings when it boots, so this must run before
- * `start_ios_simulator`. Existing bypass and automatic proxy settings are left
- * unchanged. Requests that bypass this proxy can leave from this host's address.
+ * Point the macOS system HTTP and HTTPS proxy at the loopback egress port
+ * before starting or adopting the session. Existing bypass and automatic proxy
+ * settings stay in place. Requests that bypass this proxy can leave from the host's address.
  */
 export async function configureSystemProxyAsync({
   env,
@@ -431,6 +430,39 @@ export async function configureSimulatorProxyEnvironmentAsync({
     )}), so clients that read them, such as gRPC and libcurl, also exit from the egress client.`
   );
   return true;
+}
+
+export async function configureRequiredSimulatorProxyEnvironmentAsync({
+  udid,
+  env,
+  handoff,
+  signal,
+}: {
+  udid: IosSimulatorUuid;
+  env: BuildStepEnv;
+  handoff: LocalEgressHandoff;
+  signal?: AbortSignal;
+}): Promise<void> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(15_000);
+  const commandSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    await IosSimulatorUtils.setLaunchdEnvironmentAsync({
+      udid,
+      env,
+      variables: buildLocalEgressSimulatorEnvironment(handoff.port),
+      signal: commandSignal,
+    });
+    commandSignal.throwIfAborted();
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error(
+      deadline.aborted
+        ? 'Setting the local egress proxy on the iOS Simulator timed out. Retry the job.'
+        : 'Could not set the local egress proxy on the iOS Simulator. Retry the job.',
+      { cause: deadline.aborted ? deadline.reason : cause }
+    );
+  }
 }
 
 export async function writeLocalEgressHandoffAsync(

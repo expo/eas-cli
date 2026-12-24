@@ -73,6 +73,7 @@ export async function resolveIosSessionStartupAsync({
   signal,
   resolveBootLibrariesAsync,
   serveSimPackageVersion,
+  warmStart,
 }: {
   runtimePlatform: BuildRuntimePlatform;
   bootSimulator?: boolean;
@@ -93,6 +94,7 @@ export async function resolveIosSessionStartupAsync({
    */
   resolveBootLibrariesAsync?: () => Promise<string[]>;
   serveSimPackageVersion?: string;
+  warmStart?: 'adopt' | 'fallback';
 }): Promise<{ launch: ServeSimLaunchOptions; iosStartup?: IosSessionStartup }> {
   signal?.throwIfAborted();
   if (
@@ -113,10 +115,18 @@ export async function resolveIosSessionStartupAsync({
     { launchAppIdentifier: applicationIdentifier, launchArgs, openUrl },
     { runtimePlatform, env }
   );
-  if (
-    getDeviceSessionPlatform(runtimePlatform, env) !== 'ios' ||
-    (!bootSimulator && !deviceIdentifier && !installAppPath)
-  ) {
+  if (getDeviceSessionPlatform(runtimePlatform, env) !== 'ios') {
+    return { launch };
+  }
+  const needsDevice = bootSimulator || deviceIdentifier || installAppPath;
+  if (!needsDevice && warmStart !== 'fallback') {
+    return { launch };
+  }
+  // Warm steps can omit boot_simulator. A cold retry still needs a guarded boot.
+  const handoff = warmStart === 'adopt' ? null : await readLocalEgressHandoffAsync();
+  signal?.throwIfAborted();
+  const localEgress = handoff?.platform !== 'android' ? handoff : null;
+  if (!needsDevice && !localEgress) {
     return { launch };
   }
   validateServeSimLaunchOptions(launch);
@@ -138,9 +148,9 @@ export async function resolveIosSessionStartupAsync({
   const iosSimulatorUdid = (
     await IosSimulatorUtils.resolveUdidAsync({ deviceIdentifier: selectedIdentifier, env })
   ).toUpperCase() as IosSimulatorUuid;
-  const handoff = await readLocalEgressHandoffAsync();
-  signal?.throwIfAborted();
-  const localEgress = handoff?.platform !== 'android' ? handoff : null;
+  if (warmStart === 'adopt') {
+    return { launch, iosStartup: { iosSimulatorUdid, installAppPath } };
+  }
   const residentEgressVersion = localEgress
     ? await tryResolveServeSimVersionForLocalEgressAsync(serveSimPackageVersion ?? 'latest', {
         env,

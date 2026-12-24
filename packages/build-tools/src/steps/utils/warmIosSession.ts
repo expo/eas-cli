@@ -7,8 +7,9 @@ import semver from 'semver';
 import { z } from 'zod';
 
 import { runSimulatorLauncherAsync, stopWarmSimulatorAsync } from '../../utils/warmSimulator';
-import { readLocalEgressHandoffAsync } from './localEgress';
+import { type LocalEgressHandoff, readLocalEgressHandoffAsync } from './localEgress';
 import { type DetachedProcessHandle, isProcessRunning } from './remoteDeviceRunSession';
+import { probeResidentEgressAsync } from './residentEgressSupport';
 import { followWarmLog } from './warmLogReader';
 
 const ServiceSchema = z.object({ pid: z.number(), port: z.number(), token: z.string() });
@@ -18,7 +19,7 @@ const ClaimSchema = z.object({
   agentDeviceVersion: PackageVersionSchema.optional(),
   argentVersion: PackageVersionSchema.optional(),
   device: z.object({ udid: z.string(), name: z.string() }),
-  server: ServiceSchema,
+  server: ServiceSchema.extend({ startupDevice: z.string().optional() }),
   agentDeviceStateDir: z.string(),
   argentEventLogPath: z.string(),
   serveSimLogPath: z.string().optional(),
@@ -32,6 +33,7 @@ type Service = z.infer<typeof ServiceSchema>;
 /** The warm Simulator that the launcher handed to this job. */
 export type WarmIosSession = z.infer<typeof ClaimSchema> & {
   claimedAtMs: number;
+  localEgress?: LocalEgressHandoff;
   /** The selected tool's server; set by prepareToolsAsync. */
   tools?: Service;
   /** Runs after adoption: the launcher prepares the selected tool for the adopted device. */
@@ -70,8 +72,12 @@ export async function tryClaimWarmIosSessionAsync({
     if (setting) {
       throw new Error(`${setting} needs a cold start.`);
     }
-    if (await readLocalEgressHandoffAsync()) {
-      throw new Error('A local egress session needs a cold start.');
+    const handoff = await readLocalEgressHandoffAsync();
+    const localEgress = handoff?.platform === 'android' ? undefined : (handoff ?? undefined);
+    if (localEgress && engine === 'argent') {
+      throw new Error(
+        'Argent needs a fresh Simulator boot to load its native tools with local egress.'
+      );
     }
     if (packageVersion !== undefined && semver.valid(packageVersion) === null) {
       throw new Error('A non-semver package_version needs a cold start.');
@@ -91,6 +97,22 @@ export async function tryClaimWarmIosSessionAsync({
     if (packageVersion !== undefined && selectedVersion !== packageVersion) {
       throw new Error('The warm tool does not match the requested package version.');
     }
+    if (localEgress) {
+      if (!claim.serveSimVersion) {
+        throw new Error(
+          'The warm Simulator did not report its serve-sim version. Starting cold for local egress.'
+        );
+      }
+      if (claim.server.startupDevice?.toUpperCase() !== claim.device.udid.toUpperCase()) {
+        throw new Error('Local egress needs a cold start for the selected Simulator.');
+      }
+      const support = await probeResidentEgressAsync(claim.serveSimVersion, { env, signal });
+      if (!support.supported) {
+        throw new Error(
+          `Cannot use warm serve-sim@${claim.serveSimVersion} for local egress. ${support.reason}`
+        );
+      }
+    }
     logger.info(`Claimed the warm Simulator ${claim.device.name} (${claim.device.udid}).`);
     const logSecrets = [claim.server.token];
     let logReader: ReturnType<typeof followWarmLog> | undefined;
@@ -99,6 +121,7 @@ export async function tryClaimWarmIosSessionAsync({
     const session: WarmIosSession = {
       ...claim,
       claimedAtMs,
+      localEgress,
       redactLogs: secrets => logSecrets.push(...secrets),
       forwardServerLogs(previewLogger) {
         if (logReader || stopping) {
@@ -182,7 +205,7 @@ export async function tryClaimWarmIosSessionAsync({
     };
     return session;
   } catch (error) {
-    logger.warn({ err: error }, 'Could not use the warm Simulator; stopping it for a cold start.');
+    logger.warn({ err: error }, 'The job will start a fresh iOS Simulator after stopping warmup.');
     await stopWarmSimulatorAsync(env);
     signal?.throwIfAborted();
     return undefined;

@@ -269,6 +269,7 @@ export function createStartAgentDeviceSessionBuildFunction(
             ? await resolveIosSessionStartupAsync({
                 runtimePlatform,
                 bootSimulator: true,
+                warmStart: warmSession ? 'adopt' : warm ? 'fallback' : undefined,
                 deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
                 installAppPath,
                 launchAppIdentifier,
