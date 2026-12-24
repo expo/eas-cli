@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs-extra';
 import path from 'path';
 
+import { renderAdaptiveIconAsync, resolveBackgroundColor } from './adaptiveIcon';
 import { Client as VcsClient } from '../vcs/vcs';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
@@ -10,16 +11,17 @@ const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 /** Bump when the fingerprint changes, so that every project gets its icon again once. */
 const FINGERPRINT_VERSION = 'v1';
 
-/** The app's icon. */
+/** The app's icon: one image or an Android adaptive icon. */
 export interface AppIcon {
   /** The app config field that the icon came from. */
   field: string;
-  /** The image. */
+  /** The image, or the foreground layer of an adaptive icon. */
   path: string;
+  adaptiveIcon?: { backgroundImagePath: string | null; backgroundColor: string | null };
 }
 
 /** Roles of AppIconSourceFileInput in `app.requestAppIconSync`. */
-export type AppIconSourceFileRole = 'ICON';
+export type AppIconSourceFileRole = 'ICON' | 'FOREGROUND' | 'BACKGROUND';
 
 export interface AppIconSource {
   /** Changes when the icon changes. expo.dev stores it with the project icon. */
@@ -30,10 +32,10 @@ export interface AppIconSource {
 
 /**
  * The app's icon, or null. The app config wins: `icon`, `ios.icon` (an image or its `light`
- * variant), then `android.icon`.
+ * variant), `android.icon`, then `android.adaptiveIcon`.
  *
- * Files that builds do not include (by `.gitignore` or `.easignore` in `vcsClient`) are skipped, so
- * that a laptop and a build server choose the same icon. Whether the icon is a template icon is for
+ * Files that builds do not include (by `.gitignore` or `.easignore` in `vcsClient`) are skipped, so that
+ * a laptop and a build server choose the same icon. Whether the icon is a template icon is for
  * expo.dev to decide.
  */
 export async function findAppIconAsync(
@@ -42,9 +44,11 @@ export async function findAppIconAsync(
   { vcsClient }: { vcsClient?: VcsClient } = {}
 ): Promise<AppIcon | null> {
   const isIgnored = vcsClient ? createVcsIgnoreFilter(vcsClient) : async () => false;
-  const isUsableAsync = async (filePath: string | null): Promise<boolean> =>
+  const isUsableAsync = async (filePath: string | null, kind: 'image' | 'png'): Promise<boolean> =>
     !!filePath &&
-    IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase()) &&
+    (kind === 'png'
+      ? path.extname(filePath).toLowerCase() === '.png'
+      : IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) &&
     (await isFileAsync(filePath)) &&
     !(await isIgnored(filePath).catch(() => false));
 
@@ -56,20 +60,81 @@ export async function findAppIconAsync(
   ];
   for (const [field, value] of appConfigIcons) {
     const iconPath = resolveLocalPath(projectDir, value);
-    if (await isUsableAsync(iconPath)) {
+    if (await isUsableAsync(iconPath, 'image')) {
       return { field, path: iconPath! };
     }
   }
+
+  const adaptiveIcon = exp.android?.adaptiveIcon;
+  const foregroundImagePath = resolveLocalPath(projectDir, adaptiveIcon?.foregroundImage);
+  // EAS CLI draws adaptive icons from PNG layers only.
+  if (await isUsableAsync(foregroundImagePath, 'png')) {
+    const backgroundImagePath = resolveLocalPath(projectDir, adaptiveIcon?.backgroundImage);
+    // A background image that cannot be drawn would give an icon that does not match the app.
+    if (adaptiveIcon?.backgroundImage && !(await isUsableAsync(backgroundImagePath, 'png'))) {
+      return null;
+    }
+    return {
+      field: 'android.adaptiveIcon',
+      path: foregroundImagePath!,
+      adaptiveIcon: {
+        backgroundImagePath,
+        backgroundColor: adaptiveIcon?.backgroundColor ?? null,
+      },
+    };
+  }
+
   return null;
 }
 
-/** The fingerprint and source file hashes of the icon. */
+/**
+ * The fingerprint and source file hashes of the icon. They come from the source files, not from
+ * the uploaded image, because EAS CLI draws the image of an adaptive icon, and that can change
+ * between versions.
+ */
 export async function getAppIconSourceAsync(icon: AppIcon): Promise<AppIconSource> {
-  const sourceFiles: AppIconSource['sourceFiles'] = [
-    { role: 'ICON', sha256: await hashFileAsync(icon.path) },
-  ];
+  let sourceFiles: AppIconSource['sourceFiles'];
+  // Details that are not files, for example the background color of an adaptive icon.
+  let extra: string | null = null;
+  if (icon.adaptiveIcon) {
+    const { backgroundImagePath, backgroundColor } = icon.adaptiveIcon;
+    sourceFiles = [{ role: 'FOREGROUND', sha256: await hashFileAsync(icon.path) }];
+    if (backgroundImagePath) {
+      sourceFiles.push({ role: 'BACKGROUND', sha256: await hashFileAsync(backgroundImagePath) });
+    }
+    // The color as drawn, so that `#FFF`, `#ffffff`, and no color give the same fingerprint.
+    extra = `backgroundColor:${resolveBackgroundColor(backgroundColor).join(',')}`;
+  } else {
+    sourceFiles = [{ role: 'ICON', sha256: await hashFileAsync(icon.path) }];
+  }
   const lines = sourceFiles.map(({ role, sha256 }) => `${role}:${sha256}`);
-  return { fingerprint: `${FINGERPRINT_VERSION}:${sha256(lines.join('\n'))}`, sourceFiles };
+  const fingerprint = sha256((extra === null ? lines : [...lines, extra]).join('\n'));
+  return { fingerprint: `${FINGERPRINT_VERSION}:${fingerprint}`, sourceFiles };
+}
+
+/**
+ * Write the image to upload into `outputDir` and return its path. A plain image is used as it is.
+ * An adaptive icon is drawn from its layers.
+ */
+export async function prepareAppIconImageAsync(
+  icon: AppIcon,
+  { outputDir }: { outputDir: string }
+): Promise<string> {
+  if (!icon.adaptiveIcon) {
+    return icon.path;
+  }
+  const imagePath = path.join(outputDir, `app-icon-${crypto.randomUUID()}.png`);
+  await fs.ensureDir(outputDir);
+  try {
+    await fs.writeFile(
+      imagePath,
+      await renderAdaptiveIconAsync({ foregroundImagePath: icon.path, ...icon.adaptiveIcon })
+    );
+  } catch (error) {
+    await fs.remove(imagePath).catch(() => {});
+    throw error;
+  }
+  return imagePath;
 }
 
 /** Whether builds leave the file out, for example because of `.gitignore` or `.easignore`. */
