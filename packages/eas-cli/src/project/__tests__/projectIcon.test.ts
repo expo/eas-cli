@@ -3,15 +3,19 @@ import { vol } from 'memfs';
 import { getPrivateExpoConfigAsync } from '../expoConfig';
 import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppUploadSessionType } from '../../graphql/generated';
+import { UploadSessionMutation } from '../../graphql/mutations/UploadSessionMutation';
 import { AppQuery } from '../../graphql/queries/AppQuery';
 import { uploadAppScopedFileAtPathToGCSAsync } from '../../uploads';
+import { resolveVcsClient } from '../../vcs';
 import { maybeSetProjectIconFromAppConfigAsync, resolveAppConfigIconAsync } from '../projectIcon';
 
 jest.mock('fs');
 jest.mock('../expoConfig');
+jest.mock('../../graphql/mutations/UploadSessionMutation');
 jest.mock('../../graphql/queries/AppQuery');
 jest.mock('../../log');
 jest.mock('../../uploads');
+jest.mock('../../vcs');
 
 const mockGetPrivateExpoConfigAsync = jest.mocked(getPrivateExpoConfigAsync);
 const mockByIdProfileImageUrlAsync = jest.mocked(AppQuery.byIdProfileImageUrlAsync);
@@ -99,6 +103,25 @@ describe(resolveAppConfigIconAsync, () => {
 });
 
 describe(maybeSetProjectIconFromAppConfigAsync, () => {
+  it('does not send a .icon fingerprint for eas init', async () => {
+    vol.fromJSON({
+      '/app/assets/icon.png': 'fake-png-bytes',
+      '/app/assets/app.icon/icon.json': '{}',
+    });
+    mockAppConfig({ icon: './assets/icon.png', ios: { icon: './assets/app.icon' } });
+    mockByIdProfileImageUrlAsync.mockResolvedValue(null);
+
+    await maybeSetProjectIconFromAppConfigAsync(graphqlClient, { projectId, projectDir });
+
+    expect(
+      UploadSessionMutation.createProfileImageUploadSessionWithAppIconFingerprintAsync
+    ).not.toHaveBeenCalled();
+    // eas init does not look for the app icon the way builds do.
+    expect(resolveVcsClient).not.toHaveBeenCalled();
+    expect(mockGetPrivateExpoConfigAsync).toHaveBeenCalledTimes(1);
+    expect(mockUploadAsync).toHaveBeenCalledTimes(1);
+  });
+
   it('uploads the app config icon when the project has none', async () => {
     vol.fromJSON({ '/app/assets/icon.png': 'fake-png-bytes' });
     mockAppConfig({ icon: './assets/icon.png' });

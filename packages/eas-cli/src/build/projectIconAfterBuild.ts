@@ -1,4 +1,5 @@
 import { ExpoConfig } from '@expo/config';
+import chalk from 'chalk';
 import fs from 'fs-extra';
 import path from 'path';
 
@@ -10,6 +11,7 @@ import { AppMutation } from '../graphql/mutations/AppMutation';
 import Log from '../log';
 import {
   AppIcon,
+  IconComposerUnavailableError,
   findAppIconAsync,
   getAppIconSourceAsync,
   prepareAppIconImageAsync,
@@ -63,11 +65,13 @@ interface UpdateProjectIconOptions {
   vcsClient: VcsClient;
   /** Used for requests that time out. Without it, `graphqlClient` is used. */
   authenticationInfo?: LoggedInAuthenticationInfo;
+  /** On a build server, nobody can act on hints, so they are only debug logs. */
+  onBuildServer: boolean;
 }
 
 async function updateProjectIconAsync(
   graphqlClient: ExpoGraphqlClient,
-  { projectId, projectDir, exp, vcsClient, authenticationInfo }: UpdateProjectIconOptions,
+  { projectId, projectDir, exp, vcsClient, authenticationInfo, onBuildServer }: UpdateProjectIconOptions,
   signal: AbortSignal
 ): Promise<void> {
   const client = authenticationInfo
@@ -81,7 +85,12 @@ async function updateProjectIconAsync(
     if (!icon) {
       return;
     }
-    const { fingerprint, sourceFiles } = await getAppIconSourceAsync(icon);
+    const source = await getAppIconSourceAsync(icon);
+    if (!source) {
+      Log.debug(`The app icon ${icon.path} has no layer images that expo.dev can accept.`);
+      return;
+    }
+    const { fingerprint, sourceFiles } = source;
     signal.throwIfAborted();
     const result = await AppMutation.requestAppIconSyncAsync(client, {
       appId: projectId,
@@ -93,17 +102,26 @@ async function updateProjectIconAsync(
       return;
     }
     signal.throwIfAborted();
-    preparedImagePath = await prepareAppIconImageAsync(icon, { outputDir });
+    preparedImagePath = await prepareAppIconImageAsync(icon, { outputDir, signal });
     await uploadFileToSignedUrlAsync(preparedImagePath, result.uploadSession, { signal });
     Log.withTick(
       `Set the project icon on expo.dev from ${describeIcon(icon, formatDisplayPath(projectDir, icon.path))}`
     );
     Log.newLine();
   } catch (error: unknown) {
-    // The user did not ask for this, so a failure is not worth a warning.
-    Log.debug(
-      `Could not update the project icon on expo.dev: ${error instanceof Error ? error.message : String(error)}`
-    );
+    if (error instanceof IconComposerUnavailableError && icon && !onBuildServer) {
+      Log.log(
+        `To use ${formatDisplayPath(projectDir, icon.path)} as the project icon on expo.dev, export it as a 1024 px PNG with Icon Composer on a Mac (Xcode 26 or later), then run ${chalk.bold(
+          'eas project:icon:set <png>'
+        )}`
+      );
+      Log.newLine();
+    } else {
+      // The user did not ask for this, so a failure is not worth a warning.
+      Log.debug(
+        `Could not update the project icon on expo.dev: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   } finally {
     if (preparedImagePath && preparedImagePath !== icon?.path) {
       await fs.remove(preparedImagePath).catch(() => {});
@@ -114,6 +132,9 @@ async function updateProjectIconAsync(
 function describeIcon(icon: AppIcon, displayPath: string): string {
   if (icon.adaptiveIcon) {
     return `your Android adaptive icon (${displayPath})`;
+  }
+  if (icon.iconComposer) {
+    return `your Xcode icon (${displayPath})`;
   }
   return displayPath;
 }

@@ -273,7 +273,11 @@ export async function runBuildAndSubmitAsync({
   // Keep the project's icon on expo.dev the same as the app icon. Every build type passes here:
   // cloud builds after they are queued, local builds after they finish, and builds triggered from
   // GitHub or EAS Workflows, which run `eas build:internal` on the build server.
-  const updateProjectIconAsync = async (): Promise<void> => {
+  const updateProjectIconAsync = async ({
+    onBuildServer,
+  }: {
+    onBuildServer: boolean;
+  }): Promise<void> => {
     const firstBuildCtx = Object.values(buildCtxByPlatform)[0];
     if (firstBuildCtx && updateProjectIcon) {
       await maybeUpdateProjectIconAfterBuildAsync(graphqlClient, {
@@ -282,12 +286,13 @@ export async function runBuildAndSubmitAsync({
         exp: firstBuildCtx.exp,
         vcsClient,
         authenticationInfo,
+        onBuildServer,
       });
     }
   };
 
   if (flags.localBuildOptions.localBuildMode === LocalBuildMode.LOCAL_BUILD_PLUGIN) {
-    await updateProjectIconAsync();
+    await updateProjectIconAsync({ onBuildServer: false });
     return {
       buildIds: startedBuilds.map(({ build }) => build.id),
     };
@@ -299,7 +304,7 @@ export async function runBuildAndSubmitAsync({
       nullthrows(process.env.EAS_BUILD_ID, 'EAS_BUILD_ID is not defined')
     );
     startedBuilds.push({ build: startedBuild, buildProfile: buildProfiles[0] });
-    await updateProjectIconAsync();
+    await updateProjectIconAsync({ onBuildServer: true });
   }
 
   if (!flags.localBuildOptions.localBuildMode) {
@@ -308,7 +313,7 @@ export async function runBuildAndSubmitAsync({
     Log.newLine();
 
     if (startedBuilds.length > 0) {
-      await updateProjectIconAsync();
+      await updateProjectIconAsync({ onBuildServer: false });
     }
   }
 
