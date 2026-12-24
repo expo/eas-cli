@@ -25,10 +25,9 @@ describe('RemoveDistributionCertificate', () => {
       ctx,
       findApplicationTarget(testTargets)
     );
-    const removeDistCertAction = new RemoveDistributionCertificate(
-      appLookupParams.account,
-      testDistCertFragmentNoDependencies
-    );
+    const removeDistCertAction = new RemoveDistributionCertificate(appLookupParams.account, [
+      testDistCertFragmentNoDependencies,
+    ]);
     await removeDistCertAction.runAsync(ctx);
 
     // expect dist cert to be deleted on expo servers
@@ -44,10 +43,9 @@ describe('RemoveDistributionCertificate', () => {
       ctx,
       findApplicationTarget(testTargets)
     );
-    const removeDistCertAction = new RemoveDistributionCertificate(
-      appLookupParams.account,
-      testDistCertFragmentNoDependencies
-    );
+    const removeDistCertAction = new RemoveDistributionCertificate(appLookupParams.account, [
+      testDistCertFragmentNoDependencies,
+    ]);
     await removeDistCertAction.runAsync(ctx);
 
     // expect dist cert to be deleted on expo servers
@@ -63,10 +61,9 @@ describe('RemoveDistributionCertificate', () => {
       ctx,
       findApplicationTarget(testTargets)
     );
-    const removeDistCertAction = new RemoveDistributionCertificate(
-      appLookupParams.account,
-      testDistCertFragmentOneDependency
-    );
+    const removeDistCertAction = new RemoveDistributionCertificate(appLookupParams.account, [
+      testDistCertFragmentOneDependency,
+    ]);
     await removeDistCertAction.runAsync(ctx);
 
     // expect dist cert to be deleted on expo servers
@@ -76,18 +73,20 @@ describe('RemoveDistributionCertificate', () => {
     // expect provisioning profile deletion to be invoked on expo servers
     expect(jest.mocked(ctx.ios.deleteProvisioningProfilesAsync).mock.calls.length).toBe(1);
   });
-  it('errors when the distribution certificate has App Dependencies in Non-Interactive Mode', async () => {
+  it('deletes the distribution certificate and its provisioning profile only on Expo servers when there are App Dependencies in Non-Interactive Mode', async () => {
     const ctx = createCtxMock({ nonInteractive: true });
     const appLookupParams = await getAppLookupParamsFromContextAsync(
       ctx,
       findApplicationTarget(testTargets)
     );
-    const removeDistCertAction = new RemoveDistributionCertificate(
-      appLookupParams.account,
-      testDistCertFragmentOneDependency
-    );
+    const removeDistCertAction = new RemoveDistributionCertificate(appLookupParams.account, [
+      testDistCertFragmentOneDependency,
+    ]);
 
-    // fail if users are trying to delete a dist cert with dependencies in non-interactive mode
-    await expect(removeDistCertAction.runAsync(ctx)).rejects.toThrowError();
+    await removeDistCertAction.runAsync(ctx);
+
+    expect(ctx.ios.deleteDistributionCertificateAsync).toHaveBeenCalledTimes(1);
+    expect(ctx.appStore.revokeDistributionCertificateAsync).not.toHaveBeenCalled();
+    expect(ctx.ios.deleteProvisioningProfilesAsync).toHaveBeenCalledTimes(1);
   });
 });
