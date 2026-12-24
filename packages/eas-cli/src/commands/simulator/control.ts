@@ -90,6 +90,7 @@ Existing output files are overwritten. When saving to a directory, an existing f
     '$ eas simulator:control permissions.set grant camera com.example.app',
     '$ eas simulator:control app.install ./MyApp.app',
     '$ eas simulator:control screenshot.capture --output ./screenshot.png',
+    '$ eas simulator:control screenshot.capture maxWidth=402 format=jpeg quality=80 --output ./screenshot.jpg',
     '$ eas simulator:control screenshot.capture --output ./screenshot.png --id <session-id>',
   ];
 
@@ -477,8 +478,13 @@ Existing output files are overwritten. When saving to a directory, an existing f
     const spinner = ora(`Running ${action} on simulator session ${session.id}`).start();
     let output: string;
     let savedFile: string | null;
+    let metadata: Record<string, unknown> | undefined;
     try {
-      ({ output, file: savedFile } = await executeControlActionAsync(connection, plan, {
+      ({
+        output,
+        file: savedFile,
+        metadata,
+      } = await executeControlActionAsync(connection, plan, {
         onProgress: phase => {
           spinner.text =
             phase === 'packaging'
@@ -501,6 +507,7 @@ Existing output files are overwritten. When saving to a directory, an existing f
         action,
         output: parseControlActionOutput(output),
         file: savedFile,
+        ...(metadata ? { metadata } : {}),
       });
       return;
     }

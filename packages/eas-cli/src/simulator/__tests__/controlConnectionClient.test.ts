@@ -31,7 +31,7 @@ describe('control connection client failures', () => {
   let dir: string;
   let identity: Awaited<ReturnType<typeof createControlConnectionIdentityAsync>>;
   const info: ControlConnectionInfo = {
-    version: 3,
+    version: 4,
     pid: 123,
     session: {
       id: 'session-one',

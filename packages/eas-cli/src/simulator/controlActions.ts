@@ -7,6 +7,8 @@ import {
   HostActionCatalogEntry,
   HostActionConnection,
   assertHostActionOutputAsync,
+  getBinaryScreenshotCapability,
+  saveBinaryHostActionOutputAsync,
   saveHostActionOutputAsync,
   uploadFileAsync,
 } from './hostActions';
@@ -18,7 +20,11 @@ export type ControlAction = {
   file?: string;
 };
 
-export type ControlActionResult = { output: string; file: string | null };
+export type ControlActionResult = {
+  output: string;
+  file: string | null;
+  metadata?: Record<string, unknown>;
+};
 
 export type PreparedControlAction = Readonly<{
   action: string;
@@ -26,6 +32,7 @@ export type PreparedControlAction = Readonly<{
   params: Readonly<Record<string, unknown>>;
   outputPath?: string;
   localFile?: Readonly<{ param: string; path: string; appBundle?: true }>;
+  binaryOutput?: Readonly<{ waitForMetadata: boolean }>;
 }>;
 
 export function resolveControlActionPath(value: string, baseDir?: string): string {
@@ -55,6 +62,57 @@ export async function prepareControlActionAsync(
     ? resolveControlActionPath(action.outputPath, baseDir)
     : action.outputPath;
   await assertHostActionOutputAsync(action.action, entry, outputPath);
+
+  let binaryOutput: PreparedControlAction['binaryOutput'];
+  if (action.action === 'screenshot.capture') {
+    const capability = getBinaryScreenshotCapability(entry);
+    const hasImageOptions =
+      params.maxWidth !== undefined || params.format !== undefined || params.quality !== undefined;
+    const hasFileName = params.fileName !== undefined;
+    const explicitOutput = params.output;
+
+    if (explicitOutput === 'binary') {
+      if (!capability.supported) {
+        throw new Error(
+          'This simulator host does not support binary screenshot output. Start a session with an updated serve-sim package.'
+        );
+      }
+      if (hasFileName) {
+        throw new Error(
+          'fileName cannot be used with binary screenshot output. Use --output for the local filename.'
+        );
+      }
+      binaryOutput = { waitForMetadata: capability.metadataFrame };
+    } else if (explicitOutput === 'path') {
+      if (hasImageOptions) {
+        throw new Error(
+          'Screenshot image options (maxWidth, format, quality) require binary output. Omit output=path or pass output=binary.'
+        );
+      }
+    } else if (explicitOutput === undefined) {
+      if (hasImageOptions) {
+        if (!capability.supported || !capability.imageOptions) {
+          throw new Error(
+            'This simulator host does not support screenshot image options. Start a session with an updated serve-sim package.'
+          );
+        }
+        if (hasFileName) {
+          throw new Error(
+            'fileName cannot be used with screenshot image options. Use --output for the local filename.'
+          );
+        }
+        params.output = 'binary';
+        binaryOutput = { waitForMetadata: capability.metadataFrame };
+      } else if (!hasFileName && capability.supported) {
+        params.output = 'binary';
+        binaryOutput = { waitForMetadata: capability.metadataFrame };
+      }
+    }
+    if (binaryOutput) {
+      // Binary /api/screenshot validates with strict() without fileName, so strip an explicit undefined key.
+      delete params.fileName;
+    }
+  }
 
   let localFile: PreparedControlAction['localFile'];
   const param = entry.upload;
@@ -110,6 +168,7 @@ export async function prepareControlActionAsync(
     params,
     outputPath,
     ...(localFile ? { localFile } : {}),
+    ...(binaryOutput ? { binaryOutput } : {}),
   };
 }
 
@@ -199,12 +258,28 @@ export async function executeControlActionAsync(
     connection.signal.throwIfAborted();
     validateParams?.(params);
     onProgress?.('running');
-    const result = await connection.requestAsync(plan.action, params);
+    const result = plan.binaryOutput
+      ? await connection.requestAsync(plan.action, params, {
+          expectBinary: true,
+          waitForMetadata: plan.binaryOutput.waitForMetadata,
+        })
+      : await connection.requestAsync(plan.action, params);
     if (result.exitCode !== 0) {
       const detail = (result.stderr || result.stdout).trim() || `exit code ${result.exitCode}`;
       throw new Error(`The simulator could not run ${plan.action}: ${detail}`);
     }
     succeeded = true;
+    if (plan.binaryOutput) {
+      if (!result.binary?.length) {
+        throw new Error('The simulator preview server did not return binary screenshot data.');
+      }
+      const file = await saveBinaryHostActionOutputAsync(result.binary, plan.outputPath);
+      return {
+        output: '',
+        file,
+        ...(result.metadata ? { metadata: result.metadata } : {}),
+      };
+    }
     const file = await saveHostActionOutputAsync(
       connection,
       plan.entry,
