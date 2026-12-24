@@ -18,7 +18,21 @@ export class CreateGoogleServiceAccountKey {
     if (ctx.nonInteractive) {
       throw new Error(`New Google Service Account Key cannot be created in non-interactive mode.`);
     }
-    const jsonKeyObject = await this.provideAsync(ctx);
+    return await this.uploadAsync(ctx, await this.provideAsync(ctx));
+  }
+
+  /** Does not ask. */
+  public async runWithPathAsync(
+    ctx: CredentialsContext,
+    keyJsonPath: string
+  ): Promise<GoogleServiceAccountKeyFragment> {
+    return await this.uploadAsync(ctx, readAndValidateServiceAccountKey(keyJsonPath));
+  }
+
+  private async uploadAsync(
+    ctx: CredentialsContext,
+    jsonKeyObject: GoogleServiceAccountKey
+  ): Promise<GoogleServiceAccountKeyFragment> {
     const gsaKeyFragment = await ctx.android.createGoogleServiceAccountKeyAsync(
       ctx.graphqlClient,
       this.account,

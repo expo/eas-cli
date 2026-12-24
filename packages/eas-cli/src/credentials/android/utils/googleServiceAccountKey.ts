@@ -46,7 +46,8 @@ export function readAndValidateServiceAccountKey(keyJsonPath: string): GoogleSer
     return value as unknown as GoogleServiceAccountKey;
   } catch (err: any) {
     if (err.code === 'EJSONPARSE') {
-      err.message = `Found invalid JSON in Google Service Account JSON Key. ${err.message}`;
+      // The message of the original error contains the content of the file
+      throw new Error(`Found invalid JSON in Google Service Account JSON Key: ${keyJsonPath}`);
     }
     throw err;
   }
