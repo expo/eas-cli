@@ -1,5 +1,4 @@
 import { Platform } from '@expo/eas-build-job';
-import { BuildProfile } from '@expo/eas-json';
 import assert from 'assert';
 
 import { ActionInfo, AndroidActionType, Scope } from './Actions';
@@ -15,7 +14,6 @@ import {
 import { CreateAndroidBuildCredentials } from './CreateAndroidBuildCredentials';
 import { Action, ManageOptions, PressAnyKeyToContinue } from './HelperActions';
 import { SelectExistingAndroidBuildCredentials } from './SelectAndroidBuildCredentials';
-import { SelectBuildProfileFromEasJson } from './SelectBuildProfileFromEasJson';
 import { SetDefaultAndroidKeystore } from './SetDefaultAndroidKeystore';
 import Log, { learnMore } from '../../log';
 import { GradleBuildContext, resolveGradleBuildContextAsync } from '../../project/android/gradle';
@@ -47,48 +45,27 @@ import {
   displayAndroidAppCredentials,
   displayEmptyAndroidCredentials,
 } from '../android/utils/printCredentials';
-import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
+import { CredentialsContext } from '../context';
+import { createCredentialsContextAsync } from '../createContext';
 import { AndroidPackageNotDefinedError } from '../errors';
 
 export class ManageAndroid {
   constructor(
     protected callingAction: Action,
-    protected projectDir: string,
-    private readonly options: ManageOptions = {}
+    protected readonly options: ManageOptions = {}
   ) {}
 
   async runAsync(currentActions: ActionInfo[] = highLevelActions): Promise<void> {
-    const hasProjectContext = !!this.callingAction.projectInfo;
-    const buildProfile = hasProjectContext
-      ? await new SelectBuildProfileFromEasJson(
-          this.projectDir,
-          Platform.ANDROID,
-          this.options
-        ).runAsync()
-      : null;
-    let projectInfo: CredentialsContextProjectInfo | null = null;
-    if (hasProjectContext) {
-      const { exp, projectId } = await this.callingAction.getDynamicPrivateProjectConfigAsync({
-        env: buildProfile?.env,
-      });
-      projectInfo = { exp, projectId };
-    }
-    const ctx = new CredentialsContext({
-      projectDir: process.cwd(),
-      projectInfo,
-      user: this.callingAction.actor,
-      graphqlClient: this.callingAction.graphqlClient,
-      analytics: this.callingAction.analytics,
-      env: buildProfile?.env,
-      nonInteractive: this.options.nonInteractive ?? false,
-      vcsClient: this.callingAction.vcsClient,
-    });
-
-    let gradleContext;
-    if (ctx.hasProjectContext) {
-      assert(buildProfile, 'buildProfile must be defined in a project context');
-      gradleContext = await this.createProjectContextAsync(ctx, buildProfile);
-    }
+    const { ctx, buildProfile } = await createCredentialsContextAsync(
+      this.callingAction.commandContext,
+      Platform.ANDROID,
+      this.options
+    );
+    const gradleContext = await resolveGradleBuildContextAsync(
+      ctx.projectDir,
+      buildProfile,
+      ctx.vcsClient
+    );
 
     if (this.options.nonInteractive) {
       await this.showCredentialsAsync(
@@ -193,14 +170,6 @@ export class ManageAndroid {
     } else {
       displayAndroidAppCredentials({ appLookupParams, appCredentials });
     }
-  }
-
-  protected async createProjectContextAsync(
-    ctx: CredentialsContext,
-    buildProfile: BuildProfile<Platform.ANDROID>
-  ): Promise<GradleBuildContext | undefined> {
-    assert(ctx.hasProjectContext, 'createProjectContextAsync: must have project context.');
-    return await resolveGradleBuildContextAsync(ctx.projectDir, buildProfile, ctx.vcsClient);
   }
 
   protected async runProjectSpecificActionAsync(
