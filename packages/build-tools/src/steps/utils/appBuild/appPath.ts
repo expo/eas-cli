@@ -25,7 +25,7 @@ export function resolveAppPathInProject(
   };
 }
 
-function resolveAppPathInWorkingDirectory(
+export function resolveAppPathInWorkingDirectory(
   value: string,
   settingLabel: string,
   { baseDirectory }: ProjectLocation
@@ -58,16 +58,26 @@ export function resolveAppPathOfJob(
       );
 }
 
-export async function findAppFilesAsync({
-  value,
-  directory,
-}: Pick<AppPath, 'value' | 'directory'>): Promise<string[]> {
-  const files = await fg(value.replace(/^\/+/, './'), { cwd: directory, absolute: true });
-  return files.length > 0 ? files.sort() : findPathWithGlobCharacters(path.join(directory, value));
+export async function findAppFilesAsync(
+  { value, directory }: Pick<AppPath, 'value' | 'directory'>,
+  { onlyFiles = true }: { onlyFiles?: boolean } = {}
+): Promise<string[]> {
+  const files = await fg(value.replace(/^\/+/, './'), {
+    cwd: directory,
+    absolute: true,
+    onlyFiles,
+  });
+  return files.length > 0
+    ? files.sort()
+    : findPathWithGlobCharacters(path.join(directory, value), { onlyFiles });
 }
 
-function findPathWithGlobCharacters(appPath: string): string[] {
-  return fs.statSync(appPath, { throwIfNoEntry: false })?.isFile() ? [appPath] : [];
+function findPathWithGlobCharacters(
+  appPath: string,
+  { onlyFiles }: { onlyFiles: boolean }
+): string[] {
+  const stats = fs.statSync(appPath, { throwIfNoEntry: false });
+  return stats && (stats.isFile() || !onlyFiles) ? [appPath] : [];
 }
 
 export function describeMissingApp(

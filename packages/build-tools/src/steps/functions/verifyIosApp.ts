@@ -77,7 +77,7 @@ export async function verifyIosAppAsync(
     expectedBuildNumber,
     logger,
   }: {
-    expectedSdk: string;
+    expectedSdk?: string;
     expectedIdentifier?: string;
     expectedBuildNumber?: string;
     logger: bunyan;
@@ -85,7 +85,7 @@ export async function verifyIosAppAsync(
 ): Promise<IosAppInfo> {
   const app = await readArtifactInfoAsync(archivePath);
   const { appIdentifier, sdk, appBuildVersion } = app;
-  if (sdk !== expectedSdk) {
+  if (expectedSdk && sdk !== expectedSdk) {
     throw new UserError(
       'IOS_ARTIFACT_PLATFORM_MISMATCH',
       `The build artifact "${path.basename(archivePath)}" was built for "${sdk}", but this build is for "${expectedSdk}". Check in the Xcode logs which app the scheme built.`
@@ -104,7 +104,9 @@ export async function verifyIosAppAsync(
       }. The build of the project does not use the number that EAS set; a build phase script or a preprocessed Info.plist file can cause this. To build with the number of the project, set "auto_increment: false".`
     );
   }
-  logger.info(`Verified "${path.basename(archivePath)}": ${appIdentifier}, built for ${sdk}.`);
+  logger.info(
+    `Verified "${path.basename(archivePath)}": ${appIdentifier}${sdk ? `, built for ${sdk}` : ''}.`
+  );
   return app;
 }
 

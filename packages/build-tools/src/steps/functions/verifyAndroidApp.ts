@@ -1,4 +1,4 @@
-import { Android, UserError } from '@expo/eas-build-job';
+import { Android, Builder, UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
@@ -16,6 +16,10 @@ import { AppMetadata } from './updateRemoteBuildMetadata';
 import { parseAaptOutput } from './updateResolvedVersion';
 import { throwIfToolDidNotFinish } from '../../utils/processes';
 import { AndroidArtifactType, detectAndroidArtifactTypeAsync } from '../utils/android/appArtifact';
+import {
+  CredentialsSettingTexts,
+  describeCredentialsSetting,
+} from '../utils/android/credentials/jobKeystore';
 
 interface ArtifactInfo extends AppMetadata {
   debuggable: boolean;
@@ -36,6 +40,12 @@ interface AabManifest {
 }
 
 type Distribution = NonNullable<Android.Job['distribution']>;
+
+interface VerifyAndroidAppTexts extends CredentialsSettingTexts {
+  howToSelectApplication: string;
+  keystore: string;
+  howToSignWithKeystore: string;
+}
 
 const ARTIFACT_TYPE_BY_DISTRIBUTION: Record<Distribution, AndroidArtifactType> = {
   store: 'aab',
@@ -99,13 +109,22 @@ export function createVerifyAndroidAppBuildFunction(): BuildFunction {
       BuildStepOutput.createProvider({ id: 'build_number', required: false }),
     ],
     fn: async (stepsCtx, { inputs, outputs }) => {
+      const distribution = inputs.distribution.value as Distribution;
       const [{ appName, appIdentifier, appVersion, appBuildVersion }] = await verifyAndroidAppAsync(
         {
           artifactPaths: (inputs.artifact_paths.value as string).split('\n').filter(Boolean),
-          distribution: inputs.distribution.value as Distribution,
+          distribution,
           expectedIdentifier: inputs.expected_identifier.value as string | undefined,
           expectedCertificateSha256: inputs.expected_certificate_sha256.value as string | undefined,
           expectedBuildNumber: inputs.expected_build_number.value as string | undefined,
+          texts: {
+            howToSelectApplication: `Set "gradle_command" to a task that names one module and one variant, such as ":app:${
+              distribution === 'store' ? 'bundle' : 'assemble'
+            }PaidRelease". To build another application, add a build job for it.`,
+            keystore: 'the keystore stored on EAS',
+            howToSignWithKeystore: HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE,
+            ...describeCredentialsSetting({ builder: Builder.GRADLE }),
+          },
           repositoryDirectory: stepsCtx.global.projectTargetDirectory,
           logger: stepsCtx.logger,
         }
@@ -124,18 +143,20 @@ export async function verifyAndroidAppAsync({
   expectedIdentifier,
   expectedCertificateSha256,
   expectedBuildNumber,
+  texts,
   repositoryDirectory,
   logger,
 }: {
   artifactPaths: string[];
-  distribution: Distribution;
+  distribution?: Distribution;
   expectedIdentifier?: string;
   expectedCertificateSha256?: string;
   expectedBuildNumber?: string;
+  texts: VerifyAndroidAppTexts;
   repositoryDirectory: string;
   logger: bunyan;
 }): Promise<ArtifactInfo[]> {
-  const expectedArtifactType = ARTIFACT_TYPE_BY_DISTRIBUTION[distribution];
+  const expectedArtifactType = distribution && ARTIFACT_TYPE_BY_DISTRIBUTION[distribution];
   const artifacts: Artifact[] = [];
   for (const artifactPath of artifactPaths) {
     const artifactName = path.relative(repositoryDirectory, artifactPath);
@@ -157,11 +178,7 @@ export async function verifyAndroidAppAsync({
       'ANDROID_ARTIFACTS_OF_SEVERAL_APPLICATIONS',
       `The build produced artifacts of more than one application: ${artifacts
         .map(({ name, info }) => `"${name}" (${info.appIdentifier})`)
-        .join(
-          ', '
-        )}. A build job builds one application. Set "gradle_command" to a task that names one module and one variant, such as ":app:${
-        expectedArtifactType === 'aab' ? 'bundle' : 'assemble'
-      }PaidRelease". To build another application, add a build job for it.`
+        .join(', ')}. A build job builds one application. ${texts.howToSelectApplication}`
     );
   }
   const [applicationIdentifier] = applicationIdentifiers;
@@ -173,7 +190,7 @@ export async function verifyAndroidAppAsync({
   }
 
   for (const artifact of artifacts) {
-    if (artifact.type !== expectedArtifactType) {
+    if (expectedArtifactType && artifact.type !== expectedArtifactType) {
       logger.warn(
         artifact.type === 'apk'
           ? `The build artifact "${artifact.name}" is an APK, and a build with "distribution: store" is expected to produce AABs. To build AABs only, set "gradle_command" to a bundle task, such as "bundleRelease". To build APKs, set "distribution: internal".`
@@ -190,22 +207,25 @@ export async function verifyAndroidAppAsync({
       if (certificateSha256s.length === 0) {
         throw new UserError(
           'ANDROID_ARTIFACT_SIGNATURE_NOT_VERIFIED',
-          `EAS could not verify a signature in the build artifact "${artifact.name}". ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
+          `EAS could not verify a signature in the build artifact "${artifact.name}". ${texts.howToSignWithKeystore}`
         );
       }
       if (!certificateSha256s.includes(expectedCertificateSha256)) {
         throw new UserError(
           'ANDROID_ARTIFACT_CERTIFICATE_MISMATCH',
-          `The build artifact "${artifact.name}" is signed with the certificate ${certificateSha256s.join(', ')} (SHA-256), and the certificate of the keystore stored on EAS is ${expectedCertificateSha256}. ${HOW_TO_SIGN_WITH_THE_STORED_KEYSTORE}`
+          `The build artifact "${artifact.name}" is signed with the certificate ${certificateSha256s.join(', ')} (SHA-256), and the certificate of ${texts.keystore} is ${expectedCertificateSha256}. ${texts.howToSignWithKeystore}`
         );
       }
     } else if (certificateSha256s.length === 0) {
+      const [requirement, otherOption] =
+        artifact.type === 'aab'
+          ? ['an AAB must be signed before it is uploaded to Google Play', '']
+          : [
+              'a device installs only an APK with a valid signature',
+              ', set "gradle_command" to a debug task such as "assembleDebug"',
+            ];
       logger.warn(
-        `EAS could not verify a signature in the build artifact "${artifact.name}", ${
-          artifact.type === 'aab'
-            ? 'and an AAB must be signed before it is uploaded to Google Play. With "credentials: none" the project signs the build: add a signing configuration to the build type'
-            : 'and a device installs only an APK with a valid signature. With "credentials: none" the project signs the build: add a signing configuration to the build type, set "gradle_command" to a debug task such as "assembleDebug"'
-        }, or set "credentials: remote" to sign with the keystore stored on EAS.`
+        `EAS could not verify a signature in the build artifact "${artifact.name}", and ${requirement}. With ${texts.settingWithoutCredentials} the project signs the build: add a signing configuration to the build type${otherOption}, or ${texts.howToUseKeystore}.`
       );
     }
     if (

@@ -77,6 +77,7 @@ import { createCollectAndroidEmulatorLogsBuildFunction } from './functions/colle
 import { createStartSandboxBuildFunction } from './functions/startSandbox';
 import { createCollectServeSimMetricsBuildFunction } from './functions/collectServeSimMetrics';
 import { createCollectServeSimNetworkCaptureBuildFunction } from './functions/collectServeSimNetworkCapture';
+import { createUploadAppBuildFunction } from './functions/uploadApp';
 import { createUploadArtifactBuildFunction } from './functions/uploadArtifact';
 import { createUploadDeviceRunSessionScreenRecordingsBuildFunction } from './functions/uploadDeviceRunSessionScreenRecordings';
 import { createUploadEmbeddedBundleBuildFunction } from './functions/uploadEmbeddedBundle';
@@ -198,7 +199,8 @@ export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
         createReserveBuildNumberBuildFunction(ctx),
         createSetBuildNumberBuildFunction(ctx),
         createXcodeBuildBuildFunction(),
-        createGradleBuildBuildFunction()
+        createGradleBuildBuildFunction(),
+        createUploadAppBuildFunction(ctx)
       );
     }
   }

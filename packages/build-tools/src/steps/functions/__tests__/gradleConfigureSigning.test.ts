@@ -3,6 +3,7 @@ import spawn from '@expo/spawn-async';
 import { BuildStep } from '@expo/steps';
 import { Client } from '@urql/core';
 import { vol } from 'memfs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
@@ -13,6 +14,7 @@ import {
 } from '../../../__tests__/utils/job';
 import { CustomBuildContext } from '../../../customBuildContext';
 import { resolveStoredAndroidKeystoreAsync } from '../../utils/android/credentials/storedKeystore';
+import { getSharedStepResults } from '../../utils/appBuild/results';
 import { createGradleConfigureSigningBuildFunction } from '../gradleConfigureSigning';
 
 jest.mock('@expo/spawn-async');
@@ -79,6 +81,9 @@ describe(createGradleConfigureSigningBuildFunction, () => {
     expect(properties).toContain('android.injected.signing.key.alias=upload');
     expect(properties).toContain('android.injected.signing.store.password=store-password');
     expect(addBuildLogMask).toHaveBeenCalledWith('store-password');
+    expect(getSharedStepResults(step.ctx.global).gradleCertificateSha256).toBe(
+      createHash('sha256').update('certificate').digest('hex')
+    );
     expect(step.ctx.logger.info).toHaveBeenCalledWith(
       expect.stringContaining(
         'Gradle signs the build with the key "upload" of the stored keystore.'

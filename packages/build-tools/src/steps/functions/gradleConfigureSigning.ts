@@ -8,6 +8,7 @@ import {
   findKeystoreOfJobAsync,
 } from '../utils/android/credentials/jobKeystore';
 import { resolveGradleUserHome } from '../utils/android/gradleUserHome';
+import { getSharedStepResults } from '../utils/appBuild/results';
 import { locateNativeProject, requireAndroidJob } from '../utils/appBuild/settings';
 
 const STEP_ID = 'eas/gradle_configure_signing';
@@ -22,7 +23,7 @@ export function createGradleConfigureSigningBuildFunction(
     __metricsId: STEP_ID,
     rejectsUnknownInputs: true,
     fn: async (stepsCtx, { env }) => {
-      const { logger } = stepsCtx;
+      const { global, logger } = stepsCtx;
       const job = requireAndroidJob(stepsCtx, STEP_ID);
       const keystore = await findKeystoreOfJobAsync(ctx.graphqlClient, job);
       if (!keystore) {
@@ -33,11 +34,12 @@ export function createGradleConfigureSigningBuildFunction(
         return;
       }
       const { projectDirectory } = locateNativeProject(stepsCtx, job);
-      await configureGradleSigningAsync(ctx, keystore, {
+      const { certificateSha256 } = await configureGradleSigningAsync(ctx, keystore, {
         gradleUserHome: resolveGradleUserHome(projectDirectory, env),
         env,
         logger,
       });
+      getSharedStepResults(global).gradleCertificateSha256 = certificateSha256;
     },
   });
 }
