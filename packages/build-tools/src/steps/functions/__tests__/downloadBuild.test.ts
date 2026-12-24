@@ -1,13 +1,23 @@
-import { SystemError, UserError } from '@expo/eas-build-job';
+jest.mock('node-fetch', () => {
+  const actual = jest.requireActual('node-fetch');
+  return {
+    __esModule: true,
+    ...actual,
+    default: jest.fn(),
+  };
+});
+
+import { ExpoError, SystemError, UserError } from '@expo/eas-build-job';
 import { createLogger } from '@expo/logger';
 import { Client, CombinedError } from '@urql/core';
-import fetch, { Response } from 'node-fetch';
+import fetch, { FetchError, Response } from 'node-fetch';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import timers from 'node:timers/promises';
+import { inspect } from 'node:util';
 import * as tar from 'tar';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
@@ -28,6 +38,7 @@ const FLAT_APP_INFO_PLIST_BASE64 =
   'YnBsaXN0MDDSAQIDBF8QEkNGQnVuZGxlRXhlY3V0YWJsZV8QE0NGQnVuZGxlUGFja2FnZVR5cGVXVGVzdEFwcFRBUFBMCA0iOEAAAAAAAAABAQAAAAAAAAAFAAAAAAAAAAAAAAAAAAAARQ==';
 
 const APPLICATION_ARCHIVE_URL = `https://expo.dev/artifacts/eas/${randomUUID()}.tar.gz`;
+const SIGNED_ARCHIVE_URL = 'https://storage.example.test/app.tar.gz?signature=secret';
 
 function createMockGraphqlClient({
   applicationArchiveUrl,
@@ -96,12 +107,8 @@ function createUndiciNetworkError(code: string): CombinedError {
   });
 }
 
-const { FetchError: ActualFetchError } = jest.requireActual(
-  'node-fetch'
-) as typeof import('node-fetch');
-
 function createSocketFetchError(url: string, code: string): Error {
-  return new ActualFetchError(`request to ${url} failed, reason: connect ${code}`, 'system', {
+  return new FetchError(`request to ${url} failed, reason: connect ${code}`, 'system', {
     code,
   } as any);
 }
@@ -215,7 +222,7 @@ describe('downloadBuild', () => {
   });
 
   it.each([404, 410, 429, 500])(
-    'identifies the application URL without credentials on HTTP %s',
+    'names only the host of the application URL on HTTP %s',
     async status => {
       useFakeBackoffTimers();
       const { Response: ActualResponse } =
@@ -233,7 +240,7 @@ describe('downloadBuild', () => {
         extensions: ['app'],
       });
 
-      const prefix = `Failed to download the archive at https://example.test/app.tar.gz (HTTP ${status})`;
+      const prefix = `Failed to download the archive at example.test (HTTP ${status})`;
       const unavailable = status === 404 || status === 410;
       const rejection = expect(download).rejects.toThrow(
         unavailable
@@ -245,7 +252,7 @@ describe('downloadBuild', () => {
         await fireBackoffTimersAsync(5);
       }
       await rejection;
-      await expect(download).rejects.not.toThrow(/password|secret|fragment/);
+      await expect(download).rejects.not.toThrow(/password|app\.tar\.gz|secret|fragment/);
       if (!unavailable) {
         await expect(download).rejects.toMatchObject({ name: 'ArchiveHttpError' });
       }
@@ -1345,30 +1352,30 @@ describe('downloadBuild', () => {
     expect(jest.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 
-  it('throws SystemError with the cause code after retrying a failing build archive request', async () => {
+  it('throws SystemError without the signed URL after retrying a failing build archive request', async () => {
     useFakeBackoffTimers();
+    const buildId = randomUUID();
     const graphqlClient = createMockGraphqlClient({
       applicationArchiveUrl: APPLICATION_ARCHIVE_URL,
     });
-    jest
-      .mocked(fetch)
-      .mockRejectedValue(createSocketFetchError(APPLICATION_ARCHIVE_URL, 'ETIMEDOUT'));
+    jest.mocked(fetch).mockRejectedValue(createSocketFetchError(SIGNED_ARCHIVE_URL, 'ETIMEDOUT'));
     const datadogLog = jest.spyOn(Datadog, 'log');
 
-    const promise = downloadBuildAsync({
+    const settled = downloadBuildAsync({
       logger: createLogger({ name: 'test' }),
-      buildId: randomUUID(),
+      buildId,
       graphqlClient,
       robotAccessToken: null,
       extensions: ['apk'],
-    });
-    const rejection = expect(promise).rejects.toBeInstanceOf(SystemError);
+    }).catch(error => error);
     await fireBackoffTimersAsync(5);
+    const error = await settled;
 
-    await rejection;
-    await expect(promise).rejects.toMatchObject({
-      message: `Could not download the application archive: request to ${APPLICATION_ARCHIVE_URL} failed, reason: connect ETIMEDOUT`,
-    });
+    expect(error).toBeInstanceOf(SystemError);
+    expect(error.message).toBe(
+      `Failed to download the application archive for build ${buildId} (ETIMEDOUT).`
+    );
+    expect(inspect(error)).not.toContain('secret');
     expect(jest.mocked(fetch)).toHaveBeenCalledTimes(6);
     expect(datadogLog).toHaveBeenCalledWith('download_build.archive_download failed on attempt 6', {
       event: 'network_retry',
@@ -1377,6 +1384,29 @@ describe('downloadBuild', () => {
       attempts: '6',
       code: 'ETIMEDOUT',
     });
+  });
+
+  it('throws SystemError without the signed URL when the build archive request redirects too often', async () => {
+    const buildId = randomUUID();
+    jest
+      .mocked(fetch)
+      .mockRejectedValue(
+        new FetchError(`maximum redirect reached at: ${SIGNED_ARCHIVE_URL}`, 'max-redirect')
+      );
+
+    const error = await downloadBuildAsync({
+      logger: createLogger({ name: 'test' }),
+      buildId,
+      graphqlClient: createMockGraphqlClient({ applicationArchiveUrl: APPLICATION_ARCHIVE_URL }),
+      robotAccessToken: null,
+      extensions: ['apk'],
+    }).catch(error => error);
+
+    expect(error).toBeInstanceOf(SystemError);
+    expect(error.message).toBe(
+      `Failed to download the application archive for build ${buildId} (max-redirect).`
+    );
+    expect(inspect(error)).not.toContain('secret');
   });
 
   function createBrokenBody(code: string): Readable {
@@ -1496,26 +1526,44 @@ describe('downloadBuild', () => {
     }
   );
 
-  it('rethrows the raw error of a failing user-supplied archive URL after the retries', async () => {
-    useFakeBackoffTimers();
-    const graphqlClient = createMockGraphqlClient({});
-    jest
-      .mocked(fetch)
-      .mockRejectedValue(createSocketFetchError(APPLICATION_ARCHIVE_URL, 'ENOTFOUND'));
+  it.each([
+    {
+      fetchError: createSocketFetchError(SIGNED_ARCHIVE_URL, 'ENOTFOUND'),
+      reason: 'ENOTFOUND',
+      attempts: 6,
+    },
+    {
+      fetchError: new FetchError(
+        `maximum redirect reached at: ${SIGNED_ARCHIVE_URL}`,
+        'max-redirect'
+      ),
+      reason: 'max-redirect',
+      attempts: 1,
+    },
+  ])(
+    'names only the host of a failing user-supplied archive URL on $reason',
+    async ({ fetchError, reason, attempts }) => {
+      useFakeBackoffTimers();
+      jest.mocked(fetch).mockRejectedValue(fetchError);
 
-    const promise = downloadBuildAsync({
-      logger: createLogger({ name: 'test' }),
-      applicationArchiveUrl: APPLICATION_ARCHIVE_URL,
-      graphqlClient,
-      robotAccessToken: null,
-      extensions: ['apk'],
-    });
-    const rejection = expect(promise).rejects.toBeInstanceOf(ActualFetchError);
-    await fireBackoffTimersAsync(5);
+      const settled = downloadBuildAsync({
+        logger: createLogger({ name: 'test' }),
+        applicationArchiveUrl: SIGNED_ARCHIVE_URL,
+        graphqlClient: createMockGraphqlClient({}),
+        robotAccessToken: null,
+        extensions: ['apk'],
+      }).catch(error => error);
+      await fireBackoffTimersAsync(attempts - 1);
+      const error = await settled;
 
-    await rejection;
-    expect(jest.mocked(fetch)).toHaveBeenCalledTimes(6);
-  });
+      expect(error).not.toBeInstanceOf(ExpoError);
+      expect(error.message).toBe(
+        `Failed to download the archive at storage.example.test (${reason}).`
+      );
+      expect(inspect(error)).not.toContain('app.tar.gz');
+      expect(jest.mocked(fetch)).toHaveBeenCalledTimes(attempts);
+    }
+  );
 
   it('skips AppleDouble and __MACOSX entries when extracting a .app archive', async () => {
     const archiveBuffer = await createTarGzBufferAsync({

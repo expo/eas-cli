@@ -1,11 +1,17 @@
 import chalk from 'chalk';
 
 import { printSubmissionError } from './errors';
+import { getSubmissionDetailsUrl } from './urls';
+import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import fetch from '../../fetch';
 import { SubmissionFragment, SubmissionStatus } from '../../graphql/generated';
-import Log from '../../log';
+import { SubmissionQuery } from '../../graphql/queries/SubmissionQuery';
+import Log, { link } from '../../log';
+
+const LOGS_FETCH_TIMEOUT_MS = 10_000;
 
 export async function displayLogsAsync(
+  graphqlClient: ExpoGraphqlClient,
   submission: SubmissionFragment,
   { verbose = false, moreSubmissions = false } = {}
 ): Promise<void> {
@@ -17,13 +23,28 @@ export async function displayLogsAsync(
     Log.error('Submission has been canceled');
   }
   if (printedUnknownError || verbose) {
-    await downloadAndPrintSubmissionLogsAsync(submission);
+    try {
+      await downloadAndPrintSubmissionLogsAsync(graphqlClient, submission.id);
+    } catch (err: any) {
+      // node-fetch's error messages include the signed log URL, so print the code or type instead.
+      Log.debug(`Failed to load submission logs: ${err.code ?? err.type ?? err.message}`);
+      Log.addNewLineIfNone();
+      Log.warn(
+        `Could not load the submission logs. View them on the submission page: ${link(
+          getSubmissionDetailsUrl(submission)
+        )}`
+      );
+    }
   }
 }
 
-async function downloadAndPrintSubmissionLogsAsync(submission: SubmissionFragment): Promise<void> {
-  for (const logFile of submission.logFiles) {
-    const response = await fetch(logFile);
+async function downloadAndPrintSubmissionLogsAsync(
+  graphqlClient: ExpoGraphqlClient,
+  submissionId: string
+): Promise<void> {
+  const logFileUrls = await SubmissionQuery.jobRunLogFileUrlsByIdAsync(graphqlClient, submissionId);
+  for (const logFileUrl of logFileUrls) {
+    const response = await fetch(logFileUrl, { timeout: LOGS_FETCH_TIMEOUT_MS });
     const logs = parseLogs(await response.text());
     Log.addNewLineIfNone();
     const prefix = chalk.blueBright('[logs] ');

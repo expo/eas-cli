@@ -11,7 +11,7 @@ import { Client, CombinedError } from '@urql/core';
 import contentDisposition from 'content-disposition';
 import { glob } from 'fast-glob';
 import { graphql } from 'gql.tada';
-import fetch from 'node-fetch';
+import fetch, { FetchError } from 'node-fetch';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -345,6 +345,10 @@ export async function downloadBuildAsync(
     path.join(os.tmpdir(), 'download_build-downloaded-')
   );
 
+  const source = params.buildId
+    ? `application archive for build ${params.buildId}`
+    : `archive at ${new URL(downloadUrl).host}`;
+
   signal?.throwIfAborted();
   let archivePath: string;
   let retryAt = 0;
@@ -365,10 +369,6 @@ export async function downloadBuildAsync(
             retryAt = performance.now() + parseRetryAfterMs(response.headers.get('retry-after'));
           }
           const textResult = await asyncResult(response.text());
-          const archiveUrl = new URL(downloadUrl);
-          const source = params.buildId
-            ? `application archive for build ${params.buildId}`
-            : `archive at ${archiveUrl.origin}${archiveUrl.pathname}`;
           if (response.status === 404 || response.status === 410) {
             throw new UserError(
               'EAS_DOWNLOAD_BUILD_ARCHIVE_UNAVAILABLE',
@@ -409,10 +409,14 @@ export async function downloadBuildAsync(
     );
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof FetchError) {
+      const messageWithoutUrl = `Failed to download the ${source} (${error.code ?? error.type}).`;
+      throw params.buildId ? new SystemError(messageWithoutUrl) : new Error(messageWithoutUrl);
+    }
     if (params.buildId && isRetryableArchiveDownloadError(error)) {
       const message =
         error instanceof ArchiveHttpError
-          ? `Failed to download the application archive for build ${params.buildId} (HTTP ${error.status}).`
+          ? `Failed to download the ${source} (HTTP ${error.status}).`
           : `Could not download the application archive: ${describeError(error)}`;
       throw new SystemError(message, { cause: error });
     }
