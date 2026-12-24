@@ -75,7 +75,7 @@ export async function runGradleBuildAsync(
   location: ProjectLocation,
   { gradleCommand, env, logger }: { gradleCommand: string; env: BuildStepEnv; logger: bunyan }
 ): Promise<void> {
-  await ensureGradleWrapperAsync(location, logger);
+  await ensureGradleWrapperAsync(location, { logger });
   try {
     await runGradleCommand({
       logger,

@@ -16,18 +16,14 @@ export function isWorkspace(projectFilePath: string): boolean {
 }
 
 export async function resolveProjectFilePathAsync({
-  projectDirectory,
-  baseDirectory,
-  repositoryDirectory,
   projectFile,
+  ...location
 }: ProjectLocation & { projectFile?: string }): Promise<string> {
+  const { projectDirectory, repositoryDirectory } = location;
   const fromRepositoryRoot = (absolutePath: string): string =>
     pathFromRepositoryRoot(repositoryDirectory, absolutePath);
   const searchedDirectory = `"${fromRepositoryRoot(projectDirectory)}" (a path from the repository root)`;
-  const howToSetProjectDirectory = describeHowToSetProjectDirectory({
-    baseDirectory,
-    repositoryDirectory,
-  });
+  const howToSetProjectDirectory = describeHowToSetProjectDirectory(location);
 
   if (projectFile) {
     if (![WORKSPACE_EXTENSION, PROJECT_EXTENSION].includes(path.extname(projectFile))) {

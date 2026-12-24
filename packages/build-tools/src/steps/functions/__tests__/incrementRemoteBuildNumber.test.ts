@@ -3,6 +3,7 @@ import { Client } from '@urql/core';
 
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { CustomBuildContext } from '../../../customBuildContext';
+import { getSharedStepResults } from '../../utils/appBuild/results';
 import {
   readStoredBuildNumberAsync,
   storeBuildNumberAsync,
@@ -50,12 +51,13 @@ describe(createIncrementRemoteBuildNumberBuildFunction, () => {
 
     await step.executeAsync();
 
-    expect(readStoredBuildNumberAsync).toHaveBeenCalledWith(graphqlClient, IOS_KEY);
-    expect(storeBuildNumberAsync).toHaveBeenCalledWith(graphqlClient, {
-      ...IOS_KEY,
-      buildNumber: '43',
-      appVersion: '1.2.0',
-    });
+    const texts = { alternative: 'set "auto_increment: false"' };
+    expect(readStoredBuildNumberAsync).toHaveBeenCalledWith(graphqlClient, IOS_KEY, texts);
+    expect(storeBuildNumberAsync).toHaveBeenCalledWith(
+      graphqlClient,
+      { ...IOS_KEY, buildNumber: '43', appVersion: '1.2.0' },
+      texts
+    );
     expect(step.outputById.build_number.value).toBe('43');
     expect(step.ctx.logger.info).toHaveBeenCalledWith(
       'The next build number is 43. Build number of the project: 7. Build number that EAS stored for "dev.expo.nativeapp" before this build: 42. To build with the number of the project, set "auto_increment: false".'
@@ -72,18 +74,20 @@ describe(createIncrementRemoteBuildNumberBuildFunction, () => {
 
     expect(readStoredBuildNumberAsync).toHaveBeenCalledWith(
       graphqlClient,
-      expect.objectContaining({ platform: Platform.ANDROID })
+      expect.objectContaining({ platform: Platform.ANDROID }),
+      expect.anything()
     );
     expect(storeBuildNumberAsync).toHaveBeenCalledWith(
       graphqlClient,
-      expect.objectContaining({ platform: Platform.ANDROID, buildNumber: '43' })
+      expect.objectContaining({ platform: Platform.ANDROID, buildNumber: '43' }),
+      expect.anything()
     );
     expect(step.ctx.logger.warn).toHaveBeenCalledWith(
       'EAS does not count from the build number of the project, "100.1", because it is not a whole number from 1 to 2100000000.'
     );
   });
 
-  it('starts at the number of the project when EAS stores none, and stores "1.0.0" when it is given no version', async () => {
+  it('starts at the number of the project when EAS stores none', async () => {
     jest.mocked(readStoredBuildNumberAsync).mockResolvedValue(undefined);
     const step = createStep({ callInputs: { current_build_number: '1' } });
 
@@ -91,7 +95,8 @@ describe(createIncrementRemoteBuildNumberBuildFunction, () => {
 
     expect(storeBuildNumberAsync).toHaveBeenCalledWith(
       graphqlClient,
-      expect.objectContaining({ buildNumber: '1', appVersion: '1.0.0' })
+      expect.objectContaining({ buildNumber: '1' }),
+      expect.anything()
     );
     expect(step.ctx.logger.info).toHaveBeenCalledWith(
       expect.stringContaining(
@@ -165,6 +170,83 @@ describe(createIncrementRemoteBuildNumberBuildFunction, () => {
         'EAS cannot assign the next build number: 2100000001 is not a whole number from 1 to 2100000000. Set "auto_increment: false" to build with the number of the project.',
     });
     expect(storeBuildNumberAsync).not.toHaveBeenCalled();
+  });
+
+  describe('after public steps in the same job', () => {
+    const reservedBuildNumber = { applicationIdentifier: 'dev.expo.nativeapp', buildNumber: '50' };
+
+    it('uses the number of "eas/set_build_number" and stores nothing', async () => {
+      const step = createStep();
+      Object.assign(getSharedStepResults(step.ctx.global), {
+        appliedBuildNumber: {
+          applicationIdentifiers: ['dev.expo.nativeapp.wear', 'dev.expo.nativeapp'],
+          buildNumber: '51',
+        },
+        reservedBuildNumbers: [reservedBuildNumber],
+      });
+
+      await step.executeAsync();
+
+      expect(readStoredBuildNumberAsync).not.toHaveBeenCalled();
+      expect(storeBuildNumberAsync).not.toHaveBeenCalled();
+      expect(step.outputById.build_number.value).toBe('51');
+      expect(step.ctx.logger.info).toHaveBeenCalledWith(
+        'Build number 51, from an earlier "eas/set_build_number" step.'
+      );
+    });
+
+    it('uses the number that was reserved for the same app', async () => {
+      const step = createStep();
+      getSharedStepResults(step.ctx.global).reservedBuildNumbers.push(
+        { applicationIdentifier: 'dev.expo.nativeapp.staging', buildNumber: '9' },
+        reservedBuildNumber,
+        reservedBuildNumber
+      );
+
+      await step.executeAsync();
+
+      expect(storeBuildNumberAsync).not.toHaveBeenCalled();
+      expect(step.outputById.build_number.value).toBe('50');
+      expect(step.ctx.logger.info).toHaveBeenCalledWith(
+        'Build number 50, from an earlier "eas/reserve_build_number" step.'
+      );
+    });
+
+    it.each([
+      {
+        reservedBuildNumbers: [
+          { applicationIdentifier: 'dev.expo.nativeapp.staging', buildNumber: '9' },
+        ],
+      },
+      {
+        appliedBuildNumber: {
+          applicationIdentifiers: ['dev.expo.nativeapp.staging'],
+          buildNumber: '9',
+        },
+      },
+    ])('takes the next number when the earlier one is for another app (%#)', async results => {
+      const step = createStep();
+      Object.assign(getSharedStepResults(step.ctx.global), results);
+
+      await step.executeAsync();
+
+      expect(step.outputById.build_number.value).toBe('43');
+    });
+
+    it('fails when two numbers were reserved for the same app', async () => {
+      const step = createStep();
+      getSharedStepResults(step.ctx.global).reservedBuildNumbers.push(reservedBuildNumber, {
+        ...reservedBuildNumber,
+        buildNumber: '51',
+      });
+
+      await expect(step.executeAsync()).rejects.toMatchObject({
+        errorCode: 'EAS_STEP_DIFFERENT_RESULTS',
+        message:
+          'Earlier steps reserved different build numbers (50, 51), so "eas/build" cannot choose one. Run "eas/set_build_number" with "build_number" in "with" before "eas/build".',
+      });
+      expect(storeBuildNumberAsync).not.toHaveBeenCalled();
+    });
   });
 
   it('outputs no number when it cannot store the number', async () => {

@@ -1,4 +1,4 @@
-import { Android, Platform } from '@expo/eas-build-job';
+import { Platform } from '@expo/eas-build-job';
 import assert from 'node:assert';
 
 import type { BuilderDefinition } from './builderDefinitions';
@@ -9,12 +9,13 @@ import { createSetGradleBuildNumberBuildFunction } from '../steps/functions/grad
 import { createIncrementRemoteBuildNumberBuildFunction } from '../steps/functions/incrementRemoteBuildNumber';
 import { createUpdateRemoteBuildMetadataBuildFunction } from '../steps/functions/updateRemoteBuildMetadata';
 import { createVerifyAndroidAppBuildFunction } from '../steps/functions/verifyAndroidApp';
+import { resolveBuilderGradleCommand } from '../steps/utils/android/gradle';
 
 export const gradleBuilderDefinition: BuilderDefinition = {
   getSteps(job, projectDirectory) {
     assert(job.platform === Platform.ANDROID, 'The Gradle builder builds Android jobs only.');
     const signsWithStoredKeystore = job.credentials === 'remote';
-    const gradleCommand = job.gradleCommand ?? resolveDefaultGradleTask(job);
+    const gradleCommand = resolveBuilderGradleCommand(job);
     return [
       { uses: 'eas/checkout' },
       ...(signsWithStoredKeystore
@@ -113,13 +114,3 @@ export const gradleBuilderDefinition: BuilderDefinition = {
     createUpdateRemoteBuildMetadataBuildFunction(ctx),
   ],
 };
-
-function resolveDefaultGradleTask({
-  distribution,
-  credentials,
-}: Pick<Android.Job, 'distribution' | 'credentials'>): string {
-  if (distribution === 'store') {
-    return 'bundleRelease';
-  }
-  return credentials === 'remote' ? 'assembleRelease' : 'assembleDebug';
-}

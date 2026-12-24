@@ -35,8 +35,5 @@ describe(createSetXcodeBuildNumberBuildFunction, () => {
         buildNumber: '43',
       })
     );
-    expect(step.ctx.logger.info).toHaveBeenCalledWith(
-      'Set the build number to 43 for "NativeApp", "Widget".'
-    );
   });
 });

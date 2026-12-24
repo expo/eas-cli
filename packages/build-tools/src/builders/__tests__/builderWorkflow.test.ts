@@ -8,6 +8,7 @@ import {
 } from '../../__tests__/utils/builderWorkflow';
 import { createTestBuildContext } from '../../__tests__/utils/context';
 import { createTestXcodeSimulatorJob } from '../../__tests__/utils/job';
+import { getSharedStepResults } from '../../steps/utils/appBuild/results';
 import { uploadJobOutputsToWwwAsync } from '../../utils/outputs';
 import { createBuilderWorkflowAsync, runBuilderWorkflowAsync } from '../builderWorkflow';
 
@@ -87,6 +88,19 @@ describe(createBuilderWorkflowAsync, () => {
       before: [],
       after: [expect.anything()],
     });
+  });
+
+  it('gives the steps of the job, of eas/build and of the hooks the same results of earlier steps', async () => {
+    const workflow = await createWorkflowAsync(
+      createJobWithSteps({
+        steps: [{ id: 'before', run: 'echo before' }, { uses: 'eas/build' }],
+        hooks: { after_checkout: [{ run: 'git submodule update --init' }] },
+      })
+    );
+
+    const steps = workflow.getExecutionOrderedSteps();
+    expect(steps.length).toBeGreaterThan(workflow.buildSteps.length);
+    expect(new Set(steps.map(step => getSharedStepResults(step.ctx.global))).size).toBe(1);
   });
 
   it('loads a local function that a step of the job uses from the project root', async () => {

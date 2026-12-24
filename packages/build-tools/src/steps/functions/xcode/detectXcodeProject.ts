@@ -179,7 +179,7 @@ export async function detectXcodeProjectAsync(
   if (watchOnlyAppContainer) {
     throw new UserError(
       'XCODE_UNSUPPORTED_WATCH_ONLY_APP',
-      `The scheme "${scheme.name}" builds a watch-only app: the watch app "${applicationTarget.name}" ships inside the target "${watchOnlyAppContainer.name}". The Xcode builder cannot build a watch-only app for a device, because it signs the watch app and not the target that it ships inside. To build this app for a device, archive it with Xcode.${
+      `The scheme "${scheme.name}" builds a watch-only app: the watch app "${applicationTarget.name}" ships inside the target "${watchOnlyAppContainer.name}". EAS cannot build a watch-only app for a device, because it signs the watch app and not the target that it ships inside. To build this app for a device, archive it with Xcode.${
         otherSchemeNames.length > 0
           ? ` To build another app, set "xcode_scheme" to its scheme. Other shared schemes: ${otherSchemeNames.join(', ')}.`
           : ''
@@ -272,7 +272,7 @@ export async function detectXcodeProjectAsync(
   }
 
   logger.info(
-    `Building the scheme "${scheme.name}" of "${path.basename(projectFilePath)}" for ${simulator ? `the ${platform.name} Simulator` : platform.name} with the build configuration "${buildConfiguration}".`
+    `Using the scheme "${scheme.name}" of "${path.basename(projectFilePath)}" for ${simulator ? `the ${platform.name} Simulator` : platform.name} with the build configuration "${buildConfiguration}".`
   );
   for (const { name, bundleIdentifier } of targets) {
     logger.info(`Target "${name}": ${bundleIdentifier}`);
@@ -451,7 +451,7 @@ function selectApplePlatform(
     const buildKind = simulator ? 'a simulator' : 'a device';
     throw new UserError(
       'XCODE_UNSUPPORTED_PLATFORM',
-      `${subject} cannot be built for ${buildKind} by the Xcode builder: the builder builds none of the platforms in its ${platformsSetting} for ${buildKind}. ${
+      `${subject} cannot be built for ${buildKind} by EAS: EAS builds none of the platforms in its ${platformsSetting} for ${buildKind}. ${
         otherSchemeNames.length > 0
           ? `Other shared schemes: ${otherSchemeNames.join(', ')}. Set "xcode_scheme" to the scheme of the app to build.`
           : 'Share the scheme of the app to build (Product > Scheme > Manage Schemes in Xcode) and commit the ".xcscheme" file.'
