@@ -16,8 +16,13 @@ initscript {
     }
 }
 
+// Keep the property so settings plugins and settingsEvaluated callbacks can still change the mode.
+def repositoriesMode
+
 // Configure plugin repositories globally - this runs before settings are evaluated
 gradle.beforeSettings { settings ->
+    repositoriesMode = settings.dependencyResolutionManagement.repositoriesMode
+
     settings.pluginManagement {
         repositories {
             maven {
@@ -61,15 +66,17 @@ allprojects {
             gradlePluginPortal()
         }
     }
-    repositories {
-        maven {
-            url '{{URL}}/artifactory/libs-release'
-            if (it.hasProperty("allowInsecureProtocol")) {
-                allowInsecureProtocol = true
+    if (repositoriesMode.get() == RepositoriesMode.PREFER_PROJECT) {
+        repositories {
+            maven {
+                url '{{URL}}/artifactory/libs-release'
+                if (it.hasProperty("allowInsecureProtocol")) {
+                    allowInsecureProtocol = true
+                }
             }
+            google()
+            mavenCentral()
         }
-        google()
-        mavenCentral()
     }
 }
 
