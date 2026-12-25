@@ -1,4 +1,5 @@
 import { BuildJob, ManagedArtifactType } from '@expo/eas-build-job';
+import { encode } from '@jridgewell/sourcemap-codec';
 import fs from 'fs-extra';
 import { vol } from 'memfs';
 
@@ -76,6 +77,44 @@ describe(maybeUploadSourceMapAsync.name, () => {
     const uploadedSourceMap = await fs.readJson('/workingdir/observe-source-maps/android.map');
     expect(uploadedSourceMap).not.toHaveProperty('sourcesContent');
     expect(uploadedSourceMap.sections[0].map).not.toHaveProperty('sourcesContent');
+  });
+
+  it('removes the parts of the source map that Observe does not use', async () => {
+    const sourceMap = {
+      version: 3,
+      sources: ['App.tsx', 'index.ts'],
+      names: ['first', 'second'],
+      // Columns 3 and 6 repeat the source position of column 0, and column 14 repeats the unmapped
+      // column 12.
+      mappings: encode([
+        [[0, 0, 4, 2, 0], [3, 0, 4, 2, 1], [6, 0, 4, 2], [9, 1, 4, 2], [12], [14], [16, 0, 4, 2]],
+      ]),
+    };
+    const finalSourceMapPath =
+      '/workingdir/build/android/app/build/generated/sourcemaps/react/release/index.android.bundle.map';
+    vol.fromJSON({
+      [finalSourceMapPath]: JSON.stringify({
+        ...sourceMap,
+        x_facebook_sources: [[{ names: ['<global>'], mappings: 'AAA' }], null],
+        x_google_ignoreList: [1],
+        x_hermes_function_offsets: { 0: [0, 6] },
+        sections: [{ offset: { line: 1, column: 0 }, map: sourceMap }],
+      }),
+    });
+    const { ctx } = createContext(enableSourceMapUpload(createTestAndroidJob()));
+
+    await maybeUploadSourceMapAsync(ctx);
+
+    const compactSourceMap = {
+      version: 3,
+      sources: ['App.tsx', 'index.ts'],
+      names: [],
+      mappings: encode([[[0, 0, 4, 2], [9, 1, 4, 2], [12], [16, 0, 4, 2]]]),
+    };
+    await expect(fs.readJson('/workingdir/observe-source-maps/android.map')).resolves.toEqual({
+      ...compactSourceMap,
+      sections: [{ offset: { line: 1, column: 0 }, map: compactSourceMap }],
+    });
   });
 
   it('does not guess when an Android build produces multiple final source maps', async () => {
