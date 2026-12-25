@@ -23,7 +23,7 @@ export type SourceMapSources = Partial<Record<SourceMapPlatform, SourceMapSource
  * Maximum size the EAS upload session accepts for a source map. Mirrors `maxSizeBytes` for
  * `GCS_EAS_UPDATE_SOURCE_MAPS` in the server's upload configuration.
  */
-export const MAX_SOURCE_MAP_SIZE_BYTES = 5 * 1024 * 1024;
+export const MAX_SOURCE_MAP_SIZE_BYTES = 20 * 1024 * 1024 - 1;
 
 export function isSourceMapPlatform(platform: string): platform is SourceMapPlatform {
   return SOURCE_MAP_PLATFORMS.includes(platform as SourceMapPlatform);
