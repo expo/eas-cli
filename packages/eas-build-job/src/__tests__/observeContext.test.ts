@@ -53,6 +53,34 @@ describe('Observe workflow context', () => {
     }
   );
 
+  it.each(['build', 'update'] as const)('preserves %s release metadata', type => {
+    const context = createContext();
+    const releaseContext = {
+      ...context,
+      observe: {
+        event: {
+          ...context.observe.event,
+          scope: 'release',
+          release: { type, id: '123e4567-e89b-42d3-a456-426614174003' },
+        },
+      },
+    };
+    expect(StaticWorkflowInterpolationContextZ.parse(releaseContext)).toEqual(releaseContext);
+  });
+
+  it.each([
+    { type: 'runtime', id: '123e4567-e89b-42d3-a456-426614174003' },
+    { type: 'update', id: 'not-a-uuid' },
+  ])('rejects malformed release metadata %j', release => {
+    const context = createContext();
+    expect(
+      StaticWorkflowInterpolationContextZ.safeParse({
+        ...context,
+        observe: { event: { ...context.observe.event, scope: 'release', release } },
+      }).success
+    ).toBe(false);
+  });
+
   it('rejects unknown Observe event types', () => {
     const context = createContext();
     expect(
