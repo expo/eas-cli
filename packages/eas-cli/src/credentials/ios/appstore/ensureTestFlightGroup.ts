@@ -8,6 +8,9 @@ import { confirmAsync } from '../../../prompts';
 // The name of the internal TestFlight group, this should probably never change.
 const AUTO_GROUP_NAME = 'Team (Expo)';
 
+type TestFlightUser = { email: string; firstName: string; lastName: string };
+type AddUsersResult = { success: boolean; addedEmails: string[] };
+
 /**
  * Ensure a TestFlight internal group with access to all builds exists for the app and has all admin users invited to it.
  * This allows users to instantly access their builds from TestFlight after it finishes processing.
@@ -123,12 +126,13 @@ async function addAllUsersToInternalGroupAsync(
   app: App
 ): Promise<void> {
   let emails = users
-    .filter(user => user.attributes.email)
     .map(user => ({
-      email: user.attributes.email!,
+      // The public API, which App Store Connect API keys use, returns the email only as `username`.
+      email: user.attributes.email ?? user.attributes.username ?? '',
       firstName: user.attributes.firstName ?? '',
       lastName: user.attributes.lastName ?? '',
-    }));
+    }))
+    .filter(user => user.email);
 
   const { betaTesters } = group.attributes;
   const existingEmails = betaTesters?.map(tester => tester.attributes.email).filter(Boolean) ?? [];
@@ -149,7 +153,48 @@ async function addAllUsersToInternalGroupAsync(
   Log.debug(`Adding ${emails.length} users to internal group: ${group.attributes.name}`);
   Log.debug(`Users: ${emails.map(user => user.email).join(', ')}`);
 
-  const data = await group.createBulkBetaTesterAssignmentsAsync(emails);
+  // The public API does not have the bulk request.
+  const { success, addedEmails } = app.context.token
+    ? await addUsersOneByOneAsync(group, emails)
+    : await addUsersInBulkAsync(group, emails);
+
+  if (!success) {
+    const groupUrl = await getTestFlightGroupUrlAsync(group, app);
+
+    Log.error(
+      `Unable to add all admins to TestFlight group "${
+        group.attributes.name
+      }". You can add them manually in App Store Connect. ${groupUrl ?? ''}`
+    );
+  } else {
+    Log.log(`TestFlight access enabled for: ` + addedEmails.join(', '));
+    // TODO: When we have more TestFlight functionality, we can link to it from here.
+  }
+}
+
+async function addUsersOneByOneAsync(
+  group: BetaGroup,
+  users: TestFlightUser[]
+): Promise<AddUsersResult> {
+  const addedEmails: string[] = [];
+  for (const user of users) {
+    try {
+      await group.createBetaTesterAsync(user);
+      addedEmails.push(user.email);
+    } catch (error: any) {
+      Log.error(
+        `Error adding user ${user.email} to TestFlight group "${group.attributes.name}": ${error.message}`
+      );
+    }
+  }
+  return { success: addedEmails.length === users.length, addedEmails };
+}
+
+async function addUsersInBulkAsync(
+  group: BetaGroup,
+  users: TestFlightUser[]
+): Promise<AddUsersResult> {
+  const data = await group.createBulkBetaTesterAssignmentsAsync(users);
 
   const success = data.attributes.betaTesters.every(tester => {
     if (tester.assignmentResult === 'FAILED') {
@@ -174,24 +219,8 @@ async function addAllUsersToInternalGroupAsync(
     return true;
   });
 
-  if (!success) {
-    const groupUrl = await getTestFlightGroupUrlAsync(group, app);
-
-    Log.error(
-      `Unable to add all admins to TestFlight group "${
-        group.attributes.name
-      }". You can add them manually in App Store Connect. ${groupUrl ?? ''}`
-    );
-  } else {
-    Log.log(
-      `TestFlight access enabled for: ` +
-        data.attributes.betaTesters
-          .map(tester => tester.email)
-          .filter(Boolean)
-          .join(', ')
-    );
-    // TODO: When we have more TestFlight functionality, we can link to it from here.
-  }
+  const addedEmails = data.attributes.betaTesters.flatMap(tester => tester.email || []);
+  return { success, addedEmails };
 }
 
 async function getTestFlightGroupUrlAsync(group: BetaGroup, app: App): Promise<string | null> {
