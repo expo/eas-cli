@@ -379,6 +379,79 @@ describe(pushSandboxBundleBranchAsync, () => {
     });
   });
 
+  it('pushes a bundle in which each changed file matches a pattern of `allowedPaths`', async () => {
+    const { remote, repositoryUrl, sandbox, baseCommitHash } = createFixture();
+    commitFile(sandbox, 'src/screens/Home.tsx', 'export {};\n');
+    commitFile(sandbox, 'src/.env.example', 'API_URL=\n');
+    commitFile(sandbox, 'packages/ui/index.ts', 'export {};\n');
+    const headCommitHash = commitFile(sandbox, 'README.md', 'fixed\n');
+    const bundlePath = createBundle(sandbox, 'fix.bundle', `${baseCommitHash}..fix/crash`);
+
+    await pushSandboxBundleBranchAsync({
+      logger,
+      bundlePath,
+      repositoryUrl,
+      baseCommitHash,
+      branch: 'agent/fix',
+      allowedPaths: ['src/**', 'packages/*/index.ts', '*.md'],
+    });
+
+    expect(listRemoteBranches(remote)).toEqual({
+      'agent/fix': headCommitHash,
+      main: baseCommitHash,
+    });
+  });
+
+  it.each([
+    ['is in a different directory', ['src/**'], 'docs/guide.md'],
+    ['is deeper than a pattern with one `*`', ['*.md', 'src/*'], 'src/screens/Home.tsx'],
+    ['matches only a negated pattern, which is not supported', ['!docs/**'], 'README.md'],
+    ['matches only a pattern with a leading slash', ['/src/**'], 'src/index.ts'],
+  ])(
+    'rejects a bundle in which a commit changes a file that %s, also when a later commit reverts it',
+    async (_, allowedPaths, file) => {
+      const { remote, repositoryUrl, sandbox, baseCommitHash } = createFixture();
+      commitFile(sandbox, file, 'changed\n');
+      git(sandbox, 'revert', '--no-edit', 'HEAD');
+      commitFile(sandbox, 'src/allowed.ts', 'export {};\n');
+      const bundlePath = createBundle(sandbox, 'fix.bundle', `${baseCommitHash}..fix/crash`);
+
+      const error = await pushSandboxBundleBranchAsync({
+        logger,
+        bundlePath,
+        repositoryUrl,
+        baseCommitHash,
+        branch: 'agent/fix',
+        allowedPaths: [...allowedPaths, 'src/allowed.ts'],
+      }).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect((error as UserError).errorCode).toBe('EAS_PUSH_SANDBOX_BRANCH_FILES_NOT_ALLOWED');
+      expect((error as UserError).message).toContain(JSON.stringify(file));
+      expect((error as UserError).message).not.toContain('src/allowed.ts');
+      expect(listRemoteBranches(remote)).toEqual({ main: baseCommitHash });
+    }
+  );
+
+  it('rejects EAS workflow files that `allowedPaths` matches', async () => {
+    const { remote, repositoryUrl, sandbox, baseCommitHash } = createFixture();
+    commitFile(sandbox, '.eas/workflows/deploy.yml', 'name: Deploy\n');
+    const bundlePath = createBundle(sandbox, 'fix.bundle', `${baseCommitHash}..fix/crash`);
+
+    await expectUserErrorAsync(
+      pushSandboxBundleBranchAsync({
+        logger,
+        bundlePath,
+        repositoryUrl,
+        baseCommitHash,
+        branch: 'agent/fix',
+        allowedPaths: ['**'],
+      }),
+      'EAS_PUSH_SANDBOX_BRANCH_EAS_WORKFLOW_FILES_CHANGED'
+    );
+    expect(listRemoteBranches(remote)).toEqual({ main: baseCommitHash });
+  });
+
   it.each(['refs/heads/agent/fix', '-agent', 'agent..fix', 'agent fix', ''])(
     'rejects the branch name %p',
     async branch => {
