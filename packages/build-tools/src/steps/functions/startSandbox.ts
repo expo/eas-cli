@@ -1,7 +1,7 @@
 import { ArchiveSourceType, SystemError, UserError } from '@expo/eas-build-job';
 import { BuildFunction, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
 
-import { stripRepositoryCredentialsAsync } from '../../common/git';
+import { configureGlobalGitIdentityAsync, stripRepositoryCredentialsAsync } from '../../common/git';
 import { CustomBuildContext } from '../../customBuildContext';
 import { withLogPhaseAsync } from '../../utils/logPhase';
 import { startSandboxDaemonAsync } from '../utils/sandboxDaemon';
@@ -26,6 +26,16 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
         id: 'max_duration_seconds',
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
+      }),
+      BuildStepInput.createProvider({
+        id: 'git_user_name',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
+      BuildStepInput.createProvider({
+        id: 'git_user_email',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
     ],
     fn: async (stepCtx, { inputs, signal, env }) => {
@@ -53,6 +63,23 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
             ? ctx.projectTargetDirectory
             : ctx.projectSourceDirectory,
         });
+      }
+
+      const gitUserName = inputs.git_user_name?.value;
+      const gitUserEmail = inputs.git_user_email?.value;
+      if (isNonEmptyString(gitUserName) && isNonEmptyString(gitUserEmail)) {
+        try {
+          await configureGlobalGitIdentityAsync({ name: gitUserName, email: gitUserEmail, env });
+        } catch (err) {
+          stepCtx.logger.warn(
+            { err },
+            'Failed to set the default git identity. The identity in the sandbox can be missing or incomplete, so set user.name and user.email before you run git commit.'
+          );
+        }
+      } else if (gitUserName !== undefined || gitUserEmail !== undefined) {
+        stepCtx.logger.warn(
+          'Skipped the default git identity, because it needs both git_user_name and git_user_email, and neither can be empty. The sandbox starts without one.'
+        );
       }
 
       const daemon = await startSandboxDaemonAsync({
@@ -100,6 +127,10 @@ export function createStartSandboxBuildFunction(ctx: CustomBuildContext): BuildF
       }
     },
   });
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value !== '';
 }
 
 async function waitForCompletionAsync(signal: AbortSignal): Promise<void> {
