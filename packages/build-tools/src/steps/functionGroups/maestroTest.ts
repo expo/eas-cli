@@ -36,6 +36,8 @@ export function createEasMaestroTestFunctionGroup(
       }),
     ],
     createBuildStepsFromFunctionGroupCall: (globalCtx, { inputs }) => {
+      // Resolved input values reach commands through step env, never through the command text.
+      // A step interpolates its command again when it runs, and bash evaluates the result.
       const steps: BuildStep[] = [
         createInstallMaestroBuildFunction().createBuildStepFromFunctionCall(globalCtx),
       ];
@@ -52,12 +54,13 @@ export function createEasMaestroTestFunctionGroup(
           new BuildStep(globalCtx, {
             id: BuildStep.getNewId(),
             displayName: `Install app to Simulator`,
+            env: { __MAESTRO_APP_SEARCH_PATH: `${searchPath}` },
             command: `
               # shopt -s nullglob is necessary not to try to install
               # SEARCH_PATH literally if there are no matching files.
               shopt -s nullglob
 
-              SEARCH_PATH="${searchPath}"
+              SEARCH_PATH="$__MAESTRO_APP_SEARCH_PATH"
               FILES_FOUND=false
 
               for APP_PATH in $SEARCH_PATH; do
@@ -87,6 +90,7 @@ export function createEasMaestroTestFunctionGroup(
                   callInputs: {
                     system_image_package,
                   },
+                  interpolableInputIds: [],
                 }
               : undefined
           )
@@ -99,6 +103,7 @@ export function createEasMaestroTestFunctionGroup(
           new BuildStep(globalCtx, {
             id: BuildStep.getNewId(),
             displayName: `Install app to Emulator`,
+            env: { __MAESTRO_APP_SEARCH_PATH: `${searchPath}` },
             command: `
               # shopt -s globstar is necessary to add /**/ support
               shopt -s globstar
@@ -106,7 +111,7 @@ export function createEasMaestroTestFunctionGroup(
               # SEARCH_PATH literally if there are no matching files.
               shopt -s nullglob
 
-              SEARCH_PATH="${searchPath}"
+              SEARCH_PATH="$__MAESTRO_APP_SEARCH_PATH"
               FILES_FOUND=false
 
               for APP_PATH in $SEARCH_PATH; do
@@ -136,7 +141,8 @@ export function createEasMaestroTestFunctionGroup(
             id: BuildStep.getNewId(),
             ifCondition: '${ always() }',
             displayName: `maestro test ${flowPath}`,
-            command: `maestro test ${flowPath}`,
+            env: { __MAESTRO_FLOW_PATH: flowPath },
+            command: 'maestro test "$__MAESTRO_FLOW_PATH"',
           })
         );
       }
