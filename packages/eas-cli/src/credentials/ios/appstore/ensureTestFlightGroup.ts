@@ -1,6 +1,7 @@
-import { App, BetaGroup, Session, User, UserRole } from '@expo/apple-utils';
+import { App, BetaGroup, BetaTester, Session, User, UserRole } from '@expo/apple-utils';
 
 import { isAppleError } from './ensureAppExists';
+import { isNonInteractiveByDefault } from '../../../commandUtils/flags';
 import Log from '../../../log';
 import { ora } from '../../../ora';
 import { confirmAsync } from '../../../prompts';
@@ -28,18 +29,40 @@ export async function ensureTestFlightGroupExistsAsync(
   if (groups.length > 0) {
     Log.debug(`Found ${groups.length} TestFlight groups`);
     Log.debug('Skipping creating a new TestFlight group');
+    await warnIfOnlyAutoGroupIsEmptyAsync(groups, app);
     return;
   }
+
+  // Load the admins first, so that a failed request does not leave an empty group behind.
+  const users = await User.getAsync(app.context);
+  const admins = users.filter(user => user.attributes.roles?.includes(UserRole.ADMIN));
 
   const group = await ensureInternalGroupAsync({
     app,
     groups,
     nonInteractive,
   });
-  const users = await User.getAsync(app.context);
-  const admins = users.filter(user => user.attributes.roles?.includes(UserRole.ADMIN));
 
-  await addAllUsersToInternalGroupAsync(group, admins, app);
+  // CI logs can be public, and `eas submit` is not in non-interactive mode there by default.
+  const showEmails = !nonInteractive && !isNonInteractiveByDefault();
+  await addAllUsersToInternalGroupAsync(group, admins, app, { showEmails });
+}
+
+/**
+ * Only warn, because someone may have removed the testers from the group on purpose.
+ */
+async function warnIfOnlyAutoGroupIsEmptyAsync(groups: BetaGroup[], app: App): Promise<void> {
+  const [group] = groups;
+  if (
+    groups.length === 1 &&
+    group.attributes.name === AUTO_GROUP_NAME &&
+    group.attributes.betaTesters?.length === 0
+  ) {
+    const groupUrl = await getTestFlightGroupUrlAsync(group, app);
+    Log.warn(
+      `TestFlight group "${AUTO_GROUP_NAME}" has no testers. You can add them in App Store Connect. ${groupUrl}`
+    );
+  }
 }
 
 async function ensureInternalGroupAsync({
@@ -123,7 +146,8 @@ async function ensureInternalGroupAsync({
 async function addAllUsersToInternalGroupAsync(
   group: BetaGroup,
   users: User[],
-  app: App
+  app: App,
+  { showEmails }: { showEmails: boolean }
 ): Promise<void> {
   let emails = users
     .map(user => ({
@@ -133,6 +157,14 @@ async function addAllUsersToInternalGroupAsync(
       lastName: user.attributes.lastName ?? '',
     }))
     .filter(user => user.email);
+
+  if (!emails.length) {
+    const groupUrl = await getTestFlightGroupUrlAsync(group, app);
+    Log.warn(
+      `No team admins were found to add to TestFlight group "${group.attributes.name}". You can add testers in App Store Connect. ${groupUrl}`
+    );
+    return;
+  }
 
   const { betaTesters } = group.attributes;
   const existingEmails = betaTesters?.map(tester => tester.attributes.email).filter(Boolean) ?? [];
@@ -155,8 +187,8 @@ async function addAllUsersToInternalGroupAsync(
 
   // The public API does not have the bulk request.
   const { success, addedEmails } = app.context.token
-    ? await addUsersOneByOneAsync(group, emails)
-    : await addUsersInBulkAsync(group, emails);
+    ? await addUsersOneByOneAsync(group, emails, { showEmails })
+    : await addUsersInBulkAsync(group, emails, { showEmails });
 
   if (!success) {
     const groupUrl = await getTestFlightGroupUrlAsync(group, app);
@@ -164,35 +196,79 @@ async function addAllUsersToInternalGroupAsync(
     Log.error(
       `Unable to add all admins to TestFlight group "${
         group.attributes.name
-      }". You can add them manually in App Store Connect. ${groupUrl ?? ''}`
+      }". You can add them manually in App Store Connect. ${groupUrl}`
     );
   } else {
-    Log.log(`TestFlight access enabled for: ` + addedEmails.join(', '));
+    Log.log(
+      showEmails
+        ? `TestFlight access enabled for: ${addedEmails.join(', ')}`
+        : `TestFlight access enabled for ${addedEmails.length} team ${addedEmails.length === 1 ? 'admin' : 'admins'}`
+    );
     // TODO: When we have more TestFlight functionality, we can link to it from here.
   }
 }
 
+function logAddUserError(
+  group: BetaGroup,
+  email: string | null,
+  reason: string,
+  { showEmails }: { showEmails: boolean }
+): void {
+  Log.error(
+    `Error adding ${showEmails ? `user ${email}` : 'a user'} to TestFlight group "${group.attributes.name}": ${reason}`
+  );
+}
+
 async function addUsersOneByOneAsync(
   group: BetaGroup,
-  users: TestFlightUser[]
+  users: TestFlightUser[],
+  { showEmails }: { showEmails: boolean }
 ): Promise<AddUsersResult> {
   const addedEmails: string[] = [];
+  const failures: { email: string; error: Error }[] = [];
   for (const user of users) {
     try {
       await group.createBetaTesterAsync(user);
       addedEmails.push(user.email);
     } catch (error: any) {
-      Log.error(
-        `Error adding user ${user.email} to TestFlight group "${group.attributes.name}": ${error.message}`
-      );
+      failures.push({ email: user.email, error });
     }
   }
-  return { success: addedEmails.length === users.length, addedEmails };
+
+  if (!failures.length) {
+    return { success: true, addedEmails };
+  }
+
+  // Apple also rejects users who are already in the group, for example when a request is retried.
+  const groupEmails = await getTesterEmailsAsync(group);
+  let success = true;
+  for (const { email, error } of failures) {
+    if (groupEmails.has(email.toLowerCase())) {
+      addedEmails.push(email);
+    } else {
+      success = false;
+      logAddUserError(group, email, error.message, { showEmails });
+    }
+  }
+  return { success, addedEmails };
+}
+
+async function getTesterEmailsAsync(group: BetaGroup): Promise<Set<string>> {
+  try {
+    const testers = await BetaTester.getAsync(group.context, {
+      query: { filter: { betaGroups: [group.id] } },
+    });
+    return new Set(testers.flatMap(tester => tester.attributes.email?.toLowerCase() ?? []));
+  } catch (error) {
+    Log.debug('Failed to get the testers of the TestFlight group', error);
+    return new Set();
+  }
 }
 
 async function addUsersInBulkAsync(
   group: BetaGroup,
-  users: TestFlightUser[]
+  users: TestFlightUser[],
+  { showEmails }: { showEmails: boolean }
 ): Promise<AddUsersResult> {
   const data = await group.createBulkBetaTesterAssignmentsAsync(users);
 
@@ -206,9 +282,7 @@ async function addUsersInBulkAsync(
           return true;
         }
         for (const error of tester.errors) {
-          Log.error(
-            `Error adding user ${tester.email} to TestFlight group "${group.attributes.name}": ${error.key}`
-          );
+          logAddUserError(group, tester.email, error.key, { showEmails });
         }
       }
       return false;
@@ -223,7 +297,7 @@ async function addUsersInBulkAsync(
   return { success, addedEmails };
 }
 
-async function getTestFlightGroupUrlAsync(group: BetaGroup, app: App): Promise<string | null> {
+async function getTestFlightGroupUrlAsync(group: BetaGroup, app: App): Promise<string> {
   if (group.context.providerId) {
     try {
       const session = await Session.getSessionForProviderIdAsync(group.context.providerId);
@@ -234,7 +308,8 @@ async function getTestFlightGroupUrlAsync(group: BetaGroup, app: App): Promise<s
       Log.debug('Failed to get session for provider ID', error);
     }
   }
-  return null;
+  // There is no session with an App Store Connect API key.
+  return `https://appstoreconnect.apple.com/apps/${app.id}/testflight`;
 }
 
 async function pollRetryAsync<T>(
