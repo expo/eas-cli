@@ -50,6 +50,7 @@ describe(maybeUploadSourceMapAsync.name, () => {
         mappings: '',
         sections: [
           {
+            sourcesContent: ['section customer source'],
             map: {
               version: 3,
               sources: ['nested.ts'],
@@ -59,6 +60,7 @@ describe(maybeUploadSourceMapAsync.name, () => {
             },
           },
         ],
+        x_custom: { bundles: [{ sourcesContent: ['custom customer source'] }] },
       }),
       [`${finalSourceMapPath.slice(0, -4)}.packager.map`]: JSON.stringify({ version: 3 }),
       [`${finalSourceMapPath.slice(0, -4)}.compiler.map`]: JSON.stringify({ version: 3 }),
@@ -74,9 +76,12 @@ describe(maybeUploadSourceMapAsync.name, () => {
       },
       logger: ctx.logger,
     });
-    const uploadedSourceMap = await fs.readJson('/workingdir/observe-source-maps/android.map');
-    expect(uploadedSourceMap).not.toHaveProperty('sourcesContent');
-    expect(uploadedSourceMap.sections[0].map).not.toHaveProperty('sourcesContent');
+    const uploadedSourceMap = await fs.readFile(
+      '/workingdir/observe-source-maps/android.map',
+      'utf8'
+    );
+    expect(uploadedSourceMap).not.toContain('sourcesContent');
+    expect(uploadedSourceMap).not.toContain('customer source');
   });
 
   it('removes the parts of the source map that Observe does not use', async () => {
@@ -85,9 +90,14 @@ describe(maybeUploadSourceMapAsync.name, () => {
       sources: ['App.tsx', 'index.ts'],
       names: ['first', 'second'],
       // Columns 3 and 6 repeat the source position of column 0, and column 14 repeats the unmapped
-      // column 12.
+      // column 12. The second line starts with the last source position of the first line, which it
+      // must keep.
       mappings: encode([
         [[0, 0, 4, 2, 0], [3, 0, 4, 2, 1], [6, 0, 4, 2], [9, 1, 4, 2], [12], [14], [16, 0, 4, 2]],
+        [
+          [0, 0, 4, 2],
+          [5, 0, 4, 2],
+        ],
       ]),
     };
     const finalSourceMapPath =
@@ -109,12 +119,38 @@ describe(maybeUploadSourceMapAsync.name, () => {
       version: 3,
       sources: ['App.tsx', 'index.ts'],
       names: [],
-      mappings: encode([[[0, 0, 4, 2], [9, 1, 4, 2], [12], [16, 0, 4, 2]]]),
+      mappings: encode([[[0, 0, 4, 2], [9, 1, 4, 2], [12], [16, 0, 4, 2]], [[0, 0, 4, 2]]]),
     };
     await expect(fs.readJson('/workingdir/observe-source-maps/android.map')).resolves.toEqual({
       ...compactSourceMap,
       sections: [{ offset: { line: 1, column: 0 }, map: compactSourceMap }],
     });
+  });
+
+  it('warns instead of decoding mappings that are too large', async () => {
+    vol.fromJSON({
+      '/workingdir/observe-source-maps/main.jsbundle.map': JSON.stringify({
+        version: 3,
+        sources: ['App.tsx'],
+        names: [],
+        mappings: ';'.repeat(40 * 1024 * 1024 + 1),
+      }),
+    });
+    const { ctx, uploadArtifact } = createContext(enableSourceMapUpload(createTestIosJob()));
+    const markBuildPhaseHasWarnings = jest.spyOn(ctx, 'markBuildPhaseHasWarnings');
+
+    await expect(maybeUploadSourceMapAsync(ctx)).resolves.toBeUndefined();
+
+    expect(uploadArtifact).not.toHaveBeenCalled();
+    expect(markBuildPhaseHasWarnings).toHaveBeenCalled();
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      {
+        err: expect.objectContaining({
+          message: expect.stringContaining('The source map is too large to upload'),
+        }),
+      },
+      'Failed to upload source map.'
+    );
   });
 
   it('does not guess when an Android build produces multiple final source maps', async () => {
