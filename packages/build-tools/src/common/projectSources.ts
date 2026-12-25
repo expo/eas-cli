@@ -1,5 +1,5 @@
 import downloadFile from '@expo/downloader';
-import { ArchiveSourceType, Job, SystemError } from '@expo/eas-build-job';
+import { ArchiveSourceType, Env, Job, SystemError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
 import spawn from '@expo/turtle-spawn';
@@ -256,9 +256,12 @@ async function uploadProjectMetadataAsync(
   }
 }
 
-async function fetchProjectArchiveSourceAsync(
-  ctx: BuildContext<Job>
-): Promise<ProjectArchiveSource> {
+export async function fetchProjectArchiveSourceAsync(ctx: {
+  job: Job;
+  env: Env;
+  logger: bunyan;
+  expoApiV2BaseUrl?: string;
+}): Promise<ProjectArchiveSource> {
   const sandboxWorkerApi = getSandboxWorkerApi(ctx);
   if (sandboxWorkerApi) {
     return await sandboxWorkerApi.getProjectArchiveSourceAsync({
