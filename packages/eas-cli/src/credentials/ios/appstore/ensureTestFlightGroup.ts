@@ -54,10 +54,16 @@ export async function ensureTestFlightGroupExistsAsync(
 async function warnIfOnlyAutoGroupIsEmptyAsync(groups: BetaGroup[], app: App): Promise<void> {
   const [group] = groups;
   if (
-    groups.length === 1 &&
-    group.attributes.name === AUTO_GROUP_NAME &&
-    group.attributes.betaTesters?.length === 0
+    groups.length !== 1 ||
+    group.attributes.name !== AUTO_GROUP_NAME ||
+    group.attributes.betaTesters?.length
   ) {
+    return;
+  }
+
+  // The groups response may leave the testers out, so request them before warning.
+  const testers = await getTestersAsync(group);
+  if (testers?.length === 0) {
     const groupUrl = await getTestFlightGroupUrlAsync(group, app);
     Log.warn(
       `TestFlight group "${AUTO_GROUP_NAME}" has no testers. You can add them in App Store Connect. ${groupUrl}`
@@ -214,9 +220,10 @@ function logAddUserError(
   reason: string,
   { showEmails }: { showEmails: boolean }
 ): void {
-  Log.error(
-    `Error adding ${showEmails ? `user ${email}` : 'a user'} to TestFlight group "${group.attributes.name}": ${reason}`
-  );
+  const user = showEmails ? `user ${email}` : 'a user';
+  // The reason can come from Apple's response, which may repeat the submitted email.
+  const safeReason = showEmails ? reason : reason.replace(/\S+@\S+/g, '<hidden>');
+  Log.error(`Error adding ${user} to TestFlight group "${group.attributes.name}": ${safeReason}`);
 }
 
 async function addUsersOneByOneAsync(
@@ -240,7 +247,8 @@ async function addUsersOneByOneAsync(
   }
 
   // Apple also rejects users who are already in the group, for example when a request is retried.
-  const groupEmails = await getTesterEmailsAsync(group);
+  const testers = await getTestersAsync(group);
+  const groupEmails = new Set(testers?.map(tester => tester.attributes.email?.toLowerCase()));
   let success = true;
   for (const { email, error } of failures) {
     if (groupEmails.has(email.toLowerCase())) {
@@ -253,15 +261,15 @@ async function addUsersOneByOneAsync(
   return { success, addedEmails };
 }
 
-async function getTesterEmailsAsync(group: BetaGroup): Promise<Set<string>> {
+/** Returns `null` when the request fails, because the testers are only used to improve the output. */
+async function getTestersAsync(group: BetaGroup): Promise<BetaTester[] | null> {
   try {
-    const testers = await BetaTester.getAsync(group.context, {
+    return await BetaTester.getAsync(group.context, {
       query: { filter: { betaGroups: [group.id] } },
     });
-    return new Set(testers.flatMap(tester => tester.attributes.email?.toLowerCase() ?? []));
   } catch (error) {
     Log.debug('Failed to get the testers of the TestFlight group', error);
-    return new Set();
+    return null;
   }
 }
 

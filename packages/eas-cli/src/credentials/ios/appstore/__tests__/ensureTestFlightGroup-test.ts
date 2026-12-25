@@ -62,7 +62,7 @@ function mockUser(attributes: Partial<User['attributes']>): User {
 
 function mockBulkResult(
   group: Partial<BetaGroup>,
-  betaTesters: { email: string; assignmentResult: string }[]
+  betaTesters: { email: string; assignmentResult: string; errors?: { key: string }[] }[]
 ): void {
   jest.mocked(group.createBulkBetaTesterAssignmentsAsync!).mockResolvedValue({
     attributes: { betaTesters },
@@ -125,6 +125,28 @@ describe(ensureTestFlightGroupExistsAsync, () => {
     expect(Log.log).toHaveBeenCalledWith('TestFlight access enabled for: admin@example.com');
   });
 
+  it('does not show emails in non-interactive mode', async () => {
+    const createdGroup = mockGroup({ hasAccessToAllBuilds: true });
+    const app = mockApp({ groups: [], createdGroup });
+    jest.mocked(User.getAsync).mockResolvedValue([mockUser({ email: 'admin@example.com' })]);
+
+    mockBulkResult(createdGroup, [{ email: 'admin@example.com', assignmentResult: 'ASSIGNED' }]);
+    await ensureTestFlightGroupExistsAsync(app, { nonInteractive: true });
+    expect(Log.log).toHaveBeenCalledWith('TestFlight access enabled for 1 team admin');
+
+    mockBulkResult(createdGroup, [
+      {
+        email: 'admin@example.com',
+        assignmentResult: 'FAILED',
+        errors: [{ key: 'Halliday.tester.invalid' }],
+      },
+    ]);
+    await ensureTestFlightGroupExistsAsync(app, { nonInteractive: true });
+    expect(Log.error).toHaveBeenCalledWith(
+      'Error adding a user to TestFlight group "Team (Expo)": Halliday.tester.invalid'
+    );
+  });
+
   it('uses the username of an admin without an email', async () => {
     const createdGroup = mockGroup({ hasAccessToAllBuilds: true });
     mockBulkResult(createdGroup, [{ email: 'apple-id@example.com', assignmentResult: 'ASSIGNED' }]);
@@ -166,9 +188,15 @@ describe(ensureTestFlightGroupExistsAsync, () => {
       attributes: { ...emptyGroup.attributes!, ...attributes },
     });
 
-    it('warns when the only group is the automatic one and it has no testers', async () => {
-      await ensureTestFlightGroupExistsAsync(mockApp({ groups: [emptyGroup] }));
+    it.each([
+      ['an empty list of testers', emptyGroup],
+      ['no list of testers', withAttributes({ betaTesters: undefined })],
+    ])('warns when the only group is the automatic one and has %s', async (_description, group) => {
+      await ensureTestFlightGroupExistsAsync(mockApp({ groups: [group] }));
 
+      expect(BetaTester.getAsync).toHaveBeenCalledWith(expect.anything(), {
+        query: { filter: { betaGroups: ['group-id'] } },
+      });
       expect(Log.warn).toHaveBeenCalledWith(
         'TestFlight group "Team (Expo)" has no testers. You can add them in App Store Connect. https://appstoreconnect.apple.com/apps/1234567890/testflight'
       );
@@ -176,11 +204,29 @@ describe(ensureTestFlightGroupExistsAsync, () => {
 
     it.each([
       ['has testers', [withAttributes({ betaTesters: [{} as BetaTester] })]],
-      ['has unknown testers', [withAttributes({ betaTesters: undefined })]],
       ['has another name', [withAttributes({ name: 'QA' })]],
       ['is not the only group', [emptyGroup, withAttributes({ name: 'QA' })]],
     ])('does not warn when the group %s', async (_description, groups) => {
       await ensureTestFlightGroupExistsAsync(mockApp({ groups }));
+
+      expect(BetaTester.getAsync).not.toHaveBeenCalled();
+      expect(Log.warn).not.toHaveBeenCalled();
+    });
+
+    it('does not warn when the request for the testers returns some', async () => {
+      jest.mocked(BetaTester.getAsync).mockResolvedValue([{ attributes: {} } as BetaTester]);
+
+      await ensureTestFlightGroupExistsAsync(
+        mockApp({ groups: [withAttributes({ betaTesters: undefined })] })
+      );
+
+      expect(Log.warn).not.toHaveBeenCalled();
+    });
+
+    it('does not warn when the request for the testers fails', async () => {
+      jest.mocked(BetaTester.getAsync).mockRejectedValue(new Error('Forbidden'));
+
+      await ensureTestFlightGroupExistsAsync(mockApp({ groups: [emptyGroup] }));
 
       expect(Log.warn).not.toHaveBeenCalled();
     });
@@ -256,6 +302,20 @@ describe(ensureTestFlightGroupExistsAsync, () => {
       );
     });
 
+    it('reports the original error when the testers of the group cannot be loaded', async () => {
+      const createdGroup = mockGroup({ hasAccessToAllBuilds: true });
+      jest
+        .mocked(createdGroup.createBetaTesterAsync!)
+        .mockRejectedValueOnce(new Error('Tester(s) cannot be assigned'));
+      jest.mocked(BetaTester.getAsync).mockRejectedValue(new Error('Forbidden'));
+
+      await ensureTestFlightGroupExistsAsync(mockApp({ groups: [], createdGroup, context }));
+
+      expect(Log.error).toHaveBeenCalledWith(
+        'Error adding user first@example.com to TestFlight group "Team (Expo)": Tester(s) cannot be assigned'
+      );
+    });
+
     it.each([
       ['in non-interactive mode', { nonInteractive: true, isNonInteractiveByDefault: false }],
       ['in CI without the flag', { nonInteractive: false, isNonInteractiveByDefault: true }],
@@ -270,13 +330,15 @@ describe(ensureTestFlightGroupExistsAsync, () => {
       expect(Log.log).toHaveBeenCalledWith('TestFlight access enabled for 2 team admins');
 
       const failingGroup = mockGroup({ hasAccessToAllBuilds: true });
-      jest.mocked(failingGroup.createBetaTesterAsync!).mockRejectedValue(new Error('Failed'));
+      jest
+        .mocked(failingGroup.createBetaTesterAsync!)
+        .mockRejectedValue(new Error('The tester "First@example.com" cannot be assigned'));
       await ensureTestFlightGroupExistsAsync(
         mockApp({ groups: [], createdGroup: failingGroup, context }),
         { nonInteractive }
       );
       expect(Log.error).toHaveBeenCalledWith(
-        'Error adding a user to TestFlight group "Team (Expo)": Failed'
+        'Error adding a user to TestFlight group "Team (Expo)": The tester <hidden> cannot be assigned'
       );
 
       const messages = [Log.log, Log.warn, Log.error].flatMap(fn => jest.mocked(fn).mock.calls);
