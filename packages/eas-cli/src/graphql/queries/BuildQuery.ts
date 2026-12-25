@@ -13,6 +13,8 @@ import {
   BuildsWithFingerprintByIdQueryVariables,
   BuildsWithSubmissionsByIdQuery,
   BuildsWithSubmissionsByIdQueryVariables,
+  LatestBuildOnAppQuery,
+  LatestBuildOnAppQueryVariables,
   ViewBuildsOnAppQuery,
   ViewBuildsOnAppQueryVariables,
 } from '../generated';
@@ -125,6 +127,38 @@ export const BuildQuery = {
     );
 
     return data.builds.byId;
+  },
+  async latestBuildOnAppAsync(
+    graphqlClient: ExpoGraphqlClient,
+    variables: LatestBuildOnAppQueryVariables
+  ): Promise<BuildFragment | undefined> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<LatestBuildOnAppQuery, LatestBuildOnAppQueryVariables>(
+          gql`
+            query LatestBuildOnApp($appId: String!, $filter: BuildFilterInput!) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  buildsPaginated(first: 1, filter: $filter) {
+                    edges {
+                      node {
+                        id
+                        ...BuildFragment
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ${print(BuildFragmentNode)}
+          `,
+          variables,
+          { requestPolicy: 'network-only', additionalTypenames: ['Build'] }
+        )
+        .toPromise()
+    );
+    return data.app?.byId.buildsPaginated.edges[0]?.node;
   },
   async viewBuildsOnAppAsync(
     graphqlClient: ExpoGraphqlClient,
