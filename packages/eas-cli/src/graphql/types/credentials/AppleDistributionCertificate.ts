@@ -15,6 +15,8 @@ export const AppleDistributionCertificateFragmentNode = gql`
     developerPortalIdentifier
     validityNotBefore
     validityNotAfter
+    revokedAt
+    revocationReason
     updatedAt
     appleTeam {
       id

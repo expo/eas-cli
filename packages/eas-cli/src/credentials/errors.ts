@@ -46,3 +46,11 @@ export class AndroidPackageNotDefinedError extends Error {
     super(message ?? 'android.package needs to be defined in your app.json/app.config.js file');
   }
 }
+
+export class RevokedDistributionCertificateNonInteractiveError extends Error {
+  constructor(revocationMessage: string) {
+    super(
+      `${revocationMessage} Run "eas credentials" or this command again in interactive mode to set up a new distribution certificate.`
+    );
+  }
+}
