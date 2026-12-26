@@ -1,4 +1,4 @@
-import { UserError } from '@expo/eas-build-job';
+import { SystemError, UserError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
 import {
@@ -248,6 +248,14 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.STRING,
       }),
+      // An AVD of the VM image with a Quick Boot snapshot. The step starts it by name and creates
+      // no device, so it ignores device_name, device_identifier, lcd_* and system_image_package.
+      // It makes one start attempt. With device-logcat in log_sources, the emulator cold boots.
+      BuildStepInput.createProvider({
+        id: 'snapshot_device_name',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
       BuildStepInput.createProvider({
         id: 'system_image_package',
         required: false,
@@ -299,12 +307,23 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
           'experimental_emulator_capture_version supports one emulator. Remove it, or set count to 1.'
         );
       }
+      // An empty value means that the input is not set.
+      const snapshotDeviceName =
+        (inputs.snapshot_device_name.value as AndroidVirtualDeviceName | undefined) || undefined;
+      if (snapshotDeviceName && count > 1) {
+        throw new UserError(
+          'EAS_ANDROID_EMULATOR_INVALID_INPUT',
+          'snapshot_device_name supports one emulator. Remove it, or set count to 1.'
+        );
+      }
       const logSources = parseLogSourcesInput(inputs.log_sources.value, {
         runtimePlatform: global.runtimePlatform,
         fallback: ALL_ANDROID_EMULATOR_LOG_SOURCES,
       });
       const systemImagePackage = `${inputs.system_image_package.value}`;
-      validateAndroidSystemImagePackage(systemImagePackage);
+      if (!snapshotDeviceName) {
+        validateAndroidSystemImagePackage(systemImagePackage);
+      }
       if (emulatorCaptureVersion) {
         // Marks the request for the session step, which rejects session types that cannot use
         // the capture. The mark does not depend on the install, so the rejection does not either.
@@ -327,6 +346,7 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
       const { serialId, emulatorPromise, shouldAdjustAnimationScale, emulatorCaptureSocketPath } =
         await startAndroidEmulatorAsync({
           deviceName,
+          snapshotDeviceName,
           systemImagePackage,
           // We can cast because allowedValueTypeName validated this is a string.
           deviceIdentifier: inputs.device_identifier.value as AndroidDeviceName | undefined,
@@ -457,10 +477,12 @@ export function createStartAndroidEmulatorBuildFunction(ctx: CustomBuildContext)
 
 /**
  * Checks the host, installs the system image, then creates and starts one emulator and
- * waits until it is ready, with retries.
+ * waits until it is ready, with retries. With `snapshotDeviceName`, it starts that AVD of the VM
+ * image instead, in one attempt, and installs and creates nothing.
  */
 export async function startAndroidEmulatorAsync({
-  deviceName,
+  deviceName: requestedDeviceName,
+  snapshotDeviceName,
   systemImagePackage,
   deviceIdentifier,
   lcdWidth,
@@ -474,6 +496,8 @@ export async function startAndroidEmulatorAsync({
   onUnexpectedExit,
 }: {
   deviceName: AndroidVirtualDeviceName;
+  /** An AVD of the VM image with a Quick Boot snapshot. The emulator starts it as it is. */
+  snapshotDeviceName?: AndroidVirtualDeviceName;
   systemImagePackage: string;
   deviceIdentifier?: AndroidDeviceName;
   lcdWidth?: number;
@@ -494,7 +518,9 @@ export async function startAndroidEmulatorAsync({
   /** The capture agent's socket, when the emulator preloads the agent on the expected serial. */
   emulatorCaptureSocketPath?: string;
 }> {
-  validateAndroidSystemImagePackage(systemImagePackage);
+  if (!snapshotDeviceName) {
+    validateAndroidSystemImagePackage(systemImagePackage);
+  }
 
   if (env.EAS_NO_EMULATOR_HOST_SUPPORT_CHECK !== '1') {
     await assertAndroidEmulatorHostSupportAsync({ env });
@@ -504,13 +530,30 @@ export async function startAndroidEmulatorAsync({
     );
   }
 
-  try {
-    const availableDevices = await AndroidEmulatorUtils.getAvailableDevicesAsync({ env });
-    logger.info(`Available Android devices:\n- ${availableDevices.join(`\n- `)}`);
-  } catch (error) {
-    logger.info('Failed to list available Android devices.', error);
-  } finally {
-    logger.info('');
+  const deviceName = snapshotDeviceName ?? requestedDeviceName;
+  if (snapshotDeviceName) {
+    // The emulator loads the snapshot because the session arguments have no -no-snapshot-load.
+    const snapshotPath = `${env.HOME}/.android/avd/${snapshotDeviceName}.avd/snapshots/default_boot`;
+    if (!fs.existsSync(snapshotPath)) {
+      throw new SystemError(
+        `The VM image has no Quick Boot snapshot of the AVD ${snapshotDeviceName} (${snapshotPath}).`
+      );
+    }
+    logger.info(`Starting ${snapshotDeviceName} from its Quick Boot snapshot in the VM image.`);
+    if (logCapture.sources.includes('device-logcat')) {
+      logger.info(
+        `The log sources include device-logcat. The emulator cannot load the snapshot with -logcat, so it cold boots ${snapshotDeviceName}.`
+      );
+    }
+  } else {
+    try {
+      const availableDevices = await AndroidEmulatorUtils.getAvailableDevicesAsync({ env });
+      logger.info(`Available Android devices:\n- ${availableDevices.join(`\n- `)}`);
+    } catch (error) {
+      logger.info('Failed to list available Android devices.', error);
+    } finally {
+      logger.info('');
+    }
   }
 
   const shouldAdjustAnimationScale =
@@ -525,7 +568,9 @@ export async function startAndroidEmulatorAsync({
 
   const localEgress = await resolveAndroidEmulatorLocalEgressAsync();
 
-  await installAndroidSystemImageAsync({ systemImagePackage, env, logger });
+  if (!snapshotDeviceName) {
+    await installAndroidSystemImageAsync({ systemImagePackage, env, logger });
+  }
 
   // expo-device-hub gets the job env and finds the agent sockets in `<tmpdir>/expo-emulator-capture`,
   // where Node's os.tmpdir() applies this rule to that env. On EAS, TMPDIR is not set.
@@ -537,11 +582,13 @@ export async function startAndroidEmulatorAsync({
   let serialId = null;
   // Set by the attempt that starts; the cast keeps the type wide after the retry callback.
   let captureLaunch = undefined as { consolePort: number; socketPath: string } | undefined;
+  // No retry in snapshot mode: a failed start can leave an emulator process that the
+  // worker cannot wait for, and the next attempt must not start the same AVD before it exits.
+  const maxAttempts = snapshotDeviceName ? 1 : ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS.length;
   await retryAsync(
     async attemptCount => {
       const timeoutMs = ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS[attemptCount];
       const attempt = attemptCount + 1;
-      const maxAttempts = ANDROID_STARTUP_ATTEMPT_TIMEOUT_MS.length;
       const attemptSuffix = attempt > 1 ? ` (attempt ${attempt}/${maxAttempts})` : '';
       let attemptSerialId = null;
       // An exit during a start attempt fails that attempt, which is cleaned up and retried, so
@@ -549,17 +596,19 @@ export async function startAndroidEmulatorAsync({
       let attemptSucceeded = false;
 
       try {
-        logger.info(`Creating emulator device${attemptSuffix}.`);
-        await AndroidEmulatorUtils.createAsync({
-          deviceName,
-          systemImagePackage,
-          deviceIdentifier: deviceIdentifier ?? null,
-          lcdWidth: lcdWidth ?? null,
-          lcdHeight: lcdHeight ?? null,
-          lcdDensity: lcdDensity ?? null,
-          env,
-          logger,
-        });
+        if (!snapshotDeviceName) {
+          logger.info(`Creating emulator device${attemptSuffix}.`);
+          await AndroidEmulatorUtils.createAsync({
+            deviceName,
+            systemImagePackage,
+            deviceIdentifier: deviceIdentifier ?? null,
+            lcdWidth: lcdWidth ?? null,
+            lcdHeight: lcdHeight ?? null,
+            lcdDensity: lcdDensity ?? null,
+            env,
+            logger,
+          });
+        }
 
         logger.info(`Starting emulator device${attemptSuffix}.`);
         // expo-device-hub finds the capture agent's socket by the serial, so the console port,
@@ -624,7 +673,13 @@ export async function startAndroidEmulatorAsync({
       } catch (err) {
         logger.warn({ err }, `${deviceName} failed to start on attempt ${attempt}/${maxAttempts}.`);
         try {
-          if (err instanceof AndroidEmulatorExitedError) {
+          if (snapshotDeviceName) {
+            // Snapshot mode has one attempt. Stop only the emulator that this attempt started,
+            // and keep the AVD of the image.
+            if (attemptSerialId && !(err instanceof AndroidEmulatorExitedError)) {
+              await AndroidEmulatorUtils.stopAsync({ serialId: attemptSerialId, env });
+            }
+          } else if (err instanceof AndroidEmulatorExitedError) {
             await AndroidEmulatorUtils.deleteAsync({
               deviceName,
               env,
@@ -651,7 +706,7 @@ export async function startAndroidEmulatorAsync({
     {
       logger,
       retryOptions: {
-        retries: ANDROID_STARTUP_RETRIES_COUNT,
+        retries: maxAttempts - 1,
         retryIntervalMs: 1_000,
       },
       shouldRetry: isRetryableEmulatorStartupError,
