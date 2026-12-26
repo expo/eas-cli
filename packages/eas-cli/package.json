@@ -125,6 +125,7 @@
     "sandbox-cli-detector": "0.2.0",
     "semver": "7.5.4",
     "set-interval-async": "3.0.3",
+    "signal-exit": "^3.0.3",
     "slash": "3.0.0",
     "tar": "7.5.22",
     "tar-stream": "3.1.7",
