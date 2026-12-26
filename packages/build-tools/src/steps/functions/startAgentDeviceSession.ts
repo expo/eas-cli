@@ -92,6 +92,11 @@ export function createStartAgentDeviceSessionBuildFunction(
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.JSON,
       }),
+      BuildStepInput.createProvider({
+        id: 'local_egress',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+      }),
       // Device. On iOS a Simulator name, on Android an AVD hardware profile.
       BuildStepInput.createProvider({
         id: 'device_identifier',
@@ -167,6 +172,13 @@ export function createStartAgentDeviceSessionBuildFunction(
       const sessionEnv = getAgentDeviceRemoteSessionEnvOrThrow(stepEnv);
       const childEnv = omitNgrokAuthtoken(stepEnv);
       const useAim = inputs.use_aim?.value === true;
+      const localEgress = inputs.local_egress?.value === true;
+      if (localEgress && !useAim) {
+        throw new UserError(
+          'EAS_AIM_LOCAL_EGRESS',
+          'The local_egress boot input requires use_aim.'
+        );
+      }
       if (useAim) {
         if (warm) {
           throw new UserError(
@@ -174,12 +186,13 @@ export function createStartAgentDeviceSessionBuildFunction(
             'Use eas/start_agent_device_session for AIM. Warm sessions require an iOS Simulator.'
           );
         }
-        await validateAimWorkerAsync(runtimePlatform);
+        await validateAimWorkerAsync(runtimePlatform, localEgress);
         signal?.throwIfAborted();
       }
       const aim = useAim
         ? {
             artifacts: AimArtifactsSchema.parse(inputs.aim_artifacts.value),
+            localEgress,
             reservation: await reserveAimAsync(global, childEnv),
           }
         : undefined;

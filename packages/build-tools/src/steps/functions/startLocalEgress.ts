@@ -1,10 +1,19 @@
 import { type bunyan } from '@expo/logger';
-import { BuildFunction, BuildRuntimePlatform } from '@expo/steps';
+import {
+  BuildFunction,
+  BuildRuntimePlatform,
+  BuildStepInput,
+  BuildStepInputValueTypeName,
+} from '@expo/steps';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { startAndroidLocalEgressAsync } from '../utils/androidLocalEgress';
+import {
+  type LocalEgressRelay,
+  startAndroidLocalEgressAsync,
+  startLocalEgressRelayAsync,
+} from '../utils/androidLocalEgress';
 import {
   CHISEL_VERSION,
   LOCAL_EGRESS_HANDOFF_PATH,
@@ -81,9 +90,9 @@ function awaitLocalEgressAcquisitionAsync<T>(
  * at boot. Startup supplies proxy variables for gRPC/libcurl and the guard that
  * refuses connections bypassing the proxy. Serve-sim-owned startup passes this
  * boot configuration to serve-sim.
- * On Linux it starts the Android emulator relay and fence instead; see
- * androidLocalEgress.ts. The shared session cleanup releases the resources
- * started here when the session ends, with a job finalizer as a fallback.
+ * Linux starts the Android emulator relay and fence. AIM on macOS starts the
+ * relay and applies the guard in its own runtime. The session or job finalizer
+ * releases the resources started here.
  */
 export function createStartLocalEgressBuildFunction(): BuildFunction {
   return new BuildFunction({
@@ -92,7 +101,18 @@ export function createStartLocalEgressBuildFunction(): BuildFunction {
     name: 'Start local egress',
     __metricsId: 'eas/start_local_egress',
     supportedRuntimePlatforms: [BuildRuntimePlatform.DARWIN, BuildRuntimePlatform.LINUX],
-    fn: async ({ logger, global }, { env: stepEnv, signal }) => {
+    inputProviders: [
+      BuildStepInput.createProvider({
+        id: 'use_aim',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.BOOLEAN,
+      }),
+    ],
+    fn: async ({ logger, global }, { env: stepEnv, inputs, signal }) => {
+      const useAim = inputs.use_aim?.value === true;
+      if (useAim && global?.runtimePlatform !== BuildRuntimePlatform.DARWIN) {
+        throw new Error('AIM local egress requires a macOS worker.');
+      }
       const ngrokTunnelDomain = getNgrokTunnelDomainOrThrow(stepEnv);
       const ngrokAuthtoken = getNgrokAuthtokenOrThrow(stepEnv);
       const env = omitNgrokAuthtoken(stepEnv);
@@ -101,30 +121,35 @@ export function createStartLocalEgressBuildFunction(): BuildFunction {
       let server: DetachedProcessHandle | undefined;
       let tunnel: NgrokTunnelHandle | undefined;
       let android: { stopAsync: () => Promise<void> } | undefined;
+      let aimRelay: LocalEgressRelay | undefined;
       let finishSetup!: () => void;
       const setupFinished = new Promise<void>(resolve => {
         finishSetup = resolve;
       });
       // Register before acquisition. Cancellation ends setup promptly; pending
       // SDK calls retain their own late-result disposal handlers.
-      const lifetimeSignal = registerLocalEgressResources(async () => {
-        await setupFinished;
-        const results = await Promise.allSettled([
-          Promise.resolve().then(() => stopLocalEgressGuardRelaysAsync(logger)),
-          Promise.resolve().then(() => android?.stopAsync()),
-          Promise.resolve().then(() => tunnel?.stopAsync()),
-          Promise.resolve().then(() => server?.stopAsync()),
-        ]);
-        for (const result of results) {
-          if (result.status === 'rejected') {
-            logger.warn({ err: result.reason }, 'Could not stop a local egress resource.');
+      const lifetimeSignal = registerLocalEgressResources(
+        async () => {
+          await setupFinished;
+          const results = await Promise.allSettled([
+            Promise.resolve().then(() => stopLocalEgressGuardRelaysAsync(logger)),
+            Promise.resolve().then(() => android?.stopAsync()),
+            Promise.resolve().then(() => aimRelay?.stopAsync()),
+            Promise.resolve().then(() => tunnel?.stopAsync()),
+            Promise.resolve().then(() => server?.stopAsync()),
+          ]);
+          for (const result of results) {
+            if (result.status === 'rejected') {
+              logger.warn({ err: result.reason }, 'Could not stop a local egress resource.');
+            }
           }
-        }
-        await Promise.all([
-          fs.promises.rm(LOCAL_EGRESS_HANDOFF_PATH, { force: true }),
-          workDir ? fs.promises.rm(workDir, { recursive: true, force: true }) : undefined,
-        ]);
-      });
+          await Promise.all([
+            fs.promises.rm(LOCAL_EGRESS_HANDOFF_PATH, { force: true }),
+            workDir ? fs.promises.rm(workDir, { recursive: true, force: true }) : undefined,
+          ]);
+        },
+        nextLogger => aimRelay?.setLogger(nextLogger)
+      );
       const startupSignal = signal ? AbortSignal.any([signal, lifetimeSignal]) : lifetimeSignal;
 
       try {
@@ -145,7 +170,11 @@ export function createStartLocalEgressBuildFunction(): BuildFunction {
         const authfilePath = path.join(workDir, 'authfile.json');
         await fs.promises.writeFile(
           authfilePath,
-          createChiselAuthfileContents({ ...credentials, port: LOCAL_EGRESS_PROXY_PORT }),
+          createChiselAuthfileContents({
+            ...credentials,
+            port: LOCAL_EGRESS_PROXY_PORT,
+            proxyOnly: useAim,
+          }),
           { encoding: 'utf8', mode: 0o600 }
         );
         startupSignal.throwIfAborted();
@@ -177,6 +206,29 @@ export function createStartLocalEgressBuildFunction(): BuildFunction {
           logger
         );
         startupSignal.throwIfAborted();
+
+        if (useAim) {
+          aimRelay = await startLocalEgressRelayAsync({
+            upstreamPort: LOCAL_EGRESS_PROXY_PORT,
+            logger,
+            unwrapEmulatorConnect: false,
+          });
+          startupSignal.throwIfAborted();
+          await writeLocalEgressHandoffAsync({
+            url: tunnel.url,
+            token: credentials.password,
+            fingerprint: started.fingerprint,
+            port: LOCAL_EGRESS_PROXY_PORT,
+            platform: 'android',
+            runtime: 'aim',
+          });
+          startupSignal.throwIfAborted();
+          logger.info(
+            'Local egress relay started for AIM. Proxy-aware HTTP(S) and WebSocket requests ' +
+              'use the relay and fail until the EAS CLI egress client connects.'
+          );
+          return;
+        }
 
         if (isAndroid) {
           if (server.pid === undefined) {

@@ -178,6 +178,17 @@ describe('local egress configuration', () => {
 });
 
 describe(getLoopbackForwardPlan, () => {
+  it('keeps loopback allow entries on the proxy in AIM', () => {
+    expect(
+      getLoopbackForwardPlan(
+        ['localhost:8081', '192.168.1.20:8081'],
+        8899,
+        AppPlatform.Android,
+        true
+      )
+    ).toEqual({ ports: [], skipped: ['localhost:8081'] });
+  });
+
   it('forwards unprivileged localhost and 127.0.0.1 ports once each, in order', () => {
     expect(
       getLoopbackForwardPlan(

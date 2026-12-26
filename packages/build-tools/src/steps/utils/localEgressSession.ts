@@ -4,6 +4,7 @@ import {
   buildEgressRemoteConfigFields,
   monitorLocalEgressAsync,
   readLocalEgressHandoffAsync,
+  rebindLocalEgressResources,
   stopLocalEgressResourcesAsync,
 } from './localEgress';
 import { rebindLocalEgressGuardRelays } from './localEgressGuard';
@@ -47,6 +48,7 @@ export async function uploadRemoteSessionConfigWithLocalEgressAsync({
     // Guard refusals from here on show up under this step in the job log,
     // alongside the monitor's reports, instead of under the boot step.
     rebindLocalEgressGuardRelays(options.logger);
+    rebindLocalEgressResources(options.logger);
     options.logger.info(
       'Local egress: waiting for the EAS CLI egress client to connect. Proxied HTTP(S) ' +
         'requests are unavailable until it does.'

@@ -281,6 +281,25 @@ describe(startLocalEgressRelayAsync, () => {
       await relay.stopAsync();
     }
   });
+
+  it('passes an AIM CONNECT to the relay port through as a normal proxy request', async () => {
+    const upstreamPort = await getFreePortAsync();
+    const relay = await startLocalEgressRelayAsync({
+      port: await getFreePortAsync(),
+      upstreamPort,
+      logger: createMockLogger(),
+      unwrapEmulatorConnect: false,
+    });
+    const upstream = await startUpstreamAsync(upstreamPort);
+    const request = `CONNECT localhost:${relay.port} HTTP/1.1\r\n\r\n`;
+    try {
+      await expect(exchangeAsync(relay.port, request)).resolves.toBe('upstream reply');
+      expect(upstream.requests).toEqual([request]);
+    } finally {
+      await upstream.close();
+      await relay.stopAsync();
+    }
+  });
 });
 
 describe(resolveAndroidEmulatorLocalEgressAsync, () => {

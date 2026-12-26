@@ -19,6 +19,8 @@ typedef enum {
 } eg_mode_t;
 
 eg_class_t eg_classify(const struct sockaddr *sa, socklen_t len);
+int eg_is_aim_proxy_peer(const struct sockaddr *sa, socklen_t len);
+int eg_is_aim_reserved_bind(const struct sockaddr *sa, socklen_t len);
 
 // "block" or unset selects block; "log" selects log. Anything else is block:
 // an unknown mode must fail closed.

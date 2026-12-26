@@ -7712,6 +7712,18 @@
             "deprecationReason": null
           },
           {
+            "name": "egressProxyOnly",
+            "description": "When true, the local egress client forwards only the HTTP proxy through the\ntunnel and skips raw localhost forwards.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "Boolean",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "egressToken",
             "description": "Secret the local egress client presents to the reverse-tunnel endpoint. Null\nwhen the session does not use local egress.",
             "args": [],
@@ -41195,6 +41207,18 @@
             "deprecationReason": null
           },
           {
+            "name": "egressProxyOnly",
+            "description": "When true, the local egress client forwards only the HTTP proxy through the\ntunnel and skips raw localhost forwards.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "Boolean",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "egressToken",
             "description": "Secret the local egress client presents to the reverse-tunnel endpoint. Null\nwhen the session does not use local egress.",
             "args": [],
@@ -44062,6 +44086,18 @@
             "type": {
               "kind": "SCALAR",
               "name": "Int",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "egressProxyOnly",
+            "description": "When true, the local egress client forwards only the HTTP proxy through the\ntunnel and skips raw localhost forwards.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "Boolean",
               "ofType": null
             },
             "isDeprecated": false,
@@ -58134,7 +58170,7 @@
         "enumValues": [
           {
             "name": "LOCAL",
-            "description": "HTTP(S) requests that honor the device's system proxy exit through a reverse\ntunnel to the machine running the EAS CLI egress client, so third parties see\nthat machine's public IP. Those requests fail while the client is disconnected.\nRequests from libraries that bypass the system proxy are not covered and exit\nfrom EAS infrastructure. The client must stay connected for the life of the\nsession.",
+            "description": "Proxy-aware HTTP(S) and WebSocket traffic exits through a reverse tunnel to\nthe machine running the EAS CLI egress client. The client must stay connected\nfor the life of the session. When available, native Android blocks unsupported\ntraffic, including raw localhost forwards. On other devices, traffic that\nbypasses the system proxy can still exit from EAS infrastructure.",
             "isDeprecated": false,
             "deprecationReason": null
           }
@@ -83712,6 +83748,18 @@
             "deprecationReason": null
           },
           {
+            "name": "egressProxyOnly",
+            "description": "When true, the local egress client forwards only the HTTP proxy through the\ntunnel and skips raw localhost forwards.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "Boolean",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "egressToken",
             "description": "Secret the local egress client presents to the reverse-tunnel endpoint. Null\nwhen the session does not use local egress.",
             "args": [],
@@ -99356,6 +99404,18 @@
             "type": {
               "kind": "SCALAR",
               "name": "Int",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
+            "name": "egressProxyOnly",
+            "description": "When true, the local egress client forwards only the HTTP proxy through the\ntunnel and skips raw localhost forwards.",
+            "args": [],
+            "type": {
+              "kind": "SCALAR",
+              "name": "Boolean",
               "ofType": null
             },
             "isDeprecated": false,

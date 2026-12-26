@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+enum { EG_AIM_RELAY_PORT = 8898, EG_AIM_UPSTREAM_PORT = 8899 };
+
 static int is_v4_local(uint32_t host_order) {
   return (host_order >> 24) == 127 || host_order == 0;
 }
@@ -53,6 +55,44 @@ eg_class_t eg_classify(const struct sockaddr *sa, socklen_t len) {
     return EG_REMOTE;
   }
   return EG_PASSTHROUGH;
+}
+
+// AIM shares the Mac's IPv4 loopback address with the guest.
+int eg_is_aim_proxy_peer(const struct sockaddr *sa, socklen_t len) {
+  if (sa == NULL || len < 2) {
+    return 0;
+  }
+  sa_family_t family = eg_family(sa, len);
+  if (family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+    const struct sockaddr_in *in = (const struct sockaddr_in *)sa;
+    return in->sin_port == htons(EG_AIM_RELAY_PORT) &&
+           in->sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+  }
+  if (family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
+    const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)sa;
+    uint32_t v4;
+    if (in6->sin6_port == htons(EG_AIM_RELAY_PORT) && IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr)) {
+      memcpy(&v4, &in6->sin6_addr.s6_addr[12], sizeof v4);
+      return v4 == htonl(INADDR_LOOPBACK);
+    }
+  }
+  return 0;
+}
+
+int eg_is_aim_reserved_bind(const struct sockaddr *sa, socklen_t len) {
+  if (sa == NULL || len < 2) {
+    return 0;
+  }
+  uint16_t port;
+  sa_family_t family = eg_family(sa, len);
+  if (family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+    port = ((const struct sockaddr_in *)sa)->sin_port;
+  } else if (family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
+    port = ((const struct sockaddr_in6 *)sa)->sin6_port;
+  } else {
+    return 0;
+  }
+  return port == htons(EG_AIM_RELAY_PORT) || port == htons(EG_AIM_UPSTREAM_PORT);
 }
 
 eg_mode_t eg_parse_mode(const char *value) {

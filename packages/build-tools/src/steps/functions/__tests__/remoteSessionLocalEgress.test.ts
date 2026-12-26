@@ -57,6 +57,7 @@ jest.mock('../../utils/appiumEvents', () => ({
 jest.mock('../../utils/localEgress', () => ({
   ...jest.requireActual('../../utils/localEgress'),
   readLocalEgressHandoffAsync: jest.fn(),
+  rebindLocalEgressResources: jest.fn(),
   monitorLocalEgressAsync: jest.fn(),
 }));
 jest.mock('../../utils/localEgressGuard', () => ({

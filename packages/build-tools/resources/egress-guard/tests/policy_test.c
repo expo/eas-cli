@@ -71,6 +71,30 @@ static void test_classify(void) {
   CHECK(eg_classify((struct sockaddr *)&un, sizeof un) == EG_PASSTHROUGH);
 }
 
+static void test_aim_proxy(void) {
+  struct sockaddr_in proxy = v4("127.0.0.1", 8898);
+  struct sockaddr_in upstream = v4("127.0.0.1", 8899);
+  struct sockaddr_in other_loopback = v4("127.0.0.2", 8898);
+  struct sockaddr_in wildcard = v4("0.0.0.0", 8899);
+  struct sockaddr_in other_port = v4("127.0.0.1", 8900);
+  struct sockaddr_in6 mapped = v6("::ffff:127.0.0.1", 8898);
+  struct sockaddr_in6 wildcard6 = v6("::", 8899);
+  struct sockaddr_in6 loopback6 = v6("::1", 8898);
+  CHECK(eg_is_aim_proxy_peer((struct sockaddr *)&proxy, sizeof proxy));
+  CHECK(eg_is_aim_proxy_peer((struct sockaddr *)&mapped, sizeof mapped));
+  CHECK(!eg_is_aim_proxy_peer((struct sockaddr *)&other_loopback, sizeof other_loopback));
+  CHECK(!eg_is_aim_proxy_peer((struct sockaddr *)&upstream, sizeof upstream));
+  CHECK(!eg_is_aim_proxy_peer((struct sockaddr *)&loopback6, sizeof loopback6));
+  CHECK(eg_is_aim_reserved_bind((struct sockaddr *)&proxy, sizeof proxy));
+  CHECK(eg_is_aim_reserved_bind((struct sockaddr *)&upstream, sizeof upstream));
+  CHECK(eg_is_aim_reserved_bind((struct sockaddr *)&wildcard, sizeof wildcard));
+  CHECK(eg_is_aim_reserved_bind((struct sockaddr *)&wildcard6, sizeof wildcard6));
+  CHECK(eg_is_aim_reserved_bind((struct sockaddr *)&mapped, sizeof mapped));
+  CHECK(!eg_is_aim_reserved_bind((struct sockaddr *)&other_port, sizeof other_port));
+  struct sockaddr_un un; memset(&un, 0, sizeof un); un.sun_family = AF_UNIX;
+  CHECK(!eg_is_aim_reserved_bind((struct sockaddr *)&un, sizeof un));
+}
+
 static void test_mode(void) {
   CHECK(eg_parse_mode(NULL) == EG_MODE_BLOCK);
   CHECK(eg_parse_mode("") == EG_MODE_BLOCK);
@@ -136,7 +160,7 @@ static void test_format_event(void) {
 }
 
 int main(void) {
-  test_classify(); test_mode(); test_format_peer(); test_seen(); test_format_event();
+  test_classify(); test_aim_proxy(); test_mode(); test_format_peer(); test_seen(); test_format_event();
   if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
   printf("egress-guard policy tests: all passed\n");
   return 0;
