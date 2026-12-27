@@ -97,10 +97,20 @@ const project: SupabaseProjectData = {
 describe('provision hints and poll errors', () => {
   it('builds failure hints', () => {
     expect(primaryProvisionFailureHint()).toContain('--link');
-    const additional = additionalProvisionFailureHint(['preview']);
-    expect(additional).toContain('--environment preview');
+    const additional = additionalProvisionFailureHint(['preview', 'staging']);
+    expect(additional).toContain('whose name contains "-preview-staging"');
+    expect(additional).toContain('on these Expo environments: preview, staging.');
+    expect(additional.indexOf('such as production, split it')).toBeLessThan(
+      additional.indexOf('Then set both variables')
+    );
+    expect(additional).toContain('such as production, split it');
+    expect(additional).toContain('--environment preview,staging');
     expect(additional).not.toContain('--link');
     expect(additional).toContain('EXPO_PUBLIC_SUPABASE_URL');
+    expect(additional).toContain('would create another one');
+    expect(additional.indexOf('would create another one')).toBeLessThan(
+      additional.indexOf('--environment preview,staging')
+    );
   });
 
   it('toProvisionPollError preserves non-poll errors', () => {
