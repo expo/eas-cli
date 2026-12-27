@@ -78,12 +78,16 @@ export function toProvisionPollError(error: unknown, { hint }: { hint: string })
   return error;
 }
 
-/** Fast-forward guidance when additional (--environment) provision fails permanently. */
+/**
+ * Guidance when additional (--environment) provision fails. A failed provision can leave a project
+ * behind, and running the command again would create a second one, so checking comes first.
+ */
 export function additionalProvisionFailureHint(environments: string[]): string {
   return [
-    'Free a slot on your Supabase plan (delete, pause, or upgrade a project), then re-run:',
+    `Before you run this command again, check your Supabase dashboard for a new project whose name contains "-${projectNameSuffixForEnvironments(environments)}". If it exists, running the command again would create another one.`,
+    `If it exists, connect it yourself. First, if EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY also covers other environments, such as production, split it as described at https://docs.expo.dev/guides/using-supabase/#set-up-environments, because a new value changes all of them. Then set both variables to the project's URL and publishable key on these Expo environments: ${environments.join(', ')}.`,
+    'If it does not exist, make sure that your Supabase plan has room for another project (delete or pause a project, or upgrade the plan), then run:',
     `       eas integrations:supabase:connect --environment ${environments.join(',')}`,
-    'Or set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY on those EAS environments to an existing Supabase project.',
   ].join('\n');
 }
 
