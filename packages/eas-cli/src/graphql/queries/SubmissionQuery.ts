@@ -12,6 +12,8 @@ import {
   SubmissionByIdWithSubmittedBuildQuery,
   SubmissionByIdWithSubmittedBuildQueryVariables,
   SubmissionFragment,
+  SubmissionJobRunLogFileUrlsByIdQuery,
+  SubmissionJobRunLogFileUrlsByIdQueryVariables,
   SubmissionStatus,
   SubmissionWithSubmittedBuildFragment,
   SubmissionsByIdQuery,
@@ -90,6 +92,34 @@ export const SubmissionQuery = {
     return data.submissions.byId;
   },
 
+  async jobRunLogFileUrlsByIdAsync(
+    graphqlClient: ExpoGraphqlClient,
+    submissionId: string
+  ): Promise<string[]> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<SubmissionJobRunLogFileUrlsByIdQuery, SubmissionJobRunLogFileUrlsByIdQueryVariables>(
+          gql`
+            query SubmissionJobRunLogFileUrlsByIdQuery($submissionId: ID!) {
+              submissions {
+                byId(submissionId: $submissionId) {
+                  id
+                  jobRun {
+                    id
+                    logFileUrls
+                  }
+                }
+              }
+            }
+          `,
+          { submissionId },
+          { requestPolicy: 'network-only', additionalTypenames: ['Submission'] }
+        )
+        .toPromise()
+    );
+    return data.submissions.byId.jobRun?.logFileUrls ?? [];
+  },
+
   async allForAppAsync(
     graphqlClient: ExpoGraphqlClient,
     appId: string,
@@ -156,9 +186,9 @@ export const SubmissionQuery = {
                     }
                     submittedBuild {
                       id
+                      appIdentifier
                     }
                     androidConfig {
-                      applicationIdentifier
                       track
                       releaseStatus
                       rollout

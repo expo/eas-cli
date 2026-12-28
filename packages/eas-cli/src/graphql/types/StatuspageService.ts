@@ -5,7 +5,7 @@ export const StatuspageServiceFragmentNode = gql`
     id
     name
     status
-    incidents {
+    incidents(activeOnly: true) {
       id
       status
       name

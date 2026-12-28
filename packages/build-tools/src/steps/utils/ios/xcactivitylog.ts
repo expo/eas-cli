@@ -117,8 +117,8 @@ export async function parseAndReportXcactivitylog({
       extras: {
         exitStatus: err?.status,
         signal: err?.signal,
-        stderr: err?.stderr?.slice(-4000),
-        stdout: err?.stdout?.slice(-4000),
+        stderr: err?.stderr,
+        stdout: err?.stdout,
       },
     });
     return { skipped: true };

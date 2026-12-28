@@ -1,4 +1,5 @@
 import { bunyan } from '@expo/logger';
+import { createHash } from 'crypto';
 import { type Dirent } from 'fs';
 import fs from 'fs/promises';
 import path from 'path';
@@ -361,15 +362,36 @@ function resolveBundleFlowName(
   bundleName: string,
   normalizedFailedFlowNames: ReadonlySet<string>
 ): string | null {
-  const withoutCollision = bundleName.replace(/-\d+$/, '');
+  // Java 17 NIO on macOS writes file names in NFD (`MacOSXFileSystem.normalizeNativePath`).
+  const nfcBundleName = bundleName.normalize('NFC');
+  const withoutCollision = nfcBundleName.replace(/-\d+$/, '');
   const preimages = [
-    bundleName,
+    nfcBundleName,
     withoutCollision,
     withoutCollision.replace(/-shard-\d+$/, ''),
-    bundleName.replace(/-shard-\d+$/, ''),
+    nfcBundleName.replace(/-shard-\d+$/, ''),
   ];
-  const matches = new Set(preimages.filter(name => normalizedFailedFlowNames.has(name)));
-  return matches.size === 1 ? [...matches][0] : null;
+  const matches = [...normalizedFailedFlowNames].filter(flowName =>
+    bundleDirBaseNames(flowName).some(baseName => preimages.includes(baseName.normalize('NFC')))
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// Maestro < 2.12.0 uses the clean flow name as is. Maestro >= 2.12.0
+// (`TestDebugReporter.flowDirBaseName`) cuts a clean name over 234 bytes on a character boundary
+// and appends `-` + the first 8 hex chars of the SHA-256 of the full clean name.
+function bundleDirBaseNames(cleanFlowName: string): string[] {
+  const maxBytes = 234;
+  const bytes = Buffer.from(cleanFlowName, 'utf8');
+  if (bytes.length <= maxBytes) {
+    return [cleanFlowName];
+  }
+  let cut = maxBytes;
+  while ((bytes[cut] & 0xc0) === 0x80) {
+    cut--;
+  }
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 8);
+  return [cleanFlowName, `${bytes.subarray(0, cut).toString('utf8')}-${hash}`];
 }
 
 // Keep one screenshot per flow name (attemptIndex is constant within a harvest call), preferring

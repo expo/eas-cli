@@ -5,6 +5,7 @@ import {
   EasJsonAccessor,
   IosEnterpriseProvisioning,
 } from '@expo/eas-json';
+import chalk from 'chalk';
 
 import { getAppFromContextAsync } from './actions/BuildCredentialsUtils';
 import { SetUpBuildCredentials } from './actions/SetUpBuildCredentials';
@@ -14,8 +15,9 @@ import {
   isAdHocProfile,
   isDevelopmentProfile,
   isEnterpriseUniversalProfile,
+  readAppleTeam,
 } from './utils/provisioningProfile';
-import { CommonIosAppCredentialsFragment } from '../../graphql/generated';
+import { ApplePushKeyFragment } from '../../graphql/generated';
 import Log from '../../log';
 import { findApplicationTarget } from '../../project/ios/target';
 import { isExpoNotificationsInstalled } from '../../project/projectUtils';
@@ -54,7 +56,10 @@ export default class IosCredentialsProvider {
     } else {
       buildCredentials = await this.getRemoteAsync();
     }
-    await this.getPushKeyAsync(this.ctx, this.options.targets);
+    const pushKey = await this.getPushKeyAsync(this.ctx, this.options.targets);
+    if (pushKey) {
+      this.logPushKeyStatus(pushKey, buildCredentials);
+    }
     return buildCredentials;
   }
 
@@ -86,7 +91,7 @@ export default class IosCredentialsProvider {
   private async getPushKeyAsync(
     ctx: CredentialsContext,
     targets: Target[]
-  ): Promise<CommonIosAppCredentialsFragment | null> {
+  ): Promise<ApplePushKeyFragment | null> {
     if (ctx.nonInteractive) {
       return null;
     }
@@ -99,11 +104,9 @@ export default class IosCredentialsProvider {
       parentBundleIdentifier: applicationTarget.parentBundleIdentifier,
     };
 
-    const setupPushKeyAction = new SetUpPushKey(appLookupParams);
-    const isPushKeySetup = await setupPushKeyAction.isPushKeySetupAsync(ctx);
-    if (isPushKeySetup) {
-      Log.succeed(`Push Notifications are set up`);
-      return null;
+    const pushKey = await ctx.ios.getPushKeyForAppAsync(ctx.graphqlClient, appLookupParams);
+    if (pushKey) {
+      return pushKey;
     }
 
     if (ctx.easJsonCliConfig?.promptToConfigurePushNotifications === false) {
@@ -127,13 +130,47 @@ export default class IosCredentialsProvider {
       ]
     );
     if (setupOption === PushNotificationSetupOption.YES) {
-      return await setupPushKeyAction.runAsync(ctx);
+      const appCredentials = await new SetUpPushKey(appLookupParams).runAsync(ctx);
+      return appCredentials?.pushKey ?? null;
     } else {
       if (setupOption === PushNotificationSetupOption.NO_DONT_ASK_AGAIN) {
         await this.disablePushNotificationsSetupInEasJsonAsync(ctx);
       }
       return null;
     }
+  }
+
+  private logPushKeyStatus(
+    { appleTeam }: ApplePushKeyFragment,
+    buildCredentials: IosCredentials
+  ): void {
+    const { targetName, bundleIdentifier } = findApplicationTarget(this.options.targets);
+    const { teamId, teamName } = readAppleTeam(buildCredentials[targetName].provisioningProfile);
+    if (!appleTeam || appleTeam.appleTeamIdentifier === teamId) {
+      Log.succeed('Push Notifications are set up');
+      return;
+    }
+
+    // Names saved after an Apple login end with the account type
+    const pushKeyTeamName = appleTeam.appleTeamName?.replace(
+      / \((Company\/Organization|Individual|In-House)\)$/i,
+      ''
+    );
+    Log.addNewLineIfNone();
+    Log.warn(
+      [
+        `Push notifications may not work in this build of ${bundleIdentifier}.`,
+        "This build and the app's push key are from different Apple teams.",
+        `What to do depends on ${chalk.bold('which Apple team publishes the app')} in App Store Connect:`,
+        `- If it is this build's team, ${teamId} (${teamName}):`,
+        '  Switch to a push key from that team.',
+        '  Run `eas credentials -p ios`, select "Push Notifications", then',
+        '  "Add a new push key" or "Use an existing push key". No new build is needed.',
+        `- If it is the push key's team, ${appleTeam.appleTeamIdentifier}${pushKeyTeamName ? ` (${pushKeyTeamName})` : ''}:`,
+        '  Keep the push key.',
+        "  To receive notifications, sign a new build with that team's credentials.",
+      ].join('\n')
+    );
   }
 
   private async disablePushNotificationsSetupInEasJsonAsync(

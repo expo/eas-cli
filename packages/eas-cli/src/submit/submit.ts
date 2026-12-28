@@ -42,6 +42,10 @@ export async function waitToCompleteAsync(
 ): Promise<SubmissionFragment[]> {
   Log.newLine();
   const completedSubmissions = await waitForSubmissionsEndAsync(graphqlClient, submissions);
+  // If the log URL response breaks off, node-fetch never settles and Node exits with this code.
+  if (completedSubmissions.some(({ status }) => status !== SubmissionStatus.Finished)) {
+    process.exitCode = 1;
+  }
   const moreSubmissions = completedSubmissions.length > 1;
   if (moreSubmissions) {
     Log.newLine();
@@ -59,7 +63,7 @@ export async function waitToCompleteAsync(
     } else {
       printInstructionsForIosSubmission(submission);
     }
-    await displayLogsAsync(submission, { verbose, moreSubmissions });
+    await displayLogsAsync(graphqlClient, submission, { verbose, moreSubmissions });
     if (moreSubmissions) {
       Log.newLine();
     }

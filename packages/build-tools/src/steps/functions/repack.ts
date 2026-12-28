@@ -3,6 +3,7 @@ import { type bunyan } from '@expo/logger';
 import {
   type AndroidSigningOptions,
   type IosSigningOptions,
+  type Options,
   type SpawnProcessAsync,
   type SpawnProcessOptions,
   type SpawnProcessPromise,
@@ -23,7 +24,7 @@ import resolveFrom from 'resolve-from';
 
 import { COMMON_FASTLANE_ENV } from '../../common/fastlane';
 import IosCredentialsManager from '../utils/ios/credentials/manager';
-import { resolvePackageVersionAsync } from '../../utils/packageManager';
+import { installIsolatedNpmPackageAsync } from '../../utils/installIsolatedNpmPackageAsync';
 
 export function createRepackBuildFunction(): BuildFunction {
   return new BuildFunction({
@@ -121,18 +122,12 @@ export function createRepackBuildFunction(): BuildFunction {
         : undefined;
       const jsBundleOnly = (inputs.js_bundle_only.value as boolean | undefined) ?? false;
 
-      const resolvedRepackVersion =
-        (await resolvePackageVersionAsync({
-          logger: stepsCtx.logger,
-          packageName: inputs.repack_package.value as string,
-          distTag: inputs.repack_version.value as string,
-        })) ?? (inputs.repack_version.value as string);
-      stepsCtx.logger.info(
-        `Using repack from: ${inputs.repack_package.value}@${inputs.repack_version.value} (${resolvedRepackVersion})`
-      );
       const repackApp = await installAndImportRepackAsync({
         packageName: inputs.repack_package.value as string,
-        version: resolvedRepackVersion,
+        versionSpec: inputs.repack_version.value as string,
+        pathEnv: env.PATH,
+        npmCacheUrl: env.EAS_BUILD_NPM_CACHE_URL,
+        logger: stepsCtx.logger,
       });
       const { repackAppIosAsync, repackAppAndroidAsync } = repackApp;
 
@@ -147,6 +142,7 @@ export function createRepackBuildFunction(): BuildFunction {
             workingDirectory,
             exportEmbedOptions,
             jsBundleOnly,
+            ...resolveIosVersionOptions(stepsCtx.global.staticContext.job),
             iosSigningOptions: await resolveIosSigningOptionsAsync({
               job: stepsCtx.global.staticContext.job,
               logger: stepsCtx.logger,
@@ -184,6 +180,7 @@ export function createRepackBuildFunction(): BuildFunction {
                 workingDirectory,
                 exportEmbedOptions,
                 jsBundleOnly,
+                ...resolveAndroidVersionOptions(stepsCtx.global.staticContext.job),
                 androidSigningOptions,
                 logger: stepsCtx.logger,
                 spawnAsync: repackSpawnAsync,
@@ -226,16 +223,28 @@ function createOutputPath({
  */
 async function installAndImportRepackAsync({
   packageName,
-  version,
+  versionSpec,
+  pathEnv,
+  npmCacheUrl,
+  logger,
 }: {
   packageName: string;
-  version: string;
+  versionSpec: string;
+  pathEnv: string | undefined;
+  npmCacheUrl: string | undefined;
+  logger: bunyan;
 }): Promise<typeof import('@expo/repack-app')> {
   const sandbox = await fs.promises.mkdtemp(path.join(os.tmpdir(), `repack-package-root-`));
-  await spawnAsync('yarn', ['add', `${packageName}@${version}`], {
-    stdio: 'inherit',
-    cwd: sandbox,
+  await installIsolatedNpmPackageAsync({
+    packageSpec: `${packageName}@${versionSpec}`,
+    directory: sandbox,
+    npmCacheUrl,
+    pathEnv,
+    logger,
   });
+  const packageJsonPath = path.join(sandbox, 'node_modules', packageName, 'package.json');
+  const { version } = JSON.parse(await fs.promises.readFile(packageJsonPath, 'utf8'));
+  logger.info(`Using repack from: ${packageName}@${versionSpec} (${version})`);
   return require(resolveFrom(sandbox, packageName));
 }
 
@@ -268,6 +277,29 @@ function createSpawnAsyncStepAdapter({
     wrappedPromise.child = child;
     return wrappedPromise;
   };
+}
+
+/**
+ * The version to write to the repacked app instead of the version in the app config.
+ */
+type RepackVersionOptions = Pick<Options, 'appVersion' | 'appBuildVersion'>;
+
+/**
+ * Resolves the iOS version that EAS assigned to the job, the same version that
+ * `eas/configure_ios_version` applies in a build.
+ */
+function resolveIosVersionOptions(job: Job): RepackVersionOptions {
+  const { version } = job as Ios.Job;
+  return version ? { appVersion: version.appVersion, appBuildVersion: version.buildNumber } : {};
+}
+
+/**
+ * Resolves the Android version that EAS assigned to the job, the same version that
+ * `eas/configure_android_version` applies in a build.
+ */
+function resolveAndroidVersionOptions(job: Job): RepackVersionOptions {
+  const { version } = job as Android.Job;
+  return version ? { appVersion: version.versionName, appBuildVersion: version.versionCode } : {};
 }
 
 /**

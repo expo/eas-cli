@@ -74,15 +74,18 @@ export class XcodeBuildLogger {
           if (!this.reportedFormatterError) {
             this.reportedFormatterError = true;
             Sentry.capture('xcpretty formatter failed to parse xcodebuild logs', err, {
-              extras: { data: data.toString().slice(-2000) },
+              extras: { data: data.toString() },
             });
           }
           this.logger.info(data.toString());
         }
       });
-      await this.logReaderPromise;
-
-      this.logger.info(formatter.getBuildSummary());
+      try {
+        await this.logReaderPromise;
+      } finally {
+        // flush() interrupts tail, but the formatter may still hold a final compiler diagnostic.
+        this.logger.info(formatter.getBuildSummary());
+      }
     } catch (err: any) {
       if (!this.flushing) {
         this.loggerError = err;

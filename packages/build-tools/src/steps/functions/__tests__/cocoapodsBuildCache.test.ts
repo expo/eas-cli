@@ -133,4 +133,33 @@ describe('CocoaPods build cache', () => {
       })
     );
   });
+
+  it('skips the CocoaPods cache in a Swift Package Manager project', async () => {
+    vol.fromJSON({ '/workingdir/ios/App.xcodeproj/.spm-injected.json': '{}' }, '/');
+
+    await restoreCocoapodsCacheAsync({
+      logger,
+      workingDirectory: '/workingdir',
+      env,
+      secrets,
+    });
+    await saveCocoapodsCacheAsync({
+      logger,
+      workingDirectory: '/workingdir',
+      env,
+      secrets,
+    });
+
+    expect(spawnAsync).not.toHaveBeenCalled();
+    expect(downloadCacheAsync).not.toHaveBeenCalled();
+    expect(restoreCocoapodsCacheArchiveAsync).not.toHaveBeenCalled();
+    expect(compressCocoapodsCacheAsync).not.toHaveBeenCalled();
+    expect(uploadCacheAsync).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('Skipping the CocoaPods cache restore')
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('Skipping the CocoaPods cache save')
+    );
+  });
 });

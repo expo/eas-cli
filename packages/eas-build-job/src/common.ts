@@ -12,6 +12,11 @@ export enum BuildMode {
   REPACK = 'repack',
 }
 
+export enum Builder {
+  XCODE = 'xcode',
+  GRADLE = 'gradle',
+}
+
 export enum Workflow {
   GENERIC = 'generic',
   MANAGED = 'managed',
@@ -111,6 +116,10 @@ export const ArchiveSourceSchemaZ = z.discriminatedUnion('type', [
 
 export type Env = Record<string, string | undefined>;
 export const EnvSchema = Joi.object().pattern(Joi.string(), Joi.string().optional());
+export const EnvWithEmptyValuesSchema = Joi.object().pattern(
+  Joi.string(),
+  Joi.string().allow('').optional()
+);
 
 export type EnvironmentSecret = {
   name: string;
@@ -135,6 +144,11 @@ export const EnvironmentSecretZ = z.object({
   value: z.string(),
   type: z.nativeEnum(EnvironmentSecretType),
 });
+
+const StepsSchema = Joi.array()
+  .items(Joi.any())
+  .required()
+  .custom(steps => validateSteps(steps), 'steps validation');
 
 export type Hooks = Record<string, Step[]>;
 export const HooksSchema = Joi.object().pattern(
@@ -194,7 +208,7 @@ export const CacheSchema = Joi.object({
 
 const GitHubContextZ = z.object({
   triggering_actor: z.string().optional(),
-  event_name: z.enum(['push', 'pull_request', 'workflow_dispatch', 'schedule']),
+  event_name: z.enum(['push', 'pull_request', 'workflow_dispatch', 'schedule', 'issue_comment']),
   sha: z.string(),
   ref: z.string(),
   ref_name: z.string(),
@@ -301,6 +315,67 @@ const AppStoreConnectContextZ = z.looseObject({
     .optional(),
 });
 
+const SentryIssueContextZ = z.looseObject({
+  id: z.string(),
+  short_id: z.string().optional(),
+  title: z.string().optional(),
+  culprit: z.string().nullable().optional(),
+  permalink: z.string().nullable().optional(),
+  level: z.string().optional(),
+  status: z.string().optional(),
+  substatus: z.string().nullable().optional(),
+  platform: z.string().nullable().optional(),
+  first_seen: z.string().optional(),
+  last_seen: z.string().optional(),
+  priority: z.string().nullable().optional(),
+  issue_category: z.string().optional(),
+  issue_type: z.string().optional(),
+  count: z.string().optional(),
+  user_count: z.number().optional(),
+  assigned_to: z
+    .looseObject({
+      type: z.string(),
+      id: z.string(),
+    })
+    .nullable()
+    .optional(),
+  project: z.looseObject({
+    id: z.string(),
+    slug: z.string().optional(),
+    name: z.string().optional(),
+  }),
+});
+
+const SentryContextZ = z.looseObject({
+  action: z.enum(['created', 'resolved', 'assigned', 'archived', 'unresolved']),
+  issue: SentryIssueContextZ,
+  actor: z
+    .looseObject({
+      type: z.string(),
+      id: z.union([z.string(), z.number()]),
+    })
+    .optional(),
+  resolution_type: z.string().optional(),
+});
+
+const ObserveContextZ = z.looseObject({
+  event: z.looseObject({
+    id: z.uuid(),
+    type: z.enum(['new_error', 'error_occurrence']),
+    occurredAt: z.iso.datetime(),
+    appId: z.uuid(),
+    fingerprint: z.looseObject({
+      value: z.string().min(1),
+      version: z.string().min(1).nullable(),
+    }),
+    severity: z.enum(['fatal', 'error']),
+    environment: z.string().nullable(),
+    platform: z.enum(['ios', 'android']).nullable(),
+    deviceOs: z.string().optional(),
+    exception: z.looseObject({ type: z.string().nullable(), message: z.string().nullable() }),
+  }),
+});
+
 export const StaticWorkflowInterpolationContextZ = z.object({
   after: z.record(
     z.string(),
@@ -336,6 +411,9 @@ export const StaticWorkflowInterpolationContextZ = z.object({
   }),
   // We need to .optional() to support jobs that are not triggered by an App Store Connect event.
   app_store_connect: AppStoreConnectContextZ.optional(),
+  // We need to .optional() to support jobs that are not triggered by a Sentry event.
+  sentry: SentryContextZ.optional(),
+  observe: ObserveContextZ.optional(),
 });
 
 export type StaticWorkflowInterpolationContext = z.infer<
@@ -362,7 +440,10 @@ export type WorkflowInterpolationContext = StaticWorkflowInterpolationContext &
   DynamicInterpolationContext;
 
 export type JobOutputs = Record<string, string>;
-export const JobOutputsSchema = Joi.object<JobOutputs>().pattern(Joi.string(), Joi.string());
+export const JobOutputsSchema = Joi.object<JobOutputs>().pattern(
+  Joi.string(),
+  Joi.string().allow('')
+);
 export const JobOutputsSchemaZ = z.record(z.string(), z.string());
 
 export const CustomBuildConfigSchema = Joi.object().when('.mode', {
@@ -377,10 +458,7 @@ export const CustomBuildConfigSchema = Joi.object().when('.mode', {
     }),
     otherwise: Joi.object({
       customBuildConfig: Joi.any().strip(),
-      steps: Joi.array()
-        .items(Joi.any())
-        .required()
-        .custom(steps => validateSteps(steps), 'steps validation'),
+      steps: StepsSchema,
     }),
   }),
   otherwise: Joi.object({
@@ -388,6 +466,33 @@ export const CustomBuildConfigSchema = Joi.object().when('.mode', {
     steps: Joi.any().strip(),
   }),
 });
+
+export const BuilderJobForbiddenKeys = {
+  buildProfile: Joi.forbidden(),
+  updates: Joi.forbidden(),
+  cache: Joi.forbidden(),
+  developmentClient: Joi.forbidden(),
+  version: Joi.forbidden(),
+  buildArtifactPaths: Joi.forbidden(),
+  username: Joi.forbidden(),
+  customBuildConfig: Joi.forbidden(),
+  experimental: Joi.forbidden(),
+  githubTriggerOptions: Joi.forbidden(),
+};
+
+export const BuilderJobModeKeys = {
+  mode: Joi.string().valid(BuildMode.BUILD, BuildMode.CUSTOM).default(BuildMode.BUILD),
+  steps: Joi.when('mode', {
+    is: BuildMode.CUSTOM,
+    then: StepsSchema,
+    otherwise: Joi.forbidden(),
+  }),
+  outputs: Joi.when('mode', {
+    is: BuildMode.CUSTOM,
+    then: JobOutputsSchema,
+    otherwise: Joi.forbidden(),
+  }),
+};
 
 export enum EasCliNpmTags {
   STAGING = 'latest-eas-build-staging',
