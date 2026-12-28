@@ -17,7 +17,7 @@ interface XcodeSchemeTargetReference {
   xcodeprojPath: string;
 }
 
-interface XcodeSchemeAction {
+export interface XcodeSchemeAction {
   targetReferences: XcodeSchemeTargetReference[];
   buildConfiguration?: string;
 }
