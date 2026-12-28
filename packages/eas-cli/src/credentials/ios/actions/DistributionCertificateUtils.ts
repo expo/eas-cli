@@ -30,6 +30,7 @@ export function formatDistributionCertificate(
     validityNotBefore,
     validityNotAfter,
     updatedAt,
+    revokedAt,
   } = distributionCertificate;
   let line: string = '';
   if (developerPortalIdentifier) {
@@ -57,7 +58,11 @@ export function formatDistributionCertificate(
     line += chalk.gray(`\n    📲 Used by: ${appFullNames}${andMaybeMore}`);
   }
 
-  if (validSerialNumbers?.includes(serialNumber)) {
+  if (revokedAt) {
+    line += chalk.red(
+      `\n    ❌ Revoked by Apple on ${dateformat(revokedAt, 'expiresHeaderFormat')}. It can no longer be used to sign builds.`
+    );
+  } else if (validSerialNumbers?.includes(serialNumber)) {
     line += chalk.gray("\n    ✅ Currently valid on Apple's servers.");
   } else {
     line += '';
@@ -265,4 +270,16 @@ function formatDistributionCertificateFromApple(
     `${chalk.bold('Apple Team:')} ${appleInfo.ownerId} (${ownerName})`,
     `${chalk.bold('Expires:')} ${expiresDate} ${chalk.bold('Created:')} ${createdDate}`,
   ].join('\n\t');
+}
+
+export function formatRevokedDistributionCertificateMessage(
+  distributionCertificate: Pick<
+    AppleDistributionCertificateFragment,
+    'serialNumber' | 'revokedAt' | 'revocationReason'
+  >
+): string {
+  const { serialNumber, revokedAt, revocationReason } = distributionCertificate;
+  const revokedOn = revokedAt ? ` on ${new Date(revokedAt).toISOString()}` : '';
+  const reason = revocationReason ? ` (reason: ${revocationReason})` : '';
+  return `Apple revoked the distribution certificate with serial number ${serialNumber}${revokedOn}${reason}. Someone on the Apple Developer team revoked it, or Apple did. It can no longer be used to sign builds.`;
 }
