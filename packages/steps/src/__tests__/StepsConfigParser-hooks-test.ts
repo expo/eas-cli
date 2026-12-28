@@ -283,9 +283,6 @@ describe('StepsConfigParser hook construction', () => {
     });
     expect(orderedDisplayNames(workflow)).toEqual(['Checkout']);
     expect(workflow.hooksByAnchorStep.size).toBe(0);
-    expect(ctx.baseLogger.warn).toHaveBeenCalledWith(
-      'Ignoring "hooks.before_install_node_modules": this build does not run the "install_node_modules" step.'
-    );
   });
 
   it('rejects a hook step using a composite function missing from the catalog with BuildConfigError', async () => {
@@ -298,6 +295,73 @@ describe('StepsConfigParser hook construction', () => {
     });
     expect(error).toBeInstanceOf(BuildConfigError);
     expect(error.message).toMatch(/"\.\/\.eas\/functions\/setup" does not exist/);
+  });
+
+  it('applies __interpolable_inputs of a hook function step', async () => {
+    const echoFunction = new BuildFunction({
+      namespace: 'test',
+      id: 'echo',
+      fn: () => {},
+      inputProviders: [
+        BuildStepInput.createProvider({
+          id: 'interpolated',
+          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+          required: true,
+        }),
+        BuildStepInput.createProvider({
+          id: 'literal',
+          allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+          required: true,
+        }),
+      ],
+    });
+    const workflow = await parseWorkflowAsync({
+      ctx,
+      steps: [{ uses: 'eas/install_node_modules' }],
+      hooks: {
+        before_install_node_modules: [
+          {
+            uses: 'test/echo',
+            with: {
+              interpolated: '${ eas.runtimePlatform }',
+              literal: '${ eas.runtimePlatform }',
+            },
+            __interpolable_inputs: ['interpolated'],
+          },
+        ],
+      },
+      externalFunctions: [createInstallNodeModulesFunction(), echoFunction],
+    });
+    const [hookStep] = [...workflow.hooksByAnchorStep.values()][0].before[0].steps;
+    const interpolationContext = ctx.getInterpolationContext();
+    expect(
+      Object.fromEntries(
+        (hookStep.inputs ?? []).map(input => [input.id, input.getValue({ interpolationContext })])
+      )
+    ).toEqual({ interpolated: 'linux', literal: '${ eas.runtimePlatform }' });
+  });
+
+  it('rejects __interpolable_inputs on a hook step that calls a function group', async () => {
+    const error = await getErrorAsync<BuildConfigError>(async () => {
+      await parseWorkflowAsync({
+        ctx,
+        steps: [{ uses: 'eas/install_node_modules' }],
+        hooks: {
+          before_install_node_modules: [{ uses: 'test/group', __interpolable_inputs: [] }],
+        },
+        externalFunctionGroups: [
+          new BuildFunctionGroup({
+            namespace: 'test',
+            id: 'group',
+            createBuildStepsFromFunctionGroupCall: () => [],
+          }),
+        ],
+      });
+    });
+    expect(error).toBeInstanceOf(BuildConfigError);
+    expect(error.message).toBe(
+      'Invalid steps in "hooks.before_install_node_modules": "__interpolable_inputs" is not supported on a step that calls function group "test/group".'
+    );
   });
 });
 
@@ -858,26 +922,17 @@ describe('StepsConfigParser lazy hook composite loading', () => {
     expect(orderedDisplayNames(workflow)).toEqual(['Checkout']);
   });
 
-  it('warns for a registered hook key whose anchor never appeared', async () => {
-    await parseWorkflowAsync({
+  it('ignores unknown and unrun hook keys without warning', async () => {
+    const workflow = await parseWorkflowAsync({
       ctx,
       steps: [{ uses: 'eas/checkout' }],
-      hooks: { before_install_node_modules: [{ run: 'echo never' }] },
+      hooks: {
+        before_install_node_modules: [{ run: 'echo never' }],
+        before_install_node_module: [{ run: 'echo typo' }],
+      },
     });
-    expect(ctx.baseLogger.warn).toHaveBeenCalledWith(
-      'Ignoring "hooks.before_install_node_modules": this build does not run the "install_node_modules" step.'
-    );
-  });
-
-  it('warns for an unknown hook key', async () => {
-    await parseWorkflowAsync({
-      ctx,
-      steps: [{ uses: 'eas/checkout' }],
-      hooks: { before_install_node_module: [{ run: 'echo typo' }] },
-    });
-    expect(ctx.baseLogger.warn).toHaveBeenCalledWith(
-      'Ignoring unknown hook key "before_install_node_module".'
-    );
+    expect(workflow.hooksByAnchorStep.size).toBe(0);
+    expect(ctx.baseLogger.warn).not.toHaveBeenCalled();
   });
 
   it('wraps a loader failure in a BuildConfigError naming the before-side hook key', async () => {

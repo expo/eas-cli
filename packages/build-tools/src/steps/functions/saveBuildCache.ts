@@ -1,4 +1,4 @@
-import { Platform } from '@expo/eas-build-job';
+import { Platform, formatBytes } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import { asyncResult } from '@expo/results';
 import {
@@ -14,7 +14,7 @@ import os from 'os';
 import path from 'path';
 
 import { compressCacheAsync, uploadCacheAsync } from './saveCache';
-import { formatBytes } from '../../utils/artifacts';
+import { getSwiftPMMarkerPath } from '../../ios/swiftPM';
 import {
   CcacheBuildTarget,
   generateDefaultBuildCacheKeyAsync,
@@ -107,6 +107,10 @@ export async function saveCocoapodsCacheAsync({
   secrets?: { robotAccessToken?: string };
 }): Promise<void> {
   if (env.EAS_PODS_CACHE !== '1') {
+    return;
+  }
+  if (getSwiftPMMarkerPath(path.join(workingDirectory, 'ios'))) {
+    logger.info('The iOS project uses Swift Package Manager. Skipping the CocoaPods cache save.');
     return;
   }
 

@@ -1,14 +1,29 @@
-import { ChildProcess } from 'node:child_process';
+import { SystemError } from '@expo/eas-build-job';
+import spawn, { SpawnResult } from '@expo/turtle-spawn';
 
-import spawn from '@expo/turtle-spawn';
+/** Whether the process `pid` exists. EPERM means it does. */
+export function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: any) {
+    return error?.code === 'EPERM';
+  }
+}
 
-export function isChildProcessAlive(child: ChildProcess): boolean {
-  return child.exitCode === null && child.signalCode === null && !child.killed;
+/** Whether any process in the group led by `pgid` exists. EPERM means it does. */
+export function isProcessGroupRunning(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error: any) {
+    return error?.code === 'EPERM';
+  }
 }
 
 /**
  * Kill a detached spawn's process group. Negated pid targets the group so bash/sleep
- * children cannot survive after the parent is gone (e.g. across upterm redial).
+ * children cannot survive after the parent is gone.
  */
 export function killProcessGroup(
   child: { pid?: number; kill(signal?: NodeJS.Signals): void },
@@ -82,4 +97,22 @@ export async function isProcessDescendantOfAsync(
     }
   }
   return false;
+}
+
+export function throwIfToolIsMissing(tool: string, error: unknown): void {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    throw new SystemError(`${tool} is not installed or is not available on the worker PATH.`, {
+      cause: error,
+    });
+  }
+}
+
+export function throwIfToolDidNotFinish(tool: string, error: unknown): void {
+  throwIfToolIsMissing(tool, error);
+  if (typeof (error as Partial<SpawnResult>).status !== 'number') {
+    throw new SystemError(
+      `The worker got no exit code from ${tool}, so the result of the tool is not known. Run the build again, and contact Expo support if it keeps failing.`,
+      { cause: error }
+    );
+  }
 }

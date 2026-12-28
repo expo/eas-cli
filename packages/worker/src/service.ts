@@ -4,6 +4,8 @@ import {
   Datadog,
   Hook,
   findAndUploadXcodeBuildLogsAsync,
+  getDeviceRunSessionTokenFromEnvironmentSecrets,
+  getSandboxWorkerTokenFromEnvironmentSecrets,
   runHookIfPresent,
 } from '@expo/build-tools';
 import {
@@ -30,9 +32,10 @@ import config from './config';
 import { createBuildContext } from './context';
 import { Analytics } from './external/analytics';
 import { LauncherMessage, Worker, WorkerMessage } from './external/turtle';
-import logger, { createBuildLoggerWithSecretsFilter } from './logger';
+import logger, { createBuildLoggerWithSecretsFilter, maskJobSecrets } from './logger';
 import sentry from './sentry';
 import State from './state';
+import { createUnknownJobError } from './unknownJobError';
 import { WebSocketServer } from './utils/WebSocketServer';
 
 export const HANGING_WORKER_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -114,6 +117,7 @@ export default class BuildService {
   public async finishError(err: errors.ExpoError, artifacts: Artifacts | null): Promise<void> {
     logger.error({ err }, 'Job finished with error');
 
+    err.message = maskJobSecrets(err.message);
     this.state.finish(Worker.Status.ERROR, {
       applicationArchiveName: artifacts?.APPLICATION_ARCHIVE ?? null,
       buildArtifactsName: artifacts?.BUILD_ARTIFACTS ?? null,
@@ -166,7 +170,7 @@ export default class BuildService {
 
     this.state.setAbortReason(reason);
     const wasBuildCanceled = reason === LauncherMessage.AbortReason.CANCEL;
-    logger.info('Job aborted - ' + wasBuildCanceled ? 'canceled by user' : 'build timed out');
+    logger.info('Job aborted - ' + (wasBuildCanceled ? 'canceled by user' : 'build timed out'));
     await this.maybeUploadXCodeLogs();
     this.state.finish(Worker.Status.ABORTED, {
       applicationArchiveName: null,
@@ -177,6 +181,7 @@ export default class BuildService {
       wasBuildCanceled &&
       this.buildContext &&
       'mode' in this.buildContext.job &&
+      this.buildContext.job.builder === undefined &&
       ![BuildMode.CUSTOM, BuildMode.REPACK].includes(this.buildContext.job.mode)
     ) {
       const projectDir = this.buildContext.getReactNativeProjectDirectory();
@@ -273,6 +278,7 @@ export default class BuildService {
     try {
       const {
         logger: buildLogger,
+        addBuildLogMask,
         cleanUp,
         logBuffer,
       } = await createBuildLoggerWithSecretsFilter(job.secrets ?? {});
@@ -280,7 +286,28 @@ export default class BuildService {
 
       const analytics = new Analytics(initiatingUserId, metadata?.trackingContext ?? {});
       const robotAccessToken = job.secrets?.robotAccessToken;
-      if (robotAccessToken) {
+      // Resolves duplicate secrets like the build env does, so metrics and steps use one token.
+      const deviceRunSessionToken = getDeviceRunSessionTokenFromEnvironmentSecrets(
+        job.secrets?.environmentSecrets
+      );
+      const sandboxWorkerToken = getSandboxWorkerTokenFromEnvironmentSecrets(
+        job.secrets?.environmentSecrets
+      );
+      if (!job.platform && deviceRunSessionToken) {
+        // A device run session job reports metrics with its session token, which names the
+        // session and its job run, so it does not need the account-wide robot access token.
+        Datadog.setup({
+          expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
+          deviceRunSessionToken,
+          target: { kind: 'deviceRunSession' },
+        });
+      } else if (!job.platform && sandboxWorkerToken) {
+        Datadog.setup({
+          expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
+          sandboxWorkerToken,
+          target: { kind: 'sandbox' },
+        });
+      } else if (robotAccessToken) {
         Datadog.setup({
           expoApiV2BaseUrl: config.wwwApiV2BaseUrl,
           robotAccessToken,
@@ -300,6 +327,7 @@ export default class BuildService {
         projectId,
         buildId: this.buildId,
         buildLogger,
+        addBuildLogMask,
       });
       this.buildContext = ctx;
 
@@ -311,12 +339,7 @@ export default class BuildService {
       await this.finishSuccess(artifacts);
     } catch (error: any) {
       const maybeArtifacts = (error.artifacts as Artifacts | undefined) ?? null;
-      const err =
-        error instanceof errors.ExpoError
-          ? error
-          : 'mode' in job && [BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode)
-            ? new errors.UnknownCustomBuildError()
-            : new errors.UnknownBuildError();
+      const err = error instanceof errors.ExpoError ? error : createUnknownJobError(job);
       const maybeRawError =
         error instanceof errors.ExpoError && error.cause instanceof Error ? error.cause : error;
 
@@ -330,8 +353,8 @@ export default class BuildService {
         extras: {
           buildId: this.buildId,
           ...(err.metadata ? { errorMetadata: err.metadata } : {}),
-          ...(maybeRawError?.stdout ? { stdout: getLastNLines(100, maybeRawError.stdout) } : {}),
-          ...(maybeRawError?.stderr ? { stderr: getLastNLines(100, maybeRawError.stderr) } : {}),
+          ...(maybeRawError?.stdout ? { stdout: String(maybeRawError.stdout) } : {}),
+          ...(maybeRawError?.stderr ? { stderr: String(maybeRawError.stderr) } : {}),
         },
       });
 
@@ -347,15 +370,6 @@ export default class BuildService {
     } else {
       logger.debug('Not uploading XCode logs for Android job');
     }
-  }
-}
-
-function getLastNLines(numberOfLines: number, stream: string): string {
-  const lines = stream.split('\n');
-  if (lines.length <= numberOfLines) {
-    return stream;
-  } else {
-    return lines.slice(lines.length - numberOfLines, lines.length).join('\n');
   }
 }
 

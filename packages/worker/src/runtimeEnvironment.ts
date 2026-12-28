@@ -1,5 +1,9 @@
-import { BuildContext, RuntimeSettings } from '@expo/build-tools';
-import { Job, errors } from '@expo/eas-build-job';
+import {
+  BuildContext,
+  RuntimeSettings,
+  detectPnpmUnsupportedNodeVersionError,
+} from '@expo/build-tools';
+import { Env, Job, errors } from '@expo/eas-build-job';
 import templateFile from '@expo/template-file';
 import spawn from '@expo/turtle-spawn';
 import fs from 'fs-extra';
@@ -15,6 +19,17 @@ class SystemDepsInstallError extends errors.UserError {
       'EAS_BUILD_SYSTEM_DEPS_INSTALL_ERROR',
       `Failed to install ${dependency}. Make sure you specified the correct version in eas.json.`
     );
+  }
+}
+
+export async function prepareXcodeBuildEnvAsync(env: Env): Promise<void> {
+  try {
+    const { stdout } = await spawn('xcodebuild', ['-version'], { env, stdio: 'pipe' });
+    if (stdout.includes('Xcode 26.0')) {
+      env.DELIVER_ALTOOL_ADDITIONAL_UPLOAD_PARAMETERS ??= '--use-old-altool';
+    }
+  } catch {
+    // Best effort: workers without Xcode must still run jobs.
   }
 }
 
@@ -65,7 +80,10 @@ export async function prepareRuntimeEnvironment(
     return;
   }
 
-  if (process.platform === 'darwin') {
+  if (
+    process.platform === 'darwin' &&
+    builderConfig?.env?.EAS_BUILD_DISABLE_COCOAPODS_CACHE_PLUGIN !== '1'
+  ) {
     await installCocoapodsCachePlugin();
   }
 
@@ -73,15 +91,13 @@ export async function prepareRuntimeEnvironment(
     return;
   }
 
-  const currentYarnVersion = (
-    await spawn('yarn', ['--version'], { stdio: 'pipe', cwd: os.tmpdir() })
-  ).stdout.trim();
-  const currentPnpmVersion = (
-    await spawn('pnpm', ['--version'], { stdio: 'pipe', cwd: os.tmpdir() })
-  ).stdout.trim();
-  const currentBunVersion = (
-    await spawn('bun', ['--version'], { stdio: 'pipe', cwd: os.tmpdir() })
-  ).stdout.trim();
+  // Resolve any fallback versions before switching Node or enabling Corepack.
+  const reinstallForNode = Boolean(builderConfig.node);
+  const [yarnVersion, pnpmVersion, bunVersion] = await Promise.all([
+    resolvePackageManagerInstallVersionIfNeeded('yarn', builderConfig.yarn, reinstallForNode),
+    resolvePackageManagerInstallVersionIfNeeded('pnpm', builderConfig.pnpm, reinstallForNode),
+    resolvePackageManagerInstallVersionIfNeeded('bun', builderConfig.bun),
+  ]);
 
   if (builderConfig.node) {
     const installedNodeVersion = await installNode(ctx, builderConfig.node);
@@ -91,32 +107,14 @@ export async function prepareRuntimeEnvironment(
     ctx.logger.info(`Enabling corepack`);
     await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env });
   }
-  if (
-    Boolean(builderConfig.pnpm && currentPnpmVersion !== builderConfig.pnpm) ||
-    builderConfig.node
-  ) {
-    await installPnpm({
-      ctx,
-      userSpecifiedVersion: builderConfig.pnpm,
-      currentVersion: currentPnpmVersion,
-    });
+  if (pnpmVersion !== undefined) {
+    await installPnpm(ctx, pnpmVersion);
   }
-  if (
-    Boolean(builderConfig.yarn && currentYarnVersion !== builderConfig.yarn) ||
-    builderConfig.node
-  ) {
-    await installYarn({
-      ctx,
-      userSpecifiedVersion: builderConfig.yarn,
-      currentVersion: currentYarnVersion,
-    });
+  if (yarnVersion !== undefined) {
+    await installYarn(ctx, yarnVersion);
   }
-  if (builderConfig.bun && currentBunVersion !== builderConfig.bun) {
-    await installBun({
-      ctx,
-      userSpecifiedVersion: builderConfig.bun,
-      currentVersion: currentBunVersion,
-    });
+  if (bunVersion !== undefined) {
+    await installBun(ctx, bunVersion);
   }
   if ('ndk' in builderConfig && builderConfig.ndk) {
     await installNdk(ctx, builderConfig.ndk);
@@ -132,19 +130,56 @@ export async function prepareRuntimeEnvironment(
   }
 }
 
+async function resolvePackageManagerInstallVersionIfNeeded(
+  command: string,
+  requestedVersion: string | undefined,
+  reinstallForNode = false
+): Promise<string | undefined> {
+  if (reinstallForNode && requestedVersion) {
+    return requestedVersion;
+  }
+  if (!reinstallForNode && !requestedVersion) {
+    return undefined;
+  }
+
+  const { stdout } = await spawn(command, ['--version'], { stdio: 'pipe', cwd: os.tmpdir() });
+  const installedVersion = stdout.trim();
+  if (reinstallForNode) {
+    return installedVersion;
+  }
+  return installedVersion === requestedVersion ? undefined : requestedVersion;
+}
+
 async function installNode(ctx: PreDownloadBuildContext, version: string): Promise<string> {
   let sanitizedVersion = version.startsWith('v') ? version.slice(1) : version;
   try {
     ctx.logger.info(`Installing node v${sanitizedVersion}`);
-    const { stdout } = await spawn(
-      'bash',
-      ['-c', `source ~/.nvm/nvm.sh && nvm install ${version}`],
-      {
+    const installAsync = async () => {
+      return await spawn('bash', ['-c', `source ~/.nvm/nvm.sh && nvm install ${version}`], {
         logger: ctx.logger,
         env: ctx.env,
+      });
+    };
+    let result;
+    try {
+      result = await installAsync();
+    } catch (err) {
+      const mirror = ctx.env.NVM_NODEJS_ORG_MIRROR;
+      // Only bypass the internal mirror enabled by the runtime settings.
+      if (!mirror || mirror !== RuntimeSettings.getNodeJsCacheUrl()) {
+        throw err;
       }
-    );
 
+      ctx.logger.warn(
+        { err },
+        'Failed to install Node.js using the worker mirror. Removing NVM_NODEJS_ORG_MIRROR from the build environment for the rest of this build and retrying with the default download source.'
+      );
+      // Keep the failed mirror disabled for the rest of this build.
+      delete ctx.env.NVM_NODEJS_ORG_MIRROR;
+      result = await installAsync();
+    }
+
+    const { stdout } = result;
     sanitizedVersion = stdout.match(/Now using node v(\d+\.\d+\.\d+)/)?.[1] ?? sanitizedVersion;
     await spawn('bash', ['-c', `source ~/.nvm/nvm.sh && nvm alias default ${sanitizedVersion}`], {
       logger: ctx.logger,
@@ -180,16 +215,7 @@ async function installBundler(ctx: PreDownloadBuildContext, version: string): Pr
   }
 }
 
-async function installBun({
-  ctx,
-  userSpecifiedVersion,
-  currentVersion,
-}: {
-  ctx: PreDownloadBuildContext;
-  userSpecifiedVersion: string | undefined;
-  currentVersion: string;
-}): Promise<void> {
-  const versionToInstall = userSpecifiedVersion ?? currentVersion;
+async function installBun(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
   try {
     ctx.logger.info(`Installing bun@${versionToInstall}`);
 
@@ -231,16 +257,7 @@ async function installBun({
   }
 }
 
-async function installPnpm({
-  ctx,
-  userSpecifiedVersion,
-  currentVersion,
-}: {
-  ctx: PreDownloadBuildContext;
-  userSpecifiedVersion: string | undefined;
-  currentVersion: string;
-}): Promise<void> {
-  const versionToInstall = userSpecifiedVersion ?? currentVersion;
+async function installPnpm(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
   try {
     ctx.logger.info(`Installing pnpm@${versionToInstall}`);
 
@@ -259,7 +276,8 @@ async function installPnpm({
   } catch (err: any) {
     ctx.logger.error({ err }, `Failed to install pnpm ${versionToInstall}\n`);
     if (ctx.metadata?.requiredPackageManager === 'pnpm') {
-      throw new SystemDepsInstallError('pnpm');
+      const output = [err.stdout, err.stderr].filter(Boolean).join('\n');
+      throw detectPnpmUnsupportedNodeVersionError(output) ?? new SystemDepsInstallError('pnpm');
     } else {
       ctx.markBuildPhaseHasWarnings();
       ctx.logger.warn(
@@ -269,16 +287,7 @@ async function installPnpm({
   }
 }
 
-async function installYarn({
-  ctx,
-  userSpecifiedVersion,
-  currentVersion,
-}: {
-  ctx: PreDownloadBuildContext;
-  userSpecifiedVersion: string | undefined;
-  currentVersion: string;
-}): Promise<void> {
-  const versionToInstall = userSpecifiedVersion ?? currentVersion;
+async function installYarn(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
   try {
     ctx.logger.info(`Installing yarn@${versionToInstall}`);
     await spawn('npm', ['-g', 'install', `yarn@${versionToInstall}`], {

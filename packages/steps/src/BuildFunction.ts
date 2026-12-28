@@ -1,4 +1,4 @@
-import { HookAnchorId } from '@expo/eas-build-job';
+import { FunctionStep, HookAnchorId } from '@expo/eas-build-job';
 import assert from 'assert';
 
 import { BuildRuntimePlatform } from './BuildRuntimePlatform';
@@ -28,6 +28,19 @@ export function createBuildFunctionByIdMapping(
     buildFunctionById[fullId] = buildFunction;
   }
   return buildFunctionById;
+}
+
+export function createBuildStepsFromFunctionSteps(
+  ctx: BuildStepGlobalContext,
+  steps: readonly FunctionStep[],
+  buildFunctions: readonly BuildFunction[]
+): BuildStep[] {
+  const buildFunctionById = createBuildFunctionByIdMapping(buildFunctions);
+  return steps.map(step => {
+    const buildFunction = buildFunctionById[step.uses];
+    assert(buildFunction, `Build function with id ${step.uses} is not defined.`);
+    return buildFunction.createBuildStepFromFunctionStep(ctx, step);
+  });
 }
 
 export class BuildFunction {
@@ -108,12 +121,29 @@ export class BuildFunction {
     return this.namespace === undefined ? this.id : `${this.namespace}/${this.id}`;
   }
 
+  public createBuildStepFromFunctionStep(
+    ctx: BuildStepGlobalContext,
+    step: FunctionStep
+  ): BuildStep {
+    return this.createBuildStepFromFunctionCall(ctx, {
+      id: step.id,
+      name: step.name,
+      callInputs: step.with,
+      interpolableInputIds: step.__interpolable_inputs,
+      workingDirectory: step.working_directory,
+      shell: step.shell,
+      env: step.env,
+      ifCondition: step.if,
+    });
+  }
+
   public createBuildStepFromFunctionCall(
     ctx: BuildStepGlobalContext,
     {
       id,
       name,
       callInputs = {},
+      interpolableInputIds,
       workingDirectory,
       shell,
       env,
@@ -124,6 +154,7 @@ export class BuildFunction {
       id?: string;
       name?: string;
       callInputs?: BuildFunctionCallInputs;
+      interpolableInputIds?: readonly string[];
       workingDirectory?: string;
       shell?: string;
       env?: BuildStepEnv;
@@ -139,7 +170,9 @@ export class BuildFunction {
     const inputs = this.inputProviders?.map(inputProvider => {
       const input = inputProvider(ctx, buildStepId);
       if (input.id in callInputs) {
-        input.set(callInputs[input.id]);
+        input.set(callInputs[input.id], {
+          literal: interpolableInputIds !== undefined && !interpolableInputIds.includes(input.id),
+        });
       }
       return input;
     });

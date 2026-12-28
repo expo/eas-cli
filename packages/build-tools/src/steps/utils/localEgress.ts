@@ -33,6 +33,8 @@ import { type DetachedProcessHandle, spawnDetached } from './remoteDeviceRunSess
  * routing; the session monitor reports such direct connections instead.
  */
 
+export const MISSING_IOS_EGRESS_SETUP =
+  'Local egress setup was missing when the iOS Simulator was about to start. Rerun the job to set up local egress again.';
 export const LOCAL_EGRESS_PROXY_HOST = '127.0.0.1';
 export const LOCAL_EGRESS_PROXY_PORT = 8899;
 export const LOCAL_EGRESS_USERNAME = 'eas';
@@ -56,6 +58,8 @@ const EGRESS_MONITOR_INTERVAL_MS = 2_000;
 const EGRESS_ESCAPE_SCAN_INTERVAL_MS = 5_000;
 const EGRESS_ESCAPE_LOG_LIMIT = 50;
 
+export type LocalEgressPlatform = 'ios' | 'android';
+
 export type LocalEgressHandoff = {
   /** Public URL of the reverse tunnel server, reachable through ngrok. */
   url: string;
@@ -65,6 +69,8 @@ export type LocalEgressHandoff = {
   fingerprint: string;
   /** Loopback port on this host that the client must serve. */
   port: number;
+  /** Missing means `ios`. */
+  platform?: LocalEgressPlatform;
 };
 
 export function getChiselAssetName({
@@ -187,12 +193,14 @@ export async function startChiselServerAsync({
   controlPort,
   authfilePath,
   env,
+  logger,
   signal,
 }: {
   chiselPath: string;
   controlPort: number;
   authfilePath: string;
   env: BuildStepEnv;
+  logger: bunyan;
   signal?: AbortSignal;
 }): Promise<{ process: DetachedProcessHandle; fingerprint: string }> {
   const server = spawnDetached({
@@ -240,7 +248,11 @@ export async function startChiselServerAsync({
       }`
     );
   } catch (error) {
-    await server.stopAsync();
+    await server
+      .stopAsync()
+      .catch(err =>
+        logger.warn({ err }, 'Could not stop the reverse tunnel server after it failed to start.')
+      );
     throw error;
   }
 }
@@ -448,7 +460,8 @@ export async function readLocalEgressHandoffAsync(
     typeof parsed.url !== 'string' ||
     typeof parsed.token !== 'string' ||
     typeof parsed.fingerprint !== 'string' ||
-    typeof parsed.port !== 'number'
+    typeof parsed.port !== 'number' ||
+    (parsed.platform !== undefined && parsed.platform !== 'ios' && parsed.platform !== 'android')
   ) {
     throw new SystemError(`Local egress handoff at ${handoffPath} is malformed.`);
   }
@@ -457,6 +470,7 @@ export async function readLocalEgressHandoffAsync(
     token: parsed.token,
     fingerprint: parsed.fingerprint,
     port: parsed.port,
+    ...(parsed.platform ? { platform: parsed.platform } : {}),
   };
 }
 
@@ -729,15 +743,18 @@ export async function monitorLocalEgressAsync({
   env,
   logger,
   signal,
+  scanSimulatorConnections = true,
 }: {
   port: number;
   env: BuildStepEnv;
   logger: bunyan;
   signal: AbortSignal;
+  /** The scan follows launchd_sim descendants, so it only applies to iOS Simulators. */
+  scanSimulatorConnections?: boolean;
 }): Promise<void> {
   let connected = false;
   let lastEscapeScanAt = 0;
-  let escapeScanBroken = false;
+  let escapeScanBroken = !scanSimulatorConnections;
   const reportedEscapes = new Set<string>();
   const lifetimeSignal = activeLocalEgressResources?.controller.signal;
   try {

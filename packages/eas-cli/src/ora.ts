@@ -1,8 +1,9 @@
-import { boolish } from 'getenv';
 // eslint-disable-next-line
 import oraReal, { Options, Ora } from 'ora';
+import type { Writable } from 'stream';
 
 import Log from './log';
+import { isCI } from './utils/ci';
 
 export { Ora, Options };
 
@@ -15,7 +16,7 @@ const warnReal = console.warn;
 // eslint-disable-next-line no-console
 const errorReal = console.error;
 
-const isCi = boolish('CI', false);
+const isCi = isCI();
 
 export function isSpinnerEnabled(): boolean {
   return !(Log.isDebug || !process.stdin.isTTY || isCi);
@@ -30,20 +31,45 @@ export function isSpinnerEnabled(): boolean {
 export function ora(options?: Options | string): Ora {
   const inputOptions = typeof options === 'string' ? { text: options } : (options ?? {});
   const disabled = !isSpinnerEnabled();
+  // In non-interactive mode, send the stream to stdout so it prevents looking like an error.
+  const stream: NodeJS.WritableStream =
+    inputOptions.stream ?? (disabled ? process.stdout : process.stderr);
   const spinner = oraReal({
     // Ensure our non-interactive mode emulates CI mode.
     isEnabled: !disabled,
-    // In non-interactive mode, send the stream to stdout so it prevents looking like an error.
-    stream: disabled ? process.stdout : process.stderr,
     ...inputOptions,
+    stream,
   });
+
+  // ora only recounts the wrapped lines of its text when the text changes. After the
+  // terminal gets narrower, it clears too few lines and every frame leaves a copy behind.
+  const onResize = (): void => {
+    spinner.text = spinner.text;
+  };
+
+  // Cork so each frame is one write; separate clear and text writes flicker.
+  const corkable = stream as Partial<Pick<Writable, 'cork' | 'uncork'>>;
+  const corked = <T>(write: () => T): T => {
+    if (!corkable.cork || !corkable.uncork) {
+      return write();
+    }
+    corkable.cork();
+    try {
+      return write();
+    } finally {
+      corkable.uncork();
+    }
+  };
+
+  const oraRender = spinner.render.bind(spinner);
+  spinner.render = (): Ora => corked(oraRender);
 
   const oraStart = spinner.start.bind(spinner);
   const oraStop = spinner.stop.bind(spinner);
   const oraStopAndPersist = spinner.stopAndPersist.bind(spinner);
 
   const logWrap = (method: any, args: any[]): void => {
-    oraStop();
+    corked(oraStop);
     method(...args);
     spinner.start();
   };
@@ -95,20 +121,24 @@ export function ora(options?: Options | string): Ora {
     // Skipping wrapping native logs removes the repeated interleaved "Exporting..." messages.
     if (!disabled) {
       wrapNativeLogs();
+      stream.off('resize', onResize);
+      stream.on('resize', onResize);
     }
 
     return oraStart(text);
   };
 
   spinner.stopAndPersist = (options): Ora => {
-    const result = oraStopAndPersist(options);
+    const result = corked(() => oraStopAndPersist(options));
     resetNativeLogs();
+    stream.off('resize', onResize);
     return result;
   };
 
   spinner.stop = (): Ora => {
-    const result = oraStop();
+    const result = corked(oraStop);
     resetNativeLogs();
+    stream.off('resize', onResize);
     return result;
   };
 

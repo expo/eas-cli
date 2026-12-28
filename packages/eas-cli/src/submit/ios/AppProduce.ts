@@ -1,8 +1,10 @@
 import { RequestContext, Session, User } from '@expo/apple-utils';
 import { Platform } from '@expo/eas-build-job';
+import { EasJsonAccessor, EasJsonUtils } from '@expo/eas-json';
 
 import { sanitizeLanguage } from './utils/language';
 import { getRequestContext } from '../../credentials/ios/appstore/authenticate';
+import { ApplePlatform } from '../../credentials/ios/appstore/constants';
 import {
   ensureAppExistsAsync,
   ensureBundleIdExistsWithNameAsync,
@@ -10,7 +12,9 @@ import {
 import { ensureTestFlightGroupExistsAsync } from '../../credentials/ios/appstore/ensureTestFlightGroup';
 import Log from '../../log';
 import { getBundleIdentifierAsync } from '../../project/ios/bundleIdentifier';
+import { resolveApplePlatformForProjectAsync } from '../../project/ios/target';
 import { promptAsync } from '../../prompts';
+import { ArchiveSourceType, ResolvedArchiveSource } from '../ArchiveSource';
 import { SubmissionContext } from '../context';
 
 interface CreateAppOptions {
@@ -28,7 +32,8 @@ type AppStoreResult = {
 };
 
 export async function ensureAppStoreConnectAppExistsAsync(
-  ctx: SubmissionContext<Platform.IOS>
+  ctx: SubmissionContext<Platform.IOS>,
+  archive?: ResolvedArchiveSource
 ): Promise<AppStoreResult> {
   const { exp } = ctx;
   const { appName, language } = ctx.profile;
@@ -41,7 +46,7 @@ export async function ensureAppStoreConnectAppExistsAsync(
     appName: appName ?? exp.name ?? (await promptForAppNameAsync()),
     language: sanitizeLanguage(language),
   };
-  return await createAppStoreConnectAppAsync(ctx, options);
+  return await createAppStoreConnectAppAsync(ctx, options, archive);
 }
 
 async function isProvisioningAvailableAsync(requestCtx: RequestContext): Promise<boolean> {
@@ -54,7 +59,8 @@ async function isProvisioningAvailableAsync(requestCtx: RequestContext): Promise
 
 async function createAppStoreConnectAppAsync(
   ctx: SubmissionContext<Platform.IOS>,
-  options: CreateAppOptions
+  options: CreateAppOptions,
+  archive?: ResolvedArchiveSource
 ): Promise<AppStoreResult> {
   const {
     appleId,
@@ -85,12 +91,15 @@ async function createAppStoreConnectAppAsync(
     );
   }
 
+  const applePlatform = await resolveApplePlatformForSubmissionAsync(ctx, archive);
+
   const app = await ensureAppExistsAsync(userAuthCtx, {
     name: appName,
     language,
     companyName,
     bundleIdentifier: bundleId,
     sku,
+    platforms: [applePlatform],
   });
 
   try {
@@ -106,6 +115,45 @@ async function createAppStoreConnectAppAsync(
   return {
     ascAppIdentifier: app.id,
   };
+}
+
+async function resolveApplePlatformForSubmissionAsync(
+  ctx: SubmissionContext<Platform.IOS>,
+  archive?: ResolvedArchiveSource
+): Promise<ApplePlatform> {
+  if (ctx.applePlatform) {
+    return ctx.applePlatform;
+  }
+
+  let buildProfileEnv: Record<string, string> | undefined;
+  let buildProfileScheme: string | undefined;
+  let buildProfileConfiguration: string | undefined;
+
+  if (archive?.sourceType === ArchiveSourceType.build && archive.build.buildProfile) {
+    try {
+      const buildProfile = await EasJsonUtils.getBuildProfileAsync(
+        EasJsonAccessor.fromProjectPath(ctx.projectDir),
+        Platform.IOS,
+        archive.build.buildProfile
+      );
+      buildProfileEnv = buildProfile.env;
+      buildProfileScheme = buildProfile.scheme;
+      buildProfileConfiguration = buildProfile.buildConfiguration;
+    } catch (err) {
+      Log.debug(
+        `Failed to load build profile "${archive.build.buildProfile}" for Apple platform detection: ${err}`
+      );
+    }
+  }
+
+  return await resolveApplePlatformForProjectAsync({
+    projectDir: ctx.projectDir,
+    exp: ctx.exp,
+    env: buildProfileEnv,
+    scheme: buildProfileScheme,
+    buildConfiguration: buildProfileConfiguration,
+    vcsClient: ctx.vcsClient,
+  });
 }
 
 async function promptForAppNameAsync(): Promise<string> {

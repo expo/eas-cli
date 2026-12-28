@@ -65,12 +65,14 @@ type ParsedArgentEvent = {
 export async function startArgentEventCollectionAsync({
   ctx,
   deviceRunSessionId,
+  sessionStartedAtMs,
   eventLogPath,
   logger,
   pollIntervalMs,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
+  sessionStartedAtMs?: number;
   // Absolute path Argent's tool-server writes its event log to (its `ARGENT_EVENT_LOG`).
   // The caller pins this on both sides so the collector and the tool-server never disagree.
   eventLogPath: string;
@@ -80,6 +82,7 @@ export async function startArgentEventCollectionAsync({
   return startDeviceRunSessionEventCollectionAsync({
     ctx,
     deviceRunSessionId,
+    sessionStartedAtMs,
     logger,
     pollIntervalMs,
     source: {

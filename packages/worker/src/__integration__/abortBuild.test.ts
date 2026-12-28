@@ -4,7 +4,7 @@ import {
   findAndUploadXcodeBuildLogsAsync,
   runHookIfPresent,
 } from '@expo/build-tools';
-import { Job } from '@expo/eas-build-job';
+import { Builder, Job } from '@expo/eas-build-job';
 import fs from 'fs';
 import { hostname } from 'os';
 import path from 'path';
@@ -147,6 +147,25 @@ describe('launcher aborts build', () => {
           Hook.ON_BUILD_CANCEL
         );
       });
+
+      it('does not execute on_cancel hook for a job with a builder', async () => {
+        fs.writeFileSync(
+          path.join(config.workingdir, 'build', 'package.json'),
+          JSON.stringify({
+            scripts: {
+              [Hook.ON_BUILD_CANCEL]: 'echo on_build_cancel',
+            },
+          })
+        );
+        await runTest({ job: { ...job, builder: Builder.GRADLE as const }, buildCanceled: true });
+        expect(runHookIfPresent).not.toHaveBeenCalled();
+      });
+
+      it('logs that the user canceled the job', async () => {
+        const logInfo = jest.spyOn(logger, 'info');
+        await runTest({ job, buildCanceled: true });
+        expect(logInfo).toHaveBeenCalledWith('Job aborted - canceled by user');
+      });
     });
 
     describe('build timed out', () => {
@@ -155,6 +174,12 @@ describe('launcher aborts build', () => {
       it('does not upload XCode logs and notifies launcher after cleanup', async () => {
         await runTest({ job });
         expect(findAndUploadXcodeBuildLogsAsync).not.toHaveBeenCalled();
+      });
+
+      it('logs that the build timed out', async () => {
+        const logInfo = jest.spyOn(logger, 'info');
+        await runTest({ job });
+        expect(logInfo).toHaveBeenCalledWith('Job aborted - build timed out');
       });
     });
   });

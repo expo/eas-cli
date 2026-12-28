@@ -2,6 +2,7 @@ import { Workflow } from '@expo/eas-build-job';
 import chalk from 'chalk';
 import getenv from 'getenv';
 
+import { isExpoInstalled } from './projectUtils';
 import { resolveWorkflowPerPlatformAsync } from './workflow';
 import { isExpoDevClientInstalled } from '../build/utils/devClient';
 import Log, { learnMore } from '../log';
@@ -51,6 +52,11 @@ export async function detectExpoGoProdBuildAsync(
 
   const isProductionBuild = buildProfiles?.map(it => it.profileName).includes('production');
   if (shouldSuppressWarning || !isProductionBuild) {
+    return false;
+  }
+
+  // Expo Go runs only apps built on the expo package
+  if (!isExpoInstalled(projectDir)) {
     return false;
   }
 

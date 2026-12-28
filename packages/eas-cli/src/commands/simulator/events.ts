@@ -24,15 +24,18 @@ import {
 } from '../../simulator/events';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 import { sleepAsync } from '../../utils/promise';
+import {
+  getSimulatorCommandAliases,
+  getSimulatorCommandHiddenAliases,
+} from '../../simulator/commandAliases';
 
 const POLL_INTERVAL_MS = 5_000;
 const POST_STOP_REFRESH_COUNT = 2;
 
 export default class SimulatorEvents extends EasCommand {
-  static override hidden = true;
-  static override aliases = ['sim:events'];
-  static override description =
-    '[EXPERIMENTAL] show activity events from a remote simulator session';
+  static override aliases = getSimulatorCommandAliases('events');
+  static override hiddenAliases = getSimulatorCommandHiddenAliases('events');
+  static override description = 'show activity events from a remote simulator session';
 
   static override flags = {
     id: Flags.string({
@@ -128,9 +131,11 @@ export default class SimulatorEvents extends EasCommand {
           return;
         }
 
+        // Any status that isn't final counts as running, so statuses added later (such as queued
+        // and starting) keep follow mode going.
         const isRunning =
-          session.status === DeviceRunSessionStatus.New ||
-          session.status === DeviceRunSessionStatus.InProgress;
+          session.status !== DeviceRunSessionStatus.Stopped &&
+          session.status !== DeviceRunSessionStatus.Errored;
         if (isRunning) {
           observedRunningSession = true;
           remainingPostStopRefreshes = 0;
