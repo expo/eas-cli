@@ -8,6 +8,7 @@ import { AuthCtx, UserAuthCtx } from './authenticateTypes';
 import { syncCapabilitiesForEntitlementsAsync } from './bundleIdCapabilities';
 import { syncCapabilityIdentifiersForEntitlementsAsync } from './capabilityIdentifiers';
 import { assertContractMessagesAsync } from './contractMessages';
+import { ApplePlatform } from './constants';
 import Log from '../../../log';
 import { ora } from '../../../ora';
 
@@ -236,12 +237,14 @@ export async function ensureAppExistsAsync(
     companyName,
     bundleIdentifier,
     sku,
+    platforms,
   }: {
     name: string;
     language?: string;
     companyName?: string;
     bundleIdentifier: string;
     sku?: string;
+    platforms?: ApplePlatform[];
   }
 ): Promise<App> {
   const context = getRequestContext(userAuthCtx);
@@ -264,6 +267,7 @@ export async function ensureAppExistsAsync(
         primaryLocale: language,
         companyName,
         sku,
+        platforms,
       });
     } catch (error: any) {
       if (error.message.match(/An App ID with Identifier '(.*)' is not available/)) {
@@ -305,6 +309,7 @@ export async function createAppAsync(
     primaryLocale?: string;
     companyName?: string;
     sku?: string;
+    platforms?: ApplePlatform[];
   },
   retryCount = 0
 ): Promise<App> {

@@ -195,9 +195,12 @@ If you want to enforce the `eas-cli` version for your project, use the `"cli.ver
 * [`eas integrations:convex:team`](#eas-integrationsconvexteam)
 * [`eas integrations:convex:team:delete [CONVEX_TEAM]`](#eas-integrationsconvexteamdelete-convex_team)
 * [`eas integrations:convex:team:invite [CONVEX_TEAM]`](#eas-integrationsconvexteaminvite-convex_team)
+* [`eas integrations:github:connect`](#eas-integrationsgithubconnect)
+* [`eas integrations:github:status`](#eas-integrationsgithubstatus)
 * [`eas integrations:posthog:connect`](#eas-integrationsposthogconnect)
 * [`eas integrations:posthog:dashboard`](#eas-integrationsposthogdashboard)
 * [`eas integrations:posthog:disconnect`](#eas-integrationsposthogdisconnect)
+* [`eas integrations:supabase:advisors`](#eas-integrationssupabaseadvisors)
 * [`eas integrations:supabase:connect`](#eas-integrationssupabaseconnect)
 * [`eas integrations:supabase:dashboard`](#eas-integrationssupabasedashboard)
 * [`eas integrations:supabase:disconnect`](#eas-integrationssupabasedisconnect)
@@ -210,10 +213,15 @@ If you want to enforce the `eas-cli` version for your project, use the `"cli.ver
 * [`eas observe:errors`](#eas-observeerrors)
 * [`eas observe:event ID`](#eas-observeevent-id)
 * [`eas observe:events [EVENTNAME]`](#eas-observeevents-eventname)
+* [`eas observe:feedback [FEEDBACKID]`](#eas-observefeedback-feedbackid)
+* [`eas observe:feedback:set-status REPORTID STATUS`](#eas-observefeedbackset-status-reportid-status)
+* [`eas observe:feedback:view REPORTID`](#eas-observefeedbackview-reportid)
 * [`eas observe:metrics [METRIC]`](#eas-observemetrics-metric)
 * [`eas observe:metrics-summary`](#eas-observemetrics-summary)
 * [`eas observe:routes`](#eas-observeroutes)
 * [`eas observe:session [SESSIONID]`](#eas-observesession-sessionid)
+* [`eas observe:trace TRACEID`](#eas-observetrace-traceid)
+* [`eas observe:traces`](#eas-observetraces)
 * [`eas observe:versions`](#eas-observeversions)
 * [`eas project:delete [NAME]`](#eas-projectdelete-name)
 * [`eas project:icon:set PATH`](#eas-projecticonset-path)
@@ -221,16 +229,34 @@ If you want to enforce the `eas-cli` version for your project, use the `"cli.ver
 * [`eas project:init`](#eas-projectinit)
 * [`eas project:new [PATH]`](#eas-projectnew-path)
 * [`eas project:status`](#eas-projectstatus)
-* [`eas sim`](#eas-sim)
 * [`eas sim:availability`](#eas-simavailability)
+* [`eas sim:control [ACTION]`](#eas-simcontrol-action)
+* [`eas sim:crashes`](#eas-simcrashes)
+* [`eas sim:devices`](#eas-simdevices)
 * [`eas sim:egress`](#eas-simegress)
 * [`eas sim:events`](#eas-simevents)
 * [`eas sim:exec`](#eas-simexec)
 * [`eas sim:get`](#eas-simget)
 * [`eas sim:list`](#eas-simlist)
+* [`eas sim:logs`](#eas-simlogs)
+* [`eas sim:network-requests`](#eas-simnetwork-requests)
 * [`eas sim:start`](#eas-simstart)
 * [`eas sim:stop`](#eas-simstop)
+* [`eas simulator`](#eas-simulator)
+* [`eas simulator:availability`](#eas-simulatoravailability)
+* [`eas simulator:control [ACTION]`](#eas-simulatorcontrol-action)
+* [`eas simulator:control:connection OPERATION`](#eas-simulatorcontrolconnection-operation)
+* [`eas simulator:crashes`](#eas-simulatorcrashes)
+* [`eas simulator:devices`](#eas-simulatordevices)
+* [`eas simulator:egress`](#eas-simulatoregress)
+* [`eas simulator:events`](#eas-simulatorevents)
+* [`eas simulator:exec`](#eas-simulatorexec)
+* [`eas simulator:get`](#eas-simulatorget)
+* [`eas simulator:list`](#eas-simulatorlist)
+* [`eas simulator:logs`](#eas-simulatorlogs)
+* [`eas simulator:network-requests`](#eas-simulatornetwork-requests)
 * [`eas simulator:start`](#eas-simulatorstart)
+* [`eas simulator:stop`](#eas-simulatorstop)
 * [`eas status`](#eas-status)
 * [`eas submit`](#eas-submit)
 * [`eas submit:cancel [SUBMISSION_ID]`](#eas-submitcancel-submission_id)
@@ -273,6 +299,7 @@ If you want to enforce the `eas-cli` version for your project, use the `"cli.ver
 * [`eas workflow:logs [ID]`](#eas-workflowlogs-id)
 * [`eas workflow:run FILE`](#eas-workflowrun-file)
 * [`eas workflow:runs`](#eas-workflowruns)
+* [`eas workflow:ssh [--show-connect] ID`](#eas-workflowssh---show-connect-id)
 * [`eas workflow:status [WORKFLOW_RUN_ID]`](#eas-workflowstatus-workflow_run_id)
 * [`eas workflow:validate PATH`](#eas-workflowvalidate-path)
 * [`eas workflow:view [ID]`](#eas-workflowview-id)
@@ -299,7 +326,7 @@ DESCRIPTION
   view the audit logs for an account
 ```
 
-_See code: [packages/eas-cli/src/commands/account/audit.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/account/audit.ts)_
+_See code: [packages/eas-cli/src/commands/account/audit.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/account/audit.ts)_
 
 ## `eas account:login`
 
@@ -307,20 +334,31 @@ log in with your Expo account
 
 ```
 USAGE
-  $ eas account:login [-s] [-b]
+  $ eas account:login [--non-interactive] [--match <value>  [--resume <value> [--device | -s]]] [-b]
 
 FLAGS
-  -b, --[no-]browser  Log in with your browser (default; use --no-browser for CLI-based login)
-  -s, --sso           Log in with SSO
+  -b, --[no-]browser     Log in with your browser (default; use --no-browser for CLI-based login)
+  -s, --sso              Log in with SSO
+      --device           Log in using a code in a browser on any device
+      --match=<value>    Submit the number the user sees in their browser
+      --non-interactive  Run the command in non-interactive mode.
+      --resume=<value>   Resume a saved device login using its request ID (one command at a time)
 
 DESCRIPTION
   log in with your Expo account
 
 ALIASES
   $ eas login
+
+EXAMPLES
+  $ eas login --device
+
+  $ eas login --device --non-interactive
+
+  $ eas login --device --non-interactive --resume REQUEST_ID --match NUMBER_FROM_USER
 ```
 
-_See code: [packages/eas-cli/src/commands/account/login.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/account/login.ts)_
+_See code: [packages/eas-cli/src/commands/account/login.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/account/login.ts)_
 
 ## `eas account:logout`
 
@@ -337,7 +375,7 @@ ALIASES
   $ eas logout
 ```
 
-_See code: [packages/eas-cli/src/commands/account/logout.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/account/logout.ts)_
+_See code: [packages/eas-cli/src/commands/account/logout.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/account/logout.ts)_
 
 ## `eas account:usage [ACCOUNT_NAME]`
 
@@ -359,7 +397,7 @@ DESCRIPTION
   view account usage and billing for the current cycle
 ```
 
-_See code: [packages/eas-cli/src/commands/account/usage.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/account/usage.ts)_
+_See code: [packages/eas-cli/src/commands/account/usage.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/account/usage.ts)_
 
 ## `eas account:view`
 
@@ -367,30 +405,41 @@ show the username you are logged in as
 
 ```
 USAGE
-  $ eas account:view
+  $ eas account:view [--json] [--non-interactive]
+
+FLAGS
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
   show the username you are logged in as
+
+  With --json, a successful lookup exits 0 with status "signed-in", an actor, and a list of accounts. Use actor.id as
+  the identifier. actor.displayName is display text and can be "robot". actor.type can gain new values. Each entry in
+  accounts names an account the actor belongs to.
+
+  An unsuccessful lookup exits 1 with status "signed-out", "token-rejected", or "indeterminate". For "indeterminate",
+  stderr explains why the lookup failed. Invalid arguments also exit 1, with a diagnostic on stderr and empty stdout.
 
 ALIASES
   $ eas whoami
 ```
 
-_See code: [packages/eas-cli/src/commands/account/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/account/view.ts)_
+_See code: [packages/eas-cli/src/commands/account/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/account/view.ts)_
 
 ## `eas analytics [STATUS]`
 
-display or change analytics settings
+display or change analytics settings (disabling analytics also disables experiments)
 
 ```
 USAGE
   $ eas analytics [STATUS]
 
 DESCRIPTION
-  display or change analytics settings
+  display or change analytics settings (disabling analytics also disables experiments)
 ```
 
-_See code: [packages/eas-cli/src/commands/analytics.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/analytics.ts)_
+_See code: [packages/eas-cli/src/commands/analytics.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/analytics.ts)_
 
 ## `eas autocomplete [SHELL]`
 
@@ -441,7 +490,7 @@ DESCRIPTION
   manage billing for an account with an active paid EAS plan
 ```
 
-_See code: [packages/eas-cli/src/commands/billing/manage.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/billing/manage.ts)_
+_See code: [packages/eas-cli/src/commands/billing/manage.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/billing/manage.ts)_
 
 ## `eas billing:subscribe [PLAN]`
 
@@ -464,7 +513,7 @@ DESCRIPTION
   subscribe a Free account to an EAS plan
 ```
 
-_See code: [packages/eas-cli/src/commands/billing/subscribe.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/billing/subscribe.ts)_
+_See code: [packages/eas-cli/src/commands/billing/subscribe.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/billing/subscribe.ts)_
 
 ## `eas branch:create [NAME]`
 
@@ -485,7 +534,7 @@ DESCRIPTION
   create a branch
 ```
 
-_See code: [packages/eas-cli/src/commands/branch/create.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/branch/create.ts)_
+_See code: [packages/eas-cli/src/commands/branch/create.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/branch/create.ts)_
 
 ## `eas branch:delete [NAME]`
 
@@ -506,7 +555,7 @@ DESCRIPTION
   delete a branch
 ```
 
-_See code: [packages/eas-cli/src/commands/branch/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/branch/delete.ts)_
+_See code: [packages/eas-cli/src/commands/branch/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/branch/delete.ts)_
 
 ## `eas branch:list`
 
@@ -526,7 +575,7 @@ DESCRIPTION
   list all branches
 ```
 
-_See code: [packages/eas-cli/src/commands/branch/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/branch/list.ts)_
+_See code: [packages/eas-cli/src/commands/branch/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/branch/list.ts)_
 
 ## `eas branch:rename`
 
@@ -546,7 +595,7 @@ DESCRIPTION
   rename a branch
 ```
 
-_See code: [packages/eas-cli/src/commands/branch/rename.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/branch/rename.ts)_
+_See code: [packages/eas-cli/src/commands/branch/rename.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/branch/rename.ts)_
 
 ## `eas branch:view [NAME]`
 
@@ -569,11 +618,11 @@ DESCRIPTION
   view a branch
 ```
 
-_See code: [packages/eas-cli/src/commands/branch/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/branch/view.ts)_
+_See code: [packages/eas-cli/src/commands/branch/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/branch/view.ts)_
 
 ## `eas browse [PAGE]`
 
-Transition from the terminal to the web browser to view and interact with your project on https://expo.dev
+transition from the terminal to the web browser to view and interact with your project on https://expo.dev
 
 ```
 USAGE
@@ -589,10 +638,10 @@ FLAGS
       --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Transition from the terminal to the web browser to view and interact with your project on https://expo.dev
+  transition from the terminal to the web browser to view and interact with your project on https://expo.dev
 ```
 
-_See code: [packages/eas-cli/src/commands/browse.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/browse.ts)_
+_See code: [packages/eas-cli/src/commands/browse.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/browse.ts)_
 
 ## `eas build`
 
@@ -633,7 +682,7 @@ DESCRIPTION
   start a build
 ```
 
-_See code: [packages/eas-cli/src/commands/build/index.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/index.ts)_
+_See code: [packages/eas-cli/src/commands/build/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/index.ts)_
 
 ## `eas build:cancel [BUILD_ID]`
 
@@ -653,7 +702,7 @@ DESCRIPTION
   cancel a build
 ```
 
-_See code: [packages/eas-cli/src/commands/build/cancel.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/cancel.ts)_
+_See code: [packages/eas-cli/src/commands/build/cancel.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/cancel.ts)_
 
 ## `eas build:configure`
 
@@ -671,7 +720,7 @@ DESCRIPTION
   configure the project to support EAS Build
 ```
 
-_See code: [packages/eas-cli/src/commands/build/configure.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/configure.ts)_
+_See code: [packages/eas-cli/src/commands/build/configure.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/configure.ts)_
 
 ## `eas build:delete [BUILD_ID]`
 
@@ -691,7 +740,7 @@ DESCRIPTION
   delete a build
 ```
 
-_See code: [packages/eas-cli/src/commands/build/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/delete.ts)_
+_See code: [packages/eas-cli/src/commands/build/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/delete.ts)_
 
 ## `eas build:dev`
 
@@ -716,7 +765,7 @@ DESCRIPTION
   run dev client simulator/emulator build with matching fingerprint or create a new one
 ```
 
-_See code: [packages/eas-cli/src/commands/build/dev.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/dev.ts)_
+_See code: [packages/eas-cli/src/commands/build/dev.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/dev.ts)_
 
 ## `eas build:download`
 
@@ -743,7 +792,7 @@ DESCRIPTION
   download a simulator/emulator build by build ID or fingerprint hash
 ```
 
-_See code: [packages/eas-cli/src/commands/build/download.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/download.ts)_
+_See code: [packages/eas-cli/src/commands/build/download.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/download.ts)_
 
 ## `eas build:inspect`
 
@@ -781,7 +830,7 @@ DESCRIPTION
   inspect the state of the project at specific build stages, useful for troubleshooting
 ```
 
-_See code: [packages/eas-cli/src/commands/build/inspect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/inspect.ts)_
+_See code: [packages/eas-cli/src/commands/build/inspect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/inspect.ts)_
 
 ## `eas build:list`
 
@@ -821,7 +870,7 @@ DESCRIPTION
   list all builds for your project
 ```
 
-_See code: [packages/eas-cli/src/commands/build/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/list.ts)_
+_See code: [packages/eas-cli/src/commands/build/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/list.ts)_
 
 ## `eas build:resign`
 
@@ -851,7 +900,7 @@ DESCRIPTION
   re-sign a build archive
 ```
 
-_See code: [packages/eas-cli/src/commands/build/resign.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/resign.ts)_
+_See code: [packages/eas-cli/src/commands/build/resign.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/resign.ts)_
 
 ## `eas build:run`
 
@@ -879,7 +928,7 @@ DESCRIPTION
   run simulator/emulator builds from eas-cli
 ```
 
-_See code: [packages/eas-cli/src/commands/build/run.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/run.ts)_
+_See code: [packages/eas-cli/src/commands/build/run.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/run.ts)_
 
 ## `eas build:submit`
 
@@ -935,7 +984,7 @@ DESCRIPTION
   get the latest version from EAS servers
 ```
 
-_See code: [packages/eas-cli/src/commands/build/version/get.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/version/get.ts)_
+_See code: [packages/eas-cli/src/commands/build/version/get.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/version/get.ts)_
 
 ## `eas build:version:set`
 
@@ -953,7 +1002,7 @@ DESCRIPTION
   update version of an app
 ```
 
-_See code: [packages/eas-cli/src/commands/build/version/set.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/version/set.ts)_
+_See code: [packages/eas-cli/src/commands/build/version/set.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/version/set.ts)_
 
 ## `eas build:version:sync`
 
@@ -971,7 +1020,7 @@ DESCRIPTION
   update a version in native code with a value stored on EAS servers
 ```
 
-_See code: [packages/eas-cli/src/commands/build/version/sync.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/version/sync.ts)_
+_See code: [packages/eas-cli/src/commands/build/version/sync.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/version/sync.ts)_
 
 ## `eas build:view [BUILD_ID]`
 
@@ -988,7 +1037,7 @@ DESCRIPTION
   view a build for your project
 ```
 
-_See code: [packages/eas-cli/src/commands/build/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/build/view.ts)_
+_See code: [packages/eas-cli/src/commands/build/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/build/view.ts)_
 
 ## `eas channel:create [NAME]`
 
@@ -1009,11 +1058,11 @@ DESCRIPTION
   create a channel
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/create.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/create.ts)_
+_See code: [packages/eas-cli/src/commands/channel/create.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/create.ts)_
 
 ## `eas channel:delete [NAME]`
 
-Delete a channel
+delete a channel
 
 ```
 USAGE
@@ -1027,10 +1076,10 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Delete a channel
+  delete a channel
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/delete.ts)_
+_See code: [packages/eas-cli/src/commands/channel/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/delete.ts)_
 
 ## `eas channel:edit [NAME]`
 
@@ -1052,7 +1101,7 @@ DESCRIPTION
   point a channel at a new branch
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/edit.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/edit.ts)_
+_See code: [packages/eas-cli/src/commands/channel/edit.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/edit.ts)_
 
 ## `eas channel:insights`
 
@@ -1076,7 +1125,7 @@ DESCRIPTION
   display adoption, crash, and unique-user insights for a channel + runtime version
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/insights.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/insights.ts)_
+_See code: [packages/eas-cli/src/commands/channel/insights.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/insights.ts)_
 
 ## `eas channel:list`
 
@@ -1096,7 +1145,7 @@ DESCRIPTION
   list all channels
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/list.ts)_
+_See code: [packages/eas-cli/src/commands/channel/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/list.ts)_
 
 ## `eas channel:pause [NAME]`
 
@@ -1118,11 +1167,11 @@ DESCRIPTION
   pause a channel to stop it from sending updates
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/pause.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/pause.ts)_
+_See code: [packages/eas-cli/src/commands/channel/pause.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/pause.ts)_
 
 ## `eas channel:protect [NAME]`
 
-protect a channel so only account admins can publish to it
+protect a channel so only Release Managers, Admins, and Owners can publish to it
 
 ```
 USAGE
@@ -1136,10 +1185,10 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  protect a channel so only account admins can publish to it
+  protect a channel so only Release Managers, Admins, and Owners can publish to it
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/protect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/protect.ts)_
+_See code: [packages/eas-cli/src/commands/channel/protect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/protect.ts)_
 
 ## `eas channel:resume [NAME]`
 
@@ -1161,11 +1210,11 @@ DESCRIPTION
   resume a channel to start sending updates
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/resume.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/resume.ts)_
+_See code: [packages/eas-cli/src/commands/channel/resume.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/resume.ts)_
 
 ## `eas channel:rollout [CHANNEL]`
 
-Roll a new branch out on a channel incrementally.
+roll a new branch out on a channel incrementally
 
 ```
 USAGE
@@ -1193,14 +1242,14 @@ FLAGS
   --runtime-version=<value>   Runtime version to target. Use with --action=create
 
 DESCRIPTION
-  Roll a new branch out on a channel incrementally.
+  roll a new branch out on a channel incrementally
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/rollout.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/rollout.ts)_
+_See code: [packages/eas-cli/src/commands/channel/rollout.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/rollout.ts)_
 
 ## `eas channel:unprotect [NAME]`
 
-remove a channel's admin-only publishing restriction
+remove a channel's protected publishing restriction
 
 ```
 USAGE
@@ -1214,10 +1263,10 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  remove a channel's admin-only publishing restriction
+  remove a channel's protected publishing restriction
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/unprotect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/unprotect.ts)_
+_See code: [packages/eas-cli/src/commands/channel/unprotect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/unprotect.ts)_
 
 ## `eas channel:view [NAME]`
 
@@ -1240,7 +1289,7 @@ DESCRIPTION
   view a channel
 ```
 
-_See code: [packages/eas-cli/src/commands/channel/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/channel/view.ts)_
+_See code: [packages/eas-cli/src/commands/channel/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/channel/view.ts)_
 
 ## `eas config`
 
@@ -1261,7 +1310,7 @@ DESCRIPTION
   display project configuration (app.json + eas.json)
 ```
 
-_See code: [packages/eas-cli/src/commands/config.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/config.ts)_
+_See code: [packages/eas-cli/src/commands/config.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/config.ts)_
 
 ## `eas credentials`
 
@@ -1278,11 +1327,11 @@ DESCRIPTION
   manage credentials
 ```
 
-_See code: [packages/eas-cli/src/commands/credentials/index.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/credentials/index.ts)_
+_See code: [packages/eas-cli/src/commands/credentials/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/credentials/index.ts)_
 
 ## `eas credentials:configure-build`
 
-Set up credentials for building your project.
+set up credentials for building your project
 
 ```
 USAGE
@@ -1293,10 +1342,10 @@ FLAGS
   -p, --platform=<option>     <options: android|ios>
 
 DESCRIPTION
-  Set up credentials for building your project.
+  set up credentials for building your project
 ```
 
-_See code: [packages/eas-cli/src/commands/credentials/configure-build.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/credentials/configure-build.ts)_
+_See code: [packages/eas-cli/src/commands/credentials/configure-build.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/credentials/configure-build.ts)_
 
 ## `eas deploy [options]`
 
@@ -1328,11 +1377,11 @@ ALIASES
   $ eas worker:deploy
 ```
 
-_See code: [packages/eas-cli/src/commands/deploy/index.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/deploy/index.ts)_
+_See code: [packages/eas-cli/src/commands/deploy/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/deploy/index.ts)_
 
 ## `eas deploy:alias`
 
-Assign deployment aliases.
+assign deployment aliases
 
 ```
 USAGE
@@ -1346,18 +1395,18 @@ FLAGS
   --prod             Promote an existing deployment to production.
 
 DESCRIPTION
-  Assign deployment aliases.
+  assign deployment aliases
 
 ALIASES
   $ eas worker:alias
   $ eas deploy:promote
 ```
 
-_See code: [packages/eas-cli/src/commands/deploy/alias/index.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/deploy/alias/index.ts)_
+_See code: [packages/eas-cli/src/commands/deploy/alias/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/deploy/alias/index.ts)_
 
 ## `eas deploy:alias:delete [ALIAS_NAME]`
 
-Delete deployment aliases.
+delete deployment aliases
 
 ```
 USAGE
@@ -1368,17 +1417,17 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Delete deployment aliases.
+  delete deployment aliases
 
 ALIASES
   $ eas worker:alias:delete
 ```
 
-_See code: [packages/eas-cli/src/commands/deploy/alias/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/deploy/alias/delete.ts)_
+_See code: [packages/eas-cli/src/commands/deploy/alias/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/deploy/alias/delete.ts)_
 
 ## `eas deploy:delete [DEPLOYMENT_ID]`
 
-Delete a deployment.
+delete a deployment
 
 ```
 USAGE
@@ -1389,17 +1438,17 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Delete a deployment.
+  delete a deployment
 
 ALIASES
   $ eas worker:delete
 ```
 
-_See code: [packages/eas-cli/src/commands/deploy/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/deploy/delete.ts)_
+_See code: [packages/eas-cli/src/commands/deploy/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/deploy/delete.ts)_
 
 ## `eas deploy:promote`
 
-Assign deployment aliases.
+assign deployment aliases
 
 ```
 USAGE
@@ -1413,7 +1462,7 @@ FLAGS
   --prod             Promote an existing deployment to production.
 
 DESCRIPTION
-  Assign deployment aliases.
+  assign deployment aliases
 
 ALIASES
   $ eas worker:alias
@@ -1432,7 +1481,7 @@ DESCRIPTION
   register new Apple Devices to use for internal distribution
 ```
 
-_See code: [packages/eas-cli/src/commands/device/create.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/device/create.ts)_
+_See code: [packages/eas-cli/src/commands/device/create.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/device/create.ts)_
 
 ## `eas device:delete`
 
@@ -1452,7 +1501,7 @@ DESCRIPTION
   remove a registered device from your account
 ```
 
-_See code: [packages/eas-cli/src/commands/device/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/device/delete.ts)_
+_See code: [packages/eas-cli/src/commands/device/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/device/delete.ts)_
 
 ## `eas device:list`
 
@@ -1473,7 +1522,7 @@ DESCRIPTION
   list all registered devices for your account
 ```
 
-_See code: [packages/eas-cli/src/commands/device/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/device/list.ts)_
+_See code: [packages/eas-cli/src/commands/device/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/device/list.ts)_
 
 ## `eas device:rename`
 
@@ -1494,7 +1543,7 @@ DESCRIPTION
   rename a registered device
 ```
 
-_See code: [packages/eas-cli/src/commands/device/rename.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/device/rename.ts)_
+_See code: [packages/eas-cli/src/commands/device/rename.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/device/rename.ts)_
 
 ## `eas device:view [UDID]`
 
@@ -1508,7 +1557,7 @@ DESCRIPTION
   view a device for your project
 ```
 
-_See code: [packages/eas-cli/src/commands/device/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/device/view.ts)_
+_See code: [packages/eas-cli/src/commands/device/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/device/view.ts)_
 
 ## `eas diagnostics`
 
@@ -1522,7 +1571,7 @@ DESCRIPTION
   display environment info
 ```
 
-_See code: [packages/eas-cli/src/commands/diagnostics.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/diagnostics.ts)_
+_See code: [packages/eas-cli/src/commands/diagnostics.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/diagnostics.ts)_
 
 ## `eas env:delete [ENVIRONMENT]`
 
@@ -1548,7 +1597,7 @@ DESCRIPTION
   delete an environment variable for the current project or account
 ```
 
-_See code: [packages/eas-cli/src/commands/env/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/delete.ts)_
+_See code: [packages/eas-cli/src/commands/env/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/delete.ts)_
 
 ## `eas env:exec ENVIRONMENT BASH_COMMAND`
 
@@ -1570,7 +1619,7 @@ DESCRIPTION
   execute a command with environment variables from the selected environment
 ```
 
-_See code: [packages/eas-cli/src/commands/env/exec.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/exec.ts)_
+_See code: [packages/eas-cli/src/commands/env/exec.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/exec.ts)_
 
 ## `eas env:get [ENVIRONMENT]`
 
@@ -1598,7 +1647,7 @@ DESCRIPTION
   view an environment variable for the current project or account
 ```
 
-_See code: [packages/eas-cli/src/commands/env/get.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/get.ts)_
+_See code: [packages/eas-cli/src/commands/env/get.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/get.ts)_
 
 ## `eas env:list [ENVIRONMENT]`
 
@@ -1626,7 +1675,7 @@ DESCRIPTION
   list environment variables for the current project or account
 ```
 
-_See code: [packages/eas-cli/src/commands/env/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/list.ts)_
+_See code: [packages/eas-cli/src/commands/env/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/list.ts)_
 
 ## `eas env:pull [ENVIRONMENT]`
 
@@ -1649,7 +1698,7 @@ DESCRIPTION
   pull environment variables for the selected environment to .env file
 ```
 
-_See code: [packages/eas-cli/src/commands/env/pull.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/pull.ts)_
+_See code: [packages/eas-cli/src/commands/env/pull.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/pull.ts)_
 
 ## `eas env:push [ENVIRONMENT]`
 
@@ -1671,7 +1720,7 @@ DESCRIPTION
   push environment variables from .env file to the selected environment
 ```
 
-_See code: [packages/eas-cli/src/commands/env/push.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/push.ts)_
+_See code: [packages/eas-cli/src/commands/env/push.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/push.ts)_
 
 ## `eas env:set [ENVIRONMENT]`
 
@@ -1703,7 +1752,7 @@ DESCRIPTION
   set (create or update) an environment variable on the current project or account
 ```
 
-_See code: [packages/eas-cli/src/commands/env/set.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/env/set.ts)_
+_See code: [packages/eas-cli/src/commands/env/set.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/env/set.ts)_
 
 ## `eas fingerprint:compare [HASH1] [HASH2]`
 
@@ -1747,7 +1796,7 @@ EXAMPLES
   $ eas fingerprint:compare <FINGERPRINT-HASH> --update-id <UPDATE-ID> 	 # Compare fingerprint from update against provided fingerprint
 ```
 
-_See code: [packages/eas-cli/src/commands/fingerprint/compare.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/fingerprint/compare.ts)_
+_See code: [packages/eas-cli/src/commands/fingerprint/compare.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/fingerprint/compare.ts)_
 
 ## `eas fingerprint:generate`
 
@@ -1778,7 +1827,7 @@ EXAMPLES
   $ eas fingerprint:generate --json --non-interactive --platform android  	 # Output fingerprint json to stdout
 ```
 
-_See code: [packages/eas-cli/src/commands/fingerprint/generate.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/fingerprint/generate.ts)_
+_See code: [packages/eas-cli/src/commands/fingerprint/generate.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/fingerprint/generate.ts)_
 
 ## `eas help [COMMAND]`
 
@@ -1853,7 +1902,7 @@ DESCRIPTION
   connect a project to an App Store Connect app
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/asc/connect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/asc/connect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/asc/connect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/asc/connect.ts)_
 
 ## `eas integrations:asc:disconnect`
 
@@ -1872,7 +1921,7 @@ DESCRIPTION
   disconnect the current project from its App Store Connect app
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/asc/disconnect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/asc/disconnect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/asc/disconnect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/asc/disconnect.ts)_
 
 ## `eas integrations:asc:status`
 
@@ -1890,7 +1939,7 @@ DESCRIPTION
   show the App Store Connect app link status for the current project
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/asc/status.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/asc/status.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/asc/status.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/asc/status.ts)_
 
 ## `eas integrations:convex:connect`
 
@@ -1912,7 +1961,7 @@ DESCRIPTION
   connect Convex to your Expo project
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/connect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/connect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/connect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/connect.ts)_
 
 ## `eas integrations:convex:dashboard`
 
@@ -1926,7 +1975,7 @@ DESCRIPTION
   open the Convex dashboard for the linked Convex project
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/dashboard.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/dashboard.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/dashboard.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/dashboard.ts)_
 
 ## `eas integrations:convex:project`
 
@@ -1940,7 +1989,7 @@ DESCRIPTION
   display the Convex project linked to the current Expo app
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/project.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/project.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/project.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/project.ts)_
 
 ## `eas integrations:convex:project:delete`
 
@@ -1958,7 +2007,7 @@ DESCRIPTION
   remove the Convex project link for the current Expo app from EAS servers
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/project/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/project/delete.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/project/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/project/delete.ts)_
 
 ## `eas integrations:convex:team`
 
@@ -1972,7 +2021,7 @@ DESCRIPTION
   display Convex teams linked to the current Expo app's owner account
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/team.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/team.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/team.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/team.ts)_
 
 ## `eas integrations:convex:team:delete [CONVEX_TEAM]`
 
@@ -1993,7 +2042,7 @@ DESCRIPTION
   remove a Convex team link from the current Expo app owner account's EAS servers
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/team/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/team/delete.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/team/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/team/delete.ts)_
 
 ## `eas integrations:convex:team:invite [CONVEX_TEAM]`
 
@@ -2013,7 +2062,54 @@ DESCRIPTION
   send a Convex team invitation to your verified email address
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/convex/team/invite.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/convex/team/invite.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/convex/team/invite.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/convex/team/invite.ts)_
+
+## `eas integrations:github:connect`
+
+connect a GitHub repository to the current EAS project
+
+```
+USAGE
+  $ eas integrations:github:connect [--json] [--non-interactive] [--repo <value>] [--base-directory <value>]
+
+FLAGS
+  --base-directory=<value>  Directory containing the app in the repository (defaults to existing settings or /)
+  --json                    Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive         Run the command in non-interactive mode.
+  --repo=<value>            GitHub repository in owner/repo format (github.com)
+
+DESCRIPTION
+  connect a GitHub repository to the current EAS project
+  The Expo GitHub app must already be installed and linked to the Expo account that owns the project. Authorize your
+  GitHub account in your Expo personal settings before running this command. Supports github.com repositories.
+
+EXAMPLES
+  $ eas integrations:github:connect --repo owner/repo
+
+  $ eas integrations:github:connect --repo owner/repo --json
+
+  $ eas integrations:github:connect --repo owner/monorepo --base-directory apps/mobile
+```
+
+_See code: [packages/eas-cli/src/commands/integrations/github/connect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/github/connect.ts)_
+
+## `eas integrations:github:status`
+
+show the GitHub repository linked to the current EAS project
+
+```
+USAGE
+  $ eas integrations:github:status [--json] [--non-interactive]
+
+FLAGS
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
+
+DESCRIPTION
+  show the GitHub repository linked to the current EAS project
+```
+
+_See code: [packages/eas-cli/src/commands/integrations/github/status.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/github/status.ts)_
 
 ## `eas integrations:posthog:connect`
 
@@ -2040,7 +2136,7 @@ DESCRIPTION
   connect PostHog to your Expo project
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/posthog/connect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/posthog/connect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/posthog/connect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/posthog/connect.ts)_
 
 ## `eas integrations:posthog:dashboard`
 
@@ -2060,7 +2156,7 @@ DESCRIPTION
   open the PostHog dashboard for the linked PostHog project
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/posthog/dashboard.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/posthog/dashboard.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/posthog/dashboard.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/posthog/dashboard.ts)_
 
 ## `eas integrations:posthog:disconnect`
 
@@ -2079,7 +2175,34 @@ DESCRIPTION
   remove the PostHog project link for the current Expo app from EAS servers
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/posthog/disconnect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/posthog/disconnect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/posthog/disconnect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/posthog/disconnect.ts)_
+
+## `eas integrations:supabase:advisors`
+
+list unresolved findings from the Supabase Security and Performance Advisors for this app's primary Supabase project
+
+```
+USAGE
+  $ eas integrations:supabase:advisors [--type security|performance] [--json] [--non-interactive]
+
+FLAGS
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
+  --type=<option>    Only show one advisor
+                     <options: security|performance>
+
+DESCRIPTION
+  list unresolved findings from the Supabase Security and Performance Advisors for this app's primary Supabase project
+
+EXAMPLES
+  $ eas integrations:supabase:advisors
+
+  $ eas integrations:supabase:advisors --type security
+
+  $ eas integrations:supabase:advisors --json --non-interactive
+```
+
+_See code: [packages/eas-cli/src/commands/integrations/supabase/advisors.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/supabase/advisors.ts)_
 
 ## `eas integrations:supabase:connect`
 
@@ -2123,7 +2246,7 @@ EXAMPLES
   $ eas integrations:supabase:connect --reauth
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/supabase/connect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/supabase/connect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/supabase/connect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/supabase/connect.ts)_
 
 ## `eas integrations:supabase:dashboard`
 
@@ -2146,7 +2269,7 @@ EXAMPLES
   $ eas integrations:supabase:dashboard --non-interactive
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/supabase/dashboard.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/supabase/dashboard.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/supabase/dashboard.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/supabase/dashboard.ts)_
 
 ## `eas integrations:supabase:disconnect`
 
@@ -2171,7 +2294,7 @@ EXAMPLES
   $ eas integrations:supabase:disconnect --yes
 ```
 
-_See code: [packages/eas-cli/src/commands/integrations/supabase/disconnect.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/integrations/supabase/disconnect.ts)_
+_See code: [packages/eas-cli/src/commands/integrations/supabase/disconnect.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/integrations/supabase/disconnect.ts)_
 
 ## `eas login`
 
@@ -2179,17 +2302,28 @@ log in with your Expo account
 
 ```
 USAGE
-  $ eas login [-s] [-b]
+  $ eas login [--non-interactive] [--match <value>  [--resume <value> [--device | -s]]] [-b]
 
 FLAGS
-  -b, --[no-]browser  Log in with your browser (default; use --no-browser for CLI-based login)
-  -s, --sso           Log in with SSO
+  -b, --[no-]browser     Log in with your browser (default; use --no-browser for CLI-based login)
+  -s, --sso              Log in with SSO
+      --device           Log in using a code in a browser on any device
+      --match=<value>    Submit the number the user sees in their browser
+      --non-interactive  Run the command in non-interactive mode.
+      --resume=<value>   Resume a saved device login using its request ID (one command at a time)
 
 DESCRIPTION
   log in with your Expo account
 
 ALIASES
   $ eas login
+
+EXAMPLES
+  $ eas login --device
+
+  $ eas login --device --non-interactive
+
+  $ eas login --device --non-interactive --resume REQUEST_ID --match NUMBER_FROM_USER
 ```
 
 ## `eas logout`
@@ -2223,7 +2357,7 @@ DESCRIPTION
   validate the local store configuration
 ```
 
-_See code: [packages/eas-cli/src/commands/metadata/lint.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/metadata/lint.ts)_
+_See code: [packages/eas-cli/src/commands/metadata/lint.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/metadata/lint.ts)_
 
 ## `eas metadata:pull`
 
@@ -2241,7 +2375,7 @@ DESCRIPTION
   generate the local store configuration from the app stores
 ```
 
-_See code: [packages/eas-cli/src/commands/metadata/pull.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/metadata/pull.ts)_
+_See code: [packages/eas-cli/src/commands/metadata/pull.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/metadata/pull.ts)_
 
 ## `eas metadata:push`
 
@@ -2259,11 +2393,11 @@ DESCRIPTION
   sync the local store configuration to the app stores
 ```
 
-_See code: [packages/eas-cli/src/commands/metadata/push.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/metadata/push.ts)_
+_See code: [packages/eas-cli/src/commands/metadata/push.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/metadata/push.ts)_
 
 ## `eas new [PATH]`
 
-Create a new project configured with Expo Application Services (EAS)
+create a new project configured with Expo Application Services (EAS)
 
 ```
 USAGE
@@ -2278,7 +2412,7 @@ FLAGS
       --sdk-version=<value>       Expo SDK version to use for the new project (e.g. 57, or "latest")
 
 DESCRIPTION
-  Create a new project configured with Expo Application Services (EAS)
+  create a new project configured with Expo Application Services (EAS)
 
 ALIASES
   $ eas new
@@ -2286,18 +2420,21 @@ ALIASES
 
 ## `eas observe:errors`
 
-display error and exception issue groups (grouped by fingerprint) for the app
+display error and exception issue groups (grouped by fingerprint) for the app. Pass --fingerprint or --attribute to list individual occurrences instead
 
 ```
 USAGE
-  $ eas observe:errors [--platform android|ios|ipados|macos|tvos|apple] [--fingerprint <value>] [--severity
-    fatal|error] [--after <value>] [--limit <value>] [--start <value> | --days <value>] [--end <value> | ]
-    [--app-version <value>] [--build-number <value>] [--update-id <value>] [--environment <value>] [--project-id
-    <value>] [--json] [--non-interactive]
+  $ eas observe:errors [--platform android|ios|ipados|macos|tvos|apple] [--fingerprint <value>] [--attribute
+    <value>...] [--severity fatal|error] [--after <value>] [--limit <value>] [--start <value> | --days <value>] [--end
+    <value> | ] [--app-version <value>] [--build-number <value>] [--update-id <value>] [--environment <value>]
+    [--project-id <value>] [--json] [--non-interactive]
 
 FLAGS
   --after=<value>         Cursor for pagination. Use the endCursor from a previous query to fetch the next page.
   --app-version=<value>   Filter by app version
+  --attribute=<value>...  Filter by an attribute the app attached to the error (key=value, exact match). Repeat up to 5
+                          times to require all (each key may be used once). Without --fingerprint, lists matching
+                          occurrences across all error groups. Built-in fields, such as session.id, never match.
   --build-number=<value>  Filter by app build number
   --days=<value>          Show results from the last N days (mutually exclusive with --start/--end)
   --end=<value>           End of time range (ISO date)
@@ -2310,20 +2447,21 @@ FLAGS
   --platform=<option>     Filter by platform ("apple" covers iOS, iPadOS, tvOS, and macOS)
                           <options: android|ios|ipados|macos|tvos|apple>
   --project-id=<value>    EAS project ID (defaults to the project ID of the current directory)
-  --severity=<option>     Filter by severity (ignored when --fingerprint is set)
+  --severity=<option>     Filter by severity (ignored when --fingerprint is set, cannot be used with --attribute)
                           <options: fatal|error>
   --start=<value>         Start of time range (ISO date)
   --update-id=<value>     Filter by EAS update ID
 
 DESCRIPTION
-  display error and exception issue groups (grouped by fingerprint) for the app
+  display error and exception issue groups (grouped by fingerprint) for the app. Pass --fingerprint or --attribute to
+  list individual occurrences instead
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/errors.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/errors.ts)_
+_See code: [packages/eas-cli/src/commands/observe/errors.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/errors.ts)_
 
 ## `eas observe:event ID`
 
-display a single Observe event (metric, log, or error) by its ID. IDs are included in event data when the `--json` flag is passed to `eas observe:session`, `eas observe:metrics`, or `eas observe:events`.
+display a single Observe event (metric, log, or error) by its ID. IDs are included in event data when the `--json` flag is passed to `eas observe:session`, `eas observe:metrics`, or `eas observe:events`
 
 ```
 USAGE
@@ -2339,21 +2477,21 @@ FLAGS
 
 DESCRIPTION
   display a single Observe event (metric, log, or error) by its ID. IDs are included in event data when the `--json`
-  flag is passed to `eas observe:session`, `eas observe:metrics`, or `eas observe:events`.
+  flag is passed to `eas observe:session`, `eas observe:metrics`, or `eas observe:events`
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/event.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/event.ts)_
+_See code: [packages/eas-cli/src/commands/observe/event.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/event.ts)_
 
 ## `eas observe:events [EVENTNAME]`
 
-display individual events emitted by the app via `logEvent`, filtered by the event name in the argument. With no arguments, a list of the available event names and associated event counts is returned.
+display individual events emitted by the app via `logEvent`, filtered by the event name in the argument. With no arguments, a list of the available event names and associated event counts is returned
 
 ```
 USAGE
   $ eas observe:events [EVENTNAME] [--platform android|ios|ipados|macos|tvos|apple] [--after <value>] [--limit
     <value>] [--start <value> | --days <value>] [--end <value> | ] [--app-version <value>] [--build-number <value>]
-    [--update-id <value>] [--environment <value>] [--session-id <value>] [--all-events] [--project-id <value>] [--json]
-    [--non-interactive]
+    [--update-id <value>] [--environment <value>] [--session-id <value>] [--property <value>...] [--all-events]
+    [--project-id <value>] [--json] [--non-interactive]
 
 ARGUMENTS
   [EVENTNAME]  Event name to filter by
@@ -2373,6 +2511,9 @@ FLAGS
   --platform=<option>     Filter by platform ("apple" covers iOS, iPadOS, tvOS, and macOS)
                           <options: android|ios|ipados|macos|tvos|apple>
   --project-id=<value>    EAS project ID (defaults to the project ID of the current directory)
+  --property=<value>...   Filter by event property (key=value, exact match). Repeat up to 5 times to require all (each
+                          key may be used once). Without an event name, lists matching events. Put the event name before
+                          this flag. Also available as --attribute.
   --session-id=<value>    Filter by session ID. When no event name is given, lists the events in the session instead of
                           the event-name summary.
   --start=<value>         Start of time range (ISO date)
@@ -2380,10 +2521,130 @@ FLAGS
 
 DESCRIPTION
   display individual events emitted by the app via `logEvent`, filtered by the event name in the argument. With no
-  arguments, a list of the available event names and associated event counts is returned.
+  arguments, a list of the available event names and associated event counts is returned
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/events.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/events.ts)_
+_See code: [packages/eas-cli/src/commands/observe/events.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/events.ts)_
+
+## `eas observe:feedback [FEEDBACKID]`
+
+display feedback that app users sent with `Observe.reportFeedback`, filtered by the feedback ID in the argument. With no arguments and no report filters, a summary per feedback ID with report counts and average ratings is returned. Pass --all-reports or a report filter (--has-message, --has-rating, --rating, --rating-scale, --status, --session-id, --attribute) to list reports across all feedback IDs. To show one report, use `eas observe:feedback:view`
+
+```
+USAGE
+  $ eas observe:feedback [FEEDBACKID] [--platform android|ios|ipados|macos|tvos|apple] [--after <value>] [--limit
+    <value>] [--start <value> | --days <value>] [--end <value> | ] [--app-version <value>] [--build-number <value>]
+    [--update-id <value>] [--environment <value>] [--has-message] [--has-rating] [--rating <value>] [--rating-scale
+    <value>] [--status new|reviewed|done] [--session-id <value>] [--attribute <value>...] [--all-reports] [--project-id
+    <value>] [--json] [--non-interactive]
+
+ARGUMENTS
+  [FEEDBACKID]  Feedback ID to list the reports of (the ID the app passed to Observe.reportFeedback)
+
+FLAGS
+  --after=<value>         Cursor for pagination. Use the endCursor from a previous query to fetch the next page.
+  --all-reports           List reports across all feedback IDs instead of the summary per feedback ID, even with no
+                          report filter
+  --app-version=<value>   Filter by app version
+  --attribute=<value>...  Filter by an attribute the app attached to the report (key=value, exact match). Repeat up to 5
+                          times to require all (each key may be used once). With a feedback ID, up to 4 times.
+  --build-number=<value>  Filter by app build number
+  --days=<value>          Show results from the last N days (mutually exclusive with --start/--end)
+  --end=<value>           End of time range (ISO date)
+  --environment=<value>   Filter by environment (e.g. production, development)
+  --[no-]has-message      Only reports with a message. --no-has-message: only reports with a rating and no message
+  --[no-]has-rating       Only reports with a rating. --no-has-rating: only reports without one
+  --json                  Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --limit=<value>         The number of items to fetch each query. Defaults to 20 and is capped at 100.
+  --non-interactive       Run the command in non-interactive mode.
+  --platform=<option>     Filter by platform ("apple" covers iOS, iPadOS, tvOS, and macOS)
+                          <options: android|ios|ipados|macos|tvos|apple>
+  --project-id=<value>    EAS project ID (defaults to the project ID of the current directory)
+  --rating=<value>        Only reports with this rating. Matches every scale unless --rating-scale is set
+  --rating-scale=<value>  Only reports rated on this scale, as min-max, such as 1-5 or 0-1
+  --session-id=<value>    Only reports sent in this session
+  --start=<value>         Start of time range (ISO date)
+  --status=<option>       Only reports with this status
+                          <options: new|reviewed|done>
+  --update-id=<value>     Filter by EAS update ID
+
+DESCRIPTION
+  display feedback that app users sent with `Observe.reportFeedback`, filtered by the feedback ID in the argument. With
+  no arguments and no report filters, a summary per feedback ID with report counts and average ratings is returned. Pass
+  --all-reports or a report filter (--has-message, --has-rating, --rating, --rating-scale, --status, --session-id,
+  --attribute) to list reports across all feedback IDs. To show one report, use `eas observe:feedback:view`
+
+EXAMPLES
+  $ eas observe:feedback --days 7  	 # Summary per feedback ID for the last 7 days
+
+  $ eas observe:feedback checkout  	 # Reports collected under one feedback ID
+
+  $ eas observe:feedback --all-reports --status new  	 # Reports nobody has acted on
+
+  $ eas observe:feedback --rating 1 --rating-scale 1-5  	 # Reports rated 1 on a 1 to 5 scale
+```
+
+_See code: [packages/eas-cli/src/commands/observe/feedback.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/feedback.ts)_
+
+## `eas observe:feedback:set-status REPORTID STATUS`
+
+set the status of a feedback report: new (nobody acted on it), reviewed (seen, work remains), or done (no more work is necessary). reviewed and done record who set them, when, and the notes
+
+```
+USAGE
+  $ eas observe:feedback:set-status REPORTID STATUS [--notes <value>] [--project-id <value>] [--json]
+  [--non-interactive]
+
+ARGUMENTS
+  REPORTID  ID of the report, from the report list of `eas observe:feedback`
+  STATUS    (new|reviewed|done) The new status
+
+FLAGS
+  --json                Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive     Run the command in non-interactive mode.
+  --notes=<value>       Notes for a reviewed or done status, at most 2048 characters. Pass "" to remove the saved notes;
+                        leave out to keep them
+  --project-id=<value>  EAS project ID (defaults to the project ID of the current directory)
+
+DESCRIPTION
+  set the status of a feedback report: new (nobody acted on it), reviewed (seen, work remains), or done (no more work is
+  necessary). reviewed and done record who set them, when, and the notes
+
+EXAMPLES
+  $ eas observe:feedback:set-status 123e4567-e89b-42d3-a456-426614174000 done --notes "Fixed in 1.2.0"
+
+  $ eas observe:feedback:set-status 123e4567-e89b-42d3-a456-426614174000 reviewed  	 # Keeps the notes the report already has for reviewed
+
+  $ eas observe:feedback:set-status 123e4567-e89b-42d3-a456-426614174000 new  	 # Clears who reviewed or finished the report, when, and the notes
+```
+
+_See code: [packages/eas-cli/src/commands/observe/feedback/set-status.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/feedback/set-status.ts)_
+
+## `eas observe:feedback:view REPORTID`
+
+display a single feedback report by its ID, with its full message, status, notes, and properties. Report IDs are shown by `eas observe:feedback`
+
+```
+USAGE
+  $ eas observe:feedback:view REPORTID [--project-id <value>] [--json] [--non-interactive]
+
+ARGUMENTS
+  REPORTID  ID of the report, from the report list of `eas observe:feedback`
+
+FLAGS
+  --json                Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive     Run the command in non-interactive mode.
+  --project-id=<value>  EAS project ID (defaults to the project ID of the current directory)
+
+DESCRIPTION
+  display a single feedback report by its ID, with its full message, status, notes, and properties. Report IDs are shown
+  by `eas observe:feedback`
+
+EXAMPLES
+  $ eas observe:feedback:view 123e4567-e89b-42d3-a456-426614174000
+```
+
+_See code: [packages/eas-cli/src/commands/observe/feedback/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/feedback/view.ts)_
 
 ## `eas observe:metrics [METRIC]`
 
@@ -2422,7 +2683,7 @@ DESCRIPTION
   display individual performance metric samples ordered by value
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/metrics.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/metrics.ts)_
+_See code: [packages/eas-cli/src/commands/observe/metrics.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/metrics.ts)_
 
 ## `eas observe:metrics-summary`
 
@@ -2455,7 +2716,7 @@ DESCRIPTION
   display aggregated performance metric statistics grouped by app version
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/metrics-summary.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/metrics-summary.ts)_
+_See code: [packages/eas-cli/src/commands/observe/metrics-summary.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/metrics-summary.ts)_
 
 ## `eas observe:routes`
 
@@ -2494,11 +2755,11 @@ DESCRIPTION
   display app navigation route metrics (Cold TTR, Warm TTR, TTI) grouped by route name
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/routes.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/routes.ts)_
+_See code: [packages/eas-cli/src/commands/observe/routes.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/routes.ts)_
 
 ## `eas observe:session [SESSIONID]`
 
-display the timeline of metric and log events for a specific session
+display the timeline of metric, log, and request trace span events for a specific session
 
 ```
 USAGE
@@ -2523,10 +2784,85 @@ FLAGS
   --start=<value>        Start of time range (ISO date)
 
 DESCRIPTION
-  display the timeline of metric and log events for a specific session
+  display the timeline of metric, log, and request trace span events for a specific session
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/session.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/session.ts)_
+_See code: [packages/eas-cli/src/commands/observe/session.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/session.ts)_
+
+## `eas observe:trace TRACEID`
+
+display every span of a single request trace by its trace ID, oldest first, with child spans indented under their parent. Trace IDs are shown by `eas observe:traces`. In `--json` output a span with no `parentSpanId` is a root span, and a span with no `http` object is not an HTTP request
+
+```
+USAGE
+  $ eas observe:trace TRACEID [--project-id <value>] [--json] [--non-interactive]
+
+ARGUMENTS
+  TRACEID  ID of the trace to display
+
+FLAGS
+  --json                Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive     Run the command in non-interactive mode.
+  --project-id=<value>  EAS project ID (defaults to the project ID of the current directory)
+
+DESCRIPTION
+  display every span of a single request trace by its trace ID, oldest first, with child spans indented under their
+  parent. Trace IDs are shown by `eas observe:traces`. In `--json` output a span with no `parentSpanId` is a root span,
+  and a span with no `http` object is not an HTTP request
+```
+
+_See code: [packages/eas-cli/src/commands/observe/trace.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/trace.ts)_
+
+## `eas observe:traces`
+
+display request trace spans recorded by the app, newest first. With no span filters, a summary of span names and kinds with counts is returned. Pass --all-spans or a span filter (--name, --kind, --status, --host, --http-status, --min-duration, --root-only, --session-id, --attribute) to list individual spans
+
+```
+USAGE
+  $ eas observe:traces [--platform android|ios|ipados|macos|tvos|apple] [--after <value>] [--limit <value>] [--start
+    <value> | --days <value>] [--end <value> | ] [--app-version <value>] [--build-number <value>] [--update-id <value>]
+    [--environment <value>] [--session-id <value>] [--name <value>...] [--kind
+    client|consumer|internal|producer|server|unspecified...] [--status error|ok|unset...] [--host <value>...]
+    [--http-status <value>...] [--min-duration <value>] [--root-only] [--attribute <value>...] [--all-spans]
+    [--project-id <value>] [--json] [--non-interactive]
+
+FLAGS
+  --after=<value>           Cursor for pagination. Use the endCursor from a previous query to fetch the next page.
+  --all-spans               List individual spans instead of the summary of span names + counts, even with no span
+                            filter
+  --app-version=<value>     Filter by app version
+  --attribute=<value>...    Filter by span attribute (key=value, exact match). Repeat up to 5 times to require all (each
+                            key may be used once).
+  --build-number=<value>    Filter by app build number
+  --days=<value>            Show results from the last N days (mutually exclusive with --start/--end)
+  --end=<value>             End of time range (ISO date)
+  --environment=<value>     Filter by environment (e.g. production, development)
+  --host=<value>...         Filter by request host (can be specified multiple times)
+  --http-status=<value>...  Filter by HTTP response status code (can be specified multiple times)
+  --json                    Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --kind=<option>...        Filter by span kind (can be specified multiple times)
+                            <options: client|consumer|internal|producer|server|unspecified>
+  --limit=<value>           The number of items to fetch each query. Defaults to 20 and is capped at 100.
+  --min-duration=<value>    Only spans that took at least this many milliseconds
+  --name=<value>...         Filter by span name, such as GET or POST (can be specified multiple times)
+  --non-interactive         Run the command in non-interactive mode.
+  --platform=<option>       Filter by platform ("apple" covers iOS, iPadOS, tvOS, and macOS)
+                            <options: android|ios|ipados|macos|tvos|apple>
+  --project-id=<value>      EAS project ID (defaults to the project ID of the current directory)
+  --root-only               Only root spans (spans with no parent)
+  --session-id=<value>      Filter by session ID
+  --start=<value>           Start of time range (ISO date)
+  --status=<option>...      Filter by span status (can be specified multiple times)
+                            <options: error|ok|unset>
+  --update-id=<value>       Filter by EAS update ID
+
+DESCRIPTION
+  display request trace spans recorded by the app, newest first. With no span filters, a summary of span names and kinds
+  with counts is returned. Pass --all-spans or a span filter (--name, --kind, --status, --host, --http-status,
+  --min-duration, --root-only, --session-id, --attribute) to list individual spans
+```
+
+_See code: [packages/eas-cli/src/commands/observe/traces.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/traces.ts)_
 
 ## `eas observe:versions`
 
@@ -2552,7 +2888,7 @@ DESCRIPTION
   display app versions with build and update details
 ```
 
-_See code: [packages/eas-cli/src/commands/observe/versions.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/observe/versions.ts)_
+_See code: [packages/eas-cli/src/commands/observe/versions.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/observe/versions.ts)_
 
 ## `eas project:delete [NAME]`
 
@@ -2576,7 +2912,7 @@ DESCRIPTION
   delete a project
 ```
 
-_See code: [packages/eas-cli/src/commands/project/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/project/delete.ts)_
+_See code: [packages/eas-cli/src/commands/project/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/project/delete.ts)_
 
 ## `eas project:icon:set PATH`
 
@@ -2596,7 +2932,7 @@ DESCRIPTION
   set the project icon displayed on the EAS dashboard
 ```
 
-_See code: [packages/eas-cli/src/commands/project/icon/set.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/project/icon/set.ts)_
+_See code: [packages/eas-cli/src/commands/project/icon/set.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/project/icon/set.ts)_
 
 ## `eas project:info`
 
@@ -2610,7 +2946,7 @@ DESCRIPTION
   information about the current project
 ```
 
-_See code: [packages/eas-cli/src/commands/project/info.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/project/info.ts)_
+_See code: [packages/eas-cli/src/commands/project/info.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/project/info.ts)_
 
 ## `eas project:init`
 
@@ -2645,11 +2981,11 @@ EXAMPLES
   $ eas init --account my-account --json --non-interactive  	 # Same, and print the result as JSON to stdout
 ```
 
-_See code: [packages/eas-cli/src/commands/project/init.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/project/init.ts)_
+_See code: [packages/eas-cli/src/commands/project/init.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/project/init.ts)_
 
 ## `eas project:new [PATH]`
 
-Create a new project configured with Expo Application Services (EAS)
+create a new project configured with Expo Application Services (EAS)
 
 ```
 USAGE
@@ -2664,13 +3000,13 @@ FLAGS
       --sdk-version=<value>       Expo SDK version to use for the new project (e.g. 57, or "latest")
 
 DESCRIPTION
-  Create a new project configured with Expo Application Services (EAS)
+  create a new project configured with Expo Application Services (EAS)
 
 ALIASES
   $ eas new
 ```
 
-_See code: [packages/eas-cli/src/commands/project/new.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/project/new.ts)_
+_See code: [packages/eas-cli/src/commands/project/new.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/project/new.ts)_
 
 ## `eas project:status`
 
@@ -2699,111 +3035,11 @@ EXAMPLES
   $ eas status --json --limit 10 	 # Include more activity from each section
 ```
 
-_See code: [packages/eas-cli/src/commands/project/status.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/project/status.ts)_
-
-## `eas sim`
-
-[EXPERIMENTAL] start a remote simulator session on EAS and get instructions to connect to it
-
-```
-USAGE
-  $ eas sim [-p android|ios] [--name <value>] [--tag <value>...] [--device <value>] [--build-id <value> |
-    --application-archive-url <value> | --expo-go] [--sdk-version <value>] [--launch-arg <value>...] [--open-url
-    <value>] [--type agent-device|appium|argent|web-preview-only|web-preview-only] [--package-version <value>]
-    [--max-duration-minutes <value>] [--max-idle-time-minutes <value>] [--egress-allow <value>... --egress local]
-    [--force] [--out-config-type env|dotenv] [--json] [--non-interactive]
-
-FLAGS
-  -p, --platform=<option>
-      Device platform
-      <options: android|ios>
-
-  --application-archive-url=<value>
-      Application archive URL to download, install, and launch before the simulator session is ready.
-
-  --build-id=<value>
-      EAS Build to install and launch before the simulator session is ready.
-
-  --device=<value>
-      Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 16 Pro"). On Android,
-      an AVD hardware profile id (e.g. "pixel_7"). Defaults to a device chosen by the runner.
-
-  --egress=<option>
-      With "local", the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it
-      (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) exit from this machine and
-      fail while the egress client is disconnected. Connections that ignore both are refused inside the simulator and
-      listed, with the library that tried, in the Logs section of the session page on expo.dev. The egress client must
-      keep running for the life of the session. Only supported with --platform ios.
-      <options: local>
-
-  --egress-allow=<value>...
-      Destination on this machine or its network that the simulator may reach through local egress, as an exact host:port
-      (for example localhost:3000). Repeat for multiple destinations. A localhost or 127.0.0.1 entry also forwards that
-      port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work.
-      Requires --egress local.
-
-  --expo-go
-      Install and launch Expo Go matching the current project's Expo SDK before the simulator session is ready.
-
-  --[no-]force
-      [default: true] Create a new simulator session even when an existing simulator session is present in the
-      environment.
-
-  --json
-      Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
-
-  --launch-arg=<value>...
-      Argument passed to the installed application when it launches. Repeat for multiple arguments.
-
-  --max-duration-minutes=<value>
-      Maximum duration of the simulator session in minutes before it is automatically stopped. Only customizable on paid
-      plans. Defaults to a value derived from the job run priority when omitted.
-
-  --max-idle-time-minutes=<value>
-      Stop the simulator session automatically after this many minutes without session activity. When omitted, the session
-      has no idle timeout and runs until its maximum duration.
-
-  --name=<value>
-      Human-readable name for the simulator session, shown in eas simulator:list and on expo.dev. Defaults to unnamed.
-
-  --non-interactive
-      Run the command in non-interactive mode.
-
-  --open-url=<value>
-      Expo or development-client URL to open in the installed application after it launches.
-
-  --out-config-type=<option>
-      [default: dotenv] How to output simulator connection configuration. Use "env" to print shell exports, or "dotenv" to
-      write .env.eas-simulator.
-      <options: env|dotenv>
-
-  --package-version=<value>
-      Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
-
-  --sdk-version=<value>
-      Expo SDK version used to select Expo Go when --expo-go is passed. Defaults to the current project SDK.
-
-  --tag=<value>...
-      Label used to group simulator sessions, for example one per app variant. Repeat for multiple tags. Stored
-      lowercased.
-
-  --type=<option>
-      [default: agent-device] Type of simulator session to create. All session types include a web preview. agent-device,
-      appium, and argent also include an automation interface; web-preview-only includes no automation interface.
-      <options: agent-device|appium|argent|web-preview-only|web-preview-only>
-
-DESCRIPTION
-  [EXPERIMENTAL] start a remote simulator session on EAS and get instructions to connect to it
-
-ALIASES
-  $ eas simulator:start
-  $ eas sim
-  $ eas sim:start
-```
+_See code: [packages/eas-cli/src/commands/project/status.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/project/status.ts)_
 
 ## `eas sim:availability`
 
-[EXPERIMENTAL] check whether EAS Simulator is enabled for the current project account
+check whether EAS Simulator is enabled for the current project account
 
 ```
 USAGE
@@ -2814,10 +3050,139 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  [EXPERIMENTAL] check whether EAS Simulator is enabled for the current project account
+  check whether EAS Simulator is enabled for the current project account
 
 ALIASES
   $ eas sim:availability
+```
+
+## `eas sim:control [ACTION]`
+
+control a remote iOS simulator session on EAS
+
+```
+USAGE
+  $ eas sim:control [ACTION...] [-h] [--id <value>] [--list] [--output <value>] [--import <value>]
+    [--idle-timeout <value> --keep-alive] [--json] [--non-interactive]
+
+ARGUMENTS
+  [ACTION...]  Action name, followed by values or name=value pairs. Omit to list actions. Use -- before values starting
+               with --.
+
+FLAGS
+  -h, --help                  Show help for this command or the selected action
+      --id=<value>            Simulator session ID. Defaults to .env.eas-simulator.
+      --idle-timeout=<value>  Seconds of idle time before closing the kept-alive connection (default: 120)
+      --import=<value>        Run saved actions from a JSON file
+      --json                  Enable JSON output, non-JSON messages will be printed to stderr. Implies
+                              --non-interactive.
+      --keep-alive            Keep the control connection available for subsequent commands (macOS and Linux)
+      --list                  List available actions
+      --non-interactive       Run the command in non-interactive mode.
+      --output=<value>        Local file or existing directory for saved output
+
+DESCRIPTION
+  control a remote iOS simulator session on EAS
+
+  Run without an action to list available actions. Use <action> --help for usage.
+
+  Use --keep-alive to reuse the connection across commands, or prepare it with simulator:control:connection open.
+  Connections close after 120 seconds idle by default; use --idle-timeout to change the timeout in seconds.
+
+  To save a screenshot locally, run `eas simulator:control screenshot.capture --output ./screenshot.png`.
+
+  Use --import to run the actions from a JSON file. The start section is used only by simulator:start:
+
+  {
+  "version": 1,
+  "start": {"device": "iPhone 17 Pro", "type": "web-preview-only"},
+  "actions": [{"action": "appearance.set", "params": {"value": "dark"}}]
+  }
+
+  The file is checked before any actions run. Actions run in order and stop on the first failure. Local paths are
+  relative to the JSON file; paths in params refer to the simulator host.
+
+  Existing output files are overwritten. When saving to a directory, an existing file with the generated name causes the
+  action to fail.
+
+ALIASES
+  $ eas sim:control
+
+EXAMPLES
+  $ eas simulator:control
+
+  $ eas simulator:control --id <session-id>
+
+  $ eas simulator:control screenshot.capture --help
+
+  $ eas simulator:control clipboard.write -- --some-text
+
+  $ eas simulator:control --import ./simulator-control.json
+
+  $ eas simulator:control hardwareKeyboard.set off
+
+  $ eas simulator:control permissions.set grant camera com.example.app
+
+  $ eas simulator:control app.install ./MyApp.app
+
+  $ eas simulator:control screenshot.capture --output ./screenshot.png
+
+  $ eas simulator:control screenshot.capture --output ./screenshot.png --id <session-id>
+```
+
+## `eas sim:crashes`
+
+show crash reports from a remote iOS simulator session
+
+```
+USAGE
+  $ eas sim:crashes [--id <value>] [--artifact <value>] [-o <value>] [--report-id <value>] [--timestamp] [--json]
+    [--non-interactive]
+
+FLAGS
+  -o, --output=<value>     Save one stopped session IPS crash report to this path.
+      --artifact=<value>   Artifact index to download from a stopped session (1-based).
+      --id=<value>         Simulator session ID. Defaults to .env.eas-simulator.
+      --json               Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --non-interactive    Run the command in non-interactive mode.
+      --report-id=<value>  Show the newest occurrence of a crash. Use an ID from the crash list.
+      --timestamp          Show timestamps in live human-readable crash summaries.
+
+DESCRIPTION
+  show crash reports from a remote iOS simulator session
+
+  For logs during a crash reproduction, run `eas simulator:logs --follow --scope all` first.
+
+ALIASES
+  $ eas sim:crashes
+
+EXAMPLES
+  $ eas simulator:crashes --json
+
+  $ eas simulator:crashes --id <session-id> --artifact 1 --output crash.ips
+
+  $ eas simulator:crashes --report-id <report-id>
+```
+
+## `eas sim:devices`
+
+list the devices Expo suggests for a remote simulator session
+
+```
+USAGE
+  $ eas sim:devices [-p android|ios] [--json] [--non-interactive]
+
+FLAGS
+  -p, --platform=<option>  Show the devices of one platform
+                           <options: android|ios>
+      --json               Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --non-interactive    Run the command in non-interactive mode.
+
+DESCRIPTION
+  list the devices Expo suggests for a remote simulator session
+
+ALIASES
+  $ eas sim:devices
 ```
 
 ## `eas sim:egress`
@@ -2843,7 +3208,7 @@ ALIASES
 
 ## `eas sim:events`
 
-[EXPERIMENTAL] show activity events from a remote simulator session
+show activity events from a remote simulator session
 
 ```
 USAGE
@@ -2856,7 +3221,7 @@ FLAGS
       --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  [EXPERIMENTAL] show activity events from a remote simulator session
+  show activity events from a remote simulator session
 
 ALIASES
   $ eas sim:events
@@ -2864,14 +3229,14 @@ ALIASES
 
 ## `eas sim:exec`
 
-[EXPERIMENTAL] execute a simulator command with .env.eas-simulator environment loaded
+execute a simulator command with .env.eas-simulator environment loaded
 
 ```
 USAGE
   $ eas sim:exec
 
 DESCRIPTION
-  [EXPERIMENTAL] execute a simulator command with .env.eas-simulator environment loaded
+  execute a simulator command with .env.eas-simulator environment loaded
 
 ALIASES
   $ eas sim:exec
@@ -2879,7 +3244,7 @@ ALIASES
 
 ## `eas sim:get`
 
-[EXPERIMENTAL] get info about a remote simulator session on EAS by its simulator session ID
+get info about a remote simulator session on EAS by its simulator session ID. Preview links follow the session's saved sharing preference
 
 ```
 USAGE
@@ -2891,7 +3256,8 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  [EXPERIMENTAL] get info about a remote simulator session on EAS by its simulator session ID
+  get info about a remote simulator session on EAS by its simulator session ID. Preview links follow the session's saved
+  sharing preference
 
 ALIASES
   $ eas sim:get
@@ -2899,13 +3265,13 @@ ALIASES
 
 ## `eas sim:list`
 
-[EXPERIMENTAL] list remote simulator sessions for the current project
+list remote simulator sessions for the current project
 
 ```
 USAGE
-  $ eas sim:list [--status new|in-progress|stopped|errored...] [--type
-    agent-device|appium|argent|web-preview-only|web-preview-only...] [--platform android|ios...] [--name <value>] [--tag
-    <value>...] [--limit <value>] [--after <value>] [--json] [--non-interactive]
+  $ eas sim:list [--status new|queued|starting|in-progress|stopped|errored...] [--type
+    agent-device|appium|argent|web-preview-only...] [--platform android|ios...] [--name <value>] [--tag <value>...]
+    [--limit <value>] [--after <value>] [--json] [--non-interactive]
 
 FLAGS
   --after=<value>         Cursor for pagination. Use the endCursor from a previous query to fetch the next page.
@@ -2916,31 +3282,103 @@ FLAGS
   --platform=<option>...  Filter by device platform (repeatable)
                           <options: android|ios>
   --status=<option>...    Filter by session status (repeatable)
-                          <options: new|in-progress|stopped|errored>
+                          <options: new|queued|starting|in-progress|stopped|errored>
   --tag=<value>...        Filter by tag (repeatable). A session must carry every tag listed.
   --type=<option>...      Filter by session type (repeatable). All session types include a web preview. agent-device,
                           appium, and argent also include an automation interface; web-preview-only includes no
                           automation interface.
-                          <options: agent-device|appium|argent|web-preview-only|web-preview-only>
+                          <options: agent-device|appium|argent|web-preview-only>
 
 DESCRIPTION
-  [EXPERIMENTAL] list remote simulator sessions for the current project
+  list remote simulator sessions for the current project
 
 ALIASES
   $ eas sim:list
 ```
 
-## `eas sim:start`
+## `eas sim:logs`
 
-[EXPERIMENTAL] start a remote simulator session on EAS and get instructions to connect to it
+show buffered logs from a remote iOS simulator session
 
 ```
 USAGE
-  $ eas sim:start [-p android|ios] [--name <value>] [--tag <value>...] [--device <value>] [--build-id <value> |
-    --application-archive-url <value> | --expo-go] [--sdk-version <value>] [--launch-arg <value>...] [--open-url
-    <value>] [--type agent-device|appium|argent|web-preview-only|web-preview-only] [--package-version <value>]
-    [--max-duration-minutes <value>] [--max-idle-time-minutes <value>] [--egress-allow <value>... --egress local]
-    [--force] [--out-config-type env|dotenv] [--json] [--non-interactive]
+  $ eas sim:logs [--id <value>] [--artifact <value>] [-o <value>] [-f | --json] [--scope user-apps|all]
+    [--limit <value>] [--timestamp] [--non-interactive]
+
+FLAGS
+  -f, --follow            Stream new logs. Start following before performing actions to collect them.
+  -o, --output=<value>    Save a stopped session artifact to this path.
+      --artifact=<value>  Artifact index to download from a stopped session (1-based).
+      --id=<value>        Simulator session ID. Defaults to .env.eas-simulator.
+      --json              Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --limit=<value>     [default: 100] Maximum number of buffered log lines to show while the session runs.
+      --non-interactive   Run the command in non-interactive mode.
+      --scope=<option>    [default: user-apps] Show user app logs or all device logs while the session runs.
+                          <options: user-apps|all>
+      --timestamp         Show timestamps in live human-readable log output.
+
+DESCRIPTION
+  show buffered logs from a remote iOS simulator session
+
+ALIASES
+  $ eas sim:logs
+
+EXAMPLES
+  $ eas simulator:logs --follow
+
+  $ eas simulator:logs --json
+```
+
+## `eas sim:network-requests`
+
+inspect completed network requests from a capture-enabled simulator session
+
+```
+USAGE
+  $ eas sim:network-requests [--id <value>] [--artifact <value>] [-f | [--request-id <value> | -o <value>] |  | --limit
+    <value> | --json] [--timestamp] [--non-interactive]
+
+FLAGS
+  -f, --follow              Stream completed requests, including those retained by the current capture.
+  -o, --output=<value>      Save the live HAR or a stopped session capture artifact to this path.
+      --artifact=<value>    Artifact index to download from a stopped session (1-based).
+      --id=<value>          Simulator session ID. Defaults to .env.eas-simulator.
+      --json                Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --limit=<value>       [default: 100] Maximum number of recent live requests to list without --follow.
+      --non-interactive     Run the command in non-interactive mode.
+      --request-id=<value>  Show a request by its number in the list, including any captured headers and bodies.
+      --timestamp           Show request start timestamps in live human-readable lists.
+
+DESCRIPTION
+  inspect completed network requests from a capture-enabled simulator session
+
+ALIASES
+  $ eas sim:network-requests
+
+EXAMPLES
+  $ eas simulator:network-requests --json
+
+  $ eas simulator:network-requests --follow --timestamp
+
+  $ eas simulator:network-requests --request-id 1 --json
+
+  $ eas simulator:network-requests --output capture.har
+```
+
+## `eas sim:start`
+
+start a remote simulator session on EAS
+
+```
+USAGE
+  $ eas sim:start [--import <value>] [-p android|ios] [--name <value>] [--tag <value>...] [--device <value>]
+    [--system-image <value>] [--build-id <value> | --build-fingerprint <value> | --application-archive-url <value> |
+    --expo-go] [--sdk-version <value>] [--launch-arg <value>...] [--open-url <value>] [--type
+    agent-device|appium|argent|web-preview-only] [--package-version <value>] [--log-source
+    emulator-output|device-logcat...] [--network-capture-recording --network-capture] [--network-capture-field
+    <value>... ] [--max-duration-minutes <value>] [--max-idle-time-minutes <value>] [--egress-allow <value>... --egress
+    local] [--cors-origin <value>...] [--frame-ancestor <value>...] [--force] [--out-config-type env|dotenv]
+    [--public-link] [--json] [--non-interactive]
 
 FLAGS
   -p, --platform=<option>
@@ -2950,26 +3388,40 @@ FLAGS
   --application-archive-url=<value>
       Application archive URL to download, install, and launch before the simulator session is ready.
 
+  --build-fingerprint=<value>
+      Fingerprint hash of an EAS Build to install and launch before the simulator session is ready. Uses the most recent
+      finished build with this fingerprint that can be installed on the simulator.
+
   --build-id=<value>
       EAS Build to install and launch before the simulator session is ready.
 
+  --cors-origin=<value>...
+      Origin of a page that may call the simulator preview API cross-origin, for example to render the device with
+      @expo/hub-client, such as https://app.example.com or https://*.example.com. Repeat for multiple origins. Embedding
+      the preview in a frame does not need this; use --frame-ancestor for that. The page still needs the printed preview
+      URL and its token.
+
   --device=<value>
-      Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 16 Pro"). On Android,
-      an AVD hardware profile id (e.g. "pixel_7"). Defaults to a device chosen by the runner.
+      Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD
+      hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the
+      devices Expo suggests.
 
   --egress=<option>
-      With "local", the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it
-      (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) exit from this machine and
-      fail while the egress client is disconnected. Connections that ignore both are refused inside the simulator and
-      listed, with the library that tried, in the Logs section of the session page on expo.dev. The egress client must
-      keep running for the life of the session. Only supported with --platform ios.
+      [EXPERIMENTAL] With "local", the simulator's network traffic exits from this machine and fails while the egress
+      client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests
+      that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and
+      connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs
+      section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to
+      this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for
+      apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of
+      the session.
       <options: local>
 
   --egress-allow=<value>...
       Destination on this machine or its network that the simulator may reach through local egress, as an exact host:port
       (for example localhost:3000). Repeat for multiple destinations. A localhost or 127.0.0.1 entry also forwards that
-      port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work.
-      Requires --egress local.
+      port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work. On
+      Android, such an entry also covers 10.0.2.2 on the same port. Requires --egress local.
 
   --expo-go
       Install and launch Expo Go matching the current project's Expo SDK before the simulator session is ready.
@@ -2978,15 +3430,29 @@ FLAGS
       [default: true] Create a new simulator session even when an existing simulator session is present in the
       environment.
 
+  --frame-ancestor=<value>...
+      Origin of a page that may embed the simulator preview in a frame, such as https://app.example.com or
+      https://*.example.com. Repeat for multiple origins. The embedding page loads the printed preview URL, which carries
+      the session token, so anyone who can read that page can also control the simulator.
+
+  --import=<value>
+      Load start options and actions from a JSON file
+
   --json
       Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
 
   --launch-arg=<value>...
       Argument passed to the installed application when it launches. Repeat for multiple arguments.
 
+  --log-source=<option>...
+      Android logs to record during the session and upload afterward. Repeat to select both sources; replaces the default
+      emulator-output selection. Device-wide device-logcat may contain credentials and personal data. Logs are not
+      redacted.
+      <options: emulator-output|device-logcat>
+
   --max-duration-minutes=<value>
-      Maximum duration of the simulator session in minutes before it is automatically stopped. Only customizable on paid
-      plans. Defaults to a value derived from the job run priority when omitted.
+      Maximum duration of the simulator session in minutes before it is automatically stopped. Defaults to, and cannot
+      exceed, the maximum session duration of the account's plan.
 
   --max-idle-time-minutes=<value>
       Stop the simulator session automatically after this many minutes without session activity. When omitted, the session
@@ -2994,6 +3460,17 @@ FLAGS
 
   --name=<value>
       Human-readable name for the simulator session, shown in eas simulator:list and on expo.dev. Defaults to unnamed.
+
+  --[no-]network-capture
+      Capture HTTP(S) traffic from apps on the device for live inspection (iOS only). HTTPS is decrypted, so captured
+      traffic can contain credentials in cleartext and certificate-pinned apps fail to connect.
+
+  --network-capture-field=<value>...
+      What a recording may keep beyond method, URL, status, timing and size: header, query, request-body, response-body.
+      Repeatable or comma-separated. Defaults to none of them, because each can carry credentials.
+
+  --network-capture-recording
+      Save network capture as HAR artifacts for access after the session ends.
 
   --non-interactive
       Run the command in non-interactive mode.
@@ -3009,8 +3486,17 @@ FLAGS
   --package-version=<value>
       Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
 
+  --[no-]public-link
+      Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the
+      link can control the simulator. With --json, include previewApiUrl and its token for API clients when available.
+
   --sdk-version=<value>
       Expo SDK version used to select Expo Go when --expo-go is passed. Defaults to the current project SDK.
+
+  --system-image=<value>
+      Android SDK system image package to use for the emulator (e.g.
+      "system-images;android-35-ext15;google_apis_playstore;x86_64"). Defaults to a system image chosen by the runner.
+      Only supported with --platform android.
 
   --tag=<value>...
       Label used to group simulator sessions, for example one per app variant. Repeat for multiple tags. Stored
@@ -3019,20 +3505,41 @@ FLAGS
   --type=<option>
       [default: agent-device] Type of simulator session to create. All session types include a web preview. agent-device,
       appium, and argent also include an automation interface; web-preview-only includes no automation interface.
-      <options: agent-device|appium|argent|web-preview-only|web-preview-only>
+      <options: agent-device|appium|argent|web-preview-only>
 
 DESCRIPTION
-  [EXPERIMENTAL] start a remote simulator session on EAS and get instructions to connect to it
+  start a remote simulator session on EAS
+
+  Preview links require sign-in by default.
+
+  Use --import to load saved start options and actions. CLI flags override saved options, including lists:
+
+  {
+  "version": 1,
+  "start": {"device": "iPhone 17 Pro", "type": "web-preview-only"},
+  "actions": [{"action": "appearance.set", "params": {"value": "dark"}}]
+  }
+
+  The start object uses CLI flag names. Saved actions run after the session is ready. Local action paths are relative to
+  the JSON file. If an action fails, the CLI tries to stop the new session. Android supports saved start options, but
+  not actions yet.
+
+  With local egress, actions wait for the connection and require interactive mode. In scripts, connect with
+  simulator:egress, then run simulator:control --import separately.
 
 ALIASES
   $ eas simulator:start
-  $ eas sim
   $ eas sim:start
+
+EXAMPLES
+  $ eas simulator:start --import ./simulator.json
+
+  $ eas simulator:start --import ./simulator.json --platform ios --device "iPhone 17 Pro" --json
 ```
 
 ## `eas sim:stop`
 
-[EXPERIMENTAL] stop a remote simulator session on EAS by its simulator session ID
+stop a remote simulator session on EAS by its simulator session ID
 
 ```
 USAGE
@@ -3044,23 +3551,26 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  [EXPERIMENTAL] stop a remote simulator session on EAS by its simulator session ID
+  stop a remote simulator session on EAS by its simulator session ID
 
 ALIASES
   $ eas sim:stop
 ```
 
-## `eas simulator:start`
+## `eas simulator`
 
-[EXPERIMENTAL] start a remote simulator session on EAS and get instructions to connect to it
+start a remote simulator session on EAS
 
 ```
 USAGE
-  $ eas simulator:start [-p android|ios] [--name <value>] [--tag <value>...] [--device <value>] [--build-id <value> |
-    --application-archive-url <value> | --expo-go] [--sdk-version <value>] [--launch-arg <value>...] [--open-url
-    <value>] [--type agent-device|appium|argent|web-preview-only|web-preview-only] [--package-version <value>]
-    [--max-duration-minutes <value>] [--max-idle-time-minutes <value>] [--egress-allow <value>... --egress local]
-    [--force] [--out-config-type env|dotenv] [--json] [--non-interactive]
+  $ eas simulator [--import <value>] [-p android|ios] [--name <value>] [--tag <value>...] [--device <value>]
+    [--system-image <value>] [--build-id <value> | --build-fingerprint <value> | --application-archive-url <value> |
+    --expo-go] [--sdk-version <value>] [--launch-arg <value>...] [--open-url <value>] [--type
+    agent-device|appium|argent|web-preview-only] [--package-version <value>] [--log-source
+    emulator-output|device-logcat...] [--network-capture-recording --network-capture] [--network-capture-field
+    <value>... ] [--max-duration-minutes <value>] [--max-idle-time-minutes <value>] [--egress-allow <value>... --egress
+    local] [--cors-origin <value>...] [--frame-ancestor <value>...] [--force] [--out-config-type env|dotenv]
+    [--public-link] [--json] [--non-interactive]
 
 FLAGS
   -p, --platform=<option>
@@ -3070,26 +3580,40 @@ FLAGS
   --application-archive-url=<value>
       Application archive URL to download, install, and launch before the simulator session is ready.
 
+  --build-fingerprint=<value>
+      Fingerprint hash of an EAS Build to install and launch before the simulator session is ready. Uses the most recent
+      finished build with this fingerprint that can be installed on the simulator.
+
   --build-id=<value>
       EAS Build to install and launch before the simulator session is ready.
 
+  --cors-origin=<value>...
+      Origin of a page that may call the simulator preview API cross-origin, for example to render the device with
+      @expo/hub-client, such as https://app.example.com or https://*.example.com. Repeat for multiple origins. Embedding
+      the preview in a frame does not need this; use --frame-ancestor for that. The page still needs the printed preview
+      URL and its token.
+
   --device=<value>
-      Virtual device to start for the session. On iOS, a Simulator device name or UDID (e.g. "iPhone 16 Pro"). On Android,
-      an AVD hardware profile id (e.g. "pixel_7"). Defaults to a device chosen by the runner.
+      Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD
+      hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the
+      devices Expo suggests.
 
   --egress=<option>
-      With "local", the simulator system proxy points at this machine: HTTP(S) and WebSocket requests that honor it
-      (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) exit from this machine and
-      fail while the egress client is disconnected. Connections that ignore both are refused inside the simulator and
-      listed, with the library that tried, in the Logs section of the session page on expo.dev. The egress client must
-      keep running for the life of the session. Only supported with --platform ios.
+      [EXPERIMENTAL] With "local", the simulator's network traffic exits from this machine and fails while the egress
+      client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests
+      that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and
+      connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs
+      section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to
+      this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for
+      apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of
+      the session.
       <options: local>
 
   --egress-allow=<value>...
       Destination on this machine or its network that the simulator may reach through local egress, as an exact host:port
       (for example localhost:3000). Repeat for multiple destinations. A localhost or 127.0.0.1 entry also forwards that
-      port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work.
-      Requires --egress local.
+      port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work. On
+      Android, such an entry also covers 10.0.2.2 on the same port. Requires --egress local.
 
   --expo-go
       Install and launch Expo Go matching the current project's Expo SDK before the simulator session is ready.
@@ -3098,15 +3622,29 @@ FLAGS
       [default: true] Create a new simulator session even when an existing simulator session is present in the
       environment.
 
+  --frame-ancestor=<value>...
+      Origin of a page that may embed the simulator preview in a frame, such as https://app.example.com or
+      https://*.example.com. Repeat for multiple origins. The embedding page loads the printed preview URL, which carries
+      the session token, so anyone who can read that page can also control the simulator.
+
+  --import=<value>
+      Load start options and actions from a JSON file
+
   --json
       Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
 
   --launch-arg=<value>...
       Argument passed to the installed application when it launches. Repeat for multiple arguments.
 
+  --log-source=<option>...
+      Android logs to record during the session and upload afterward. Repeat to select both sources; replaces the default
+      emulator-output selection. Device-wide device-logcat may contain credentials and personal data. Logs are not
+      redacted.
+      <options: emulator-output|device-logcat>
+
   --max-duration-minutes=<value>
-      Maximum duration of the simulator session in minutes before it is automatically stopped. Only customizable on paid
-      plans. Defaults to a value derived from the job run priority when omitted.
+      Maximum duration of the simulator session in minutes before it is automatically stopped. Defaults to, and cannot
+      exceed, the maximum session duration of the account's plan.
 
   --max-idle-time-minutes=<value>
       Stop the simulator session automatically after this many minutes without session activity. When omitted, the session
@@ -3114,6 +3652,17 @@ FLAGS
 
   --name=<value>
       Human-readable name for the simulator session, shown in eas simulator:list and on expo.dev. Defaults to unnamed.
+
+  --[no-]network-capture
+      Capture HTTP(S) traffic from apps on the device for live inspection (iOS only). HTTPS is decrypted, so captured
+      traffic can contain credentials in cleartext and certificate-pinned apps fail to connect.
+
+  --network-capture-field=<value>...
+      What a recording may keep beyond method, URL, status, timing and size: header, query, request-body, response-body.
+      Repeatable or comma-separated. Defaults to none of them, because each can carry credentials.
+
+  --network-capture-recording
+      Save network capture as HAR artifacts for access after the session ends.
 
   --non-interactive
       Run the command in non-interactive mode.
@@ -3129,8 +3678,17 @@ FLAGS
   --package-version=<value>
       Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
 
+  --[no-]public-link
+      Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the
+      link can control the simulator. With --json, include previewApiUrl and its token for API clients when available.
+
   --sdk-version=<value>
       Expo SDK version used to select Expo Go when --expo-go is passed. Defaults to the current project SDK.
+
+  --system-image=<value>
+      Android SDK system image package to use for the emulator (e.g.
+      "system-images;android-35-ext15;google_apis_playstore;x86_64"). Defaults to a system image chosen by the runner.
+      Only supported with --platform android.
 
   --tag=<value>...
       Label used to group simulator sessions, for example one per app variant. Repeat for multiple tags. Stored
@@ -3139,16 +3697,613 @@ FLAGS
   --type=<option>
       [default: agent-device] Type of simulator session to create. All session types include a web preview. agent-device,
       appium, and argent also include an automation interface; web-preview-only includes no automation interface.
-      <options: agent-device|appium|argent|web-preview-only|web-preview-only>
+      <options: agent-device|appium|argent|web-preview-only>
 
 DESCRIPTION
-  [EXPERIMENTAL] start a remote simulator session on EAS and get instructions to connect to it
+  start a remote simulator session on EAS
+
+  Preview links require sign-in by default.
+
+  Use --import to load saved start options and actions. CLI flags override saved options, including lists:
+
+  {
+  "version": 1,
+  "start": {"device": "iPhone 17 Pro", "type": "web-preview-only"},
+  "actions": [{"action": "appearance.set", "params": {"value": "dark"}}]
+  }
+
+  The start object uses CLI flag names. Saved actions run after the session is ready. Local action paths are relative to
+  the JSON file. If an action fails, the CLI tries to stop the new session. Android supports saved start options, but
+  not actions yet.
+
+  With local egress, actions wait for the connection and require interactive mode. In scripts, connect with
+  simulator:egress, then run simulator:control --import separately.
 
 ALIASES
   $ eas simulator:start
-  $ eas sim
   $ eas sim:start
+
+EXAMPLES
+  $ eas simulator:start --import ./simulator.json
+
+  $ eas simulator:start --import ./simulator.json --platform ios --device "iPhone 17 Pro" --json
 ```
+
+_See code: [packages/eas-cli/src/commands/simulator/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/index.ts)_
+
+## `eas simulator:availability`
+
+check whether EAS Simulator is enabled for the current project account
+
+```
+USAGE
+  $ eas simulator:availability [--json] [--non-interactive]
+
+FLAGS
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
+
+DESCRIPTION
+  check whether EAS Simulator is enabled for the current project account
+
+ALIASES
+  $ eas sim:availability
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/availability.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/availability.ts)_
+
+## `eas simulator:control [ACTION]`
+
+control a remote iOS simulator session on EAS
+
+```
+USAGE
+  $ eas simulator:control [ACTION...] [-h] [--id <value>] [--list] [--output <value>] [--import <value>]
+    [--idle-timeout <value> --keep-alive] [--json] [--non-interactive]
+
+ARGUMENTS
+  [ACTION...]  Action name, followed by values or name=value pairs. Omit to list actions. Use -- before values starting
+               with --.
+
+FLAGS
+  -h, --help                  Show help for this command or the selected action
+      --id=<value>            Simulator session ID. Defaults to .env.eas-simulator.
+      --idle-timeout=<value>  Seconds of idle time before closing the kept-alive connection (default: 120)
+      --import=<value>        Run saved actions from a JSON file
+      --json                  Enable JSON output, non-JSON messages will be printed to stderr. Implies
+                              --non-interactive.
+      --keep-alive            Keep the control connection available for subsequent commands (macOS and Linux)
+      --list                  List available actions
+      --non-interactive       Run the command in non-interactive mode.
+      --output=<value>        Local file or existing directory for saved output
+
+DESCRIPTION
+  control a remote iOS simulator session on EAS
+
+  Run without an action to list available actions. Use <action> --help for usage.
+
+  Use --keep-alive to reuse the connection across commands, or prepare it with simulator:control:connection open.
+  Connections close after 120 seconds idle by default; use --idle-timeout to change the timeout in seconds.
+
+  To save a screenshot locally, run `eas simulator:control screenshot.capture --output ./screenshot.png`.
+
+  Use --import to run the actions from a JSON file. The start section is used only by simulator:start:
+
+  {
+  "version": 1,
+  "start": {"device": "iPhone 17 Pro", "type": "web-preview-only"},
+  "actions": [{"action": "appearance.set", "params": {"value": "dark"}}]
+  }
+
+  The file is checked before any actions run. Actions run in order and stop on the first failure. Local paths are
+  relative to the JSON file; paths in params refer to the simulator host.
+
+  Existing output files are overwritten. When saving to a directory, an existing file with the generated name causes the
+  action to fail.
+
+ALIASES
+  $ eas sim:control
+
+EXAMPLES
+  $ eas simulator:control
+
+  $ eas simulator:control --id <session-id>
+
+  $ eas simulator:control screenshot.capture --help
+
+  $ eas simulator:control clipboard.write -- --some-text
+
+  $ eas simulator:control --import ./simulator-control.json
+
+  $ eas simulator:control hardwareKeyboard.set off
+
+  $ eas simulator:control permissions.set grant camera com.example.app
+
+  $ eas simulator:control app.install ./MyApp.app
+
+  $ eas simulator:control screenshot.capture --output ./screenshot.png
+
+  $ eas simulator:control screenshot.capture --output ./screenshot.png --id <session-id>
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/control.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/control.ts)_
+
+## `eas simulator:control:connection OPERATION`
+
+optionally keep a simulator control connection available between commands
+
+```
+USAGE
+  $ eas simulator:control:connection OPERATION [--id <value>] [--idle-timeout <value>] [--json] [--non-interactive]
+
+ARGUMENTS
+  OPERATION  (open|status|close) Open, inspect or close the local control connection
+
+FLAGS
+  --id=<value>            Simulator session ID. Defaults to .env.eas-simulator.
+  --idle-timeout=<value>  Seconds of idle time before closing the control connection (default: 120)
+  --json                  Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive       Run the command in non-interactive mode.
+
+DESCRIPTION
+  optionally keep a simulator control connection available between commands
+
+EXAMPLES
+  $ eas simulator:control:connection open --idle-timeout 300
+
+  $ eas simulator:control:connection status --id <session-id> --json
+
+  $ eas simulator:control:connection close
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/control/connection.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/control/connection.ts)_
+
+## `eas simulator:crashes`
+
+show crash reports from a remote iOS simulator session
+
+```
+USAGE
+  $ eas simulator:crashes [--id <value>] [--artifact <value>] [-o <value>] [--report-id <value>] [--timestamp] [--json]
+    [--non-interactive]
+
+FLAGS
+  -o, --output=<value>     Save one stopped session IPS crash report to this path.
+      --artifact=<value>   Artifact index to download from a stopped session (1-based).
+      --id=<value>         Simulator session ID. Defaults to .env.eas-simulator.
+      --json               Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --non-interactive    Run the command in non-interactive mode.
+      --report-id=<value>  Show the newest occurrence of a crash. Use an ID from the crash list.
+      --timestamp          Show timestamps in live human-readable crash summaries.
+
+DESCRIPTION
+  show crash reports from a remote iOS simulator session
+
+  For logs during a crash reproduction, run `eas simulator:logs --follow --scope all` first.
+
+ALIASES
+  $ eas sim:crashes
+
+EXAMPLES
+  $ eas simulator:crashes --json
+
+  $ eas simulator:crashes --id <session-id> --artifact 1 --output crash.ips
+
+  $ eas simulator:crashes --report-id <report-id>
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/crashes.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/crashes.ts)_
+
+## `eas simulator:devices`
+
+list the devices Expo suggests for a remote simulator session
+
+```
+USAGE
+  $ eas simulator:devices [-p android|ios] [--json] [--non-interactive]
+
+FLAGS
+  -p, --platform=<option>  Show the devices of one platform
+                           <options: android|ios>
+      --json               Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --non-interactive    Run the command in non-interactive mode.
+
+DESCRIPTION
+  list the devices Expo suggests for a remote simulator session
+
+ALIASES
+  $ eas sim:devices
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/devices.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/devices.ts)_
+
+## `eas simulator:egress`
+
+[EXPERIMENTAL] run the local egress client for a simulator session to route proxied HTTP(S) requests through this machine
+
+```
+USAGE
+  $ eas simulator:egress [--config-type dotenv|env]
+
+FLAGS
+  --config-type=<option>  [default: dotenv] Read session credentials from .env.eas-simulator (dotenv) or the current
+                          shell environment (env).
+                          <options: dotenv|env>
+
+DESCRIPTION
+  [EXPERIMENTAL] run the local egress client for a simulator session to route proxied HTTP(S) requests through this
+  machine
+
+ALIASES
+  $ eas sim:egress
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/egress.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/egress.ts)_
+
+## `eas simulator:events`
+
+show activity events from a remote simulator session
+
+```
+USAGE
+  $ eas simulator:events [--id <value>] [-f] [--json] [--non-interactive]
+
+FLAGS
+  -f, --follow           Keep watching for new events until the session ends.
+      --id=<value>       Simulator session ID. Defaults to .env.eas-simulator.
+      --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --non-interactive  Run the command in non-interactive mode.
+
+DESCRIPTION
+  show activity events from a remote simulator session
+
+ALIASES
+  $ eas sim:events
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/events.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/events.ts)_
+
+## `eas simulator:exec`
+
+execute a simulator command with .env.eas-simulator environment loaded
+
+```
+USAGE
+  $ eas simulator:exec
+
+DESCRIPTION
+  execute a simulator command with .env.eas-simulator environment loaded
+
+ALIASES
+  $ eas sim:exec
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/exec.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/exec.ts)_
+
+## `eas simulator:get`
+
+get info about a remote simulator session on EAS by its simulator session ID. Preview links follow the session's saved sharing preference
+
+```
+USAGE
+  $ eas simulator:get [--id <value>] [--json] [--non-interactive]
+
+FLAGS
+  --id=<value>       Simulator session ID. Defaults to .env.eas-simulator.
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
+
+DESCRIPTION
+  get info about a remote simulator session on EAS by its simulator session ID. Preview links follow the session's saved
+  sharing preference
+
+ALIASES
+  $ eas sim:get
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/get.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/get.ts)_
+
+## `eas simulator:list`
+
+list remote simulator sessions for the current project
+
+```
+USAGE
+  $ eas simulator:list [--status new|queued|starting|in-progress|stopped|errored...] [--type
+    agent-device|appium|argent|web-preview-only...] [--platform android|ios...] [--name <value>] [--tag <value>...]
+    [--limit <value>] [--after <value>] [--json] [--non-interactive]
+
+FLAGS
+  --after=<value>         Cursor for pagination. Use the endCursor from a previous query to fetch the next page.
+  --json                  Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --limit=<value>         The number of items to fetch each query. Defaults to 10 and is capped at 100.
+  --name=<value>          Filter by session name (case-insensitive prefix match)
+  --non-interactive       Run the command in non-interactive mode.
+  --platform=<option>...  Filter by device platform (repeatable)
+                          <options: android|ios>
+  --status=<option>...    Filter by session status (repeatable)
+                          <options: new|queued|starting|in-progress|stopped|errored>
+  --tag=<value>...        Filter by tag (repeatable). A session must carry every tag listed.
+  --type=<option>...      Filter by session type (repeatable). All session types include a web preview. agent-device,
+                          appium, and argent also include an automation interface; web-preview-only includes no
+                          automation interface.
+                          <options: agent-device|appium|argent|web-preview-only>
+
+DESCRIPTION
+  list remote simulator sessions for the current project
+
+ALIASES
+  $ eas sim:list
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/list.ts)_
+
+## `eas simulator:logs`
+
+show buffered logs from a remote iOS simulator session
+
+```
+USAGE
+  $ eas simulator:logs [--id <value>] [--artifact <value>] [-o <value>] [-f | --json] [--scope user-apps|all]
+    [--limit <value>] [--timestamp] [--non-interactive]
+
+FLAGS
+  -f, --follow            Stream new logs. Start following before performing actions to collect them.
+  -o, --output=<value>    Save a stopped session artifact to this path.
+      --artifact=<value>  Artifact index to download from a stopped session (1-based).
+      --id=<value>        Simulator session ID. Defaults to .env.eas-simulator.
+      --json              Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --limit=<value>     [default: 100] Maximum number of buffered log lines to show while the session runs.
+      --non-interactive   Run the command in non-interactive mode.
+      --scope=<option>    [default: user-apps] Show user app logs or all device logs while the session runs.
+                          <options: user-apps|all>
+      --timestamp         Show timestamps in live human-readable log output.
+
+DESCRIPTION
+  show buffered logs from a remote iOS simulator session
+
+ALIASES
+  $ eas sim:logs
+
+EXAMPLES
+  $ eas simulator:logs --follow
+
+  $ eas simulator:logs --json
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/logs.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/logs.ts)_
+
+## `eas simulator:network-requests`
+
+inspect completed network requests from a capture-enabled simulator session
+
+```
+USAGE
+  $ eas simulator:network-requests [--id <value>] [--artifact <value>] [-f | [--request-id <value> | -o <value>] |  | --limit
+    <value> | --json] [--timestamp] [--non-interactive]
+
+FLAGS
+  -f, --follow              Stream completed requests, including those retained by the current capture.
+  -o, --output=<value>      Save the live HAR or a stopped session capture artifact to this path.
+      --artifact=<value>    Artifact index to download from a stopped session (1-based).
+      --id=<value>          Simulator session ID. Defaults to .env.eas-simulator.
+      --json                Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+      --limit=<value>       [default: 100] Maximum number of recent live requests to list without --follow.
+      --non-interactive     Run the command in non-interactive mode.
+      --request-id=<value>  Show a request by its number in the list, including any captured headers and bodies.
+      --timestamp           Show request start timestamps in live human-readable lists.
+
+DESCRIPTION
+  inspect completed network requests from a capture-enabled simulator session
+
+ALIASES
+  $ eas sim:network-requests
+
+EXAMPLES
+  $ eas simulator:network-requests --json
+
+  $ eas simulator:network-requests --follow --timestamp
+
+  $ eas simulator:network-requests --request-id 1 --json
+
+  $ eas simulator:network-requests --output capture.har
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/network-requests.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/network-requests.ts)_
+
+## `eas simulator:start`
+
+start a remote simulator session on EAS
+
+```
+USAGE
+  $ eas simulator:start [--import <value>] [-p android|ios] [--name <value>] [--tag <value>...] [--device <value>]
+    [--system-image <value>] [--build-id <value> | --build-fingerprint <value> | --application-archive-url <value> |
+    --expo-go] [--sdk-version <value>] [--launch-arg <value>...] [--open-url <value>] [--type
+    agent-device|appium|argent|web-preview-only] [--package-version <value>] [--log-source
+    emulator-output|device-logcat...] [--network-capture-recording --network-capture] [--network-capture-field
+    <value>... ] [--max-duration-minutes <value>] [--max-idle-time-minutes <value>] [--egress-allow <value>... --egress
+    local] [--cors-origin <value>...] [--frame-ancestor <value>...] [--force] [--out-config-type env|dotenv]
+    [--public-link] [--json] [--non-interactive]
+
+FLAGS
+  -p, --platform=<option>
+      Device platform
+      <options: android|ios>
+
+  --application-archive-url=<value>
+      Application archive URL to download, install, and launch before the simulator session is ready.
+
+  --build-fingerprint=<value>
+      Fingerprint hash of an EAS Build to install and launch before the simulator session is ready. Uses the most recent
+      finished build with this fingerprint that can be installed on the simulator.
+
+  --build-id=<value>
+      EAS Build to install and launch before the simulator session is ready.
+
+  --cors-origin=<value>...
+      Origin of a page that may call the simulator preview API cross-origin, for example to render the device with
+      @expo/hub-client, such as https://app.example.com or https://*.example.com. Repeat for multiple origins. Embedding
+      the preview in a frame does not need this; use --frame-ancestor for that. The page still needs the printed preview
+      URL and its token.
+
+  --device=<value>
+      Virtual device to start for the session. On iOS, a Simulator device name (e.g. "iPhone 17 Pro"). On Android, an AVD
+      hardware profile id (e.g. "pixel_9"). Defaults to a device chosen by the runner. eas simulator:devices lists the
+      devices Expo suggests.
+
+  --egress=<option>
+      [EXPERIMENTAL] With "local", the simulator's network traffic exits from this machine and fails while the egress
+      client is disconnected. On iOS, the simulator system proxy points at this machine: HTTP(S) and WebSocket requests
+      that honor it (WebKit, URLSession) and clients that read proxy environment variables (gRPC, libcurl) use it, and
+      connections that ignore both are refused inside the simulator and listed, with the library that tried, in the Logs
+      section of the session page on expo.dev. On Android, all TCP traffic from the emulator goes through its proxy to
+      this machine; traffic that cannot (UDP, such as QUIC) is refused and listed in the same Logs section, and DNS for
+      apps that ignore the system proxy resolves on the device host. The egress client must keep running for the life of
+      the session.
+      <options: local>
+
+  --egress-allow=<value>...
+      Destination on this machine or its network that the simulator may reach through local egress, as an exact host:port
+      (for example localhost:3000). Repeat for multiple destinations. A localhost or 127.0.0.1 entry also forwards that
+      port from the simulator host to this machine (like adb reverse), so dev server URLs that use 127.0.0.1 work. On
+      Android, such an entry also covers 10.0.2.2 on the same port. Requires --egress local.
+
+  --expo-go
+      Install and launch Expo Go matching the current project's Expo SDK before the simulator session is ready.
+
+  --[no-]force
+      [default: true] Create a new simulator session even when an existing simulator session is present in the
+      environment.
+
+  --frame-ancestor=<value>...
+      Origin of a page that may embed the simulator preview in a frame, such as https://app.example.com or
+      https://*.example.com. Repeat for multiple origins. The embedding page loads the printed preview URL, which carries
+      the session token, so anyone who can read that page can also control the simulator.
+
+  --import=<value>
+      Load start options and actions from a JSON file
+
+  --json
+      Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+
+  --launch-arg=<value>...
+      Argument passed to the installed application when it launches. Repeat for multiple arguments.
+
+  --log-source=<option>...
+      Android logs to record during the session and upload afterward. Repeat to select both sources; replaces the default
+      emulator-output selection. Device-wide device-logcat may contain credentials and personal data. Logs are not
+      redacted.
+      <options: emulator-output|device-logcat>
+
+  --max-duration-minutes=<value>
+      Maximum duration of the simulator session in minutes before it is automatically stopped. Defaults to, and cannot
+      exceed, the maximum session duration of the account's plan.
+
+  --max-idle-time-minutes=<value>
+      Stop the simulator session automatically after this many minutes without session activity. When omitted, the session
+      has no idle timeout and runs until its maximum duration.
+
+  --name=<value>
+      Human-readable name for the simulator session, shown in eas simulator:list and on expo.dev. Defaults to unnamed.
+
+  --[no-]network-capture
+      Capture HTTP(S) traffic from apps on the device for live inspection (iOS only). HTTPS is decrypted, so captured
+      traffic can contain credentials in cleartext and certificate-pinned apps fail to connect.
+
+  --network-capture-field=<value>...
+      What a recording may keep beyond method, URL, status, timing and size: header, query, request-body, response-body.
+      Repeatable or comma-separated. Defaults to none of them, because each can carry credentials.
+
+  --network-capture-recording
+      Save network capture as HAR artifacts for access after the session ends.
+
+  --non-interactive
+      Run the command in non-interactive mode.
+
+  --open-url=<value>
+      Expo or development-client URL to open in the installed application after it launches.
+
+  --out-config-type=<option>
+      [default: dotenv] How to output simulator connection configuration. Use "env" to print shell exports, or "dotenv" to
+      write .env.eas-simulator.
+      <options: env|dotenv>
+
+  --package-version=<value>
+      Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
+
+  --[no-]public-link
+      Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the
+      link can control the simulator. With --json, include previewApiUrl and its token for API clients when available.
+
+  --sdk-version=<value>
+      Expo SDK version used to select Expo Go when --expo-go is passed. Defaults to the current project SDK.
+
+  --system-image=<value>
+      Android SDK system image package to use for the emulator (e.g.
+      "system-images;android-35-ext15;google_apis_playstore;x86_64"). Defaults to a system image chosen by the runner.
+      Only supported with --platform android.
+
+  --tag=<value>...
+      Label used to group simulator sessions, for example one per app variant. Repeat for multiple tags. Stored
+      lowercased.
+
+  --type=<option>
+      [default: agent-device] Type of simulator session to create. All session types include a web preview. agent-device,
+      appium, and argent also include an automation interface; web-preview-only includes no automation interface.
+      <options: agent-device|appium|argent|web-preview-only>
+
+DESCRIPTION
+  start a remote simulator session on EAS
+
+  Preview links require sign-in by default.
+
+  Use --import to load saved start options and actions. CLI flags override saved options, including lists:
+
+  {
+  "version": 1,
+  "start": {"device": "iPhone 17 Pro", "type": "web-preview-only"},
+  "actions": [{"action": "appearance.set", "params": {"value": "dark"}}]
+  }
+
+  The start object uses CLI flag names. Saved actions run after the session is ready. Local action paths are relative to
+  the JSON file. If an action fails, the CLI tries to stop the new session. Android supports saved start options, but
+  not actions yet.
+
+  With local egress, actions wait for the connection and require interactive mode. In scripts, connect with
+  simulator:egress, then run simulator:control --import separately.
+
+ALIASES
+  $ eas simulator:start
+  $ eas sim:start
+
+EXAMPLES
+  $ eas simulator:start --import ./simulator.json
+
+  $ eas simulator:start --import ./simulator.json --platform ios --device "iPhone 17 Pro" --json
+```
+
+## `eas simulator:stop`
+
+stop a remote simulator session on EAS by its simulator session ID
+
+```
+USAGE
+  $ eas simulator:stop [--id <value>] [--json] [--non-interactive]
+
+FLAGS
+  --id=<value>       Simulator session ID. Defaults to .env.eas-simulator.
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
+
+DESCRIPTION
+  stop a remote simulator session on EAS by its simulator session ID
+
+ALIASES
+  $ eas sim:stop
+```
+
+_See code: [packages/eas-cli/src/commands/simulator/stop.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/simulator/stop.ts)_
 
 ## `eas status`
 
@@ -3212,7 +4367,7 @@ ALIASES
   $ eas build:submit
 ```
 
-_See code: [packages/eas-cli/src/commands/submit.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/submit.ts)_
+_See code: [packages/eas-cli/src/commands/submit.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/submit.ts)_
 
 ## `eas submit:cancel [SUBMISSION_ID]`
 
@@ -3231,7 +4386,7 @@ DESCRIPTION
   cancel a submission
 ```
 
-_See code: [packages/eas-cli/src/commands/submit/cancel.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/submit/cancel.ts)_
+_See code: [packages/eas-cli/src/commands/submit/cancel.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/submit/cancel.ts)_
 
 ## `eas submit:list`
 
@@ -3255,7 +4410,7 @@ DESCRIPTION
   list submissions for your project
 ```
 
-_See code: [packages/eas-cli/src/commands/submit/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/submit/list.ts)_
+_See code: [packages/eas-cli/src/commands/submit/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/submit/list.ts)_
 
 ## `eas submit:retry [SUBMISSION_ID]`
 
@@ -3275,7 +4430,7 @@ DESCRIPTION
   retry a failed submission
 ```
 
-_See code: [packages/eas-cli/src/commands/submit/retry.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/submit/retry.ts)_
+_See code: [packages/eas-cli/src/commands/submit/retry.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/submit/retry.ts)_
 
 ## `eas submit:status`
 
@@ -3310,7 +4465,7 @@ EXAMPLES
   $ eas submit:status --json --non-interactive  	 # machine-readable output
 ```
 
-_See code: [packages/eas-cli/src/commands/submit/status.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/submit/status.ts)_
+_See code: [packages/eas-cli/src/commands/submit/status.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/submit/status.ts)_
 
 ## `eas submit:view [SUBMISSION_ID]`
 
@@ -3329,7 +4484,7 @@ DESCRIPTION
   view a submission for your project
 ```
 
-_See code: [packages/eas-cli/src/commands/submit/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/submit/view.ts)_
+_See code: [packages/eas-cli/src/commands/submit/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/submit/view.ts)_
 
 ## `eas testflight:crashes [ID]`
 
@@ -3370,7 +4525,7 @@ EXAMPLES
   $ eas testflight:crashes ${{ app_store_connect.beta_feedback.url }} --json  	 # Look up whatever an EAS workflow trigger reported
 ```
 
-_See code: [packages/eas-cli/src/commands/testflight/crashes.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/testflight/crashes.ts)_
+_See code: [packages/eas-cli/src/commands/testflight/crashes.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/testflight/crashes.ts)_
 
 ## `eas testflight:feedback [ID]`
 
@@ -3412,7 +4567,7 @@ EXAMPLES
   $ eas testflight:feedback ${{ app_store_connect.beta_feedback.url }} --json  	 # Look up whatever an EAS workflow trigger reported
 ```
 
-_See code: [packages/eas-cli/src/commands/testflight/feedback.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/testflight/feedback.ts)_
+_See code: [packages/eas-cli/src/commands/testflight/feedback.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/testflight/feedback.ts)_
 
 ## `eas update`
 
@@ -3421,8 +4576,8 @@ publish an update group
 ```
 USAGE
   $ eas update [--branch <value>] [--channel <value>] [-m <value>] [--input-dir <value>] [--skip-bundler]
-    [--clear-cache] [--emit-metadata] [--rollout-percentage <value>] [-p android|ios|all] [--auto] [--private-key-path
-    <value>] [--environment <value>] [--json] [--non-interactive]
+    [--clear-cache] [--upload-source-maps] [--emit-metadata] [--rollout-percentage <value>] [--force-end-active-rollout]
+    [-p android|ios|all] [--auto] [--private-key-path <value>] [--environment <value>] [--json] [--non-interactive]
 
 FLAGS
   -m, --message=<value>             A short message describing the update
@@ -3437,6 +4592,8 @@ FLAGS
       --environment=<value>         Environment to use for the server-side defined EAS environment variables during
                                     command execution, e.g. "production", "preview", "development". Required for
                                     projects using Expo SDK 55 or greater.
+      --force-end-active-rollout    End an in-progress rollout on the runtime version being published, so this update
+                                    supersedes it.
       --input-dir=<value>           [default: dist] Location of the bundle
       --json                        Enable JSON output, non-JSON messages will be printed to stderr. Implies
                                     --non-interactive.
@@ -3450,12 +4607,14 @@ FLAGS
                                     is itself being rolled out. The specified number must be an integer between 1 and
                                     100. When not specified, this defaults to 100.
       --skip-bundler                Skip running Expo CLI to bundle the app before publishing
+      --upload-source-maps          Upload the generated source maps to EAS so that stack traces from this update can be
+                                    symbolicated
 
 DESCRIPTION
   publish an update group
 ```
 
-_See code: [packages/eas-cli/src/commands/update/index.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/index.ts)_
+_See code: [packages/eas-cli/src/commands/update/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/index.ts)_
 
 ## `eas update:configure`
 
@@ -3476,7 +4635,7 @@ DESCRIPTION
   configure the project to support EAS Update
 ```
 
-_See code: [packages/eas-cli/src/commands/update/configure.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/configure.ts)_
+_See code: [packages/eas-cli/src/commands/update/configure.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/configure.ts)_
 
 ## `eas update:delete GROUPID`
 
@@ -3497,7 +4656,7 @@ DESCRIPTION
   delete all the updates in an update group
 ```
 
-_See code: [packages/eas-cli/src/commands/update/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/delete.ts)_
+_See code: [packages/eas-cli/src/commands/update/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/delete.ts)_
 
 ## `eas update:edit [GROUPID]`
 
@@ -3522,7 +4681,7 @@ DESCRIPTION
   edit all the updates in an update group
 ```
 
-_See code: [packages/eas-cli/src/commands/update/edit.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/edit.ts)_
+_See code: [packages/eas-cli/src/commands/update/edit.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/edit.ts)_
 
 ## `eas update:embedded:delete ID`
 
@@ -3543,7 +4702,7 @@ DESCRIPTION
   delete an embedded update registered with EAS Update
 ```
 
-_See code: [packages/eas-cli/src/commands/update/embedded/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/embedded/delete.ts)_
+_See code: [packages/eas-cli/src/commands/update/embedded/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/embedded/delete.ts)_
 
 ## `eas update:embedded:list`
 
@@ -3569,7 +4728,7 @@ DESCRIPTION
   list embedded updates registered with EAS Update for this project
 ```
 
-_See code: [packages/eas-cli/src/commands/update/embedded/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/embedded/list.ts)_
+_See code: [packages/eas-cli/src/commands/update/embedded/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/embedded/list.ts)_
 
 ## `eas update:embedded:upload`
 
@@ -3599,7 +4758,7 @@ EXAMPLES
   $ eas update:embedded:upload --platform android --bundle android/app/src/main/assets/index.android.bundle --manifest android/app/src/main/assets/app.manifest --channel production --build-id <BUILD-ID>
 ```
 
-_See code: [packages/eas-cli/src/commands/update/embedded/upload.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/embedded/upload.ts)_
+_See code: [packages/eas-cli/src/commands/update/embedded/upload.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/embedded/upload.ts)_
 
 ## `eas update:embedded:view ID`
 
@@ -3619,7 +4778,7 @@ DESCRIPTION
   view details of an embedded update registered with EAS Update
 ```
 
-_See code: [packages/eas-cli/src/commands/update/embedded/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/embedded/view.ts)_
+_See code: [packages/eas-cli/src/commands/update/embedded/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/embedded/view.ts)_
 
 ## `eas update:insights GROUPID`
 
@@ -3646,7 +4805,7 @@ DESCRIPTION
   display launch, crash, unique-user, and size insights for an update group
 ```
 
-_See code: [packages/eas-cli/src/commands/update/insights.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/insights.ts)_
+_See code: [packages/eas-cli/src/commands/update/insights.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/insights.ts)_
 
 ## `eas update:list`
 
@@ -3673,7 +4832,7 @@ DESCRIPTION
   view the recent updates
 ```
 
-_See code: [packages/eas-cli/src/commands/update/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/list.ts)_
+_See code: [packages/eas-cli/src/commands/update/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/list.ts)_
 
 ## `eas update:republish`
 
@@ -3683,7 +4842,7 @@ roll back to an existing update
 USAGE
   $ eas update:republish [--channel <value> | --branch <value> | --group <value>] [--destination-channel <value> |
     --destination-branch <value>] [-m <value>] [-p android|ios|all] [--private-key-path <value>] [--rollout-percentage
-    <value>] [--json] [--non-interactive]
+    <value>] [--force-end-active-rollout] [--json] [--non-interactive]
 
 FLAGS
   -m, --message=<value>              Short message describing the republished update group
@@ -3694,6 +4853,8 @@ FLAGS
       --destination-branch=<value>   Branch name to republish to if republishing to a different branch
       --destination-channel=<value>  Channel name to select a branch to republish to if republishing to a different
                                      branch
+      --force-end-active-rollout     End an in-progress rollout on the runtime version being republished to, so this
+                                     update supersedes it.
       --group=<value>                Update group ID to republish
       --json                         Enable JSON output, non-JSON messages will be printed to stderr. Implies
                                      --non-interactive.
@@ -3711,7 +4872,7 @@ DESCRIPTION
   roll back to an existing update
 ```
 
-_See code: [packages/eas-cli/src/commands/update/republish.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/republish.ts)_
+_See code: [packages/eas-cli/src/commands/update/republish.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/republish.ts)_
 
 ## `eas update:revert-update-rollout`
 
@@ -3739,7 +4900,7 @@ DESCRIPTION
   revert a rollout update for a project
 ```
 
-_See code: [packages/eas-cli/src/commands/update/revert-update-rollout.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/revert-update-rollout.ts)_
+_See code: [packages/eas-cli/src/commands/update/revert-update-rollout.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/revert-update-rollout.ts)_
 
 ## `eas update:roll-back-to-embedded`
 
@@ -3748,13 +4909,15 @@ roll back to the embedded update
 ```
 USAGE
   $ eas update:roll-back-to-embedded [--branch <value>] [--channel <value>] [--runtime-version <value>] [--message <value>] [-p
-    android|ios|all] [--private-key-path <value>] [--json] [--non-interactive]
+    android|ios|all] [--private-key-path <value>] [--force-end-active-rollout] [--json] [--non-interactive]
 
 FLAGS
   -p, --platform=<option>         [default: all]
                                   <options: android|ios|all>
       --branch=<value>            Branch to publish the rollback to embedded update group on
       --channel=<value>           Channel that the published rollback to embedded update should affect
+      --force-end-active-rollout  End an in-progress rollout on the runtime version being rolled back, so this roll back
+                                  supersedes it.
       --json                      Enable JSON output, non-JSON messages will be printed to stderr. Implies
                                   --non-interactive.
       --message=<value>           A short message describing the rollback to embedded update
@@ -3769,7 +4932,7 @@ DESCRIPTION
   roll back to the embedded update
 ```
 
-_See code: [packages/eas-cli/src/commands/update/roll-back-to-embedded.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/roll-back-to-embedded.ts)_
+_See code: [packages/eas-cli/src/commands/update/roll-back-to-embedded.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/roll-back-to-embedded.ts)_
 
 ## `eas update:rollback [GROUPID]`
 
@@ -3777,8 +4940,8 @@ roll back to an embedded update or an existing update
 
 ```
 USAGE
-  $ eas update:rollback [GROUPID] [-m <value>] [-p android|ios|all] [--private-key-path <value>] [--json]
-    [--non-interactive]
+  $ eas update:rollback [GROUPID] [-m <value>] [-p android|ios|all] [--private-key-path <value>]
+    [--force-end-active-rollout] [--json] [--non-interactive]
 
 ARGUMENTS
   [GROUPID]  The ID of the update group to roll back. Must be the latest update for its branch and runtime version. The
@@ -3789,6 +4952,8 @@ FLAGS
   -m, --message=<value>           Short message describing the rollback update
   -p, --platform=<option>         [default: all]
                                   <options: android|ios|all>
+      --force-end-active-rollout  End an in-progress rollout on the runtime version being rolled back, so this roll back
+                                  supersedes it.
       --json                      Enable JSON output, non-JSON messages will be printed to stderr. Implies
                                   --non-interactive.
       --non-interactive           Run the command in non-interactive mode.
@@ -3801,7 +4966,7 @@ DESCRIPTION
   roll back to an embedded update or an existing update
 ```
 
-_See code: [packages/eas-cli/src/commands/update/rollback.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/rollback.ts)_
+_See code: [packages/eas-cli/src/commands/update/rollback.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/rollback.ts)_
 
 ## `eas update:view GROUPID`
 
@@ -3825,7 +4990,7 @@ DESCRIPTION
   update group details
 ```
 
-_See code: [packages/eas-cli/src/commands/update/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/update/view.ts)_
+_See code: [packages/eas-cli/src/commands/update/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/update/view.ts)_
 
 ## `eas upload`
 
@@ -3846,7 +5011,7 @@ DESCRIPTION
   upload a local build and generate a sharable link
 ```
 
-_See code: [packages/eas-cli/src/commands/upload.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/upload.ts)_
+_See code: [packages/eas-cli/src/commands/upload.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/upload.ts)_
 
 ## `eas webhook:create`
 
@@ -3868,7 +5033,7 @@ DESCRIPTION
   create a webhook
 ```
 
-_See code: [packages/eas-cli/src/commands/webhook/create.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/webhook/create.ts)_
+_See code: [packages/eas-cli/src/commands/webhook/create.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/webhook/create.ts)_
 
 ## `eas webhook:delete [ID]`
 
@@ -3888,7 +5053,7 @@ DESCRIPTION
   delete a webhook
 ```
 
-_See code: [packages/eas-cli/src/commands/webhook/delete.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/webhook/delete.ts)_
+_See code: [packages/eas-cli/src/commands/webhook/delete.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/webhook/delete.ts)_
 
 ## `eas webhook:list`
 
@@ -3907,7 +5072,7 @@ DESCRIPTION
   list webhooks
 ```
 
-_See code: [packages/eas-cli/src/commands/webhook/list.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/webhook/list.ts)_
+_See code: [packages/eas-cli/src/commands/webhook/list.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/webhook/list.ts)_
 
 ## `eas webhook:update`
 
@@ -3930,7 +5095,7 @@ DESCRIPTION
   update a webhook
 ```
 
-_See code: [packages/eas-cli/src/commands/webhook/update.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/webhook/update.ts)_
+_See code: [packages/eas-cli/src/commands/webhook/update.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/webhook/update.ts)_
 
 ## `eas webhook:view ID`
 
@@ -3947,7 +5112,7 @@ DESCRIPTION
   view a webhook
 ```
 
-_See code: [packages/eas-cli/src/commands/webhook/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/webhook/view.ts)_
+_See code: [packages/eas-cli/src/commands/webhook/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/webhook/view.ts)_
 
 ## `eas whoami`
 
@@ -3955,10 +5120,21 @@ show the username you are logged in as
 
 ```
 USAGE
-  $ eas whoami
+  $ eas whoami [--json] [--non-interactive]
+
+FLAGS
+  --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
+  --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
   show the username you are logged in as
+
+  With --json, a successful lookup exits 0 with status "signed-in", an actor, and a list of accounts. Use actor.id as
+  the identifier. actor.displayName is display text and can be "robot". actor.type can gain new values. Each entry in
+  accounts names an account the actor belongs to.
+
+  An unsuccessful lookup exits 1 with status "signed-out", "token-rejected", or "indeterminate". For "indeterminate",
+  stderr explains why the lookup failed. Invalid arguments also exit 1, with a diagnostic on stderr and empty stdout.
 
 ALIASES
   $ eas whoami
@@ -3966,7 +5142,7 @@ ALIASES
 
 ## `eas worker:alias`
 
-Assign deployment aliases.
+assign deployment aliases
 
 ```
 USAGE
@@ -3980,7 +5156,7 @@ FLAGS
   --prod             Promote an existing deployment to production.
 
 DESCRIPTION
-  Assign deployment aliases.
+  assign deployment aliases
 
 ALIASES
   $ eas worker:alias
@@ -3989,7 +5165,7 @@ ALIASES
 
 ## `eas worker:alias:delete [ALIAS_NAME]`
 
-Delete deployment aliases.
+delete deployment aliases
 
 ```
 USAGE
@@ -4000,7 +5176,7 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Delete deployment aliases.
+  delete deployment aliases
 
 ALIASES
   $ eas worker:alias:delete
@@ -4008,7 +5184,7 @@ ALIASES
 
 ## `eas worker:delete [DEPLOYMENT_ID]`
 
-Delete a deployment.
+delete a deployment
 
 ```
 USAGE
@@ -4019,7 +5195,7 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Delete a deployment.
+  delete a deployment
 
 ALIASES
   $ eas worker:delete
@@ -4057,7 +5233,7 @@ ALIASES
 
 ## `eas workflow:cancel`
 
-Cancel one or more workflow runs. If no workflow run IDs are provided, you will be prompted to select IN_PROGRESS runs to cancel.
+cancel one or more workflow runs. If no workflow run IDs are provided, you will be prompted to select in-progress or queued runs to cancel
 
 ```
 USAGE
@@ -4067,11 +5243,11 @@ FLAGS
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
-  Cancel one or more workflow runs. If no workflow run IDs are provided, you will be prompted to select IN_PROGRESS runs
-  to cancel.
+  cancel one or more workflow runs. If no workflow run IDs are provided, you will be prompted to select in-progress or
+  queued runs to cancel
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/cancel.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/cancel.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/cancel.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/cancel.ts)_
 
 ## `eas workflow:create [NAME]`
 
@@ -4093,22 +5269,24 @@ DESCRIPTION
   create a new workflow configuration YAML file
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/create.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/create.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/create.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/create.ts)_
 
 ## `eas workflow:insights`
 
-display run counts, success rate, and per-workflow trends for a time range
+display run counts, success rate, run durations, and per-workflow trends for a time range
 
 ```
 USAGE
   $ eas workflow:insights [--workflow <value>...] [--git-ref <value>] [--status SUCCESS|FAILURE|CANCELED...] [--trigger
     APP_STORE_CONNECT_APP_VERSION_STATE_CHANGED|APP_STORE_CONNECT_BETA_FEEDBACK_SUBMITTED|APP_STORE_CONNECT_BUILD_UPLOAD
-    _STATE_CHANGED|APP_STORE_CONNECT_EXTERNAL_BETA_STATE_CHANGED|EAS_SUBMIT|EXPO_LAUNCH|GITHUB_PULL_REQUEST_BASE_REF_CHA
-    NGED|GITHUB_PULL_REQUEST_COMMENT_CREATED|GITHUB_PULL_REQUEST_COMMENT_DELETED|GITHUB_PULL_REQUEST_COMMENT_EDITED|GITH
-    UB_PULL_REQUEST_EDITED|GITHUB_PULL_REQUEST_LABELED|GITHUB_PULL_REQUEST_OPENED|GITHUB_PULL_REQUEST_READY_FOR_REVIEW|G
-    ITHUB_PULL_REQUEST_REOPENED|GITHUB_PULL_REQUEST_SYNCHRONIZE|GITHUB_PUSH|GITHUB_REF_DELETE|MANUAL|REPACK_EXPO_GO|SCHE
-    DULE...] [--days <value> | --start <value> | --end <value>] [--limit <value>] [--project-id <value>] [--json]
-    [--non-interactive]
+    _STATE_CHANGED|APP_STORE_CONNECT_EXTERNAL_BETA_STATE_CHANGED|EAS_SUBMIT|EXPO_LAUNCH|GITHUB_ISSUE_COMMENT_CREATED|GIT
+    HUB_ISSUE_COMMENT_DELETED|GITHUB_ISSUE_COMMENT_EDITED|GITHUB_PULL_REQUEST_BASE_REF_CHANGED|GITHUB_PULL_REQUEST_COMME
+    NT_CREATED|GITHUB_PULL_REQUEST_COMMENT_DELETED|GITHUB_PULL_REQUEST_COMMENT_EDITED|GITHUB_PULL_REQUEST_EDITED|GITHUB_
+    PULL_REQUEST_LABELED|GITHUB_PULL_REQUEST_OPENED|GITHUB_PULL_REQUEST_READY_FOR_REVIEW|GITHUB_PULL_REQUEST_REOPENED|GI
+    THUB_PULL_REQUEST_SYNCHRONIZE|GITHUB_PUSH|GITHUB_REF_DELETE|MANUAL|OBSERVE_ERROR_OCCURRENCE|OBSERVE_NEW_ERROR|REPACK
+    _EXPO_GO|SCHEDULE|SENTRY_ISSUE_ARCHIVED|SENTRY_ISSUE_ASSIGNED|SENTRY_ISSUE_CREATED|SENTRY_ISSUE_RESOLVED|SENTRY_ISSU
+    E_UNRESOLVED...] [--days <value> | --start <value> | --end <value>] [--limit <value>] [--project-id <value>]
+    [--json] [--non-interactive]
 
 FLAGS
   --days=<value>
@@ -4143,20 +5321,22 @@ FLAGS
   --trigger=<option>...
       Only include runs started by this trigger (can be specified multiple times).
       <options: APP_STORE_CONNECT_APP_VERSION_STATE_CHANGED|APP_STORE_CONNECT_BETA_FEEDBACK_SUBMITTED|APP_STORE_CONNECT_BU
-      ILD_UPLOAD_STATE_CHANGED|APP_STORE_CONNECT_EXTERNAL_BETA_STATE_CHANGED|EAS_SUBMIT|EXPO_LAUNCH|GITHUB_PULL_REQUEST_BA
-      SE_REF_CHANGED|GITHUB_PULL_REQUEST_COMMENT_CREATED|GITHUB_PULL_REQUEST_COMMENT_DELETED|GITHUB_PULL_REQUEST_COMMENT_E
-      DITED|GITHUB_PULL_REQUEST_EDITED|GITHUB_PULL_REQUEST_LABELED|GITHUB_PULL_REQUEST_OPENED|GITHUB_PULL_REQUEST_READY_FO
-      R_REVIEW|GITHUB_PULL_REQUEST_REOPENED|GITHUB_PULL_REQUEST_SYNCHRONIZE|GITHUB_PUSH|GITHUB_REF_DELETE|MANUAL|REPACK_EX
-      PO_GO|SCHEDULE>
+      ILD_UPLOAD_STATE_CHANGED|APP_STORE_CONNECT_EXTERNAL_BETA_STATE_CHANGED|EAS_SUBMIT|EXPO_LAUNCH|GITHUB_ISSUE_COMMENT_C
+      REATED|GITHUB_ISSUE_COMMENT_DELETED|GITHUB_ISSUE_COMMENT_EDITED|GITHUB_PULL_REQUEST_BASE_REF_CHANGED|GITHUB_PULL_REQ
+      UEST_COMMENT_CREATED|GITHUB_PULL_REQUEST_COMMENT_DELETED|GITHUB_PULL_REQUEST_COMMENT_EDITED|GITHUB_PULL_REQUEST_EDIT
+      ED|GITHUB_PULL_REQUEST_LABELED|GITHUB_PULL_REQUEST_OPENED|GITHUB_PULL_REQUEST_READY_FOR_REVIEW|GITHUB_PULL_REQUEST_R
+      EOPENED|GITHUB_PULL_REQUEST_SYNCHRONIZE|GITHUB_PUSH|GITHUB_REF_DELETE|MANUAL|OBSERVE_ERROR_OCCURRENCE|OBSERVE_NEW_ER
+      ROR|REPACK_EXPO_GO|SCHEDULE|SENTRY_ISSUE_ARCHIVED|SENTRY_ISSUE_ASSIGNED|SENTRY_ISSUE_CREATED|SENTRY_ISSUE_RESOLVED|S
+      ENTRY_ISSUE_UNRESOLVED>
 
   --workflow=<value>...
       Only include runs of this workflow file name (can be specified multiple times).
 
 DESCRIPTION
-  display run counts, success rate, and per-workflow trends for a time range
+  display run counts, success rate, run durations, and per-workflow trends for a time range
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/insights/index.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/insights/index.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/insights/index.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/insights/index.ts)_
 
 ## `eas workflow:insights:maestro`
 
@@ -4164,10 +5344,10 @@ display Maestro test insights for a time range: pass and flake rates, per-flow s
 
 ```
 USAGE
-  $ eas workflow:insights:maestro [--workflow <value>...] [--git-ref <value>] [--status PASSED|FLAKY|FAILED... | --flow
-    <value>] [--tag <value>... | ] [--search <value> | ] [--sort fails|runs|flakes|pass-rate|flake-rate|p90|last-run | ]
-    [--sort-direction asc|desc | ] [--days <value> | --start <value> | --end <value>] [--limit <value>] [--project-id
-    <value>] [--json] [--non-interactive]
+  $ eas workflow:insights:maestro [--workflow <value>...] [--git-ref <value>] [--platform ios|android...] [--status
+    PASSED|FLAKY|FAILED... | --flow <value>] [--tag <value>... | ] [--search <value> | ] [--sort
+    fails|runs|flakes|pass-rate|flake-rate|p90|last-run | ] [--sort-direction asc|desc | ] [--days <value> | --start
+    <value> | --end <value>] [--limit <value>] [--project-id <value>] [--json] [--non-interactive]
 
 FLAGS
   --days=<value>             Show insights from the last N days (default 7, mutually exclusive with --start/--end).
@@ -4180,6 +5360,8 @@ FLAGS
   --limit=<value>            The number of flows to list, or of recent runs with --flow. Defaults to 50 and is capped at
                              100.
   --non-interactive          Run the command in non-interactive mode.
+  --platform=<option>...     Only include flow runs on this platform (can be specified multiple times).
+                             <options: ios|android>
   --project-id=<value>       EAS project ID (defaults to the project ID of the current directory)
   --search=<value>           Only list flows whose path contains this text.
   --sort=<option>            [default: fails] Sort the flows table by this column.
@@ -4197,11 +5379,11 @@ DESCRIPTION
   display Maestro test insights for a time range: pass and flake rates, per-flow stats, and a single flow's history
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/insights/maestro.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/insights/maestro.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/insights/maestro.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/insights/maestro.ts)_
 
 ## `eas workflow:logs [ID]`
 
-view logs for a workflow run, selecting a job and step to view. You can pass in either a workflow run ID or a job ID. If no ID is passed in, you will be prompted to select from recent workflow runs for the current project.
+view logs for a workflow run, selecting a job and step to view. You can pass in either a workflow run ID or a job ID. If no ID is passed in, you will be prompted to select from recent workflow runs for the current project
 
 ```
 USAGE
@@ -4218,25 +5400,27 @@ FLAGS
 
 DESCRIPTION
   view logs for a workflow run, selecting a job and step to view. You can pass in either a workflow run ID or a job ID.
-  If no ID is passed in, you will be prompted to select from recent workflow runs for the current project.
+  If no ID is passed in, you will be prompted to select from recent workflow runs for the current project
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/logs.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/logs.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/logs.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/logs.ts)_
 
 ## `eas workflow:run FILE`
 
-run an EAS workflow. The entire local project directory will be packaged and uploaded to EAS servers for the workflow run, unless the --ref flag is used.
+run an EAS workflow. The entire local project directory will be packaged and uploaded to EAS servers for the workflow run, unless the --ref flag is used
 
 ```
 USAGE
-  $ eas workflow:run FILE [--non-interactive] [--wait] [-F <value>...] [--ref <value>] [--ssh] [--ssh-idle-timeout
-    <value>] [--json]
+  $ eas workflow:run FILE [--non-interactive] [--wait] [-F <value>...] [--ref <value> | --git-branch <value> |
+    --git-commit-hash <value>] [--ssh] [--ssh-idle-timeout <value>] [--json]
 
 ARGUMENTS
   FILE  Path to the workflow file to run
 
 FLAGS
   -F, --input=<value>...          Set workflow inputs
+      --git-branch=<value>        Git branch of the uploaded project
+      --git-commit-hash=<value>   Git commit of the uploaded project
       --json                      Enable JSON output, non-JSON messages will be printed to stderr.
       --non-interactive           Run the command in non-interactive mode.
       --ref=<value>               Git reference to run the workflow on
@@ -4246,12 +5430,22 @@ FLAGS
 
 DESCRIPTION
   run an EAS workflow. The entire local project directory will be packaged and uploaded to EAS servers for the workflow
-  run, unless the --ref flag is used.
+  run, unless the --ref flag is used
 
 FLAG DESCRIPTIONS
   -F, --input=<value>...  Set workflow inputs
 
     Add a parameter in key=value format. Use multiple instances of this flag to set multiple inputs.
+
+  --git-branch=<value>  Git branch of the uploaded project
+
+    Name of the branch the uploaded project comes from, for example "main". The run is listed under this branch on the
+    EAS dashboard. Requires --git-commit-hash. Cannot be used with --ref.
+
+  --git-commit-hash=<value>  Git commit of the uploaded project
+
+    Full 40-character SHA of the commit the uploaded project comes from. The commit must exist in the project's linked
+    GitHub repository. Requires --git-branch. Cannot be used with --ref.
 
   --ref=<value>  Git reference to run the workflow on
 
@@ -4274,7 +5468,7 @@ FLAG DESCRIPTIONS
     Exit codes: 0 = success, 11 = failure, 12 = canceled, 13 = wait aborted.
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/run.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/run.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/run.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/run.ts)_
 
 ## `eas workflow:runs`
 
@@ -4296,11 +5490,33 @@ DESCRIPTION
   list recent workflow runs for this project, with their IDs, statuses, and timestamps
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/runs.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/runs.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/runs.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/runs.ts)_
+
+## `eas workflow:ssh [--show-connect] ID`
+
+[EXPERIMENTAL] open an ssh session on the worker running a workflow job
+
+```
+USAGE
+  $ eas workflow:ssh [--show-connect] ID
+
+FLAGS
+  --show-connect  Print the ssh connection command (host and token) instead of opening a session
+
+DESCRIPTION
+  [EXPERIMENTAL] open an ssh session on the worker running a workflow job
+
+EXAMPLES
+  $ eas workflow:ssh <ID>  	 # Open an SSH session on the worker. Use the ID in the job logs ("Start SSH session" step)
+
+  $ eas workflow:ssh --show-connect <ID>  	 # Print the ssh command to connect, without opening the SSH session
+```
+
+_See code: [packages/eas-cli/src/commands/workflow/ssh.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/ssh.ts)_
 
 ## `eas workflow:status [WORKFLOW_RUN_ID]`
 
-show the status of an existing workflow run. If no run ID is provided, you will be prompted to select from recent workflow runs for the current project.
+show the status of an existing workflow run. If no run ID is provided, you will be prompted to select from recent workflow runs for the current project
 
 ```
 USAGE
@@ -4316,7 +5532,7 @@ FLAGS
 
 DESCRIPTION
   show the status of an existing workflow run. If no run ID is provided, you will be prompted to select from recent
-  workflow runs for the current project.
+  workflow runs for the current project
 
 FLAG DESCRIPTIONS
   --[no-]wait  Wait for workflow run to complete. Defaults to false.
@@ -4324,7 +5540,7 @@ FLAG DESCRIPTIONS
     Exit codes: 0 = success, 11 = failure, 12 = canceled, 13 = wait aborted.
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/status.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/status.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/status.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/status.ts)_
 
 ## `eas workflow:validate PATH`
 
@@ -4344,11 +5560,11 @@ DESCRIPTION
   validate a workflow configuration yaml file
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/validate.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/validate.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/validate.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/validate.ts)_
 
 ## `eas workflow:view [ID]`
 
-view details for a workflow run, including jobs. If no run ID is provided, you will be prompted to select from recent workflow runs for the current project.
+view details for a workflow run, including jobs. If no run ID is provided, you will be prompted to select from recent workflow runs for the current project
 
 ```
 USAGE
@@ -4363,8 +5579,8 @@ FLAGS
 
 DESCRIPTION
   view details for a workflow run, including jobs. If no run ID is provided, you will be prompted to select from recent
-  workflow runs for the current project.
+  workflow runs for the current project
 ```
 
-_See code: [packages/eas-cli/src/commands/workflow/view.ts](https://github.com/expo/eas-cli/blob/v24.7.0/packages/eas-cli/src/commands/workflow/view.ts)_
+_See code: [packages/eas-cli/src/commands/workflow/view.ts](https://github.com/expo/eas-cli/blob/v28.5.0/packages/eas-cli/src/commands/workflow/view.ts)_
 <!-- commandsstop -->

@@ -1,6 +1,6 @@
 import { createGlobalContextMock } from './utils/context';
 import { GENERATED_STEP_ID_REGEX } from './utils/stepId';
-import { BuildFunction } from '../BuildFunction';
+import { BuildFunction, createBuildStepsFromFunctionSteps } from '../BuildFunction';
 import { BuildStep, BuildStepFunction } from '../BuildStep';
 import {
   BuildStepInput,
@@ -371,5 +371,62 @@ describe(BuildFunction, () => {
       });
       expect(step.__metricsId).toBeUndefined();
     });
+  });
+});
+
+describe(createBuildStepsFromFunctionSteps, () => {
+  const sayHi = new BuildFunction({
+    namespace: 'eas',
+    id: 'say_hi',
+    inputProviders: [
+      BuildStepInput.createProvider({
+        id: 'name',
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+        required: true,
+      }),
+    ],
+    command: 'echo "Hi, ${ inputs.name }!"',
+  });
+  const sayBye = new BuildFunction({ namespace: 'eas', id: 'say_bye', command: 'echo "Bye!"' });
+
+  it('creates one step for each function step, in order, with what the function step sets', () => {
+    const ctx = createGlobalContextMock();
+
+    const steps = createBuildStepsFromFunctionSteps(
+      ctx,
+      [
+        { uses: 'eas/say_bye' },
+        {
+          id: 'greet',
+          name: 'Greet',
+          uses: 'eas/say_hi',
+          working_directory: 'app',
+          env: { GREETING: 'Hi' },
+          if: '${{ always() }}',
+          with: { name: 'Expo' },
+        },
+      ],
+      [sayHi, sayBye]
+    );
+
+    expect(steps.map(step => step.command)).toEqual([
+      'echo "Bye!"',
+      'echo "Hi, ${ inputs.name }!"',
+    ]);
+    expect(steps[0].id).toMatch(GENERATED_STEP_ID_REGEX);
+    expect(steps[1]).toMatchObject({
+      id: 'greet',
+      displayName: 'Greet',
+      stepEnvOverrides: { GREETING: 'Hi' },
+      ifCondition: '${{ always() }}',
+    });
+    expect(steps[1].ctx.relativeWorkingDirectory).toBe('app');
+    expect(steps[1].inputs![0].rawValue).toBe('Expo');
+  });
+
+  it('throws when two functions have the same ID', () => {
+    expect(() =>
+      createBuildStepsFromFunctionSteps(createGlobalContextMock(), [], [sayBye, sayBye])
+    ).toThrow('Build function with id eas/say_bye is already defined.');
   });
 });

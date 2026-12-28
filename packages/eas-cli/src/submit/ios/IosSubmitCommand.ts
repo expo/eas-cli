@@ -14,7 +14,12 @@ import IosSubmitter, { IosSubmissionOptions } from './IosSubmitter';
 import { ensureTestFlightSetupForExistingAppAsync } from './ensureTestFlightSetup';
 import { MissingCredentialsError } from '../../credentials/errors';
 import Log, { learnMore } from '../../log';
-import { ArchiveSource, ArchiveSourceType, getArchiveAsync } from '../ArchiveSource';
+import {
+  ArchiveSource,
+  ArchiveSourceType,
+  ResolvedArchiveSource,
+  getArchiveAsync,
+} from '../ArchiveSource';
 import { refreshContextSubmitProfileAsync, resolveArchiveSource } from '../commons';
 import { SubmissionContext } from '../context';
 
@@ -45,13 +50,14 @@ export default class IosSubmitCommand {
     if (archiveProfile && !this.ctx.specifiedProfile) {
       this.ctx = await refreshContextSubmitProfileAsync(this.ctx, archiveProfile);
     }
-    const options = await this.resolveSubmissionOptionsAsync(archiveSourceValue);
+    const options = await this.resolveSubmissionOptionsAsync(archiveSourceValue, archive);
     const submitter = new IosSubmitter(this.ctx, options, archive);
     return submitter;
   }
 
   private async resolveSubmissionOptionsAsync(
-    archiveSource: ArchiveSource
+    archiveSource: ArchiveSource,
+    archive: ResolvedArchiveSource
   ): Promise<IosSubmissionOptions> {
     const credentialsSource = await this.resolveCredentialSubmissionOptionsAsync();
     const maybeAppSpecificPasswordSource =
@@ -60,7 +66,7 @@ export default class IosSubmitCommand {
         : null;
     const maybeAscApiKeySource =
       'ascApiKeySource' in credentialsSource ? credentialsSource.ascApiKeySource : null;
-    const ascAppIdentifier = await this.resolveAscAppIdentifierAsync();
+    const ascAppIdentifier = await this.resolveAscAppIdentifierAsync(archive);
 
     const errored = [
       ...(maybeAppSpecificPasswordSource ? [maybeAppSpecificPasswordSource] : []),
@@ -132,7 +138,7 @@ export default class IosSubmitCommand {
   private resolveAscApiKeySource(): Result<AscApiKeySource> {
     const { ascApiKeyPath, ascApiKeyIssuerId, ascApiKeyId } = this.ctx.profile;
 
-    if (ascApiKeyPath && ascApiKeyIssuerId && ascApiKeyId) {
+    if (ascApiKeyPath && ascApiKeyId) {
       return result({
         sourceType: AscApiKeySourceType.path,
         path: {
@@ -145,7 +151,7 @@ export default class IosSubmitCommand {
 
     // interpret this to mean the user had some intention of passing in ASC Api key
     if (ascApiKeyPath || ascApiKeyIssuerId || ascApiKeyId) {
-      const message = `ascApiKeyPath, ascApiKeyIssuerId and ascApiKeyId must all be defined in eas.json`;
+      const message = `ascApiKeyPath and ascApiKeyId must both be defined in eas.json (ascApiKeyIssuerId is also required unless the key is an individual API key)`;
 
       // in non-interactive mode, we should fail
       if (this.ctx.nonInteractive) {
@@ -169,7 +175,9 @@ export default class IosSubmitCommand {
     }
   }
 
-  private async resolveAscAppIdentifierAsync(): Promise<Result<string>> {
+  private async resolveAscAppIdentifierAsync(
+    archive: ResolvedArchiveSource
+  ): Promise<Result<string>> {
     const { ascAppId } = this.ctx.profile;
     if (ascAppId) {
       await ensureTestFlightSetupForExistingAppAsync(this.ctx, ascAppId);
@@ -191,7 +199,7 @@ export default class IosSubmitCommand {
       );
       Log.addNewLineIfNone();
       try {
-        const { ascAppIdentifier } = await ensureAppStoreConnectAppExistsAsync(this.ctx);
+        const { ascAppIdentifier } = await ensureAppStoreConnectAppExistsAsync(this.ctx, archive);
         return result(ascAppIdentifier);
       } catch (err: any) {
         return result(err);

@@ -87,19 +87,40 @@ async function getAscKeyIdFromEnvironmentOrOptionsAsync(
 
 async function getAscIssuerIdFromEnvironmentOrOptionsAsync(
   ascApiKey?: MinimalAscApiKey
-): Promise<string> {
+): Promise<string | undefined> {
   if (ascApiKey?.issuerId) {
-    return ascApiKey?.issuerId;
-  } else if (process.env.EXPO_ASC_ISSUER_ID) {
+    return ascApiKey.issuerId;
+  }
+
+  if (process.env.EXPO_ASC_ISSUER_ID) {
+    if (ascApiKey?.keyId) {
+      Log.warn(
+        `App Store Connect API key ${ascApiKey.keyId} was configured without an Issuer ID, so EXPO_ASC_ISSUER_ID is used for it instead. App Store Connect rejects requests when the Issuer ID belongs to a different key. Unset EXPO_ASC_ISSUER_ID if ${ascApiKey.keyId} is an individual API key, or configure the Issuer ID that belongs to it.`
+      );
+    }
     return process.env.EXPO_ASC_ISSUER_ID;
+  }
+
+  const keyId = ascApiKey?.keyId ?? process.env.EXPO_ASC_KEY_ID;
+  const keyP8IsResolvable = !!ascApiKey?.keyP8 || !!process.env.EXPO_ASC_API_KEY_PATH;
+  if (keyId && keyP8IsResolvable) {
+    Log.debug(
+      `App Store Connect API key ${keyId} has no Issuer ID, treating it as an individual API key.`
+    );
+    return undefined;
   }
 
   const { ascIssuerId } = await promptAsync({
     type: 'text',
     name: 'ascIssuerId',
-    message: `ASC Issuer ID:`,
-    validate: (val: string) => val !== '',
+    message: `ASC Issuer ID (leave empty for an individual API key):`,
   });
+  if (!ascIssuerId) {
+    Log.debug(
+      'No Issuer ID provided, treating the App Store Connect API key as an individual API key.'
+    );
+    return undefined;
+  }
   return ascIssuerId;
 }
 
@@ -186,18 +207,23 @@ export async function resolveAppleTeamAsync(
 function getAppleIdFromEnvironmentOrOptions({
   username,
   password,
+  appSpecificPassword,
   ...userCredentials
 }: Partial<Auth.UserCredentials>): Partial<Auth.UserCredentials> {
   const passedAppleId = username || process.env.EXPO_APPLE_ID;
-  // Only resolve the password if the username was provided.
+  // Only resolve the passwords if the username was provided.
   const passedAppleIdPassword = passedAppleId
     ? password || process.env.EXPO_APPLE_PASSWORD
+    : undefined;
+  const passedAppSpecificPassword = passedAppleId
+    ? appSpecificPassword || process.env.EXPO_APPLE_APP_SPECIFIC_PASSWORD
     : undefined;
 
   return {
     ...userCredentials,
     username: passedAppleId,
     password: passedAppleIdPassword,
+    appSpecificPassword: passedAppSpecificPassword,
   };
 }
 
@@ -325,5 +351,12 @@ async function cachePasswordAsync({ username, password }: Auth.UserCredentials):
   Log.log(`\u203A Saving Apple ID password to the local Keychain`);
   Log.log(`  ${learnMore('https://docs.expo.dev/distribution/security#keychain')}`);
   const serviceName = getKeychainServiceName(username);
-  return await Keychain.setPasswordAsync({ username, password, serviceName });
+  try {
+    return await Keychain.setPasswordAsync({ username, password, serviceName });
+  } catch (error) {
+    Log.warn(
+      'Could not save your Apple ID password to the macOS Keychain. Run the command again with EXPO_NO_KEYCHAIN=1 to skip saving it. This may remove a saved password for this Apple ID from the Keychain.'
+    );
+    throw error;
+  }
 }

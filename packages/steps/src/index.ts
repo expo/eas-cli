@@ -3,7 +3,7 @@ export { readAndValidateBuildConfigFromPathAsync } from './BuildConfig';
 export { BuildConfigParser } from './BuildConfigParser';
 export { StepsConfigParser } from './StepsConfigParser';
 export { AnchorHooks, HookEntry, constructHookEntriesAsync, validateHookStepsAsync } from './hooks';
-export { BuildFunction } from './BuildFunction';
+export { BuildFunction, createBuildStepsFromFunctionSteps } from './BuildFunction';
 export { BuildRuntimePlatform } from './BuildRuntimePlatform';
 export { BuildStepInput, BuildStepInputValueTypeName } from './BuildStepInput';
 export { BuildStepOutput } from './BuildStepOutput';

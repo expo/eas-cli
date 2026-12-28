@@ -5,13 +5,15 @@ import { asyncResult } from '@expo/results';
 import spawn from '@expo/turtle-spawn';
 import fs from 'fs/promises';
 import { graphql } from 'gql.tada';
-import fetch from 'node-fetch';
 import nullthrows from 'nullthrows';
 import path from 'path';
 import { z } from 'zod';
 
 import { shallowCloneRepositoryAsync } from './git';
+import { type ProjectArchiveSource, ProjectArchiveSourceSchema } from './projectArchiveSource';
 import { BuildContext } from '../context';
+import { getSandboxWorkerApi } from '../steps/utils/sandboxWorkerApi';
+import { uploadContentWithSignedUrl } from '../storage/uploadWithSignedUrl';
 import { turtleFetch } from '../utils/turtleFetch';
 
 export async function prepareProjectSourcesAsync<TJob extends Job>(
@@ -51,7 +53,9 @@ Promise<{ handled: boolean }> {
     case ArchiveSourceType.URL: {
       await downloadAndUnpackProjectFromTarGzAsync(ctx, projectArchive.url, destinationDirectory);
 
-      uploadProjectMetadataAsFireAndForget(ctx, { projectDirectory: destinationDirectory });
+      await listProjectFilesThenUploadMetadataInBackgroundAsync(ctx, {
+        projectDirectory: destinationDirectory,
+      });
 
       return { handled: true };
     }
@@ -63,7 +67,9 @@ Promise<{ handled: boolean }> {
         destinationDirectory,
       });
 
-      uploadProjectMetadataAsFireAndForget(ctx, { projectDirectory: destinationDirectory });
+      await listProjectFilesThenUploadMetadataInBackgroundAsync(ctx, {
+        projectDirectory: destinationDirectory,
+      });
 
       return { handled: true };
     }
@@ -123,19 +129,7 @@ export async function unpackTarGzAsync({
   await spawn('chmod', ['-R', 'u+rwX', destination], { logger });
 }
 
-function uploadProjectMetadataAsFireAndForget(
-  ctx: BuildContext<Job>,
-  { projectDirectory }: { projectDirectory: string }
-): void {
-  void (async () => {
-    const uploadResult = await asyncResult(uploadProjectMetadataAsync(ctx, { projectDirectory }));
-    if (!uploadResult.ok) {
-      ctx.logger.warn(`Failed to upload project metadata: ${uploadResult.reason}`);
-    }
-  })();
-}
-
-async function uploadProjectMetadataAsync(
+async function listProjectFilesThenUploadMetadataInBackgroundAsync(
   ctx: BuildContext<Job>,
   { projectDirectory }: { projectDirectory: string }
 ): Promise<void> {
@@ -150,6 +144,18 @@ async function uploadProjectMetadataAsync(
     return;
   }
 
+  const filesResult = await asyncResult(listProjectFilesAsync(projectDirectory));
+  if (!filesResult.ok) {
+    ctx.logger.warn(`Failed to list project files for project metadata: ${filesResult.reason}`);
+    return;
+  }
+
+  void uploadProjectMetadataAsync(ctx, { sortedFiles: filesResult.value }).catch(err => {
+    ctx.logger.warn(`Failed to upload project metadata: ${err}`);
+  });
+}
+
+async function listProjectFilesAsync(projectDirectory: string): Promise<string[]> {
   const files: string[] = [];
 
   const directoriesToScan: { dir: string; relativePath: string }[] = [
@@ -178,13 +184,18 @@ async function uploadProjectMetadataAsync(
       }
     }
   }
-  const sortedFiles = files
+  return files
     .map(
       // Prepend entries with "project/"
       f => path.join('project', f)
     )
     .sort(); // Sort for consistent ordering
+}
 
+async function uploadProjectMetadataAsync(
+  ctx: BuildContext<Job>,
+  { sortedFiles }: { sortedFiles: string[] }
+): Promise<void> {
   const result = await ctx.graphqlClient
     .mutation(
       graphql(`
@@ -208,10 +219,9 @@ async function uploadProjectMetadataAsync(
     headers: Record<string, string>;
   };
 
-  await fetch(uploadSession.url, {
-    method: 'PUT',
-    body: JSON.stringify({ archiveContent: sortedFiles }),
-    headers: uploadSession.headers,
+  await uploadContentWithSignedUrl({
+    signedUrl: uploadSession,
+    content: JSON.stringify({ archiveContent: sortedFiles }),
   });
 
   const updateMetadataResult = await ctx.graphqlClient
@@ -246,7 +256,18 @@ async function uploadProjectMetadataAsync(
   }
 }
 
-async function fetchProjectArchiveSourceAsync(ctx: BuildContext<Job>) {
+async function fetchProjectArchiveSourceAsync(
+  ctx: BuildContext<Job>
+): Promise<ProjectArchiveSource> {
+  const sandboxWorkerApi = getSandboxWorkerApi(ctx);
+  if (sandboxWorkerApi) {
+    return await sandboxWorkerApi.getProjectArchiveSourceAsync({
+      timeoutMs: 20000,
+      retries: 3,
+      logger: ctx.logger,
+    });
+  }
+
   const taskId = nullthrows(ctx.env.EAS_BUILD_ID, 'EAS_BUILD_ID is not set');
   const expoApiServerURL = nullthrows(ctx.env.__API_SERVER_URL, '__API_SERVER_URL is not set');
   const robotAccessToken = nullthrows(
@@ -284,20 +305,7 @@ async function fetchProjectArchiveSourceAsync(ctx: BuildContext<Job>) {
     );
   }
 
-  const dataResult = z
-    .object({
-      data: z.discriminatedUnion('type', [
-        z.object({
-          type: z.literal(ArchiveSourceType.GIT),
-          repositoryUrl: z.string().url(),
-          gitRef: z.string().nullable(),
-          gitCommitHash: z.string(),
-        }),
-        z.object({ type: z.literal(ArchiveSourceType.URL), url: z.string().url() }),
-        z.object({ type: z.literal(ArchiveSourceType.NONE) }),
-      ]),
-    })
-    .safeParse(jsonResult.value);
+  const dataResult = z.object({ data: ProjectArchiveSourceSchema }).safeParse(jsonResult.value);
   if (!dataResult.success) {
     throw new Error(
       `Unexpected data from server (${response.status}): ${z.prettifyError(dataResult.error)}`

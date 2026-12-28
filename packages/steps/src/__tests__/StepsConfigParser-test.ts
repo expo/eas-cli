@@ -2,13 +2,19 @@ import assert from 'node:assert';
 import path from 'path';
 
 import { createGlobalContextMock } from './utils/context';
-import { getError } from './utils/error';
+import { getError, getErrorAsync } from './utils/error';
 import { BuildFunction } from '../BuildFunction';
 import { BuildFunctionGroup } from '../BuildFunctionGroup';
-import { BuildStepInput, BuildStepInputValueTypeName } from '../BuildStepInput';
+import { BuildStepGlobalContext } from '../BuildStepContext';
+import {
+  BuildStepInput,
+  BuildStepInputProvider,
+  BuildStepInputValueTypeName,
+} from '../BuildStepInput';
+import { BuildStepOutput } from '../BuildStepOutput';
 import { BuildWorkflow } from '../BuildWorkflow';
 import { StepsConfigParser } from '../StepsConfigParser';
-import { BuildConfigError, BuildStepRuntimeError } from '../errors';
+import { BuildConfigError, BuildStepRuntimeError, BuildWorkflowError } from '../errors';
 
 describe(StepsConfigParser, () => {
   describe('constructor', () => {
@@ -388,6 +394,261 @@ describe(StepsConfigParser, () => {
       expect(input4.required).toBe(true);
       expect(step4.outputById).toStrictEqual({});
       expect(step4.ifCondition).toBe('${ ctx.job.platform } == "android"');
+    });
+  });
+
+  describe('__interpolable_inputs', () => {
+    function createGlobalContextWithSecretEnv(): BuildStepGlobalContext {
+      const ctx = createGlobalContextMock();
+      ctx.updateEnv({ ...ctx.env, EXPO_TOKEN: 'secret-token' });
+      return ctx;
+    }
+
+    function createCaptureInputsFunction(
+      id: string,
+      inputProviders: BuildStepInputProvider[],
+      sink: (inputs: Record<string, unknown>) => void
+    ): BuildFunction {
+      return new BuildFunction({
+        namespace: 'eas',
+        id,
+        inputProviders,
+        fn: (_ctx, { inputs }) => {
+          sink(
+            Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))
+          );
+        },
+      });
+    }
+
+    function createStringInputProvider(
+      id: string,
+      { defaultValue }: { defaultValue?: string } = {}
+    ): BuildStepInputProvider {
+      return BuildStepInput.createProvider({
+        id,
+        required: false,
+        defaultValue,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      });
+    }
+
+    function createDownloadBuildFunction(): BuildFunction {
+      return new BuildFunction({
+        namespace: 'eas',
+        id: 'download_build',
+        outputProviders: [BuildStepOutput.createProvider({ id: 'artifact_path', required: true })],
+        fn: (_ctx, { outputs }) => {
+          outputs.artifact_path.set('/tmp/MyApp.app');
+        },
+      });
+    }
+
+    it('interpolates all inputs when the step does not set it', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      let capturedInputs: Record<string, unknown> | undefined;
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [{ uses: 'eas/run_agent', with: { prompt: 'Token: ${{ env.EXPO_TOKEN }}' } }],
+        externalFunctions: [
+          createCaptureInputsFunction(
+            'run_agent',
+            [createStringInputProvider('prompt')],
+            inputs => {
+              capturedInputs = inputs;
+            }
+          ),
+        ],
+      });
+      const workflow = await parser.parseAsync();
+      await workflow.executeAsync();
+      expect(capturedInputs).toEqual({ prompt: 'Token: secret-token' });
+    });
+
+    it('interpolates no input when the list is empty', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      let capturedInputs: Record<string, unknown> | undefined;
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [
+          {
+            uses: 'eas/run_agent',
+            with: {
+              prompt: 'Review this: ${{ env.EXPO_TOKEN }}',
+              model: '${ eas.runtimePlatform }',
+            },
+            __interpolable_inputs: [],
+          },
+        ],
+        externalFunctions: [
+          createCaptureInputsFunction(
+            'run_agent',
+            [createStringInputProvider('prompt'), createStringInputProvider('model')],
+            inputs => {
+              capturedInputs = inputs;
+            }
+          ),
+        ],
+      });
+      const workflow = await parser.parseAsync();
+      await workflow.executeAsync();
+      expect(capturedInputs).toEqual({
+        prompt: 'Review this: ${{ env.EXPO_TOKEN }}',
+        model: '${ eas.runtimePlatform }',
+      });
+    });
+
+    it('interpolates only the listed inputs', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      let capturedInputs: Record<string, unknown> | undefined;
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [
+          { uses: 'eas/download_build', id: 'download_build' },
+          {
+            uses: 'eas/repack',
+            with: {
+              source_app_path: '${{ steps.download_build.outputs.artifact_path }}',
+              repack_version: '${{ env.EXPO_TOKEN }}',
+            },
+            __interpolable_inputs: ['source_app_path'],
+          },
+        ],
+        externalFunctions: [
+          createDownloadBuildFunction(),
+          createCaptureInputsFunction(
+            'repack',
+            [
+              createStringInputProvider('source_app_path'),
+              createStringInputProvider('repack_version'),
+            ],
+            inputs => {
+              capturedInputs = inputs;
+            }
+          ),
+        ],
+      });
+      const workflow = await parser.parseAsync();
+      await workflow.executeAsync();
+      expect(capturedInputs).toEqual({
+        source_app_path: '/tmp/MyApp.app',
+        repack_version: '${{ env.EXPO_TOKEN }}',
+      });
+    });
+
+    it('interpolates the default value of an input that the step does not set', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      let capturedInputs: Record<string, unknown> | undefined;
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [
+          {
+            uses: 'eas/report',
+            with: { flow_path: '${{ env.EXPO_TOKEN }}' },
+            __interpolable_inputs: [],
+          },
+        ],
+        externalFunctions: [
+          createCaptureInputsFunction(
+            'report',
+            [
+              createStringInputProvider('flow_path'),
+              createStringInputProvider('tests_directory', {
+                defaultValue: '${{ env.EXPO_TOKEN }}/tests',
+              }),
+            ],
+            inputs => {
+              capturedInputs = inputs;
+            }
+          ),
+        ],
+      });
+      const workflow = await parser.parseAsync();
+      await workflow.executeAsync();
+      expect(capturedInputs).toEqual({
+        flow_path: '${{ env.EXPO_TOKEN }}',
+        tests_directory: 'secret-token/tests',
+      });
+    });
+
+    it('ignores a listed name that is not an input of the function', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      let capturedInputs: Record<string, unknown> | undefined;
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [
+          {
+            uses: 'eas/run_agent',
+            with: { prompt: '${{ env.EXPO_TOKEN }}' },
+            __interpolable_inputs: ['unknown_input'],
+          },
+        ],
+        externalFunctions: [
+          createCaptureInputsFunction(
+            'run_agent',
+            [createStringInputProvider('prompt')],
+            inputs => {
+              capturedInputs = inputs;
+            }
+          ),
+        ],
+      });
+      const workflow = await parser.parseAsync();
+      await workflow.executeAsync();
+      expect(capturedInputs).toEqual({ prompt: '${{ env.EXPO_TOKEN }}' });
+    });
+
+    it('rejects a literal value that does not match the input type', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [
+          {
+            uses: 'eas/run_agent',
+            with: { max_duration_seconds: '${{ 60 }}' },
+            __interpolable_inputs: [],
+          },
+        ],
+        externalFunctions: [
+          createCaptureInputsFunction(
+            'run_agent',
+            [
+              BuildStepInput.createProvider({
+                id: 'max_duration_seconds',
+                required: true,
+                allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
+              }),
+            ],
+            () => {}
+          ),
+        ],
+      });
+      const error = await getErrorAsync<BuildWorkflowError>(() => parser.parseAsync());
+      expect(error).toBeInstanceOf(BuildWorkflowError);
+      expect((error as BuildWorkflowError).errors[0].message).toBe(
+        'Input parameter "max_duration_seconds" for step "eas/run_agent" is set to "${{ 60 }}" which is not of type "number" or is not step or context reference.'
+      );
+    });
+
+    it('throws when a step that calls a function group sets it', async () => {
+      const ctx = createGlobalContextWithSecretEnv();
+      const parser = new StepsConfigParser(ctx, {
+        hooks: undefined,
+        steps: [{ uses: 'eas/build', with: { app_path: 'MyApp.app' }, __interpolable_inputs: [] }],
+        externalFunctionGroups: [
+          new BuildFunctionGroup({
+            namespace: 'eas',
+            id: 'build',
+            inputProviders: [createStringInputProvider('app_path')],
+            createBuildStepsFromFunctionGroupCall: () => [],
+          }),
+        ],
+      });
+      const error = await getErrorAsync<BuildConfigError>(() => parser.parseAsync());
+      expect(error).toBeInstanceOf(BuildConfigError);
+      expect((error as BuildConfigError).message).toBe(
+        '"__interpolable_inputs" is not supported on a step that calls function group "eas/build".'
+      );
     });
   });
 });

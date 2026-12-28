@@ -22,8 +22,10 @@ import omit from 'lodash/omit';
 import config from './config';
 import { displayWorkerRuntimeInfo } from './displayRuntimeInfo';
 import { Analytics, Event, logProjectDependenciesAsync } from './external/analytics';
-import { prepareRuntimeEnvironment } from './runtimeEnvironment';
+import { maskJobSecrets } from './logger';
+import { prepareRuntimeEnvironment, prepareXcodeBuildEnvAsync } from './runtimeEnvironment';
 import { startSshSessionPhaseAsync } from './sshSession';
+import { createUnknownJobError } from './unknownJobError';
 import { cleanUpWorkingdir } from './workingdir';
 
 export async function build({
@@ -53,6 +55,7 @@ export async function build({
       { doNotMarkStart: true }
     );
     await ctx.runBuildPhase(BuildPhase.INSTALL_CUSTOM_TOOLS, async () => {
+      void prepareXcodeBuildEnvAsync(ctx.env);
       if (ctx.job.builderEnvironment) {
         await prepareRuntimeEnvironment(ctx, ctx.job.builderEnvironment);
       }
@@ -90,7 +93,7 @@ export async function build({
       }
     }
 
-    if (ctx.job.platform) {
+    if (ctx.job.platform && ctx.job.builder === undefined) {
       try {
         await logProjectDependenciesAsync(ctx as BuildContext<BuildJob>, analytics, buildId);
       } catch {
@@ -102,8 +105,11 @@ export async function build({
 
     return artifacts;
   } catch (err: any) {
-    if ('mode' in job && ![BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode)) {
-      logBuildError(logger, analytics, err);
+    if (
+      'mode' in job &&
+      (job.builder !== undefined || ![BuildMode.CUSTOM, BuildMode.REPACK].includes(job.mode))
+    ) {
+      logBuildError(job, logger, analytics, err);
     }
     throw err;
   } finally {
@@ -117,14 +123,14 @@ export async function build({
   }
 }
 
-function logBuildError(logger: bunyan, analytics: Analytics, err: Error): void {
+function logBuildError(job: BuildJob, logger: bunyan, analytics: Analytics, err: Error): void {
   const l = logger.child({ phase: BuildPhase.FAIL_BUILD });
   l.info({ marker: LogMarker.START_PHASE }, `Start phase: ${BuildPhase.FAIL_BUILD}`);
 
   if (err instanceof errors.ExpoError) {
     const internalErrorCode = err.trackingCode ?? err.errorCode;
     analytics.logEvent(Event.WORKER_BUILD_FAIL, {
-      reason: err?.message,
+      reason: maskJobSecrets(err?.message),
       error_code: internalErrorCode,
       build_phase: err.buildPhase,
     });
@@ -136,8 +142,8 @@ function logBuildError(logger: bunyan, analytics: Analytics, err: Error): void {
   } else {
     // This can only happen when error is thrown outside of a build phase.
     analytics.logEvent(Event.WORKER_BUILD_FAIL, {
-      reason: err?.message,
-      error_code: errors.ErrorCode.UNKNOWN_ERROR,
+      reason: maskJobSecrets(err?.message),
+      error_code: createUnknownJobError(job).errorCode,
     });
     l.error({ err }, `Build failed\n`);
   }

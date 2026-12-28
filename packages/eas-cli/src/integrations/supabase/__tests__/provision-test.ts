@@ -97,10 +97,20 @@ const project: SupabaseProjectData = {
 describe('provision hints and poll errors', () => {
   it('builds failure hints', () => {
     expect(primaryProvisionFailureHint()).toContain('--link');
-    const additional = additionalProvisionFailureHint(['preview']);
-    expect(additional).toContain('--environment preview');
+    const additional = additionalProvisionFailureHint(['preview', 'staging']);
+    expect(additional).toContain('whose name contains "-preview-staging"');
+    expect(additional).toContain('on these Expo environments: preview, staging.');
+    expect(additional.indexOf('such as production, split it')).toBeLessThan(
+      additional.indexOf('Then set both variables')
+    );
+    expect(additional).toContain('such as production, split it');
+    expect(additional).toContain('--environment preview,staging');
     expect(additional).not.toContain('--link');
     expect(additional).toContain('EXPO_PUBLIC_SUPABASE_URL');
+    expect(additional).toContain('would create another one');
+    expect(additional.indexOf('would create another one')).toBeLessThan(
+      additional.indexOf('--environment preview,staging')
+    );
   });
 
   it('toProvisionPollError preserves non-poll errors', () => {
@@ -287,6 +297,23 @@ describe('authorizeViaBrowserAsync / loadOrganizationsBestEffortAsync / pollForC
       .mocked(SupabaseMutation.listSupabaseOrganizationsAsync)
       .mockRejectedValue(new Error('nope'));
     await expect(loadOrganizationsBestEffortAsync(client, 'acct-1')).resolves.toBeNull();
+  });
+
+  it('waits for the existing connection to change during reauthorization', async () => {
+    jest.mocked(openBrowserAsync).mockResolvedValue(true as never);
+    const updated = { ...connection, updatedAt: '2024-01-02T00:00:00.000Z' };
+    jest
+      .mocked(SupabaseMutation.beginSupabaseOAuthAsync)
+      .mockResolvedValue({ url: 'https://supabase.com/oauth' });
+    jest
+      .mocked(SupabaseQuery.getSupabaseConnectionByAccountIdAsync)
+      .mockResolvedValueOnce(connection)
+      .mockResolvedValueOnce(updated);
+    jest.mocked(SupabaseMutation.listSupabaseOrganizationsAsync).mockResolvedValue([]);
+    const promise = authorizeViaBrowserAsync(client, account, false, connection.updatedAt);
+    await jest.advanceTimersByTimeAsync(2000);
+    await expect(promise).resolves.toEqual(updated);
+    expect(SupabaseMutation.disconnectSupabaseAsync).not.toHaveBeenCalled();
   });
 
   it('pollForConnectionAsync retries after retriable query errors', async () => {

@@ -20,6 +20,18 @@ export enum ResourceClass {
   M_LARGE = 'm-large',
 }
 
+export enum JobExpoTokenRole {
+  RUNNER = 'runner',
+  DEVELOPER = 'developer',
+  RELEASE_MANAGER = 'release_manager',
+}
+
+export interface BuildProfilePermissions {
+  account: {
+    role: JobExpoTokenRole;
+  };
+}
+
 export type DistributionType = 'store' | 'internal';
 
 export type IosEnterpriseProvisioning = 'adhoc' | 'universal';
@@ -31,6 +43,9 @@ export type AndroidVersionAutoIncrement = VersionAutoIncrement | 'versionCode';
 export interface CommonBuildProfile {
   // builder
   resourceClass?: ResourceClass;
+
+  // permissions of the EXPO_TOKEN used by the build
+  permissions?: BuildProfilePermissions;
 
   // build environment
   env?: Record<string, string>;
@@ -97,6 +112,9 @@ export interface AndroidBuildProfile extends PlatformBuildProfile {
   autoIncrement?: AndroidVersionAutoIncrement;
 
   keystoreName?: string;
+
+  // artifacts
+  uploadDebugSymbols?: boolean;
 }
 
 export interface IosBuildProfile extends PlatformBuildProfile {
@@ -116,6 +134,9 @@ export interface IosBuildProfile extends PlatformBuildProfile {
 
   // versions
   autoIncrement?: IosVersionAutoIncrement;
+
+  // artifacts
+  uploadDebugSymbols?: boolean;
 }
 
 export type BuildProfile<TPlatform extends Platform = Platform> = TPlatform extends Platform.ANDROID

@@ -9,6 +9,7 @@ import {
   PageInfo,
 } from '../graphql/generated';
 import { ObserveQuery } from '../graphql/queries/ObserveQuery';
+import { ObserveAttributeFilter } from './attributeFilters';
 
 export interface FetchObserveErrorGroupsOptions {
   startTime: string;
@@ -42,7 +43,7 @@ export async function fetchObserveErrorGroupsAsync(
 }
 
 export interface FetchObserveErrorOccurrencesOptions {
-  fingerprint: string;
+  fingerprint?: string;
   startTime: string;
   endTime: string;
   platforms?: AppObservePlatform[];
@@ -50,6 +51,7 @@ export interface FetchObserveErrorOccurrencesOptions {
   buildNumber?: string;
   updateId?: string;
   environment?: string;
+  attributeFilters?: ObserveAttributeFilter[];
   limit: number;
   after?: string;
 }
@@ -62,7 +64,7 @@ export async function fetchObserveErrorOccurrencesAsync(
   return await ObserveQuery.errorOccurrencesAsync(graphqlClient, {
     appId,
     filter: {
-      fingerprint: options.fingerprint,
+      ...(options.fingerprint && { fingerprint: options.fingerprint }),
       startTime: options.startTime,
       endTime: options.endTime,
       ...(options.platforms?.length && { platforms: options.platforms }),
@@ -70,6 +72,7 @@ export async function fetchObserveErrorOccurrencesAsync(
       ...(options.buildNumber && { appBuildNumber: options.buildNumber }),
       ...(options.updateId && { appUpdateId: options.updateId }),
       ...(options.environment && { environment: options.environment }),
+      ...(options.attributeFilters?.length && { attributeFilters: options.attributeFilters }),
     },
     first: options.limit,
     ...(options.after && { after: options.after }),

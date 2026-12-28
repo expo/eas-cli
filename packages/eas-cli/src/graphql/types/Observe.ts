@@ -170,3 +170,107 @@ export const AppObserveAppVersionFragmentNode = gql`
     }
   }
 `;
+
+export const AppObserveSpanFragmentNode = gql`
+  fragment AppObserveSpanFragment on AppObserveSpan {
+    id
+    traceId
+    spanId
+    parentSpanId
+    name
+    kind
+    startTimestamp
+    endTimestamp
+    durationMs
+    statusCode
+    statusMessage
+    sessionId
+    http {
+      method
+      statusCode
+      urlHost
+      urlFull
+      protocolVersion
+      requestSize
+      responseSize
+      errorType
+    }
+    attributes {
+      key
+      value
+      type
+    }
+    events {
+      name
+      timestamp
+      attributes
+    }
+    droppedAttributesCount
+    droppedEventsCount
+    droppedLinksCount
+    ingestedAt
+    appVersion
+    appBuildNumber
+    appUpdateId
+    appEasBuildId
+    expoSdkVersion
+    reactNativeVersion
+    deviceOs
+    deviceOsVersion
+    deviceModel
+    environment
+    easClientId
+    countryCode
+  }
+`;
+
+export const AppObserveFeedbackReportFragmentNode = gql`
+  fragment AppObserveFeedbackReportFragment on AppObserveFeedbackReport {
+    id
+    feedbackId
+    message
+    rating
+    ratingScale {
+      min
+      max
+    }
+    status
+    reviewedBy {
+      __typename
+      id
+      displayName
+    }
+    reviewedAt
+    reviewNotes
+    doneBy {
+      __typename
+      id
+      displayName
+    }
+    doneAt
+    doneNotes
+    timestamp
+    ingestedAt
+    sessionId
+    properties {
+      key
+      value
+      type
+    }
+    appIdentifier
+    appVersion
+    appBuildNumber
+    appUpdateId
+    appEasBuildId
+    expoSdkVersion
+    reactNativeVersion
+    clientVersion
+    deviceOs
+    deviceOsVersion
+    deviceModel
+    deviceLanguageTag
+    environment
+    easClientId
+    countryCode
+  }
+`;

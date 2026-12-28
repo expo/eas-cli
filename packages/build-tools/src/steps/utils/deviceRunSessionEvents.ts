@@ -1,33 +1,22 @@
 import { SystemError } from '@expo/eas-build-job';
 import { type bunyan } from '@expo/logger';
-import { graphql } from 'gql.tada';
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as setTimeoutAsync } from 'node:timers/promises';
+import { z } from 'zod';
 
 import { type CustomBuildContext } from '../../customBuildContext';
 import HttpLogStream from '../../logging/HttpLogStream';
 import RemoteLoggerStream from '../../logging/RemoteLoggerStream';
 import { Sentry } from '../../sentry';
 import { type SignedUrl } from '../../storage/uploadWithSignedUrl';
+import { requireDeviceRunSessionWorkerApi } from './deviceRunSessionWorkerApi';
 
 const POLL_INTERVAL_MS = 1_000;
 const UPLOAD_INTERVAL_MS = 5_000;
 const EAS_LOGS_THREAD = 'session-events';
 const EAS_LOGS_BUFFER_RETENTION_MS = 30_000;
-
-const CREATE_DEVICE_RUN_SESSION_EVENT_LOG_UPLOAD_SESSION_MUTATION = graphql(`
-  mutation CreateDeviceRunSessionEventLogUploadSession($deviceRunSessionId: ID!) {
-    deviceRunSession {
-      createEventLogUploadSession(deviceRunSessionId: $deviceRunSessionId) {
-        uploadSession {
-          url
-          headers
-        }
-      }
-    }
-  }
-`);
+const EventTimestampSchema = z.iso.datetime({ offset: true });
 
 /**
  * The normalized, producer-agnostic event shape uploaded to the API server.
@@ -48,7 +37,10 @@ export type DeviceRunSessionEvent = {
   data?: Record<string, unknown>;
 };
 
-export type DeviceRunSessionEventParseFailure = 'invalid-json' | 'invalid-event';
+export type DeviceRunSessionEventParseFailure =
+  | 'invalid-json'
+  | 'invalid-event'
+  | 'invalid-timestamp';
 
 export type DeviceRunSessionEventParseResult = {
   event?: DeviceRunSessionEvent;
@@ -97,10 +89,8 @@ type EventFileState = {
 export type DeviceRunSessionEventCollection = {
   stopAsync: () => Promise<void>;
   /**
-   * Local arrival time of the most recently collected event, or `undefined`
-   * when no event has been observed yet. Uses the collector's clock rather
-   * than the event's embedded timestamp so producer clock skew cannot affect
-   * idle detection.
+   * Local arrival time of the most recently accepted event, or `undefined`
+   * when no event has been accepted yet. Idle duration uses the collector's clock.
    */
   getLastEventObservedAt: () => Date | undefined;
 };
@@ -108,12 +98,14 @@ export type DeviceRunSessionEventCollection = {
 export async function startDeviceRunSessionEventCollectionAsync({
   ctx,
   deviceRunSessionId,
+  sessionStartedAtMs,
   source,
   logger,
   pollIntervalMs = POLL_INTERVAL_MS,
 }: {
   ctx: CustomBuildContext;
   deviceRunSessionId: string;
+  sessionStartedAtMs?: number;
   source: DeviceRunSessionEventSource;
   logger: bunyan;
   pollIntervalMs?: number;
@@ -188,6 +180,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
   const parseFailureCounts: Record<DeviceRunSessionEventParseFailure, number> = {
     'invalid-json': 0,
     'invalid-event': 0,
+    'invalid-timestamp': 0,
   };
   let didReportCollectionFailure = false;
   const collectAsync = async (): Promise<void> => {
@@ -207,6 +200,7 @@ export async function startDeviceRunSessionEventCollectionAsync({
           state,
           source,
           deviceRunSessionId,
+          sessionStartedAtMs,
           writeEvent: event => {
             lastEventObservedAt = new Date();
             eventLogStream.write(event);
@@ -349,22 +343,17 @@ async function createEventLogUploadSessionAsync(
   ctx: CustomBuildContext,
   deviceRunSessionId: string
 ): Promise<SignedUrl> {
-  const result = await ctx.graphqlClient
-    .mutation(CREATE_DEVICE_RUN_SESSION_EVENT_LOG_UPLOAD_SESSION_MUTATION, {
-      deviceRunSessionId,
-    })
-    .toPromise();
-  if (result.error) {
+  const workerApi = requireDeviceRunSessionWorkerApi(ctx);
+  try {
+    return await workerApi.createEventLogUploadSessionAsync();
+  } catch (err) {
     throw new SystemError(
-      `Failed to create device run session event log upload session: ${result.error.message}`,
-      { cause: result.error }
+      `Failed to create device run session event log upload session: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      { cause: err }
     );
   }
-  const uploadSession = result.data!.deviceRunSession.createEventLogUploadSession.uploadSession;
-  return {
-    url: uploadSession.url,
-    headers: uploadSession.headers as Record<string, string>,
-  };
 }
 
 async function collectEventFileAsync({
@@ -372,6 +361,7 @@ async function collectEventFileAsync({
   state,
   source,
   deviceRunSessionId,
+  sessionStartedAtMs,
   writeEvent,
   onParseFailure,
 }: {
@@ -379,6 +369,7 @@ async function collectEventFileAsync({
   state: EventFileState;
   source: DeviceRunSessionEventSource;
   deviceRunSessionId: string;
+  sessionStartedAtMs?: number;
   writeEvent: (event: DeviceRunSessionEvent) => void;
   onParseFailure: (failure: {
     failure: DeviceRunSessionEventParseFailure;
@@ -428,6 +419,16 @@ async function collectEventFileAsync({
       }
       if (!event) {
         continue;
+      }
+      // The warm claim and the event producers use the same VM clock.
+      if (sessionStartedAtMs !== undefined) {
+        if (!EventTimestampSchema.safeParse(event.ts).success) {
+          onParseFailure({ failure: 'invalid-timestamp', lineNumber });
+          continue;
+        }
+        if (Date.parse(event.ts) < sessionStartedAtMs) {
+          continue;
+        }
       }
       writeEvent(event);
     }

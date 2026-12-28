@@ -9,6 +9,7 @@ import {
 import { getLimitFlagWithCustomValues } from '../../commandUtils/pagination';
 import { AppObserveErrorSeverity } from '../../graphql/generated';
 import Log from '../../log';
+import { assertValidObserveAttributeFilters } from '../../observe/attributeFilters';
 import {
   fetchObserveErrorGroupsAsync,
   fetchObserveErrorOccurrencesAsync,
@@ -21,6 +22,7 @@ import {
   ObservePlatformFlag,
   ObserveTimeRangeFlags,
   ObserveUpdateIdFlag,
+  observeAttributeFlag,
 } from '../../observe/flags';
 import {
   buildObserveErrorGroupsJson,
@@ -30,7 +32,7 @@ import {
 } from '../../observe/formatErrors';
 import { withObservePlanGateHandlingAsync } from '../../observe/planGating';
 import { observePlatformsFromFlag } from '../../observe/platforms';
-import { resolveTimeRange } from '../../observe/startAndEndTime';
+import { resolveObserveErrorTimeRangeAsync } from '../../observe/startAndEndTime';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
 
 const SEVERITY_BY_FLAG: Record<string, AppObserveErrorSeverity> = {
@@ -42,7 +44,7 @@ const DEFAULT_OCCURRENCES_LIMIT = 10;
 
 export default class ObserveErrors extends EasCommand {
   static override description =
-    'display error and exception issue groups (grouped by fingerprint) for the app';
+    'display error and exception issue groups (grouped by fingerprint) for the app. Pass --fingerprint or --attribute to list individual occurrences instead';
 
   static override flags = {
     ...ObservePlatformFlag,
@@ -51,8 +53,14 @@ export default class ObserveErrors extends EasCommand {
         'Show individual occurrences (with stack traces) for this error group fingerprint instead of the grouped summary',
       required: false,
     }),
+    attribute: observeAttributeFlag({
+      subject: 'an attribute the app attached to the error',
+      details:
+        'Without --fingerprint, lists matching occurrences across all error groups. Built-in fields, such as session.id, never match.',
+    }),
     severity: Flags.option({
-      description: 'Filter by severity (ignored when --fingerprint is set)',
+      description:
+        'Filter by severity (ignored when --fingerprint is set, cannot be used with --attribute)',
       options: Object.keys(SEVERITY_BY_FLAG),
       required: false,
     })(),
@@ -79,6 +87,21 @@ export default class ObserveErrors extends EasCommand {
     const { flags } = await this.parse(ObserveErrors);
     const { json, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
 
+    assertValidObserveAttributeFilters(flags.attribute, '--attribute');
+
+    // The error groups query cannot filter by attribute, so --attribute lists occurrences instead.
+    const listOccurrences = Boolean(flags.fingerprint || flags.attribute?.length);
+
+    if (!listOccurrences && (flags.after || flags.limit)) {
+      throw new Error('--after or --limit can only be used with --fingerprint or --attribute.');
+    }
+
+    if (flags.attribute && flags.severity) {
+      throw new Error(
+        '--severity cannot be used with --attribute, because error occurrences cannot be filtered by severity.'
+      );
+    }
+
     const {
       projectId,
       loggedIn: { graphqlClient },
@@ -87,29 +110,31 @@ export default class ObserveErrors extends EasCommand {
       projectIdOverride: flags['project-id'],
     });
 
-    if (!flags.fingerprint && (flags.after || flags.limit)) {
-      throw new Error(
-        '--after or --limit can only be used in combination with the --fingerprint flag.'
-      );
-    }
-
     if (json) {
       enableJsonOutput();
     }
 
-    const { daysBack, startTime, endTime } = resolveTimeRange(flags);
+    const { daysBack, startTime, endTime } = await resolveObserveErrorTimeRangeAsync(
+      graphqlClient,
+      projectId,
+      flags
+    );
+    const commonFilters = {
+      startTime,
+      endTime,
+      platforms: observePlatformsFromFlag(flags.platform),
+      appVersion: flags['app-version'],
+      buildNumber: flags['build-number'],
+      updateId: flags['update-id'],
+      environment: flags.environment,
+    };
 
-    if (flags.fingerprint) {
+    if (listOccurrences) {
       const { occurrences, pageInfo } = await withObservePlanGateHandlingAsync(() =>
         fetchObserveErrorOccurrencesAsync(graphqlClient, projectId, {
-          fingerprint: flags.fingerprint as string,
-          startTime,
-          endTime,
-          platforms: observePlatformsFromFlag(flags.platform),
-          appVersion: flags['app-version'],
-          buildNumber: flags['build-number'],
-          updateId: flags['update-id'],
-          environment: flags.environment,
+          ...commonFilters,
+          fingerprint: flags.fingerprint,
+          attributeFilters: flags.attribute,
           limit: flags.limit ?? DEFAULT_OCCURRENCES_LIMIT,
           ...(flags.after && { after: flags.after }),
         })
@@ -133,13 +158,7 @@ export default class ObserveErrors extends EasCommand {
 
     const { groups, isTruncated } = await withObservePlanGateHandlingAsync(() =>
       fetchObserveErrorGroupsAsync(graphqlClient, projectId, {
-        startTime,
-        endTime,
-        platforms: observePlatformsFromFlag(flags.platform),
-        appVersion: flags['app-version'],
-        buildNumber: flags['build-number'],
-        updateId: flags['update-id'],
-        environment: flags.environment,
+        ...commonFilters,
         ...(flags.severity && { severity: SEVERITY_BY_FLAG[flags.severity] }),
       })
     );

@@ -7,7 +7,10 @@ import { type CustomBuildContext } from '../../../customBuildContext';
 import HttpLogStream from '../../../logging/HttpLogStream';
 import RemoteLoggerStream from '../../../logging/RemoteLoggerStream';
 import { Sentry } from '../../../sentry';
+import { turtleFetch } from '../../../utils/turtleFetch';
 import { startAgentDeviceEventCollectionAsync } from '../agentDeviceEvents';
+import { DEVICE_RUN_SESSION_TOKEN_HEADER } from '../deviceRunSessionWorkerApi';
+import { WorkerApiError } from '../workerApi';
 
 const mockEventLogStream = {
   init: jest.fn(async () => undefined),
@@ -28,10 +31,18 @@ jest.mock('../../../logging/RemoteLoggerStream', () => ({
   default: jest.fn(() => mockEventLogStream),
 }));
 jest.mock('../../../sentry');
+jest.mock('../../../utils/turtleFetch');
+
+const { Response } = jest.requireActual('node-fetch') as typeof import('node-fetch');
+
+const DEVICE_RUN_SESSION_TOKEN = 'device-run-session-token-value';
+const EVENT_LOG_UPLOAD_SESSION_URL =
+  'https://api.expo.test/v2/device-run-session-worker/event-log-upload-session';
 
 describe(startAgentDeviceEventCollectionAsync, () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(turtleFetch).mockImplementation(async () => eventLogUploadSessionResponse());
   });
 
   it('uploads normalized events to the session event artifact once', async () => {
@@ -88,9 +99,13 @@ describe(startAgentDeviceEventCollectionAsync, () => {
       await fs.promises.rm(stateDir, { recursive: true, force: true });
     }
 
-    expect(ctx.graphqlClient.mutation).toHaveBeenCalledWith(expect.anything(), {
-      deviceRunSessionId: 'session-id',
-    });
+    expect(turtleFetch).toHaveBeenCalledWith(
+      EVENT_LOG_UPLOAD_SESSION_URL,
+      'POST',
+      expect.objectContaining({
+        headers: { [DEVICE_RUN_SESSION_TOKEN_HEADER]: DEVICE_RUN_SESSION_TOKEN },
+      })
+    );
     expect(RemoteLoggerStream).toHaveBeenCalledWith({
       logger,
       uploadMethod: {
@@ -186,6 +201,102 @@ describe(startAgentDeviceEventCollectionAsync, () => {
       expect(observedAt!.getTime()).toBeGreaterThanOrEqual(before.getTime());
     } finally {
       await collection.stopAsync();
+      await fs.promises.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('collects events from the session journals of agent-device 0.22 and later', async () => {
+    const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
+    const eventsDir = path.join(stateDir, 'session-journals', 'journal-id');
+    await fs.promises.mkdir(eventsDir, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(eventsDir, 'events.ndjson'),
+      `${JSON.stringify(createAgentDeviceEvent({ requestId: 'request-1', command: 'tap' }))}\n`
+    );
+    const collection = await startAgentDeviceEventCollectionAsync({
+      ctx: createContext(),
+      deviceRunSessionId: 'session-id',
+      stateDir,
+      logger: createLogger(),
+      pollIntervalMs: 10,
+    });
+
+    try {
+      await waitForAsync(() => expect(mockEventLogStream.write).toHaveBeenCalledTimes(1));
+      expect(collection.getLastEventObservedAt()).toBeInstanceOf(Date);
+    } finally {
+      await collection.stopAsync();
+      await fs.promises.rm(stateDir, { recursive: true, force: true });
+    }
+
+    expect(mockEventLogStream.write.mock.calls[0][0].eventId).toBe(
+      'agent-device:session-id:journal-id:1'
+    );
+  });
+
+  it('reports invalid timestamps and publishes only buffered events at or after session start', async () => {
+    const stateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-device-events-'));
+    const eventsDir = path.join(stateDir, 'sessions', 'default');
+    const eventsFile = path.join(eventsDir, 'events.ndjson');
+    const sessionStart = '2026-07-11T12:00:00.000Z';
+    const eventAtSessionStart = '2026-07-11T14:00:00.000+02:00';
+    const startupEventTime = '2026-07-11T12:00:01.000Z';
+    const logger = createLogger();
+    const startCollection = () =>
+      startAgentDeviceEventCollectionAsync({
+        ctx: createContext({ realtimeLogs: true }),
+        deviceRunSessionId: 'session-id',
+        stateDir,
+        sessionStartedAtMs: Date.parse(sessionStart),
+        logger,
+      });
+
+    try {
+      await fs.promises.mkdir(eventsDir, { recursive: true });
+      await fs.promises.writeFile(
+        eventsFile,
+        `${JSON.stringify(createAgentDeviceEvent())}\n${JSON.stringify(
+          createAgentDeviceEvent({ ts: '2026-07-12T12:00:00' })
+        )}\n`
+      );
+      const staleOnly = await startCollection();
+      await staleOnly.stopAsync();
+
+      expect(mockEventLogStream.write).not.toHaveBeenCalled();
+      expect(mockRealtimeLogStream.write).not.toHaveBeenCalled();
+      expect(staleOnly.getLastEventObservedAt()).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { producer: 'agent-device', eventParseFailure: 'invalid-timestamp', lineNumber: 2 },
+        'Could not parse an agent-device event log record.'
+      );
+      expect(Sentry.capture).toHaveBeenCalledTimes(1);
+      expect(Sentry.capture).toHaveBeenCalledWith(
+        'Could not parse an agent-device event log record',
+        {
+          level: 'warning',
+          tags: { phase: 'agent-device-event-collection', reason: 'invalid-timestamp' },
+          extras: { deviceRunSessionId: 'session-id', lineNumber: 2 },
+        }
+      );
+
+      await fs.promises.appendFile(
+        eventsFile,
+        `${JSON.stringify(createAgentDeviceEvent({ ts: eventAtSessionStart }))}\n${JSON.stringify(
+          createAgentDeviceEvent({ ts: startupEventTime })
+        )}\n`
+      );
+      const withBufferedStartup = await startCollection();
+      await withBufferedStartup.stopAsync();
+
+      for (const stream of [mockEventLogStream, mockRealtimeLogStream]) {
+        expect(stream.write.mock.calls.map(([event]) => event.ts)).toEqual([
+          eventAtSessionStart,
+          startupEventTime,
+        ]);
+      }
+      expect(withBufferedStartup.getLastEventObservedAt()).toBeInstanceOf(Date);
+    } finally {
       await fs.promises.rm(stateDir, { recursive: true, force: true });
     }
   });
@@ -415,13 +526,14 @@ describe(startAgentDeviceEventCollectionAsync, () => {
         ts: 123,
         session: 'default',
         kind: 'request.started',
-      })}\n`
+      })}\n${JSON.stringify(createAgentDeviceEvent({ ts: 'invalid-timestamp' }))}\n`
     );
     const logger = createLogger();
     const collection = await startAgentDeviceEventCollectionAsync({
       ctx: createContext(),
       deviceRunSessionId: 'session-id',
       stateDir,
+      sessionStartedAtMs: Date.parse('2026-07-11T12:00:00.000Z'),
       logger,
       pollIntervalMs: 60_000,
     });
@@ -436,10 +548,10 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     expect(logger.warn).toHaveBeenCalledWith(
       {
         producer: 'agent-device',
-        eventParseFailures: { 'invalid-json': 1, 'invalid-event': 1 },
-        parseFailureCount: 2,
+        eventParseFailures: { 'invalid-json': 1, 'invalid-event': 1, 'invalid-timestamp': 1 },
+        parseFailureCount: 3,
       },
-      'Could not parse 2 agent-device event log records.'
+      'Could not parse 3 agent-device event log records.'
     );
     expect(Sentry.capture).toHaveBeenCalledTimes(2);
     expect(Sentry.capture).toHaveBeenNthCalledWith(
@@ -450,8 +562,8 @@ describe(startAgentDeviceEventCollectionAsync, () => {
         tags: { phase: 'agent-device-event-collection' },
         extras: {
           deviceRunSessionId: 'session-id',
-          parseFailureCount: 2,
-          parseFailureCounts: { 'invalid-json': 1, 'invalid-event': 1 },
+          parseFailureCount: 3,
+          parseFailureCounts: { 'invalid-json': 1, 'invalid-event': 1, 'invalid-timestamp': 1 },
         },
       }
     );
@@ -535,11 +647,13 @@ describe(startAgentDeviceEventCollectionAsync, () => {
   });
 
   it('does not fail the session when event log setup fails', async () => {
-    const error = new Error('WWW unavailable');
     const ctx = createContext({ realtimeLogs: true });
-    jest.mocked(ctx.graphqlClient.mutation).mockReturnValueOnce({
-      toPromise: async () => ({ error }),
-    } as unknown as ReturnType<CustomBuildContext['graphqlClient']['mutation']>);
+    jest.mocked(turtleFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ errors: [{ message: 'WWW unavailable' }] }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
     const logger = createLogger();
 
     const collection = await startAgentDeviceEventCollectionAsync({
@@ -554,8 +668,11 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     expect(logger.warn).toHaveBeenCalledWith(
       {
         err: expect.objectContaining({
-          message: 'Failed to create device run session event log upload session: WWW unavailable',
-          cause: error,
+          message:
+            'Failed to create device run session event log upload session: ' +
+            'POST /v2/device-run-session-worker/event-log-upload-session failed with status 503: ' +
+            'WWW unavailable',
+          cause: expect.any(WorkerApiError),
         }),
       },
       'Could not persist device run session events to the artifact.'
@@ -563,8 +680,11 @@ describe(startAgentDeviceEventCollectionAsync, () => {
     expect(Sentry.capture).toHaveBeenCalledWith(
       'Could not persist device run session events',
       expect.objectContaining({
-        message: 'Failed to create device run session event log upload session: WWW unavailable',
-        cause: error,
+        message:
+          'Failed to create device run session event log upload session: ' +
+          'POST /v2/device-run-session-worker/event-log-upload-session failed with status 503: ' +
+          'WWW unavailable',
+        cause: expect.any(WorkerApiError),
       }),
       {
         level: 'warning',
@@ -669,30 +789,33 @@ describe(startAgentDeviceEventCollectionAsync, () => {
 function createContext({
   realtimeLogs = false,
 }: { realtimeLogs?: boolean } = {}): CustomBuildContext {
-  const mutation = jest.fn().mockReturnValue({
-    toPromise: async () => ({
-      data: {
-        deviceRunSession: {
-          createEventLogUploadSession: {
-            uploadSession: {
-              url: 'https://uploads.expo.test/events',
-              headers: {
-                'content-disposition': 'attachment; filename="events.ndjson"',
-                'x-goog-content-length-range': '0,104857600',
-              },
-            },
-          },
-        },
-      },
-    }),
-  });
   return {
-    graphqlClient: { mutation },
-    env: realtimeLogs ? { EXPO_STAGING: '1', EAS_BUILD_ID: 'job-run-id' } : {},
+    env: {
+      EAS_DEVICE_RUN_SESSION_TOKEN: DEVICE_RUN_SESSION_TOKEN,
+      ...(realtimeLogs ? { EXPO_STAGING: '1', EAS_BUILD_ID: 'job-run-id' } : {}),
+    },
+    expoApiV2BaseUrl: 'https://api.expo.test/v2/',
     job: {
       secrets: realtimeLogs ? { robotAccessToken: 'robot-access-token' } : {},
     },
   } as unknown as CustomBuildContext;
+}
+
+function eventLogUploadSessionResponse(): InstanceType<typeof Response> {
+  return new Response(
+    JSON.stringify({
+      data: {
+        uploadSession: {
+          url: 'https://uploads.expo.test/events',
+          headers: {
+            'content-disposition': 'attachment; filename="events.ndjson"',
+            'x-goog-content-length-range': '0,104857600',
+          },
+        },
+      },
+    }),
+    { headers: { 'content-type': 'application/json' } }
+  );
 }
 
 function createLogger(): bunyan {

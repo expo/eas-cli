@@ -20,6 +20,7 @@ describe('worker sentry bootstrap', () => {
       dsn: null,
       environment: expect.any(String),
       tags: { service: `worker:${process.platform}` },
+      maskSecrets: expect.any(Function),
     });
   });
 });
