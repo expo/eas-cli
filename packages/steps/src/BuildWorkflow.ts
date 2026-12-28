@@ -1,4 +1,4 @@
-import { HookAnchorId } from '@expo/eas-build-job';
+import { HookAnchorId, HookKey } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 
 import { BuildFunctionById } from './BuildFunction';
@@ -18,6 +18,7 @@ export class BuildWorkflow {
   // below, keyed by anchor BuildStep instance so each occurrence carries its
   // own per-occurrence hook entries.
   public readonly hooksByAnchorStep: ReadonlyMap<BuildStep, AnchorHooks>;
+  public hookKeyOfFirstError: HookKey | undefined;
 
   constructor(
     private readonly ctx: BuildStepGlobalContext,
@@ -63,10 +64,11 @@ export class BuildWorkflow {
     // BuildStep's non-Error normalization.
     let hasFailed = false;
     let firstError: unknown;
-    const recordFailure = (err: unknown): void => {
+    const recordFailure = (err: unknown, hookKey?: HookKey): void => {
       if (!hasFailed) {
         hasFailed = true;
         firstError = err;
+        this.hookKeyOfFirstError = hookKey;
       }
       this.ctx.markAsFailed();
     };
@@ -103,7 +105,7 @@ export class BuildWorkflow {
 
       const before = await this.executeHookSideAsync(hooks, 'before');
       if (before.failedLocally) {
-        recordFailure(before.firstError);
+        recordFailure(before.firstError, hooks && `before_${hooks.anchor}`);
         step.skip();
         for (const entry of hooks?.after ?? []) {
           for (const hookStep of entry.steps) {
@@ -133,7 +135,7 @@ export class BuildWorkflow {
         anchorFailed ? 'failed' : 'success'
       );
       if (after.failedLocally) {
-        recordFailure(after.firstError);
+        recordFailure(after.firstError, hooks && `after_${hooks.anchor}`);
       }
     }
 

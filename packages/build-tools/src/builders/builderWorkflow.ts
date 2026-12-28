@@ -21,6 +21,7 @@ import nullthrows from 'nullthrows';
 
 import { builderDefinitions } from './builderDefinitions';
 import { prepareProjectForStepsAsync } from './prepareProjectForSteps';
+import { createHookError } from '../common/hookableBuildPhase';
 import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
 import { getEasFunctionGroups } from '../steps/easFunctionGroups';
@@ -65,8 +66,11 @@ export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Prom
     runResult.enforceValue();
     uploadResult?.enforceValue();
   } catch (err: any) {
-    err.artifacts = ctx.artifacts;
-    throw err;
+    const error: any = workflow.hookKeyOfFirstError
+      ? createHookError(workflow.hookKeyOfFirstError, err)
+      : err;
+    error.artifacts = ctx.artifacts;
+    throw error;
   } finally {
     await builderDefinitions[builder].afterRunAsync?.(ctx);
     await customBuildCtx.drainPendingMetricUploads();
