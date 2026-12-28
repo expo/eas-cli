@@ -9,7 +9,6 @@ initscript {
         maven {
             url 'https://plugins.gradle.org/m2/'
         }
-        mavenCentral()
     }
     dependencies {
         classpath 'org.jfrog.buildinfo:build-info-extractor-gradle:5.2.5'
@@ -31,9 +30,6 @@ gradle.beforeSettings { settings ->
                     allowInsecureProtocol = true
                 }
             }
-            gradlePluginPortal()
-            google()
-            mavenCentral()
         }
     }
     
@@ -46,8 +42,6 @@ gradle.beforeSettings { settings ->
                     allowInsecureProtocol = true
                 }
             }
-            google()
-            mavenCentral()
         }
     }
 }
@@ -61,9 +55,6 @@ allprojects {
                     allowInsecureProtocol = true
                 }
             }
-            google()
-            mavenCentral()
-            gradlePluginPortal()
         }
     }
     if (repositoriesMode.get() == RepositoriesMode.PREFER_PROJECT) {
@@ -74,8 +65,6 @@ allprojects {
                     allowInsecureProtocol = true
                 }
             }
-            google()
-            mavenCentral()
         }
     }
 }

@@ -66522,39 +66522,6 @@
         "description": null,
         "fields": [
           {
-            "name": "configureEAS",
-            "description": "Configure EAS by pushing a commit to the default branch which updates or creates app.json, eas.json, and installs necessary dependencies.",
-            "args": [
-              {
-                "name": "githubRepositoryId",
-                "description": null,
-                "type": {
-                  "kind": "NON_NULL",
-                  "name": null,
-                  "ofType": {
-                    "kind": "SCALAR",
-                    "name": "ID",
-                    "ofType": null
-                  }
-                },
-                "defaultValue": null,
-                "isDeprecated": false,
-                "deprecationReason": null
-              }
-            ],
-            "type": {
-              "kind": "NON_NULL",
-              "name": null,
-              "ofType": {
-                "kind": "OBJECT",
-                "name": "BackgroundJobReceipt",
-                "ofType": null
-              }
-            },
-            "isDeprecated": false,
-            "deprecationReason": null
-          },
-          {
             "name": "createGitHubRepository",
             "description": "Create a GitHub repository for an App",
             "args": [

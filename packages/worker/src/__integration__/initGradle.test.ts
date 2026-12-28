@@ -42,9 +42,11 @@ testGradle('respects the effective repositories mode of each build', async () =>
       includeBuild 'preferred'
       includeBuild 'defaultMode'
       def cache = uri('${cache}/artifactory/libs-release')
-      assert pluginManagement.repositories.first().url == cache
+      def local = uri('local-maven')
       def management = dependencyResolutionManagement
-      assert management.repositories.first().url == cache
+      management.repositories.maven { url = local }
+      assert management.repositories*.url == [cache, local]
+      assert pluginManagement.repositories*.url == [cache]
       gradle.settingsEvaluated {
           management.repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
       }
@@ -58,7 +60,7 @@ testGradle('respects the effective repositories mode of each build', async () =>
 
     // Check during configuration so the assertions also run with --dry-run.
     const settingsOnly = `
-      assert buildscript.repositories.first().url == uri('${cache}/artifactory/libs-release')
+      assert buildscript.repositories*.url == [uri('${cache}/artifactory/libs-release')]
       assert repositories.empty
     `;
     await write('build.gradle', settingsOnly);
@@ -66,12 +68,12 @@ testGradle('respects the effective repositories mode of each build', async () =>
     await write(
       'defaultMode/build.gradle',
       `
+      def cache = uri('${cache}/artifactory/libs-release')
+      def local = uri('local-maven')
+      repositories.maven { url = local }
       repositories.maven { url = 'https://jcenter.bintray.com/' }
-      assert repositories*.url == [
-          uri('${cache}/artifactory/libs-release'),
-          uri('https://dl.google.com/dl/android/maven2/'),
-          uri('https://repo.maven.apache.org/maven2/')
-      ]
+      assert repositories*.url == [cache, local]
+      assert buildscript.repositories*.url == [cache]
     `
     );
 
