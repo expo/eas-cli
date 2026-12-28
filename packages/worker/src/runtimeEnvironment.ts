@@ -91,27 +91,43 @@ export async function prepareRuntimeEnvironment(
     return;
   }
 
-  // Resolve any fallback versions before switching Node or enabling Corepack.
-  const reinstallForNode = Boolean(builderConfig.node);
-  const [yarnVersion, pnpmVersion, bunVersion] = await Promise.all([
-    resolvePackageManagerInstallVersionIfNeeded('yarn', builderConfig.yarn, reinstallForNode),
-    resolvePackageManagerInstallVersionIfNeeded('pnpm', builderConfig.pnpm, reinstallForNode),
+  const { corepack, node, pnpm, yarn } = builderConfig;
+  const [npmVersions, bunVersion] = await Promise.all([
+    resolveNpmInstallVersionsAsync(builderConfig),
     resolvePackageManagerInstallVersionIfNeeded('bun', builderConfig.bun),
   ]);
 
-  if (builderConfig.node) {
-    const installedNodeVersion = await installNode(ctx, builderConfig.node);
-    await installSharpCli(ctx, installedNodeVersion);
+  const installedNode = node ? await installNode(ctx, node) : undefined;
+  if (installedNode) {
+    await installSharpCli(ctx, installedNode.version);
   }
-  if (builderConfig.corepack) {
+  let useCorepackShims = false;
+  if (corepack) {
     ctx.logger.info(`Enabling corepack`);
-    await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env });
+    await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env, cwd: os.tmpdir() });
+
+    // Corepack writes shims beside its executable. If it comes from another bin,
+    // npm globals in the selected Node bin still take precedence without colliding.
+    useCorepackShims =
+      !installedNode ||
+      (await fs.access(path.join(installedNode.binDir, 'corepack'), fs.constants.X_OK).then(
+        () => true,
+        () => false
+      ));
   }
-  if (pnpmVersion !== undefined) {
-    await installPnpm(ctx, pnpmVersion);
+
+  // Even a pin matching the image needs activation once shims replace the image defaults.
+  const versions = useCorepackShims
+    ? { pnpm: pnpm || undefined, yarn: yarn || undefined }
+    : npmVersions;
+  if ('error' in versions) {
+    throw versions.error;
   }
-  if (yarnVersion !== undefined) {
-    await installYarn(ctx, yarnVersion);
+  if (versions.pnpm !== undefined) {
+    await installPnpm(ctx, versions.pnpm, useCorepackShims);
+  }
+  if (versions.yarn !== undefined) {
+    await installYarn(ctx, versions.yarn, useCorepackShims);
   }
   if (bunVersion !== undefined) {
     await installBun(ctx, bunVersion);
@@ -127,6 +143,36 @@ export async function prepareRuntimeEnvironment(
   }
   if ('cocoapods' in builderConfig && builderConfig.cocoapods) {
     await installCocoapods(ctx, builderConfig.cocoapods);
+  }
+}
+
+async function resolveNpmInstallVersionsAsync({
+  corepack,
+  node,
+  yarn,
+  pnpm,
+}: NonNullable<Job['builderEnvironment']>) {
+  if (corepack && !node) {
+    return {};
+  }
+
+  // Capture image fallbacks before switching Node. A failed probe only matters
+  // if we end up installing npm globals instead of using Corepack shims.
+  const reinstallForNode = Boolean(node);
+  const probes = [
+    resolvePackageManagerInstallVersionIfNeeded('yarn', yarn, reinstallForNode),
+    resolvePackageManagerInstallVersionIfNeeded('pnpm', pnpm, reinstallForNode),
+  ];
+  try {
+    const [yarnVersion, pnpmVersion] = await Promise.all(probes);
+    return { yarn: yarnVersion, pnpm: pnpmVersion };
+  } catch (error) {
+    if (!corepack) {
+      throw error;
+    }
+    // Don't replace the other executable while its probe is still running.
+    await Promise.allSettled(probes);
+    return { error };
   }
 }
 
@@ -150,7 +196,10 @@ async function resolvePackageManagerInstallVersionIfNeeded(
   return installedVersion === requestedVersion ? undefined : requestedVersion;
 }
 
-async function installNode(ctx: PreDownloadBuildContext, version: string): Promise<string> {
+async function installNode(
+  ctx: PreDownloadBuildContext,
+  version: string
+): Promise<{ version: string; binDir: string }> {
   let sanitizedVersion = version.startsWith('v') ? version.slice(1) : version;
   try {
     ctx.logger.info(`Installing node v${sanitizedVersion}`);
@@ -185,17 +234,17 @@ async function installNode(ctx: PreDownloadBuildContext, version: string): Promi
       logger: ctx.logger,
       env: ctx.env,
     });
-    const nodeDir = `${os.homedir()}/.nvm/versions/node/v${sanitizedVersion}`;
-    ctx.env.PATH = `${nodeDir}/bin:${ctx.env.PATH}`;
-    const nodeBinPath = `${nodeDir}/bin/node`;
+    const binDir = `${os.homedir()}/.nvm/versions/node/v${sanitizedVersion}/bin`;
+    ctx.env.PATH = `${binDir}:${ctx.env.PATH}`;
+    const nodeBinPath = `${binDir}/node`;
     if (!(await fs.pathExists(nodeBinPath))) {
       throw new Error(`node executable was not found in ${nodeBinPath}`);
     }
+    return { version: sanitizedVersion, binDir };
   } catch (err: any) {
     ctx.logger.error({ err }, `Failed to install Node.js v${version}\n`);
     throw new SystemDepsInstallError('Node.js');
   }
-  return sanitizedVersion;
 }
 
 async function installBundler(ctx: PreDownloadBuildContext, version: string): Promise<void> {
@@ -257,22 +306,38 @@ async function installBun(ctx: PreDownloadBuildContext, versionToInstall: string
   }
 }
 
-async function installPnpm(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
-  try {
-    ctx.logger.info(`Installing pnpm@${versionToInstall}`);
+async function installAndVerifyPackageManagerAsync(
+  ctx: PreDownloadBuildContext,
+  name: 'pnpm' | 'yarn',
+  version: string,
+  corepack: boolean
+): Promise<void> {
+  const spec = `${name}@${version}`;
+  ctx.logger.info(`Installing ${spec}`);
+  const options = { logger: ctx.logger, env: ctx.env };
+  if (corepack) {
+    await spawn('corepack', ['prepare', spec, '--activate'], { ...options, cwd: os.tmpdir() });
+  } else {
+    await spawn('npm', ['-g', 'install', spec], options);
+  }
+  const { stdout } = await spawn(name, ['--version'], {
+    stdio: 'pipe',
+    env: ctx.env,
+    cwd: os.tmpdir(),
+  });
+  const currentVersion = stdout.trim();
+  if (currentVersion !== version) {
+    throw new Error(`Found wrong ${name} version ${currentVersion} (expected ${version})`);
+  }
+}
 
-    await spawn('npm', ['-g', 'install', `pnpm@${versionToInstall}`], {
-      logger: ctx.logger,
-      env: ctx.env,
-    });
-    const currentPnpmVersion = (
-      await spawn('pnpm', ['--version'], { stdio: 'pipe', env: ctx.env, cwd: os.tmpdir() })
-    ).stdout.trim();
-    if (currentPnpmVersion !== versionToInstall) {
-      throw new Error(
-        `Found wrong pnpm version ${currentPnpmVersion} (expected ${versionToInstall})`
-      );
-    }
+async function installPnpm(
+  ctx: PreDownloadBuildContext,
+  versionToInstall: string,
+  corepack: boolean
+): Promise<void> {
+  try {
+    await installAndVerifyPackageManagerAsync(ctx, 'pnpm', versionToInstall, corepack);
   } catch (err: any) {
     ctx.logger.error({ err }, `Failed to install pnpm ${versionToInstall}\n`);
     if (ctx.metadata?.requiredPackageManager === 'pnpm') {
@@ -287,21 +352,13 @@ async function installPnpm(ctx: PreDownloadBuildContext, versionToInstall: strin
   }
 }
 
-async function installYarn(ctx: PreDownloadBuildContext, versionToInstall: string): Promise<void> {
+async function installYarn(
+  ctx: PreDownloadBuildContext,
+  versionToInstall: string,
+  corepack: boolean
+): Promise<void> {
   try {
-    ctx.logger.info(`Installing yarn@${versionToInstall}`);
-    await spawn('npm', ['-g', 'install', `yarn@${versionToInstall}`], {
-      logger: ctx.logger,
-      env: ctx.env,
-    });
-    const currentYarnVersion = (
-      await spawn('yarn', ['--version'], { stdio: 'pipe', env: ctx.env, cwd: os.tmpdir() })
-    ).stdout.trim();
-    if (currentYarnVersion !== versionToInstall) {
-      throw new Error(
-        `Found wrong yarn version ${currentYarnVersion} (expected ${versionToInstall})`
-      );
-    }
+    await installAndVerifyPackageManagerAsync(ctx, 'yarn', versionToInstall, corepack);
   } catch (err: any) {
     ctx.logger.error({ err }, `Failed to install Yarn ${versionToInstall}\n`);
     if (ctx.metadata?.requiredPackageManager === 'yarn') {
