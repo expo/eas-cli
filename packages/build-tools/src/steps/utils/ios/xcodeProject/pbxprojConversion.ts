@@ -11,7 +11,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { XcodeProject, project as createProject } from 'xcode';
 
-import { XcodeTarget, overrideTargetBuildSettings, quote } from './pbxproj';
+import { XcodeTarget, openXcodeProject, overrideTargetBuildSettings, quote } from './pbxproj';
 
 type PlistValue = string | PlistValue[] | PlistFields;
 type PlistFields = { [key: string]: PlistValue };
@@ -30,39 +30,51 @@ const ERROR_CODES_THAT_A_MISREAD_PROJECT_CAN_CAUSE = [
 // Remove this when the package reads such files.
 export async function retryWithConvertedProjectsAsync<T>(
   readProjectsAsync: () => Promise<T>,
-  { xcodeprojPaths, logger }: { xcodeprojPaths: string[]; logger: bunyan }
+  {
+    listXcodeprojPathsAsync,
+    logger,
+  }: { listXcodeprojPathsAsync: () => Promise<string[]>; logger: bunyan }
 ): Promise<T> {
+  let firstError: unknown;
   try {
     return await readProjectsAsync();
-  } catch (firstError) {
-    const canComeFromMisreadProject =
-      isProgrammingError(firstError) ||
-      (firstError instanceof UserError &&
-        ERROR_CODES_THAT_A_MISREAD_PROJECT_CAN_CAUSE.includes(firstError.errorCode));
-    if (!canComeFromMisreadProject) {
+  } catch (err) {
+    if (!canComeFromMisreadProject(err)) {
+      throw err;
+    }
+    firstError = err;
+  }
+
+  const xcodeprojPaths = await listXcodeprojPathsAsync();
+  const convertedFiles = xcodeprojPaths.map(xcodeprojPath => {
+    const pbxprojPath = path.join(xcodeprojPath, 'project.pbxproj');
+    const contents = tryConvertPbxproj(pbxprojPath);
+    if (!contents) {
       throw firstError;
     }
-    const convertedFiles = xcodeprojPaths.map(xcodeprojPath => {
-      const pbxprojPath = path.join(xcodeprojPath, 'project.pbxproj');
-      const contents = tryConvertPbxproj(pbxprojPath);
-      if (!contents) {
-        throw firstError;
-      }
-      return { pbxprojPath, contents };
-    });
-    for (const { pbxprojPath, contents } of convertedFiles) {
-      fs.writeFileSync(pbxprojPath, contents);
-    }
-    try {
-      const result = await readProjectsAsync();
-      logger.info(
-        `EAS could not read the Xcode project, so it rewrote the project file in another format for this build: ${xcodeprojPaths.join(', ')}.`
-      );
-      return result;
-    } catch (secondError) {
-      throw isProgrammingError(secondError) ? firstError : secondError;
-    }
+    return { pbxprojPath, contents };
+  });
+  for (const { pbxprojPath, contents } of convertedFiles) {
+    fs.writeFileSync(pbxprojPath, contents);
   }
+
+  try {
+    const result = await readProjectsAsync();
+    logger.info(
+      `EAS could not read the Xcode project, so it rewrote the project file in another format for this build: ${xcodeprojPaths.join(', ')}.`
+    );
+    return result;
+  } catch (secondError) {
+    throw isProgrammingError(secondError) ? firstError : secondError;
+  }
+}
+
+function canComeFromMisreadProject(err: unknown): boolean {
+  return (
+    isProgrammingError(err) ||
+    (err instanceof UserError &&
+      ERROR_CODES_THAT_A_MISREAD_PROJECT_CAN_CAUSE.includes(err.errorCode))
+  );
 }
 
 function isProgrammingError(err: unknown): boolean {
@@ -99,8 +111,7 @@ function tryConvertPbxproj(pbxprojPath: string): string | undefined {
     convertedProject.hash = convertToProjectHash(data);
     const convertedPbxproj = convertedProject.writeSync();
     fs.writeFileSync(convertedProject.filepath, convertedPbxproj);
-    convertedProject.parseSync();
-    const dataAfterNextEdit = readProjectData(convertedProject.writeSync());
+    const dataAfterNextEdit = readProjectData(openXcodeProject(temporaryDirectory).writeSync());
     return isDeepStrictEqual(dataAfterNextEdit, data) ? convertedPbxproj : undefined;
   } catch {
     return undefined;
@@ -130,12 +141,9 @@ export function convertToProjectHash({
   ...projectFields
 }: ProjectData): XcodeProject['hash'] {
   const objectEntriesByIsa = groupBy(Object.entries(objects), ([, { isa }]) => isa);
-  const sections = mapValues(objectEntriesByIsa, (entries, isa) =>
+  const sections = mapValues(objectEntriesByIsa, entries =>
     Object.fromEntries(
-      entries.flatMap(([id, object]) => [
-        [quoteKey(id), convertFields(object, objects)],
-        [`${quoteKey(id)}_comment`, isa],
-      ])
+      entries.map(([id, object]) => [quoteKey(id), convertFields(object, objects)])
     )
   );
   return {

@@ -1,9 +1,9 @@
 import { UserError } from '@expo/eas-build-job';
-import { createLogger } from '@expo/logger';
 import { vol } from 'memfs';
 import { execFileSync } from 'node:child_process';
 import path from 'path';
 
+import { createMockLogger } from '../../../../../__tests__/utils/logger';
 import { writeBuildNumberAsync } from '../buildNumber';
 import {
   findApplicationTargetById,
@@ -40,7 +40,7 @@ async function editProjectAsync(): Promise<unknown> {
     editableInfoPlistPaths: [],
     buildNumber: '42',
     env: {},
-    logger: createLogger({ name: 'test' }),
+    logger: createMockLogger(),
   });
   await writeSigningBuildSettingsAsync({
     xcodeprojPath: XCODEPROJ_PATH,
@@ -79,8 +79,8 @@ async function readTargetNamesAsync(): Promise<string[]> {
 async function readWithRetryAsync(pbxproj: string): Promise<string[]> {
   vol.fromJSON({ [PBXPROJ_PATH]: pbxproj });
   return await retryWithConvertedProjectsAsync(readTargetNamesAsync, {
-    xcodeprojPaths: [XCODEPROJ_PATH],
-    logger: createLogger({ name: 'test' }),
+    listXcodeprojPathsAsync: async () => [XCODEPROJ_PATH],
+    logger: createMockLogger(),
   });
 }
 

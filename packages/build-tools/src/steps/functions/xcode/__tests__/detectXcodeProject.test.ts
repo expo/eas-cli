@@ -79,7 +79,7 @@ const ADMIN_PROJECT_FILES = { 'Admin/Admin.xcodeproj/project.pbxproj': FIXTURE_P
 
 const PBXPROJ_THAT_NEEDS_CONVERSION = 'a project file that only plutil can read';
 
-function mockPlutil(extraObjects: Record<string, object> = {}): void {
+function mockPlutil(): void {
   jest.mocked(execFileSync).mockReturnValue(
     Buffer.from(
       JSON.stringify({
@@ -95,7 +95,6 @@ function mockPlutil(extraObjects: Record<string, object> = {}): void {
           AAAA01: { isa: 'XCConfigurationList', buildConfigurations: ['AAAA02'] },
           AAAA02: { isa: 'XCBuildConfiguration', buildSettings: {}, name: 'Release' },
           AAAA03: { isa: 'PBXProject' },
-          ...extraObjects,
         },
       })
     )
@@ -783,36 +782,6 @@ describe(createDetectXcodeProjectBuildFunction, () => {
       expect(vol.readFileSync('/project/Admin/Admin.xcodeproj/project.pbxproj', 'utf-8')).toBe(
         PBXPROJ_THAT_NEEDS_CONVERSION
       );
-    });
-
-    it('builds its first application when that one can be read only after the conversion', async () => {
-      mockPlutil({
-        [FRAMEWORK_TARGET_ID]: {
-          isa: 'PBXNativeTarget',
-          buildConfigurationList: 'AAAA01',
-          name: 'Core',
-          productType: 'com.apple.product-type.application',
-        },
-      });
-      writeProject({
-        'NativeApp.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ.replace(
-          '"com.apple.product-type.application";',
-          'com.apple.product-type.application ;'
-        )
-          .replaceAll('com.apple.product-type.framework', 'com.apple.product-type.application')
-          .replaceAll(/(buildConfigurations = \([^)]*) \/\* Release \*\//g, '$1'),
-        [schemePath('NativeApp')]: createSchemeXml({
-          buildables: [{ targetId: APPLICATION_TARGET_ID }, { targetId: FRAMEWORK_TARGET_ID }],
-        }),
-      });
-      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
-      const step = createDetectStep({ job: signedJob });
-
-      await step.executeAsync();
-
-      expect(JSON.parse(step.outputById.targets.value as string)).toEqual([
-        expect.objectContaining({ id: APPLICATION_TARGET_ID, name: 'NativeApp' }),
-      ]);
     });
 
     it('builds its first application also when only the project of another one was readable', async () => {

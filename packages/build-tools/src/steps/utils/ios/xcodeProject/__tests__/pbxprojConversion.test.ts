@@ -1,9 +1,9 @@
 import { UserError } from '@expo/eas-build-job';
-import { createLogger } from '@expo/logger';
 import { vol } from 'memfs';
 import { execFileSync } from 'node:child_process';
 import path from 'path';
 
+import { createMockLogger } from '../../../../../__tests__/utils/logger';
 import { openXcodeProject } from '../pbxproj';
 import {
   assertProjectCanBeEdited,
@@ -39,8 +39,8 @@ async function readTargetNamesAsync(): Promise<string[]> {
 
 async function retryAsync<T>(readProjectsAsync: () => Promise<T>): Promise<T> {
   return await retryWithConvertedProjectsAsync(readProjectsAsync, {
-    xcodeprojPaths: [XCODEPROJ_PATH],
-    logger: createLogger({ name: 'test' }),
+    listXcodeprojPathsAsync: async () => [XCODEPROJ_PATH],
+    logger: createMockLogger(),
   });
 }
 
@@ -79,7 +79,6 @@ describe(convertToProjectHash, () => {
             buildConfigurationList_comment: 'XCConfigurationList',
             name: 'App',
           },
-          AAAA01_comment: 'PBXNativeTarget',
         },
         XCConfigurationList: {
           BBBB01: {
@@ -89,13 +88,10 @@ describe(convertToProjectHash, () => {
               { value: 'CCCC02', comment: 'XCBuildConfiguration' },
             ],
           },
-          BBBB01_comment: 'XCConfigurationList',
         },
         XCBuildConfiguration: {
           CCCC01: { isa: 'XCBuildConfiguration', name: 'Debug' },
-          CCCC01_comment: 'XCBuildConfiguration',
           CCCC02: { isa: 'XCBuildConfiguration', name: 'Release' },
-          CCCC02_comment: 'XCBuildConfiguration',
         },
       },
       rootObject: 'DDDD01',
@@ -154,9 +150,10 @@ describe(retryWithConvertedProjectsAsync, () => {
     );
   });
 
-  it('leaves the file as it is when the error has another cause', async () => {
-    const error = new UserError('XCODE_APP_IDENTIFIER_MISMATCH', 'other cause');
-
+  it.each([
+    new UserError('XCODE_APP_IDENTIFIER_MISMATCH', 'other cause'),
+    new SyntaxError('xcodebuild printed no JSON'),
+  ])('leaves the file as it is when the error has another cause: %s', async error => {
     await expect(retryAsync(() => Promise.reject(error))).rejects.toBe(error);
 
     expect(execFileSync).not.toHaveBeenCalled();
@@ -200,8 +197,8 @@ describe(retryWithConvertedProjectsAsync, () => {
 
     await expect(
       retryWithConvertedProjectsAsync(readTargetNamesAsync, {
-        xcodeprojPaths: [XCODEPROJ_PATH, path.dirname(otherPbxprojPath)],
-        logger: createLogger({ name: 'test' }),
+        listXcodeprojPathsAsync: async () => [XCODEPROJ_PATH, path.dirname(otherPbxprojPath)],
+        logger: createMockLogger(),
       })
     ).rejects.toMatchObject({ errorCode: 'XCODE_PROJECT_UNREADABLE' });
 
@@ -215,8 +212,8 @@ describe(retryWithConvertedProjectsAsync, () => {
 
     await expect(
       retryWithConvertedProjectsAsync(readTargetNamesAsync, {
-        xcodeprojPaths: [XCODEPROJ_PATH, '/project/Other.xcodeproj'],
-        logger: createLogger({ name: 'test' }),
+        listXcodeprojPathsAsync: async () => [XCODEPROJ_PATH, '/project/Other.xcodeproj'],
+        logger: createMockLogger(),
       })
     ).rejects.toMatchObject({ errorCode: 'XCODE_PROJECT_UNREADABLE' });
 
@@ -233,14 +230,6 @@ describe(retryWithConvertedProjectsAsync, () => {
         throw error;
       })
     ).rejects.toBe(error);
-  });
-
-  it('leaves the file as it is when the error does not come from the project', async () => {
-    const error = new SyntaxError('xcodebuild printed no JSON');
-
-    await expect(retryAsync(() => Promise.reject(error))).rejects.toBe(error);
-
-    expect(execFileSync).not.toHaveBeenCalled();
   });
 
   it('fails with the first error when the second read fails in another way', async () => {

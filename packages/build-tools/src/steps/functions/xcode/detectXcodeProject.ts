@@ -11,7 +11,6 @@ import memoize from 'lodash/memoize';
 import sortBy from 'lodash/sortBy';
 import uniq from 'lodash/uniq';
 import path from 'node:path';
-import nullthrows from 'nullthrows';
 import { XcodeProject } from 'xcode';
 
 import {
@@ -45,7 +44,6 @@ import {
 import { resolveProjectFilePathAsync } from '../../utils/ios/xcodeProject/projectFile';
 import {
   XcodeScheme,
-  XcodeSchemeAction,
   findSharedSchemesAsync,
   readSchemeAsync,
   selectRequestedScheme,
@@ -117,20 +115,15 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
         );
       }
       const requestedSchemeName = inputs.scheme.value as string | undefined;
-      const candidateSchemes = requestedSchemeName
-        ? [selectRequestedScheme(schemes, requestedSchemeName)]
-        : schemes;
-      const selectedScheme = await retryWithConvertedProjectsAsync(
-        async () =>
-          requestedSchemeName
-            ? await findRequestedSchemeWithApplicationAsync(
-                schemes,
-                requestedSchemeName,
-                needsSigning
-              )
-            : await selectDefaultSchemeWithApplicationAsync(schemes, { needsSigning, logger }),
-        { xcodeprojPaths: await listProjectsOfSchemesAsync(candidateSchemes, needsSigning), logger }
-      );
+      const schemeName =
+        requestedSchemeName ??
+        (await retryWithConvertedProjectsAsync(
+          async () => await selectDefaultSchemeNameAsync(schemes, { needsSigning, logger }),
+          {
+            listXcodeprojPathsAsync: () => listProjectsOfSchemesAsync(schemes, needsSigning),
+            logger,
+          }
+        ));
       const {
         applicationIdentifier,
         buildConfiguration,
@@ -142,12 +135,10 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
         xcodeprojPath,
       } = await retryWithConvertedProjectsAsync(
         async () => {
-          const scheme = nullthrows(
-            await findSchemeApplicationAsync(
-              selectedScheme,
-              needsSigning,
-              memoize(openXcodeProject)
-            )
+          const scheme = await findRequestedSchemeWithApplicationAsync(
+            schemes,
+            schemeName,
+            needsSigning
           );
           const { project, xcodeprojPath, target: applicationTarget } = scheme.application;
           const otherSchemeNames = listOtherSchemeNames(schemes, scheme.name);
@@ -272,18 +263,22 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
             xcodeprojPath,
           };
         },
-        { xcodeprojPaths: await listProjectsOfSchemesAsync([selectedScheme], needsSigning), logger }
+        {
+          listXcodeprojPathsAsync: () =>
+            listProjectsOfSchemesAsync([selectRequestedScheme(schemes, schemeName)], needsSigning),
+          logger,
+        }
       );
 
       logger.info(
-        `Building the scheme "${selectedScheme.name}" of "${path.basename(projectFilePath)}" for ${simulator ? `the ${platform.name} Simulator` : platform.name} with the build configuration "${buildConfiguration}".`
+        `Building the scheme "${schemeName}" of "${path.basename(projectFilePath)}" for ${simulator ? `the ${platform.name} Simulator` : platform.name} with the build configuration "${buildConfiguration}".`
       );
       for (const { name, bundleIdentifier } of targets) {
         logger.info(`Target "${name}": ${bundleIdentifier}`);
       }
 
       outputs.project_file.set(projectFilePath);
-      outputs.scheme.set(selectedScheme.name);
+      outputs.scheme.set(schemeName);
       outputs.build_configuration.set(buildConfiguration);
       outputs.xcodeproj_path.set(xcodeprojPath);
       outputs.sdk.set(sdk);
@@ -324,22 +319,14 @@ async function listProjectsOfSchemesAsync(
   schemes: XcodeScheme[],
   needsSigning: boolean
 ): Promise<string[]> {
-  const actions = await Promise.all(
-    schemes.map(scheme => readActionOfBuildAsync(scheme, needsSigning))
-  );
+  const schemeDetails = await Promise.all(schemes.map(scheme => readSchemeAsync(scheme)));
   return uniq(
-    actions.flatMap(({ targetReferences }) =>
-      targetReferences.map(({ xcodeprojPath }) => xcodeprojPath)
-    )
+    schemeDetails
+      .flatMap(({ archiveAction, runAction }) =>
+        needsSigning ? archiveAction.targetReferences : runAction.targetReferences
+      )
+      .map(({ xcodeprojPath }) => xcodeprojPath)
   );
-}
-
-async function readActionOfBuildAsync(
-  scheme: XcodeScheme,
-  needsSigning: boolean
-): Promise<XcodeSchemeAction> {
-  const { archiveAction, runAction } = await readSchemeAsync(scheme);
-  return needsSigning ? archiveAction : runAction;
 }
 
 async function findRequestedSchemeWithApplicationAsync(
@@ -366,10 +353,10 @@ async function findRequestedSchemeWithApplicationAsync(
   return scheme;
 }
 
-async function selectDefaultSchemeWithApplicationAsync(
+async function selectDefaultSchemeNameAsync(
   schemes: XcodeScheme[],
   { needsSigning, logger }: { needsSigning: boolean; logger: bunyan }
-): Promise<XcodeSchemeWithApplication> {
+): Promise<string> {
   const openProject = memoize(openXcodeProject);
   const candidates = await Promise.all(
     schemes.map(async (scheme): Promise<DefaultSchemeCandidate> => {
@@ -420,7 +407,7 @@ async function selectDefaultSchemeWithApplicationAsync(
         .join(', ')}. Using "${scheme.name}". Set "xcode_scheme" to build another scheme.`
     );
   }
-  return scheme;
+  return scheme.name;
 }
 
 async function findSchemeApplicationAsync(
@@ -428,10 +415,8 @@ async function findSchemeApplicationAsync(
   needsSigning: boolean,
   openProject: (xcodeprojPath: string) => XcodeProject
 ): Promise<XcodeSchemeWithApplication | undefined> {
-  const { targetReferences, buildConfiguration } = await readActionOfBuildAsync(
-    scheme,
-    needsSigning
-  );
+  const { archiveAction, runAction } = await readSchemeAsync(scheme);
+  const { targetReferences, buildConfiguration } = needsSigning ? archiveAction : runAction;
   for (const { targetId, xcodeprojPath } of targetReferences) {
     const project = openProject(xcodeprojPath);
     const target = findApplicationTargetById(project, targetId);
