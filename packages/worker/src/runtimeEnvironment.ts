@@ -122,13 +122,10 @@ export async function prepareRuntimeEnvironment(
     if (version === undefined) {
       continue;
     }
-    const activateWithCorepack =
-      corepackNodeDir !== undefined && !(await hasNpmBinsAsync(corepackNodeDir, name));
-    if (activateWithCorepack && !builderConfig[name]) {
-      // Leave the shim's default alone unless the build explicitly pins this manager.
-      continue;
-    }
-    await installPackageManagerAsync(ctx, name, version, activateWithCorepack);
+    await installPackageManagerAsync(ctx, name, version, {
+      corepackNodeDir,
+      isPinned: Boolean(builderConfig[name]),
+    });
   }
 
   if (bunVersion !== undefined) {
@@ -309,16 +306,22 @@ async function installPackageManagerAsync(
   ctx: PreDownloadBuildContext,
   name: 'pnpm' | 'yarn',
   version: string,
-  activateWithCorepack: boolean
+  { corepackNodeDir, isPinned }: { corepackNodeDir?: string; isPinned: boolean }
 ): Promise<void> {
   const spec = `${name}@${version}`;
   try {
+    const activateWithCorepack =
+      corepackNodeDir !== undefined && !(await hasNpmBinsAsync(corepackNodeDir, name));
+    if (activateWithCorepack && !isPinned) {
+      // Leave the shim's default alone unless the build explicitly pins this manager.
+      return;
+    }
     ctx.logger.info(`Installing ${spec}`);
     const options = { logger: ctx.logger, env: ctx.env };
     if (activateWithCorepack) {
       await spawn('corepack', ['prepare', spec, '--activate'], { ...options, cwd: os.tmpdir() });
     } else {
-      // Keep existing npm installs outside shim conflicts. The yarn package only ships Yarn Classic.
+      // Keep using npm outside shim conflicts. Modern Yarn pins like yarn@4.9.2 can still fail here.
       await spawn('npm', ['-g', 'install', spec], options);
     }
     const { stdout } = await spawn(name, ['--version'], {

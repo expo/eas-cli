@@ -263,6 +263,18 @@ describe('prepareRuntimeEnvironment', () => {
         expected: [...nodeSetup, enable, ...preparePnpm, ...npmYarn],
       },
       {
+        name: 'modern Yarn pinned with Yarn installed by npm on the selected Node',
+        config: { node: '22', yarn: '4.9.2' },
+        installed: { yarn },
+        expected: [
+          'pnpm --version',
+          ...nodeSetup,
+          enable,
+          'npm -g install yarn@4.9.2',
+          'yarn --version',
+        ],
+      },
+      {
         name: 'only pnpm installed and modern Yarn pinned',
         config: { node: '22', yarn: '4.12.0' },
         installed: { pnpm },
@@ -383,18 +395,47 @@ describe('prepareRuntimeEnvironment', () => {
       }
     );
 
-    it('does not treat unreadable npm metadata as an absent package', async () => {
-      const error = Object.assign(new Error('permission denied'), { code: 'EACCES' });
-      jest.mocked(readJson).mockRejectedValue(error);
-      jest.mocked(spawn).mockResolvedValue(spawnResult);
-      await expect(
-        prepareRuntimeEnvironment(
-          { ...ctx, env: { PATH: '/usr/bin' } },
+    describe.each([
+      ['unreadable', Object.assign(new Error('permission denied'), { code: 'EACCES' })],
+      ['malformed', new SyntaxError('Invalid JSON')],
+    ])('%s pnpm metadata', (_, error) => {
+      const markBuildPhaseHasWarnings = jest.fn();
+
+      function prepareAsync(requiredPackageManager: string): Promise<void> {
+        jest.mocked(readJson).mockRejectedValueOnce(error);
+        jest.mocked(spawn).mockImplementation(async command => ({
+          ...spawnResult,
+          stdout: command === 'sharp' ? '5.0.0' : (pins[command] ?? ''),
+        }));
+        return prepareRuntimeEnvironment(
+          {
+            ...ctx,
+            env: { PATH: '/usr/bin' },
+            metadata: { requiredPackageManager },
+            markBuildPhaseHasWarnings,
+          },
           { corepack: true, node: '22.23.5', ...pins },
           false
-        )
-      ).rejects.toBe(error);
-      expect(spawn).toHaveBeenLastCalledWith('corepack', ['enable'], expect.anything());
+        );
+      }
+
+      it('reports an install failure when pnpm is required', async () => {
+        await expect(prepareAsync('pnpm')).rejects.toMatchObject({
+          errorCode: 'EAS_BUILD_SYSTEM_DEPS_INSTALL_ERROR',
+          message: expect.stringContaining('Failed to install pnpm.'),
+        });
+        expect(ctx.logger.error).toHaveBeenCalledWith({ err: error }, expect.any(String));
+        expect(markBuildPhaseHasWarnings).not.toHaveBeenCalled();
+        expect(commands()).toEqual([...nodeSetup, enable]);
+      });
+
+      it('warns and continues with Yarn when pnpm is secondary', async () => {
+        await prepareAsync('yarn');
+        expect(ctx.logger.error).toHaveBeenCalledWith({ err: error }, expect.any(String));
+        expect(markBuildPhaseHasWarnings).toHaveBeenCalledTimes(1);
+        expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining(`pnpm@${pins.pnpm}`));
+        expect(commands()).toEqual([...nodeSetup, enable, ...prepareYarn]);
+      });
     });
 
     it('propagates a missing Corepack error before installing any package manager', async () => {
