@@ -20,28 +20,31 @@ export function createGraphqlClient(
   options: {
     /** Request timeout. Kept at the client level: a per-operation `fetchOptions` in urql would replace the auth headers. */
     requestTimeoutMs?: number;
+    /** Aborts every request and stops retries once it fires, for one deadline across requests. */
+    signal?: AbortSignal;
   } = {}
 ): ExpoGraphqlClient {
-  const { requestTimeoutMs } = options;
+  const { requestTimeoutMs, signal } = options;
   // urql overwrites `fetchOptions.signal`, so the timeout must be added inside fetch.
   const fetchWithTimeoutAsync = async (
     url: NodeFetchRequestInfo,
     init?: NodeFetchRequestInit
   ): Promise<NodeFetchResponse> => {
-    if (!requestTimeoutMs) {
+    if (!requestTimeoutMs && !signal) {
       return await fetch(url, init);
     }
-    const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
+    const timeoutSignal = requestTimeoutMs ? AbortSignal.timeout(requestTimeoutMs) : undefined;
     try {
       return await fetch(url, {
         ...init,
         signal: AbortSignal.any([
           ...(init?.signal ? [init.signal as AbortSignal] : []),
-          timeoutSignal,
+          ...(timeoutSignal ? [timeoutSignal] : []),
+          ...(signal ? [signal] : []),
         ]),
       });
     } catch (error) {
-      if (timeoutSignal.aborted) {
+      if (timeoutSignal?.aborted) {
         const timeoutError = new Error(`Request timed out after ${requestTimeoutMs} ms`, {
           cause: error,
         });
@@ -62,6 +65,7 @@ export function createGraphqlClient(
           return !!(
             err &&
             !operation.context.noRetry &&
+            !signal?.aborted &&
             (err.networkError ?? err.graphQLErrors.some(e => e?.extensions?.isTransient))
           );
         },

@@ -85,6 +85,19 @@ describe(createGraphqlClient, () => {
       expect(result.error?.networkError?.message).toBe('Request timed out after 100 ms');
     });
 
+    it('stops the request and its retries when the signal aborts', async () => {
+      const client = createGraphqlClient(
+        { accessToken: 'token', sessionSecret: null },
+        { signal: AbortSignal.timeout(100) }
+      );
+      const start = Date.now();
+      // Without noRetry, a network error would retry after a delay of about 1 s.
+      const result = await client.query(TEST_QUERY, {}).toPromise();
+      expect(Date.now() - start).toBeLessThan(900);
+      expect(result.data).toBeUndefined();
+      expect(result.error?.networkError).toBeDefined();
+    });
+
     it('waits for the response when no timeout is set', async () => {
       const client = createGraphqlClient({ accessToken: 'token', sessionSecret: null });
       const result = await client.query(TEST_QUERY, {}, { noRetry: true }).toPromise();

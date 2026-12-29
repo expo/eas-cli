@@ -2,6 +2,7 @@ import { Flags } from '@oclif/core';
 
 import { getProjectDashboardUrl } from '../../build/utils/url';
 import EasCommand from '../../commandUtils/EasCommand';
+import { recordAgentSetupTipProject } from '../../commandUtils/agentSetupTip';
 import {
   EasNonInteractiveAndJsonFlags,
   resolveNonInteractiveAndJsonFlags,
@@ -46,6 +47,8 @@ export default class ProjectInit extends EasCommand {
     }),
     ...EasNonInteractiveAndJsonFlags,
   };
+
+  static override showsAgentSetupTip = true;
 
   static override contextDefinition = {
     ...this.ContextOptions.LoggedIn,
@@ -106,5 +109,7 @@ export default class ProjectInit extends EasCommand {
         ...(iconResult?.status === 'set' ? { icon: { source: iconResult.icon.field } } : {}),
       });
     }
+
+    recordAgentSetupTipProject({ projectDir, projectId: result.projectId });
   }
 }

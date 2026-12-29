@@ -1,6 +1,7 @@
 import { ExpoConfig } from '@expo/config';
 
 import ContextField, { ContextOptions } from './ContextField';
+import { recordAgentSetupTipProject } from '../agentSetupTip';
 import { createGraphqlClient } from './contextUtils/createGraphqlClient';
 import { findProjectDirAndVerifyProjectSetupAsync } from './contextUtils/findProjectDirAndVerifyProjectSetupAsync';
 import { getProjectIdAsync, isProjectIdInAppConfig } from './contextUtils/getProjectIdAsync';
@@ -43,6 +44,7 @@ export class PrivateProjectConfigContextField extends ContextField<{
       withServerSideEnvironment || !isProjectIdInAppConfig(expBefore, projectId)
         ? await getPrivateExpoConfigAsync(projectDir, { env: serverSideEnvVars })
         : expBefore;
+    recordAgentSetupTipProject({ projectDir, projectId });
 
     return {
       projectId,

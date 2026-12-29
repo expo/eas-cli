@@ -4,6 +4,7 @@ import { vol } from 'memfs';
 import { instance, mock } from 'ts-mockito';
 
 import { getMockOclifConfig } from '../../../__tests__/commands/utils';
+import { recordAgentSetupTipProject } from '../../../commandUtils/agentSetupTip';
 import LoggedInContextField from '../../../commandUtils/context/LoggedInContextField';
 import ProjectDirContextField from '../../../commandUtils/context/ProjectDirContextField';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
@@ -40,6 +41,7 @@ jest.mock('../../../project/projectIcon');
 jest.mock('../../../commandUtils/context/contextUtils/getProjectIdAsync');
 jest.mock('../../../project/projectUtils');
 jest.mock('../../../utils/json');
+jest.mock('../../../commandUtils/agentSetupTip');
 
 let originalProcessArgv: string[];
 
@@ -130,6 +132,21 @@ describe(ProjectInit.name, () => {
           expect(saveProjectIdToAppConfigAsync).not.toHaveBeenCalled();
         });
 
+        it('records the project for the agent setup tip after it succeeds', async () => {
+          jest.mocked(AppQuery.byIdAsync).mockResolvedValue({
+            id: '1234',
+            name: 'testing-123',
+            slug: 'testing-123',
+            fullName: '@jester/testing-123',
+            ownerAccount: jester.accounts[0],
+          });
+          await new ProjectInit(['--id', '1234'], commandOptions).run();
+          expect(recordAgentSetupTipProject).toHaveBeenCalledWith({
+            projectDir: '/test-project',
+            projectId: '1234',
+          });
+        });
+
         it('prompts to overwrite when different', async () => {
           jest.mocked(AppQuery.byIdAsync).mockResolvedValue({
             id: '1234',
@@ -158,6 +175,7 @@ describe(ProjectInit.name, () => {
           ).rejects.toThrowError('Aborting');
           expect(saveProjectIdToAppConfigAsync).not.toHaveBeenCalled();
           expect(confirmAsync).toHaveBeenCalled();
+          expect(recordAgentSetupTipProject).not.toHaveBeenCalled();
         });
       });
 
