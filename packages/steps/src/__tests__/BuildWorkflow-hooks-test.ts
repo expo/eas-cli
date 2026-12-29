@@ -219,6 +219,7 @@ describe('BuildWorkflow hook execution', () => {
         ],
       });
       await expect(workflow.executeAsync()).rejects.toThrow('before failed');
+      expect(workflow.hookKeyOfFirstError).toBe('before_install_node_modules');
       expect(executionLog).toEqual(['failing-before']);
       const statuses = hookStepStatuses(workflow);
       expect(statuses['second-before']).toBe(BuildStepStatus.SKIPPED);
@@ -283,6 +284,7 @@ describe('BuildWorkflow hook execution', () => {
         ],
       });
       await expect(workflow.executeAsync()).rejects.toThrow('anchor failed');
+      expect(workflow.hookKeyOfFirstError).toBeUndefined();
       expect(executionLog).toEqual(['anchor', 'failing-after']);
     });
 
@@ -317,41 +319,11 @@ describe('BuildWorkflow hook execution', () => {
         ],
       });
       await expect(workflow.executeAsync()).rejects.toThrow('after failed');
+      expect(workflow.hookKeyOfFirstError).toBe('after_install_node_modules');
       expect(executionLog).toEqual(['anchor', 'failing-after']);
     });
-  });
 
-  describe('hookKeyOfFirstError', () => {
-    it.each(['before_install_node_modules', 'after_install_node_modules'] as const)(
-      'is the key of the hook when a %s step fails first',
-      async hookKey => {
-        const workflow = await parseAsync({
-          steps: [{ uses: 'eas/install_node_modules' }],
-          hooks: { [hookKey]: [{ uses: 'test/failing-hook' }] },
-          externalFunctions: [
-            anchorFunction(),
-            recordingFunction('failing-hook', { failWith: new Error('hook failed') }),
-          ],
-        });
-        await expect(workflow.executeAsync()).rejects.toThrow('hook failed');
-        expect(workflow.hookKeyOfFirstError).toBe(hookKey);
-      }
-    );
-
-    it('is undefined when a hook fails after its anchor failed', async () => {
-      const workflow = await parseAsync({
-        steps: [{ uses: 'eas/install_node_modules' }],
-        hooks: { after_install_node_modules: [{ uses: 'test/failing-after' }] },
-        externalFunctions: [
-          failingAnchorFunction(),
-          recordingFunction('failing-after', { failWith: new Error('after failed') }),
-        ],
-      });
-      await expect(workflow.executeAsync()).rejects.toThrow('anchor failed');
-      expect(workflow.hookKeyOfFirstError).toBeUndefined();
-    });
-
-    it('stays the key of the hook when a later step fails too', async () => {
+    it("a failed after hook's error outranks the error of a later step", async () => {
       const workflow = await parseAsync({
         steps: [
           { uses: 'eas/install_node_modules' },

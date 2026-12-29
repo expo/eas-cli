@@ -129,7 +129,10 @@ describe(runBuilderWorkflowAsync, () => {
 
   it.each([
     { name: 'a job without steps', job: {} },
-    { name: 'a job with steps', job: { mode: BuildMode.CUSTOM, steps: [{ uses: 'eas/build' }] } },
+    {
+      name: 'a job with steps',
+      job: { mode: BuildMode.CUSTOM, steps: [{ uses: 'eas/checkout' }] },
+    },
   ])('names the failed hook in the error of $name', async ({ job }) => {
     mockEmptyProjectSources();
     const ctx = createTestBuildContext(
