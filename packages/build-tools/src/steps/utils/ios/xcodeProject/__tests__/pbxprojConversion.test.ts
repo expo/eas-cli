@@ -19,7 +19,13 @@ jest.mock('node:child_process', () => ({
 const XCODEPROJ_PATH = '/project/App.xcodeproj';
 const PBXPROJ_PATH = `${XCODEPROJ_PATH}/project.pbxproj`;
 const ORIGINAL_CONTENTS = 'a project file that only plutil can read';
-const PROJECT_DATA = { objects: { AAAA01: { isa: 'PBXNativeTarget', name: 'App' } } };
+const PROJECT_DATA = {
+  objects: {
+    AAAA01: { isa: 'PBXNativeTarget', buildConfigurationList: 'BBBB01', name: 'App' },
+    BBBB01: { isa: 'XCConfigurationList', buildConfigurations: ['CCCC01'] },
+    CCCC01: { isa: 'XCBuildConfiguration', buildSettings: {}, name: 'Debug' },
+  },
+};
 
 function mockPlutil(...results: object[]): void {
   for (const result of results) {
@@ -230,6 +236,19 @@ describe(retryWithConvertedProjectsAsync, () => {
         throw error;
       })
     ).rejects.toBe(error);
+  });
+
+  it('names the missing build configuration of a target in a converted project', async () => {
+    mockPlutil(PROJECT_DATA, PROJECT_DATA);
+
+    await expect(
+      retryAsync(async () => {
+        assertProjectCanBeEdited(openXcodeProject(XCODEPROJ_PATH), {
+          targets: [{ id: 'AAAA01', name: 'App' }],
+          buildConfiguration: 'Release',
+        });
+      })
+    ).rejects.toMatchObject({ errorCode: 'XCODE_BUILD_CONFIGURATION_NOT_FOUND' });
   });
 
   it('fails with the first error when the second read fails in another way', async () => {

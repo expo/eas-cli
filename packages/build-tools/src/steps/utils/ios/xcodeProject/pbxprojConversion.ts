@@ -11,7 +11,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { XcodeProject, project as createProject } from 'xcode';
 
-import { XcodeTarget, openXcodeProject, overrideTargetBuildSettings, quote } from './pbxproj';
+import { XcodeTarget, getBuildConfigurations, openXcodeProject, quote } from './pbxproj';
 
 type PlistValue = string | PlistValue[] | PlistFields;
 type PlistFields = { [key: string]: PlistValue };
@@ -95,8 +95,18 @@ export function assertProjectCanBeEdited(
       `EAS cannot edit the Xcode project file "${project.filepath}", because some of its objects are outside of the section for their type. Change a setting of the project in Xcode, so that Xcode writes the file again, and commit the file.`
     );
   }
-  for (const target of targets) {
-    overrideTargetBuildSettings(project, { target, buildConfiguration, overrides: {} });
+  for (const { id, name } of targets) {
+    const hasEditableBuildConfiguration = getBuildConfigurations(project, id).some(
+      configuration =>
+        IOSConfig.XcodeUtils.unquote(configuration.name) === buildConfiguration &&
+        configuration.buildSettings
+    );
+    if (!hasEditableBuildConfiguration) {
+      throw new UserError(
+        'XCODE_BUILD_CONFIGURATION_NOT_FOUND',
+        `The target "${name}" has no build configuration named "${buildConfiguration}". EAS changes the build settings of this target for the build, so the target needs this build configuration. Add it to the project in Xcode, or set "xcode_configuration" to a build configuration that every target of the app has.`
+      );
+    }
   }
 }
 
