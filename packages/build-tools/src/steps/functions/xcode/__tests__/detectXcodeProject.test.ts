@@ -763,6 +763,16 @@ describe(createDetectXcodeProjectBuildFunction, () => {
       expect(execFileSync).not.toHaveBeenCalled();
     });
 
+    it('is selected when the scheme input is empty', async () => {
+      writeProject({ 'NativeApp.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ });
+      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
+      const step = createDetectStep({ job: signedJob, callInputs: { scheme: '' } });
+
+      await step.executeAsync();
+
+      expect(step.outputById.scheme.value).toBe('NativeApp');
+    });
+
     it('stays the same when the project of the scheme is converted', async () => {
       mockPlutil();
       writeProject({
@@ -784,7 +794,7 @@ describe(createDetectXcodeProjectBuildFunction, () => {
       );
     });
 
-    it('builds its first application also when only the project of another one was readable', async () => {
+    it('builds its first application when the projects of both applications need conversion', async () => {
       mockPlutil();
       writeProject({
         'NativeApp.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ.replace(
@@ -817,7 +827,7 @@ describe(createDetectXcodeProjectBuildFunction, () => {
 
       expect(step.outputById.scheme.value).toBe('NativeApp');
       expect(step.ctx.logger.info).toHaveBeenCalledWith(
-        'EAS could not read the Xcode project, so it rewrote the project file in another format for this build: /project/NativeApp.xcodeproj.'
+        'EAS could not read the Xcode project in its current format, so it rewrote the project files for this build only: /project/NativeApp.xcodeproj. Your repository does not change.'
       );
     });
 

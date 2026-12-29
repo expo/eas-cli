@@ -3,7 +3,6 @@ import { UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import groupBy from 'lodash/groupBy';
 import mapValues from 'lodash/mapValues';
-import { AssertionError } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,7 +28,7 @@ const ERROR_CODES_THAT_A_MISREAD_PROJECT_CAN_CAUSE = [
 // finds an object by its section comment and returns a list item without a comment as a plain string.
 // Remove this when the package reads such files.
 export async function retryWithConvertedProjectsAsync<T>(
-  readProjectsAsync: () => Promise<T>,
+  detectAsync: () => Promise<T>,
   {
     listXcodeprojPathsAsync,
     logger,
@@ -37,7 +36,7 @@ export async function retryWithConvertedProjectsAsync<T>(
 ): Promise<T> {
   let firstError: unknown;
   try {
-    return await readProjectsAsync();
+    return await detectAsync();
   } catch (err) {
     if (!canComeFromMisreadProject(err)) {
       throw err;
@@ -59,55 +58,22 @@ export async function retryWithConvertedProjectsAsync<T>(
   }
 
   try {
-    const result = await readProjectsAsync();
+    const result = await detectAsync();
     logger.info(
-      `EAS could not read the Xcode project, so it rewrote the project file in another format for this build: ${xcodeprojPaths.join(', ')}.`
+      `EAS could not read the Xcode project in its current format, so it rewrote the project files for this build only: ${xcodeprojPaths.join(', ')}. Your repository does not change.`
     );
     return result;
   } catch (secondError) {
-    throw isProgrammingError(secondError) ? firstError : secondError;
+    throw secondError instanceof TypeError ? firstError : secondError;
   }
 }
 
 function canComeFromMisreadProject(err: unknown): boolean {
   return (
-    isProgrammingError(err) ||
+    err instanceof TypeError ||
     (err instanceof UserError &&
       ERROR_CODES_THAT_A_MISREAD_PROJECT_CAN_CAUSE.includes(err.errorCode))
   );
-}
-
-function isProgrammingError(err: unknown): boolean {
-  return err instanceof TypeError || err instanceof AssertionError;
-}
-
-export function assertProjectCanBeEdited(
-  project: XcodeProject,
-  { targets, buildConfiguration }: { targets: XcodeTarget[]; buildConfiguration: string }
-): void {
-  // The writer of the `xcode` package damages an object that has no section comments around it.
-  const hasObjectOutsideOfSection = Object.values(project.hash.project.objects).some(section =>
-    Object.keys(section).some(key => IOSConfig.XcodeUtils.unquote(key) === 'isa')
-  );
-  if (hasObjectOutsideOfSection) {
-    throw new UserError(
-      'XCODE_PROJECT_UNREADABLE',
-      `EAS cannot edit the Xcode project file "${project.filepath}", because some of its objects are outside of the section for their type. Change a setting of the project in Xcode, so that Xcode writes the file again, and commit the file.`
-    );
-  }
-  for (const { id, name } of targets) {
-    const hasEditableBuildConfiguration = getBuildConfigurations(project, id).some(
-      configuration =>
-        IOSConfig.XcodeUtils.unquote(configuration.name) === buildConfiguration &&
-        configuration.buildSettings
-    );
-    if (!hasEditableBuildConfiguration) {
-      throw new UserError(
-        'XCODE_BUILD_CONFIGURATION_NOT_FOUND',
-        `The target "${name}" has no build configuration named "${buildConfiguration}". EAS changes the build settings of this target for the build, so the target needs this build configuration. Add it to the project in Xcode, or set "xcode_configuration" to a build configuration that every target of the app has.`
-      );
-    }
-  }
 }
 
 function tryConvertPbxproj(pbxprojPath: string): string | undefined {
@@ -121,8 +87,8 @@ function tryConvertPbxproj(pbxprojPath: string): string | undefined {
     convertedProject.hash = convertToProjectHash(data);
     const convertedPbxproj = convertedProject.writeSync();
     fs.writeFileSync(convertedProject.filepath, convertedPbxproj);
-    const dataAfterNextEdit = readProjectData(openXcodeProject(temporaryDirectory).writeSync());
-    return isDeepStrictEqual(dataAfterNextEdit, data) ? convertedPbxproj : undefined;
+    const dataAfterRoundTrip = readProjectData(openXcodeProject(temporaryDirectory).writeSync());
+    return isDeepStrictEqual(dataAfterRoundTrip, data) ? convertedPbxproj : undefined;
   } catch {
     return undefined;
   } finally {
@@ -133,7 +99,7 @@ function tryConvertPbxproj(pbxprojPath: string): string | undefined {
 // The `xcode` package keeps the quotes in an ID, so a scheme that names the target does not match it.
 function hasTargetIdThatNeedsQuotes({ objects }: ProjectData): boolean {
   return Object.entries(objects).some(
-    ([id, { isa }]) => isa === 'PBXNativeTarget' && quoteKey(id) !== id
+    ([id, { isa }]) => isa === 'PBXNativeTarget' && quoteKeyIfNeeded(id) !== id
   );
 }
 
@@ -154,7 +120,7 @@ export function convertToProjectHash({
   const objectEntriesByIsa = groupBy(Object.entries(objects), ([, { isa }]) => isa);
   const sections = mapValues(objectEntriesByIsa, entries =>
     Object.fromEntries(
-      entries.map(([id, object]) => [quoteKey(id), convertFields(object, objects)])
+      entries.map(([id, object]) => [quoteKeyIfNeeded(id), convertFields(object, objects)])
     )
   );
   return {
@@ -166,7 +132,7 @@ export function convertToProjectHash({
 function convertFields(fields: PlistFields, objects: PbxObjects): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(fields).flatMap(([key, value]) => {
-      const name = quoteKey(key);
+      const name = quoteKeyIfNeeded(key);
       const reference = findReference(value, objects);
       return reference
         ? [
@@ -182,7 +148,7 @@ function convertValue(value: PlistValue, objects: PbxObjects): unknown {
   if (Array.isArray(value)) {
     return value.map(item => findReference(item, objects) ?? convertValue(item, objects));
   }
-  return typeof value === 'object' ? convertFields(value, objects) : quoteText(value);
+  return typeof value === 'object' ? convertFields(value, objects) : quoteTextIfNeeded(value);
 }
 
 function findReference(
@@ -190,16 +156,45 @@ function findReference(
   objects: PbxObjects
 ): { value: string; comment: string } | undefined {
   return typeof value === 'string' && Object.hasOwn(objects, value)
-    ? { value: quoteKey(value), comment: objects[value].isa }
+    ? { value: quoteKeyIfNeeded(value), comment: objects[value].isa }
     : undefined;
 }
 
 // The writer of the `xcode` package leaves out a key that ends in _comment, unless it has quotes.
-function quoteKey(key: string): string {
+function quoteKeyIfNeeded(key: string): string {
   return /^[\w.]+$/.test(key) && !key.endsWith('_comment') ? key : quote(key);
 }
 
 // The `xcode` package reads the text 010 without quotes as the number 10.
-function quoteText(text: string): string {
+function quoteTextIfNeeded(text: string): string {
   return /^[A-Za-z_]\w*$/.test(text) ? text : quote(text);
+}
+
+export function assertProjectCanBeEdited(
+  project: XcodeProject,
+  { targets, buildConfiguration }: { targets: XcodeTarget[]; buildConfiguration: string }
+): void {
+  // The writer of the `xcode` package damages an object that has no section comments around it.
+  const hasObjectOutsideOfSection = Object.values(project.hash.project.objects).some(section =>
+    Object.keys(section).some(key => IOSConfig.XcodeUtils.unquote(key) === 'isa')
+  );
+  if (hasObjectOutsideOfSection) {
+    throw new UserError(
+      'XCODE_PROJECT_UNREADABLE',
+      `EAS cannot edit the Xcode project file "${project.filepath}", because it is not in the format that Xcode writes. Change a setting of the project in Xcode, so that Xcode writes the file again, and commit the file.`
+    );
+  }
+  for (const { id, name } of targets) {
+    const hasEditableBuildConfiguration = getBuildConfigurations(project, id).some(
+      configuration =>
+        IOSConfig.XcodeUtils.unquote(configuration.name) === buildConfiguration &&
+        configuration.buildSettings
+    );
+    if (!hasEditableBuildConfiguration) {
+      throw new UserError(
+        'XCODE_BUILD_CONFIGURATION_NOT_FOUND',
+        `The target "${name}" has no build configuration named "${buildConfiguration}". EAS changes the build settings of this target for the build, so the target needs this build configuration. Add it to the project in Xcode, or set "xcode_configuration" to a build configuration that every target of the app has.`
+      );
+    }
+  }
 }

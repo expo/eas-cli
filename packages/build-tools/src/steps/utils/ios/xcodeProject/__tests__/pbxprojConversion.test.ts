@@ -282,7 +282,7 @@ describe(assertProjectCanBeEdited, () => {
       'an object is outside of its section',
       FIXTURE_PBXPROJ.replace(/^\/\* (Begin|End) PBXGroup section \*\/\n/gm, ''),
       'Release',
-      'are outside of the section for their type',
+      'it is not in the format that Xcode writes',
     ],
     [
       'a target has no such build configuration',

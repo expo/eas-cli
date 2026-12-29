@@ -3,6 +3,7 @@ import { Ios, UserError } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
+  BuildStepEnv,
   BuildStepInput,
   BuildStepInputValueTypeName,
   BuildStepOutput,
@@ -118,7 +119,7 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
       const schemeName =
         requestedSchemeName ||
         (await retryWithConvertedProjectsAsync(
-          async () => await selectDefaultSchemeNameAsync(schemes, { needsSigning, logger }),
+          () => selectDefaultSchemeNameAsync(schemes, { needsSigning, logger }),
           {
             listXcodeprojPathsAsync: () => listProjectsOfSchemesAsync(schemes, needsSigning),
             logger,
@@ -126,6 +127,7 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
         ));
       const {
         applicationIdentifier,
+        applicationTarget,
         buildConfiguration,
         buildSettingsByTargetName,
         destination,
@@ -134,135 +136,15 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
         targets,
         xcodeprojPath,
       } = await retryWithConvertedProjectsAsync(
-        async () => {
-          const scheme = await findRequestedSchemeWithApplicationAsync(
-            schemes,
-            schemeName,
-            needsSigning
-          );
-          const { project, xcodeprojPath, target: applicationTarget } = scheme.application;
-          const otherSchemeNames = listOtherSchemeNames(schemes, scheme.name);
-
-          const watchOnlyAppContainer = needsSigning
-            ? findWatchOnlyAppContainer(project, applicationTarget.id)
-            : undefined;
-          if (watchOnlyAppContainer) {
-            throw new UserError(
-              'XCODE_UNSUPPORTED_WATCH_ONLY_APP',
-              `The scheme "${scheme.name}" builds a watch-only app: the watch app "${applicationTarget.name}" ships inside the target "${watchOnlyAppContainer.name}". The Xcode builder cannot build a watch-only app for a device, because it signs the watch app and not the target that it ships inside. To build this app for a device, archive it with Xcode.${
-                otherSchemeNames.length > 0
-                  ? ` To build another app, set "xcode_scheme" to its scheme. Other shared schemes: ${otherSchemeNames.join(', ')}.`
-                  : ''
-              }`
-            );
-          }
-
-          const buildConfiguration =
-            (inputs.build_configuration.value as string | undefined) ??
-            scheme.defaultBuildConfiguration;
-          const buildConfigurationNames = getBuildConfigurations(project, applicationTarget.id).map(
-            ({ name }) => IOSConfig.XcodeUtils.unquote(name)
-          );
-          if (!buildConfiguration || !buildConfigurationNames.includes(buildConfiguration)) {
-            throw new UserError(
-              'XCODE_BUILD_CONFIGURATION_NOT_FOUND',
-              `${
-                buildConfiguration
-                  ? `The target "${applicationTarget.name}" has no build configuration named "${buildConfiguration}".`
-                  : `The scheme "${scheme.name}" names no build configuration for its ${actionName(needsSigning)} action.`
-              } Build configurations of the target: ${buildConfigurationNames.join(', ')}. Set "xcode_configuration" to one of them.`
-            );
-          }
-
-          const dependencyTargetsOfAnyPlatform = needsSigning
-            ? findDependencyTargets(project, applicationTarget.id)
-            : [];
-          const buildSettingsQuery = { xcodeprojPath, buildConfiguration, simulator, env, logger };
-          const baseSdkBuildSettingsByTargetName = await readBuildSettingsByTargetNameAsync({
-            ...buildSettingsQuery,
-            targetNames: [applicationTarget, ...dependencyTargetsOfAnyPlatform].map(
-              ({ name }) => name
-            ),
-          });
-          const platform = selectApplePlatform(scheme, {
-            supportedPlatforms:
-              baseSdkBuildSettingsByTargetName[applicationTarget.name]?.SUPPORTED_PLATFORMS,
+        () =>
+          detectApplicationAsync(schemes, schemeName, {
+            requestedBuildConfiguration: inputs.build_configuration.value as string | undefined,
+            expectedIdentifier: inputs.expected_identifier.value as string | undefined,
+            isProjectEditedLater: needsSigning || Boolean(inputs.read_version.value),
             simulator,
-            buildConfiguration,
-            otherSchemeNames,
+            env,
             logger,
-          });
-          const embeddedProductOfUnknownTarget = needsSigning
-            ? findEmbeddedProductNotBuiltBy(
-                project,
-                applicationTarget,
-                dependencyTargetsOfAnyPlatform,
-                platform
-              )
-            : undefined;
-          if (embeddedProductOfUnknownTarget) {
-            const { targetName, productPath } = embeddedProductOfUnknownTarget;
-            const xcodeprojName = path.basename(xcodeprojPath);
-            throw new UserError(
-              'XCODE_EMBEDDED_PRODUCT_TARGET_NOT_FOUND',
-              `The target "${targetName}" embeds "${productPath}", but none of the targets that "${applicationTarget.name}" depends on in "${xcodeprojName}" builds it. EAS signs the application target and the targets it depends on in the project that holds the application, so it has no provisioning profile for this product. The target that builds "${productPath}" must be in "${xcodeprojName}" and in the target dependencies of "${applicationTarget.name}": move it into the project if another project holds it, and add the dependency.`
-            );
-          }
-          const { sdk, destination } = getSdkAndDestination(platform, { simulator });
-          const dependencyTargetsOfPlatform = needsSigning
-            ? findDependencyTargets(project, applicationTarget.id, platform)
-            : [];
-          const buildSettingsByTargetName = await readBuildSettingsForSdkAsync(
-            {
-              ...buildSettingsQuery,
-              targetNames: [applicationTarget, ...dependencyTargetsOfPlatform].map(
-                ({ name }) => name
-              ),
-            },
-            sdk,
-            baseSdkBuildSettingsByTargetName
-          );
-          const targets: XcodeTargetWithBundleIdentifier[] = [
-            applicationTarget,
-            // Xcode sets this on products that need a provisioning profile (DarwinProductTypes.xcspec).
-            ...dependencyTargetsOfPlatform.filter(
-              ({ name }) => buildSettingsByTargetName[name]?.PROVISIONING_PROFILE_REQUIRED === 'YES'
-            ),
-          ].map(target => {
-            const bundleIdentifier =
-              buildSettingsByTargetName[target.name]?.PRODUCT_BUNDLE_IDENTIFIER;
-            if (!bundleIdentifier) {
-              throw new UserError(
-                'XCODE_NO_BUNDLE_IDENTIFIER',
-                `The target "${target.name}" has no bundle identifier in the build configuration "${buildConfiguration}". EAS finds the built app and picks the signing credentials by bundle identifier, for the application target and for every target it depends on that needs a provisioning profile. Set PRODUCT_BUNDLE_IDENTIFIER for this target in Xcode.`
-              );
-            }
-            return { ...target, bundleIdentifier };
-          });
-
-          const expectedIdentifier = inputs.expected_identifier.value as string | undefined;
-          const [{ bundleIdentifier: applicationIdentifier }] = targets;
-          if (expectedIdentifier && applicationIdentifier !== expectedIdentifier) {
-            throw new UserError(
-              'XCODE_APP_IDENTIFIER_MISMATCH',
-              `"app_identifier" is "${expectedIdentifier}", but the target "${applicationTarget.name}" has the bundle identifier "${applicationIdentifier}" in the build configuration "${buildConfiguration}". Set "app_identifier" to "${applicationIdentifier}", or set "xcode_scheme" and "xcode_configuration" to the ones that build "${expectedIdentifier}".`
-            );
-          }
-
-          if (needsSigning || inputs.read_version.value) {
-            assertProjectCanBeEdited(project, { targets, buildConfiguration });
-          }
-          return {
-            applicationIdentifier,
-            buildConfiguration,
-            buildSettingsByTargetName,
-            destination,
-            platform,
-            sdk,
-            targets,
-            xcodeprojPath,
-          };
-        },
+          }),
         {
           listXcodeprojPathsAsync: () =>
             listProjectsOfSchemesAsync([selectRequestedScheme(schemes, schemeName)], needsSigning),
@@ -292,7 +174,7 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
           { env, logger }
         );
         const { shortVersion, buildNumber } = readProjectVersion(
-          buildSettingsByTargetName[targets[0].name],
+          buildSettingsByTargetName[applicationTarget.name],
           editableInfoPlistByPath
         );
         logger.info(`Version: ${shortVersion ?? 'none'}. Build number: ${buildNumber ?? 'none'}.`);
@@ -313,6 +195,144 @@ interface DefaultSchemeCandidate {
   schemeName: string;
   schemeWithApplication?: XcodeSchemeWithApplication;
   projectReadError?: UserError;
+}
+
+async function detectApplicationAsync(
+  schemes: XcodeScheme[],
+  schemeName: string,
+  {
+    requestedBuildConfiguration,
+    expectedIdentifier,
+    isProjectEditedLater,
+    simulator,
+    env,
+    logger,
+  }: {
+    requestedBuildConfiguration: string | undefined;
+    expectedIdentifier: string | undefined;
+    isProjectEditedLater: boolean;
+    simulator: boolean;
+    env: BuildStepEnv;
+    logger: bunyan;
+  }
+) {
+  const needsSigning = !simulator;
+  const scheme = await findRequestedSchemeWithApplicationAsync(schemes, schemeName, needsSigning);
+  const { project, xcodeprojPath, target: applicationTarget } = scheme.application;
+  const otherSchemeNames = listOtherSchemeNames(schemes, scheme.name);
+
+  const watchOnlyAppContainer = needsSigning
+    ? findWatchOnlyAppContainer(project, applicationTarget.id)
+    : undefined;
+  if (watchOnlyAppContainer) {
+    throw new UserError(
+      'XCODE_UNSUPPORTED_WATCH_ONLY_APP',
+      `The scheme "${scheme.name}" builds a watch-only app: the watch app "${applicationTarget.name}" ships inside the target "${watchOnlyAppContainer.name}". The Xcode builder cannot build a watch-only app for a device, because it signs the watch app and not the target that it ships inside. To build this app for a device, archive it with Xcode.${
+        otherSchemeNames.length > 0
+          ? ` To build another app, set "xcode_scheme" to its scheme. Other shared schemes: ${otherSchemeNames.join(', ')}.`
+          : ''
+      }`
+    );
+  }
+
+  const buildConfiguration = requestedBuildConfiguration ?? scheme.defaultBuildConfiguration;
+  const buildConfigurationNames = getBuildConfigurations(project, applicationTarget.id).map(
+    ({ name }) => IOSConfig.XcodeUtils.unquote(name)
+  );
+  if (!buildConfiguration || !buildConfigurationNames.includes(buildConfiguration)) {
+    throw new UserError(
+      'XCODE_BUILD_CONFIGURATION_NOT_FOUND',
+      `${
+        buildConfiguration
+          ? `The target "${applicationTarget.name}" has no build configuration named "${buildConfiguration}".`
+          : `The scheme "${scheme.name}" names no build configuration for its ${actionName(needsSigning)} action.`
+      } Build configurations of the target: ${buildConfigurationNames.join(', ')}. Set "xcode_configuration" to one of them.`
+    );
+  }
+
+  const dependencyTargetsOfAnyPlatform = needsSigning
+    ? findDependencyTargets(project, applicationTarget.id)
+    : [];
+  const buildSettingsQuery = { xcodeprojPath, buildConfiguration, simulator, env, logger };
+  const baseSdkBuildSettingsByTargetName = await readBuildSettingsByTargetNameAsync({
+    ...buildSettingsQuery,
+    targetNames: [applicationTarget, ...dependencyTargetsOfAnyPlatform].map(({ name }) => name),
+  });
+  const platform = selectApplePlatform(scheme, {
+    supportedPlatforms:
+      baseSdkBuildSettingsByTargetName[applicationTarget.name]?.SUPPORTED_PLATFORMS,
+    simulator,
+    buildConfiguration,
+    otherSchemeNames,
+    logger,
+  });
+  const embeddedProductOfUnknownTarget = needsSigning
+    ? findEmbeddedProductNotBuiltBy(
+        project,
+        applicationTarget,
+        dependencyTargetsOfAnyPlatform,
+        platform
+      )
+    : undefined;
+  if (embeddedProductOfUnknownTarget) {
+    const { targetName, productPath } = embeddedProductOfUnknownTarget;
+    const xcodeprojName = path.basename(xcodeprojPath);
+    throw new UserError(
+      'XCODE_EMBEDDED_PRODUCT_TARGET_NOT_FOUND',
+      `The target "${targetName}" embeds "${productPath}", but none of the targets that "${applicationTarget.name}" depends on in "${xcodeprojName}" builds it. EAS signs the application target and the targets it depends on in the project that holds the application, so it has no provisioning profile for this product. The target that builds "${productPath}" must be in "${xcodeprojName}" and in the target dependencies of "${applicationTarget.name}": move it into the project if another project holds it, and add the dependency.`
+    );
+  }
+  const { sdk, destination } = getSdkAndDestination(platform, { simulator });
+  const dependencyTargetsOfPlatform = needsSigning
+    ? findDependencyTargets(project, applicationTarget.id, platform)
+    : [];
+  const buildSettingsByTargetName = await readBuildSettingsForSdkAsync(
+    {
+      ...buildSettingsQuery,
+      targetNames: [applicationTarget, ...dependencyTargetsOfPlatform].map(({ name }) => name),
+    },
+    sdk,
+    baseSdkBuildSettingsByTargetName
+  );
+  const targets: XcodeTargetWithBundleIdentifier[] = [
+    applicationTarget,
+    // Xcode sets this on products that need a provisioning profile (DarwinProductTypes.xcspec).
+    ...dependencyTargetsOfPlatform.filter(
+      ({ name }) => buildSettingsByTargetName[name]?.PROVISIONING_PROFILE_REQUIRED === 'YES'
+    ),
+  ].map(target => {
+    const bundleIdentifier = buildSettingsByTargetName[target.name]?.PRODUCT_BUNDLE_IDENTIFIER;
+    if (!bundleIdentifier) {
+      throw new UserError(
+        'XCODE_NO_BUNDLE_IDENTIFIER',
+        `The target "${target.name}" has no bundle identifier in the build configuration "${buildConfiguration}". EAS finds the built app and picks the signing credentials by bundle identifier, for the application target and for every target it depends on that needs a provisioning profile. Set PRODUCT_BUNDLE_IDENTIFIER for this target in Xcode.`
+      );
+    }
+    return { ...target, bundleIdentifier };
+  });
+
+  const [{ bundleIdentifier: applicationIdentifier }] = targets;
+  if (expectedIdentifier && applicationIdentifier !== expectedIdentifier) {
+    throw new UserError(
+      'XCODE_APP_IDENTIFIER_MISMATCH',
+      `"app_identifier" is "${expectedIdentifier}", but the target "${applicationTarget.name}" has the bundle identifier "${applicationIdentifier}" in the build configuration "${buildConfiguration}". Set "app_identifier" to "${applicationIdentifier}", or set "xcode_scheme" and "xcode_configuration" to the ones that build "${expectedIdentifier}".`
+    );
+  }
+
+  if (isProjectEditedLater) {
+    assertProjectCanBeEdited(project, { targets, buildConfiguration });
+  }
+  return {
+    applicationIdentifier,
+    applicationTarget,
+    buildConfiguration,
+    buildSettingsByTargetName,
+    destination,
+    platform,
+    sdk,
+    targets,
+    xcodeprojPath,
+  };
 }
 
 async function listProjectsOfSchemesAsync(
