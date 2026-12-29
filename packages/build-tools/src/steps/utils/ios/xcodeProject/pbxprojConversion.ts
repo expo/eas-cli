@@ -185,12 +185,10 @@ export function assertProjectCanBeEdited(
     );
   }
   for (const { id, name } of targets) {
-    const hasEditableBuildConfiguration = getBuildConfigurations(project, id).some(
-      configuration =>
-        IOSConfig.XcodeUtils.unquote(configuration.name) === buildConfiguration &&
-        configuration.buildSettings
+    const configurationOfBuild = getBuildConfigurations(project, id).find(
+      configuration => IOSConfig.XcodeUtils.unquote(configuration.name) === buildConfiguration
     );
-    if (!hasEditableBuildConfiguration) {
+    if (!configurationOfBuild?.buildSettings) {
       throw new UserError(
         'XCODE_BUILD_CONFIGURATION_NOT_FOUND',
         `The target "${name}" has no build configuration named "${buildConfiguration}". EAS changes the build settings of this target for the build, so the target needs this build configuration. Add it to the project in Xcode, or set "xcode_configuration" to a build configuration that every target of the app has.`
