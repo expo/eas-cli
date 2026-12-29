@@ -66,9 +66,10 @@ export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Prom
     runResult.enforceValue();
     uploadResult?.enforceValue();
   } catch (err: any) {
-    const error: any = workflow.hookKeyOfFirstError
-      ? createHookError(workflow.hookKeyOfFirstError, err)
-      : err;
+    const error: any =
+      workflow.hookKeyOfFirstError && !(err instanceof SystemError)
+        ? createHookError(workflow.hookKeyOfFirstError, err)
+        : err;
     error.artifacts = ctx.artifacts;
     throw error;
   } finally {

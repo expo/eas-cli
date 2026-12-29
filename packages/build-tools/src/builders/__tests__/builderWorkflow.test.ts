@@ -156,6 +156,23 @@ describe(runBuilderWorkflowAsync, () => {
     });
   });
 
+  it('keeps the system error of a hook', async () => {
+    mockEmptyProjectSources();
+    const ctx = createTestBuildContext(
+      createTestXcodeSimulatorJob({
+        hooks: {
+          after_checkout: [{ uses: 'eas/maestro_tests', with: { flow_path: ['flow.yml'] } }],
+        },
+      })
+    );
+
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
+      errorCode: 'SERVER_ERROR',
+      message: 'HOME env var is not set',
+      artifacts: ctx.artifacts,
+    });
+  });
+
   it('fails with the error of the step when its hook fails too', async () => {
     mockEmptyProjectSources();
     const ctx = createTestBuildContext(
