@@ -128,6 +128,7 @@ function hasTargetIdThatNeedsQuotes({ objects }: ProjectData): boolean {
 }
 
 function readProjectData(pbxproj: string | Buffer): ProjectData {
+  // @expo/spawn-async damages a multi-byte character that is split between two chunks of the output.
   const json = execFileSync('plutil', ['-convert', 'json', '-o', '-', '-'], {
     input: pbxproj,
     stdio: 'pipe',

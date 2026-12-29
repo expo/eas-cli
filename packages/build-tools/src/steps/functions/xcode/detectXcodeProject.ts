@@ -116,7 +116,7 @@ export function createDetectXcodeProjectBuildFunction(): BuildFunction {
       }
       const requestedSchemeName = inputs.scheme.value as string | undefined;
       const schemeName =
-        requestedSchemeName ??
+        requestedSchemeName ||
         (await retryWithConvertedProjectsAsync(
           async () => await selectDefaultSchemeNameAsync(schemes, { needsSigning, logger }),
           {
