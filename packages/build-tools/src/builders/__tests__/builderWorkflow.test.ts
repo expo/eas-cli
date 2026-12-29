@@ -156,7 +156,7 @@ describe(runBuilderWorkflowAsync, () => {
     });
   });
 
-  it('keeps the system error of a hook', async () => {
+  it('does not turn a system error of a hook into a hooks error', async () => {
     mockEmptyProjectSources();
     const ctx = createTestBuildContext(
       createTestXcodeSimulatorJob({

@@ -338,6 +338,7 @@ describe('BuildWorkflow hook execution', () => {
       });
       await expect(workflow.executeAsync()).rejects.toThrow('after failed');
       expect(workflow.hookKeyOfFirstError).toBe('after_install_node_modules');
+      expect(executionLog).toEqual(['anchor', 'failing-after', 'cleanup']);
     });
   });
 
