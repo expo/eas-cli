@@ -99,35 +99,16 @@ export async function prepareRuntimeEnvironment(
     resolvePackageManagerInstallVersionIfNeeded('bun', builderConfig.bun),
   ]);
 
-  const installedNode = builderConfig.node ? await installNode(ctx, builderConfig.node) : undefined;
-  if (installedNode) {
-    await installSharpCli(ctx, installedNode.version);
+  if (builderConfig.node) {
+    const installedNodeVersion = await installNode(ctx, builderConfig.node);
+    await installSharpCli(ctx, installedNodeVersion);
   }
-
-  let corepackNodeDir: string | undefined;
   if (builderConfig.corepack) {
     ctx.logger.info(`Enabling corepack`);
-    await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env, cwd: os.tmpdir() });
-
-    // Corepack from another bin writes its shims behind the selected Node's npm globals.
-    if (installedNode && (await hasLocalCorepackAsync(installedNode.nodeDir))) {
-      corepackNodeDir = installedNode.nodeDir;
-    }
+    await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env });
   }
-
-  for (const [name, version] of [
-    ['pnpm', pnpmVersion],
-    ['yarn', yarnVersion],
-  ] as const) {
-    if (version === undefined) {
-      continue;
-    }
-    await installPackageManagerAsync(ctx, name, version, {
-      corepackNodeDir,
-      isPinned: Boolean(builderConfig[name]),
-    });
-  }
-
+  await installPackageManager(ctx, builderConfig, 'pnpm', pnpmVersion);
+  await installPackageManager(ctx, builderConfig, 'yarn', yarnVersion);
   if (bunVersion !== undefined) {
     await installBun(ctx, bunVersion);
   }
@@ -142,33 +123,6 @@ export async function prepareRuntimeEnvironment(
   }
   if ('cocoapods' in builderConfig && builderConfig.cocoapods) {
     await installCocoapods(ctx, builderConfig.cocoapods);
-  }
-}
-
-async function hasLocalCorepackAsync(nodeDir: string): Promise<boolean> {
-  try {
-    await fs.access(path.join(nodeDir, 'bin/corepack'), fs.constants.X_OK);
-    return true;
-  } catch (err: any) {
-    if (err.code === 'ENOENT' || err.code === 'EACCES') {
-      return false;
-    }
-    throw err;
-  }
-}
-
-async function hasNpmBinsAsync(nodeDir: string, name: 'pnpm' | 'yarn'): Promise<boolean> {
-  // npm retires the installed package's declared bins before reinstalling, even if
-  // Corepack replaced the links. Otherwise a shim (including an alias) causes EEXIST.
-  try {
-    const { bin } = await fs.readJson(path.join(nodeDir, 'lib/node_modules', name, 'package.json'));
-    const alias = name === 'pnpm' ? 'pnpx' : 'yarnpkg';
-    return Boolean(bin?.[name] && bin?.[alias]);
-  } catch (err: any) {
-    if (err.code === 'ENOENT') {
-      return false;
-    }
-    throw err;
   }
 }
 
@@ -192,10 +146,7 @@ async function resolvePackageManagerInstallVersionIfNeeded(
   return installedVersion === requestedVersion ? undefined : requestedVersion;
 }
 
-async function installNode(
-  ctx: PreDownloadBuildContext,
-  version: string
-): Promise<{ version: string; nodeDir: string }> {
+async function installNode(ctx: PreDownloadBuildContext, version: string): Promise<string> {
   let sanitizedVersion = version.startsWith('v') ? version.slice(1) : version;
   try {
     ctx.logger.info(`Installing node v${sanitizedVersion}`);
@@ -236,11 +187,11 @@ async function installNode(
     if (!(await fs.pathExists(nodeBinPath))) {
       throw new Error(`node executable was not found in ${nodeBinPath}`);
     }
-    return { version: sanitizedVersion, nodeDir };
   } catch (err: any) {
     ctx.logger.error({ err }, `Failed to install Node.js v${version}\n`);
     throw new SystemDepsInstallError('Node.js');
   }
+  return sanitizedVersion;
 }
 
 async function installBundler(ctx: PreDownloadBuildContext, version: string): Promise<void> {
@@ -302,50 +253,57 @@ async function installBun(ctx: PreDownloadBuildContext, versionToInstall: string
   }
 }
 
-async function installPackageManagerAsync(
+async function installPackageManager(
   ctx: PreDownloadBuildContext,
-  name: 'pnpm' | 'yarn',
-  version: string,
-  { corepackNodeDir, isPinned }: { corepackNodeDir?: string; isPinned: boolean }
+  builderConfig: NonNullable<Job['builderEnvironment']>,
+  manager: 'pnpm' | 'yarn',
+  npmVersion: string | undefined
 ): Promise<void> {
-  const spec = `${name}@${version}`;
+  const pin = builderConfig[manager];
+  const version = npmVersion ?? (builderConfig.corepack && pin ? pin : undefined);
+  if (version === undefined) {
+    return;
+  }
+
+  const spec = `${manager}@${version}`;
+  const required = ctx.metadata?.requiredPackageManager === manager;
+  const options = { logger: ctx.logger, env: ctx.env };
+  const activate = () => spawn('corepack', ['prepare', spec, '--activate'], options);
   try {
-    const activateWithCorepack =
-      corepackNodeDir !== undefined && !(await hasNpmBinsAsync(corepackNodeDir, name));
-    if (activateWithCorepack && !isPinned) {
-      // Leave the shim's default alone unless the build explicitly pins this manager.
-      return;
-    }
     ctx.logger.info(`Installing ${spec}`);
-    const options = { logger: ctx.logger, env: ctx.env };
-    if (activateWithCorepack) {
-      await spawn('corepack', ['prepare', spec, '--activate'], { ...options, cwd: os.tmpdir() });
+    if (npmVersion === undefined) {
+      // Enabling Corepack can replace a matching image version with a different default.
+      await activate();
     } else {
-      // Keep using npm outside shim conflicts. Modern Yarn pins like yarn@4.9.2 can still fail here.
-      await spawn('npm', ['-g', 'install', spec], options);
+      try {
+        await spawn('npm', ['-g', 'install', spec], options);
+      } catch (err) {
+        if (!builderConfig.corepack || (!pin && !required)) {
+          throw err;
+        }
+        await activate();
+      }
     }
-    const { stdout } = await spawn(name, ['--version'], {
-      stdio: 'pipe',
-      env: ctx.env,
-      cwd: os.tmpdir(),
-    });
-    const currentVersion = stdout.trim();
+
+    const currentVersion = (
+      await spawn(manager, ['--version'], { stdio: 'pipe', env: ctx.env, cwd: os.tmpdir() })
+    ).stdout.trim();
     if (currentVersion !== version) {
-      throw new Error(`Found wrong ${name} version ${currentVersion} (expected ${version})`);
+      throw new Error(`Found wrong ${manager} version ${currentVersion} (expected ${version})`);
     }
   } catch (err: any) {
-    const displayName = name === 'yarn' ? 'Yarn' : name;
+    const displayName = manager === 'yarn' ? 'Yarn' : manager;
     ctx.logger.error({ err }, `Failed to install ${displayName} ${version}\n`);
-    if (ctx.metadata?.requiredPackageManager === name) {
-      if (name === 'pnpm') {
+    if (required) {
+      if (manager === 'pnpm') {
         const output = [err.stdout, err.stderr].filter(Boolean).join('\n');
-        throw detectPnpmUnsupportedNodeVersionError(output) ?? new SystemDepsInstallError(name);
+        throw detectPnpmUnsupportedNodeVersionError(output) ?? new SystemDepsInstallError(manager);
       }
-      throw new SystemDepsInstallError(name);
+      throw new SystemDepsInstallError(manager);
     }
     ctx.markBuildPhaseHasWarnings();
     ctx.logger.warn(
-      `Failed to install ${spec}. Continuing because ${name} is not the primary package manager for this project.`
+      `Failed to install ${spec}. Continuing because ${manager} is not the primary package manager for this project.`
     );
   }
 }
