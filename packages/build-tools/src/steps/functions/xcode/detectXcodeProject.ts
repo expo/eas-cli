@@ -197,6 +197,18 @@ interface DefaultSchemeCandidate {
   projectReadError?: UserError;
 }
 
+interface DetectedApplication {
+  applicationIdentifier: string;
+  applicationTarget: XcodeTarget;
+  buildConfiguration: string;
+  buildSettingsByTargetName: Record<string, Record<string, string>>;
+  destination: string;
+  platform: ApplePlatform;
+  sdk: string;
+  targets: XcodeTargetWithBundleIdentifier[];
+  xcodeprojPath: string;
+}
+
 async function detectApplicationAsync(
   schemes: XcodeScheme[],
   schemeName: string,
@@ -215,7 +227,7 @@ async function detectApplicationAsync(
     env: BuildStepEnv;
     logger: bunyan;
   }
-) {
+): Promise<DetectedApplication> {
   const needsSigning = !simulator;
   const scheme = await findRequestedSchemeWithApplicationAsync(schemes, schemeName, needsSigning);
   const { project, xcodeprojPath, target: applicationTarget } = scheme.application;
