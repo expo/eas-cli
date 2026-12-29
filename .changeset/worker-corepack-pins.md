@@ -2,4 +2,4 @@
 '@expo/worker': patch
 ---
 
-Avoid npm install conflicts with Corepack shims by activating explicit pnpm and Yarn pins as defaults even when they match the image, while honoring the project's `packageManager`.
+Avoid npm `EEXIST` errors after selecting Node.js by using Corepack for explicit pnpm and Yarn pins only when a global install would conflict with its shims, leaving unpinned shims alone.
