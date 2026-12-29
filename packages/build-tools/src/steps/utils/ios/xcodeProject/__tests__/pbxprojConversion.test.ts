@@ -176,6 +176,13 @@ describe(retryWithConvertedProjectsAsync, () => {
         mockPlutil(PROJECT_DATA, { objects: {} });
       },
     ],
+    [
+      'the ID of a target needs quotes',
+      () => {
+        const data = { objects: { 'AAAA-01': PROJECT_DATA.objects.AAAA01 } };
+        mockPlutil(data, data);
+      },
+    ],
   ])('keeps the file and fails with the first error when %s', async (_description, mock) => {
     mock();
 
@@ -200,6 +207,20 @@ describe(retryWithConvertedProjectsAsync, () => {
 
     expect(vol.readFileSync(PBXPROJ_PATH, 'utf-8')).toBe(ORIGINAL_CONTENTS);
     expect(vol.readFileSync(otherPbxprojPath, 'utf-8')).toBe(ORIGINAL_CONTENTS);
+  });
+
+  it('fails with the first error when one of the project files cannot be opened', async () => {
+    vol.mkdirSync('/project/Other.xcodeproj/project.pbxproj', { recursive: true });
+    mockPlutil(PROJECT_DATA, PROJECT_DATA);
+
+    await expect(
+      retryWithConvertedProjectsAsync(readTargetNamesAsync, {
+        xcodeprojPaths: [XCODEPROJ_PATH, '/project/Other.xcodeproj'],
+        logger: createLogger({ name: 'test' }),
+      })
+    ).rejects.toMatchObject({ errorCode: 'XCODE_PROJECT_UNREADABLE' });
+
+    expect(vol.readFileSync(PBXPROJ_PATH, 'utf-8')).toBe(ORIGINAL_CONTENTS);
   });
 
   it('fails with the error of the second read when that error is for the user', async () => {

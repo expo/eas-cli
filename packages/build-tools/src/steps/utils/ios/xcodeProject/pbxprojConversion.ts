@@ -44,7 +44,7 @@ export async function retryWithConvertedProjectsAsync<T>(
     }
     const convertedFiles = xcodeprojPaths.map(xcodeprojPath => {
       const pbxprojPath = path.join(xcodeprojPath, 'project.pbxproj');
-      const contents = tryConvertPbxproj(fs.readFileSync(pbxprojPath));
+      const contents = tryConvertPbxproj(pbxprojPath);
       if (!contents) {
         throw firstError;
       }
@@ -88,10 +88,13 @@ export function assertProjectCanBeEdited(
   }
 }
 
-function tryConvertPbxproj(pbxproj: Buffer): string | undefined {
+function tryConvertPbxproj(pbxprojPath: string): string | undefined {
   const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'pbxproj-'));
   try {
-    const data = readProjectData(pbxproj);
+    const data = readProjectData(fs.readFileSync(pbxprojPath));
+    if (hasTargetIdThatNeedsQuotes(data)) {
+      return undefined;
+    }
     const convertedProject = createProject(path.join(temporaryDirectory, 'project.pbxproj'));
     convertedProject.hash = convertToProjectHash(data);
     const convertedPbxproj = convertedProject.writeSync();
@@ -104,6 +107,13 @@ function tryConvertPbxproj(pbxproj: Buffer): string | undefined {
   } finally {
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   }
+}
+
+// The `xcode` package keeps the quotes in an ID, so a scheme that names the target does not match it.
+function hasTargetIdThatNeedsQuotes({ objects }: ProjectData): boolean {
+  return Object.entries(objects).some(
+    ([id, { isa }]) => isa === 'PBXNativeTarget' && quoteKey(id) !== id
+  );
 }
 
 function readProjectData(pbxproj: string | Buffer): ProjectData {
