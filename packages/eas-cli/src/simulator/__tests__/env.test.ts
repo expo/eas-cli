@@ -352,6 +352,41 @@ describe(loadSimulatorExecEnvAsync, () => {
     );
   });
 
+  it.each([
+    ['the workspace root', '.'],
+    ['another package', 'packages/ui'],
+  ])('names the apps with a session when it runs from %s', async (_name, from) => {
+    await realFs.rm(simulatorDotenvPath);
+    await realFs.writeFile(
+      path.join(rootDir, 'package.json'),
+      JSON.stringify({ name: 'root', workspaces: ['apps/*', 'packages/*'] })
+    );
+    const createPackageAsync = async (dir: string, session?: string): Promise<string> => {
+      const packageDir = path.join(rootDir, dir);
+      await realFs.mkdir(packageDir, { recursive: true });
+      await realFs.writeFile(path.join(packageDir, 'package.json'), '{}');
+      if (session !== undefined) {
+        await writeSessionFileAsync(getSimulatorEnvFilePath(packageDir), session);
+      }
+      return packageDir;
+    };
+    await createPackageAsync('packages/ui');
+    const firstApp = await createPackageAsync('apps/first app', READY_AGENT_DEVICE_SESSION);
+    const secondApp = await createPackageAsync('apps/second', READY_AGENT_DEVICE_SESSION);
+    const stoppedApp = await createPackageAsync('apps/stopped', '');
+    const dependency = await createPackageAsync('node_modules/dep', READY_AGENT_DEVICE_SESSION);
+
+    const error = await loadSimulatorExecEnvAsync(path.join(rootDir, from)).catch(err => err);
+
+    for (const app of [firstApp, secondApp]) {
+      expect(error.message).toContain(
+        `${getSimulatorEnvFilePath(app)} has a simulator session. To use it, run this command from ${app}.`
+      );
+    }
+    expect(error.message).not.toContain(stoppedApp);
+    expect(error.message).not.toContain(dependency);
+  });
+
   it('throws when the session was stopped', async () => {
     // `eas simulator:stop` leaves only the header in the file.
     await writeSessionFileAsync(simulatorDotenvPath, '');

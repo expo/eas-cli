@@ -84,9 +84,12 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
       `eas simulator:exec reads ${SIMULATOR_DOTENV_FILE_NAME} from the project directory, which is the nearest directory with a package.json.`,
   ];
   const parentSessionDir = await findParentDirWithSessionAsync(projectDir);
-  if (parentSessionDir) {
+  const sessionDirs = parentSessionDir
+    ? [parentSessionDir]
+    : await findWorkspaceDirsWithSessionAsync(projectDir);
+  for (const sessionDir of sessionDirs) {
     lines.push(
-      `${getSimulatorEnvFilePath(parentSessionDir)} has a simulator session. To use it, run this command from ${parentSessionDir}.`
+      `${getSimulatorEnvFilePath(sessionDir)} has a simulator session. To use it, run this command from ${sessionDir}.`
     );
   }
   lines.push(
@@ -100,15 +103,49 @@ async function findParentDirWithSessionAsync(projectDir: string): Promise<string
   let dir = projectDir;
   while (dir !== path.dirname(dir)) {
     dir = path.dirname(dir);
-    try {
-      if ((await readSimulatorEnvAsync(dir))?.[EAS_SIMULATOR_SESSION_ID]) {
-        return dir;
-      }
-    } catch {
-      // The hint is optional. An unreadable file in a parent directory must not hide the error.
+    if (await hasSessionAsync(dir)) {
+      return dir;
     }
   }
   return null;
+}
+
+/**
+ * Finds sessions below the workspace root, or below the project when it is not in a workspace.
+ * `eas simulator:start` writes the file in the app directory, so a command that runs from the
+ * root or from another package does not find it in a parent directory.
+ */
+async function findWorkspaceDirsWithSessionAsync(projectDir: string): Promise<string[]> {
+  try {
+    // Imported here because `eas simulator:exec` starts faster without them.
+    const [{ resolveWorkspaceRoot }, { default: glob }] = await Promise.all([
+      import('@expo/package-manager'),
+      import('fast-glob'),
+    ]);
+    const files = await glob(`**/${SIMULATOR_DOTENV_FILE_NAME}`, {
+      cwd: resolveWorkspaceRoot(projectDir) ?? projectDir,
+      absolute: true,
+      deep: 5,
+      followSymbolicLinks: false,
+      ignore: ['**/node_modules/**'],
+      suppressErrors: true,
+    });
+    const dirs = files.map(file => path.dirname(path.normalize(file))).sort();
+    const hasSession = await Promise.all(dirs.map(hasSessionAsync));
+    return dirs.filter((_dir, index) => hasSession[index]);
+  } catch {
+    // The hint is optional, so a failed search must not hide the error.
+    return [];
+  }
+}
+
+async function hasSessionAsync(dir: string): Promise<boolean> {
+  try {
+    return Boolean((await readSimulatorEnvAsync(dir))?.[EAS_SIMULATOR_SESSION_ID]);
+  } catch {
+    // The hint is optional. An unreadable file in another directory must not hide the error.
+    return false;
+  }
 }
 
 /**
