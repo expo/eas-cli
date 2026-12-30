@@ -13,6 +13,7 @@ import EasCommand from '../commandUtils/EasCommand';
 import { ExpoGraphqlClient } from '../commandUtils/context/contextUtils/createGraphqlClient';
 import {
   EasNonInteractiveAndJsonFlags,
+  EasProjectIdFlag,
   resolveNonInteractiveAndJsonFlags,
 } from '../commandUtils/flags';
 import {
@@ -48,6 +49,7 @@ export default class BuildUpload extends EasCommand {
     fingerprint: Flags.string({
       description: 'Fingerprint hash of the local build',
     }),
+    ...EasProjectIdFlag,
     ...EasNonInteractiveAndJsonFlags,
   };
 
@@ -58,13 +60,22 @@ export default class BuildUpload extends EasCommand {
 
   async runAsync(): Promise<void> {
     const { flags } = await this.parse(BuildUpload);
-    const { 'build-path': buildPath, fingerprint: manualFingerprintHash } = flags;
+    const {
+      'build-path': buildPath,
+      fingerprint: manualFingerprintHash,
+      'project-id': rawProjectId,
+    } = flags;
+    const projectIdOverride = rawProjectId?.trim();
+    if (rawProjectId !== undefined && !projectIdOverride) {
+      throw new Error('--project-id cannot be empty.');
+    }
     const { json: jsonFlag, nonInteractive } = resolveNonInteractiveAndJsonFlags(flags);
     const {
       projectId,
       loggedIn: { graphqlClient },
     } = await this.getContextAsync(BuildUpload, {
       nonInteractive,
+      projectIdOverride,
     });
 
     if (jsonFlag) {
