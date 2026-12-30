@@ -2,4 +2,4 @@
 '@expo/worker': patch
 ---
 
-Honor pnpm and Yarn pins when enabling Corepack and fall back to Corepack if npm cannot install a pinned or required package manager.
+Honor pnpm and Yarn Classic pins when Corepack is enabled, and fall back to Corepack when npm cannot install a required package manager.

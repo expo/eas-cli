@@ -9,6 +9,7 @@ import spawn from '@expo/turtle-spawn';
 import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
+import semver from 'semver';
 import { v4 as uuidv4 } from 'uuid';
 
 import config from './config';
@@ -107,8 +108,17 @@ export async function prepareRuntimeEnvironment(
     ctx.logger.info(`Enabling corepack`);
     await spawn('corepack', ['enable'], { logger: ctx.logger, env: ctx.env });
   }
-  await installPackageManager(ctx, builderConfig, 'pnpm', pnpmVersion);
-  await installPackageManager(ctx, builderConfig, 'yarn', yarnVersion);
+  for (const [manager, version] of [
+    ['pnpm', pnpmVersion],
+    ['yarn', yarnVersion],
+  ] as const) {
+    const pin = builderConfig[manager];
+    if (version !== undefined) {
+      await installPackageManager(ctx, builderConfig, manager, version);
+    } else if (builderConfig.corepack && pin) {
+      await activatePinWithCorepack(ctx, `${manager}@${pin}`);
+    }
+  }
   if (bunVersion !== undefined) {
     await installBun(ctx, bunVersion);
   }
@@ -257,55 +267,82 @@ async function installPackageManager(
   ctx: PreDownloadBuildContext,
   builderConfig: NonNullable<Job['builderEnvironment']>,
   manager: 'pnpm' | 'yarn',
-  npmVersion: string | undefined
+  versionToInstall: string
 ): Promise<void> {
-  const pin = builderConfig[manager];
-  const version = npmVersion ?? (builderConfig.corepack && pin ? pin : undefined);
-  if (version === undefined) {
-    return;
-  }
-
-  const spec = `${manager}@${version}`;
+  const spec = `${manager}@${versionToInstall}`;
   const required = ctx.metadata?.requiredPackageManager === manager;
-  const options = { logger: ctx.logger, env: ctx.env };
-  const activate = () => spawn('corepack', ['prepare', spec, '--activate'], options);
   try {
     ctx.logger.info(`Installing ${spec}`);
-    if (npmVersion === undefined) {
-      // Enabling Corepack can replace a matching image version with a different default.
-      await activate();
-    } else {
-      try {
-        await spawn('npm', ['-g', 'install', spec], options);
-      } catch (err) {
-        if (!builderConfig.corepack || (!pin && !required)) {
-          throw err;
-        }
-        await activate();
+    try {
+      await spawn('npm', ['-g', 'install', spec], { logger: ctx.logger, env: ctx.env });
+    } catch (err) {
+      if (!mayFallBackToCorepack(builderConfig, manager, required)) {
+        throw err;
       }
+      ctx.logger.warn({ err }, `npm could not install ${spec}. Trying Corepack instead.`);
+      await activateWithCorepack(ctx, spec);
     }
 
     const currentVersion = (
       await spawn(manager, ['--version'], { stdio: 'pipe', env: ctx.env, cwd: os.tmpdir() })
     ).stdout.trim();
-    if (currentVersion !== version) {
-      throw new Error(`Found wrong ${manager} version ${currentVersion} (expected ${version})`);
+    if (currentVersion !== versionToInstall) {
+      throw new Error(
+        `Found wrong ${manager} version ${currentVersion} (expected ${versionToInstall})`
+      );
     }
   } catch (err: any) {
-    const displayName = manager === 'yarn' ? 'Yarn' : manager;
-    ctx.logger.error({ err }, `Failed to install ${displayName} ${version}\n`);
+    ctx.logger.error({ err }, `Failed to install ${spec}\n`);
     if (required) {
-      if (manager === 'pnpm') {
-        const output = [err.stdout, err.stderr].filter(Boolean).join('\n');
-        throw detectPnpmUnsupportedNodeVersionError(output) ?? new SystemDepsInstallError(manager);
-      }
-      throw new SystemDepsInstallError(manager);
+      const output = [err.stdout, err.stderr].filter(Boolean).join('\n');
+      throw (
+        (manager === 'pnpm' && detectPnpmUnsupportedNodeVersionError(output)) ||
+        new SystemDepsInstallError(manager)
+      );
     }
     ctx.markBuildPhaseHasWarnings();
+    const continueReason =
+      builderConfig.corepack && !ctx.metadata?.requiredPackageManager
+        ? `without it. If this project uses ${manager}, set "packageManager" in package.json.`
+        : `because ${manager} is not the primary package manager for this project.`;
+    ctx.logger.warn(`Failed to install ${spec}. Continuing ${continueReason}`);
+  }
+}
+
+function mayFallBackToCorepack(
+  builderConfig: NonNullable<Job['builderEnvironment']>,
+  manager: 'pnpm' | 'yarn',
+  required: boolean
+): boolean {
+  const pin = builderConfig[manager];
+  if (!builderConfig.corepack) {
+    return false;
+  }
+  if (required) {
+    return true;
+  }
+  if (!pin) {
+    return false;
+  }
+  // Yarn 2+ fails a frozen install of a Yarn Classic project (YN0028).
+  return manager === 'pnpm' || semver.satisfies(pin, '1.x');
+}
+
+async function activatePinWithCorepack(ctx: PreDownloadBuildContext, spec: string): Promise<void> {
+  try {
+    ctx.logger.info(`Activating ${spec} with Corepack`);
+    await activateWithCorepack(ctx, spec);
+  } catch (err) {
+    ctx.markBuildPhaseHasWarnings();
     ctx.logger.warn(
-      `Failed to install ${spec}. Continuing because ${manager} is not the primary package manager for this project.`
+      { err },
+      `Failed to activate ${spec}. Continuing with the version that Corepack selects.`
     );
   }
+}
+
+async function activateWithCorepack(ctx: PreDownloadBuildContext, spec: string): Promise<void> {
+  await spawn('corepack', ['prepare', spec, '--activate'], { logger: ctx.logger, env: ctx.env });
 }
 
 async function installSharpCli(ctx: PreDownloadBuildContext, nodeVersion: string): Promise<void> {
