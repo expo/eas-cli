@@ -238,6 +238,23 @@ describe(loadSimulatorExecEnvAsync, () => {
     await realFs.writeFile(filePath, SIMULATOR_DOTENV_FILE_HEADER + content);
   }
 
+  async function createWorkspaceRootAsync(): Promise<void> {
+    await realFs.writeFile(
+      path.join(rootDir, 'package.json'),
+      JSON.stringify({ name: 'root', workspaces: ['apps/*', 'packages/*'] })
+    );
+  }
+
+  async function createPackageAsync(dir: string, session?: string): Promise<string> {
+    const packageDir = path.join(rootDir, dir);
+    await realFs.mkdir(packageDir, { recursive: true });
+    await realFs.writeFile(path.join(packageDir, 'package.json'), '{}');
+    if (session !== undefined) {
+      await writeSessionFileAsync(getSimulatorEnvFilePath(packageDir), session);
+    }
+    return packageDir;
+  }
+
   it('loads the ready session over values that are already set', async () => {
     process.env[EAS_SIMULATOR_SESSION_ID] = 'stale-session';
     process.env.AGENT_DEVICE_DAEMON_BASE_URL = 'https://stale.example.com';
@@ -357,19 +374,7 @@ describe(loadSimulatorExecEnvAsync, () => {
     ['another package', 'packages/ui'],
   ])('names the apps with a session when it runs from %s', async (_name, from) => {
     await realFs.rm(simulatorDotenvPath);
-    await realFs.writeFile(
-      path.join(rootDir, 'package.json'),
-      JSON.stringify({ name: 'root', workspaces: ['apps/*', 'packages/*'] })
-    );
-    const createPackageAsync = async (dir: string, session?: string): Promise<string> => {
-      const packageDir = path.join(rootDir, dir);
-      await realFs.mkdir(packageDir, { recursive: true });
-      await realFs.writeFile(path.join(packageDir, 'package.json'), '{}');
-      if (session !== undefined) {
-        await writeSessionFileAsync(getSimulatorEnvFilePath(packageDir), session);
-      }
-      return packageDir;
-    };
+    await createWorkspaceRootAsync();
     await createPackageAsync('packages/ui');
     const firstApp = await createPackageAsync('apps/first app', READY_AGENT_DEVICE_SESSION);
     const secondApp = await createPackageAsync('apps/second', READY_AGENT_DEVICE_SESSION);
@@ -385,6 +390,21 @@ describe(loadSimulatorExecEnvAsync, () => {
     }
     expect(error.message).not.toContain(stoppedApp);
     expect(error.message).not.toContain(dependency);
+  });
+
+  it('names an app with a session when a parent directory also has one', async () => {
+    await realFs.rm(simulatorDotenvPath);
+    await createWorkspaceRootAsync();
+    await writeSessionFileAsync(getSimulatorEnvFilePath(rootDir), READY_AGENT_DEVICE_SESSION);
+    const app = await createPackageAsync('apps/app', READY_AGENT_DEVICE_SESSION);
+    const from = await createPackageAsync('packages/ui');
+
+    const error = await loadSimulatorExecEnvAsync(from).catch(err => err);
+
+    expect(error.message.match(/^.* has a simulator session/gm)).toEqual([
+      `${getSimulatorEnvFilePath(rootDir)} has a simulator session`,
+      `${getSimulatorEnvFilePath(app)} has a simulator session`,
+    ]);
   });
 
   it('throws when the session was stopped', async () => {

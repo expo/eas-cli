@@ -84,9 +84,12 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
       `eas simulator:exec reads ${SIMULATOR_DOTENV_FILE_NAME} from the project directory, which is the nearest directory with a package.json.`,
   ];
   const parentSessionDir = await findParentDirWithSessionAsync(projectDir);
-  const sessionDirs = parentSessionDir
-    ? [parentSessionDir]
-    : await findWorkspaceDirsWithSessionAsync(projectDir);
+  const workspaceSessionDirs = await findWorkspaceDirsWithSessionAsync(projectDir);
+  // A set, because the parent directory can also be in the workspace.
+  const sessionDirs = new Set([
+    ...(parentSessionDir ? [parentSessionDir] : []),
+    ...workspaceSessionDirs,
+  ]);
   for (const sessionDir of sessionDirs) {
     lines.push(
       `${getSimulatorEnvFilePath(sessionDir)} has a simulator session. To use it, run this command from ${sessionDir}.`
