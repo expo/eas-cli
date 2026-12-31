@@ -83,14 +83,7 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
     `No simulator session found in ${getSimulatorEnvFilePath(projectDir)}. ` +
       `eas simulator:exec reads ${SIMULATOR_DOTENV_FILE_NAME} from the project directory, which is the nearest directory with a package.json.`,
   ];
-  const parentSessionDir = await findParentDirWithSessionAsync(projectDir);
-  const workspaceSessionDirs = await findWorkspaceDirsWithSessionAsync(projectDir);
-  // A set, because the parent directory can also be in the workspace.
-  const sessionDirs = new Set([
-    ...(parentSessionDir ? [parentSessionDir] : []),
-    ...workspaceSessionDirs,
-  ]);
-  for (const sessionDir of sessionDirs) {
+  for (const sessionDir of await findOtherSessionDirsAsync(projectDir)) {
     lines.push(
       `${getSimulatorEnvFilePath(sessionDir)} has a simulator session. To use it, run \`cd ${quotePathForShell(sessionDir)}\`, then run this command again.`
     );
@@ -106,52 +99,45 @@ function quotePathForShell(filePath: string): string {
   return process.platform === 'win32' ? `"${filePath}"` : `'${filePath.replaceAll("'", `'\\''`)}'`;
 }
 
-async function findParentDirWithSessionAsync(projectDir: string): Promise<string | null> {
-  let dir = projectDir;
-  while (dir !== path.dirname(dir)) {
-    dir = path.dirname(dir);
-    if (await hasSessionAsync(dir)) {
-      return dir;
-    }
-  }
-  return null;
+/** Finds the sessions in the parent directories and in the workspace of the project. */
+async function findOtherSessionDirsAsync(projectDir: string): Promise<string[]> {
+  const dirs = [
+    ...new Set([...getParentDirs(projectDir), ...(await findWorkspaceEnvDirsAsync(projectDir))]),
+  ];
+  // The hint is optional, so an unreadable file must not hide the error.
+  const envs = await Promise.all(dirs.map(dir => readSimulatorEnvAsync(dir).catch(() => null)));
+  return dirs.filter((_dir, index) => envs[index]?.[EAS_SIMULATOR_SESSION_ID]);
 }
 
-/**
- * Finds sessions below the workspace root, or below the project when it is not in a workspace.
- * `eas simulator:start` writes the file in the app directory, so a command that runs from the
- * root or from another package does not find it in a parent directory.
- */
-async function findWorkspaceDirsWithSessionAsync(projectDir: string): Promise<string[]> {
+function getParentDirs(dir: string): string[] {
+  const parentDir = path.dirname(dir);
+  return parentDir === dir ? [] : [parentDir, ...getParentDirs(parentDir)];
+}
+
+async function findWorkspaceEnvDirsAsync(projectDir: string): Promise<string[]> {
   try {
     // Imported here because `eas simulator:exec` starts faster without them.
     const [{ resolveWorkspaceRoot }, { default: glob }] = await Promise.all([
       import('@expo/package-manager'),
       import('fast-glob'),
     ]);
+    const workspaceRoot = resolveWorkspaceRoot(projectDir);
+    if (!workspaceRoot) {
+      // The project can be a large directory, such as a home directory with a package.json.
+      return [];
+    }
     const files = await glob(`**/${SIMULATOR_DOTENV_FILE_NAME}`, {
-      cwd: resolveWorkspaceRoot(projectDir) ?? projectDir,
+      cwd: workspaceRoot,
       absolute: true,
-      deep: 5,
+      deep: 5, // The workspace root and four levels of directories.
       followSymbolicLinks: false,
       ignore: ['**/node_modules/**'],
       suppressErrors: true,
     });
-    const dirs = files.map(file => path.dirname(path.normalize(file))).sort();
-    const hasSession = await Promise.all(dirs.map(hasSessionAsync));
-    return dirs.filter((_dir, index) => hasSession[index]);
+    return files.map(file => path.dirname(path.normalize(file))).sort();
   } catch {
     // The hint is optional, so a failed search must not hide the error.
     return [];
-  }
-}
-
-async function hasSessionAsync(dir: string): Promise<boolean> {
-  try {
-    return Boolean((await readSimulatorEnvAsync(dir))?.[EAS_SIMULATOR_SESSION_ID]);
-  } catch {
-    // The hint is optional. An unreadable file in another directory must not hide the error.
-    return false;
   }
 }
 

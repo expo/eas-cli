@@ -373,7 +373,6 @@ describe(loadSimulatorExecEnvAsync, () => {
     ['the workspace root', '.'],
     ['another package', 'packages/ui'],
   ])('names the apps with a session when it runs from %s', async (_name, from) => {
-    await realFs.rm(simulatorDotenvPath);
     await createWorkspaceRootAsync();
     await createPackageAsync('packages/ui');
     const firstApp = await createPackageAsync('apps/first app', READY_AGENT_DEVICE_SESSION);
@@ -407,8 +406,48 @@ describe(loadSimulatorExecEnvAsync, () => {
     ]);
   });
 
+  it('names the other apps when a session file is not readable', async () => {
+    await createWorkspaceRootAsync();
+    const app = await createPackageAsync('apps/app', READY_AGENT_DEVICE_SESSION);
+    const lockedApp = await createPackageAsync('apps/locked', READY_AGENT_DEVICE_SESSION);
+    jest.mocked(fs.readFile).mockImplementation((async (filePath: string, encoding: string) => {
+      if (filePath === getSimulatorEnvFilePath(lockedApp)) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return await realFs.readFile(filePath, encoding as BufferEncoding);
+    }) as any);
+
+    const error = await loadSimulatorExecEnvAsync(rootDir).catch(err => err);
+
+    expect(error.message).toContain(
+      `No simulator session found in ${getSimulatorEnvFilePath(rootDir)}.`
+    );
+    expect(error.message).toContain(`${getSimulatorEnvFilePath(app)} has a simulator session`);
+    expect(error.message).not.toContain(lockedApp);
+  });
+
+  it('keeps the error when the workspace search fails', async () => {
+    await createWorkspaceRootAsync();
+    jest.doMock('fast-glob', () => jest.fn().mockRejectedValue(new Error('search failed')));
+
+    try {
+      await expect(loadSimulatorExecEnvAsync(rootDir)).rejects.toThrow(
+        `No simulator session found in ${getSimulatorEnvFilePath(rootDir)}.`
+      );
+    } finally {
+      jest.dontMock('fast-glob');
+    }
+  });
+
+  it('does not search below a project that is not in a workspace', async () => {
+    await createPackageAsync('.');
+
+    const error = await loadSimulatorExecEnvAsync(rootDir).catch(err => err);
+
+    expect(error.message).not.toContain('has a simulator session');
+  });
+
   it('quotes the directory so that a shell does not expand it', async () => {
-    await realFs.rm(simulatorDotenvPath);
     await createWorkspaceRootAsync();
     const app = await createPackageAsync("apps/it's $(app)", READY_AGENT_DEVICE_SESSION);
 
