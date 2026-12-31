@@ -213,7 +213,7 @@ describe('logger', () => {
     expect(logs).toHaveLength(lineCount);
   });
 
-  it('keeps the other streams flowing when stdout fails', async () => {
+  it('keeps the other streams flowing when the disk of stdout is full', async () => {
     const { logger, outputStream } = await createBuildLoggerWithSecretsFilter({});
     const logs: any[] = [];
     outputStream.pipe(
@@ -227,11 +227,16 @@ describe('logger', () => {
     );
 
     logger.info('before');
-    process.stdout.emit('error', new Error('ENOSPC: no space left on device, write'));
+    process.stdout.emit('error', Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
     logger.info('after');
     await waitForStreamFlush();
 
     expect(logs.map(log => log.msg)).toEqual(['before', 'after']);
+  });
+
+  it('does not hide other stdout errors', () => {
+    const error = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+    expect(() => process.stdout.emit('error', error)).toThrow(error);
   });
 
   it("masks the worker's own records on stdout", async () => {
