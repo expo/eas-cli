@@ -238,6 +238,23 @@ describe(loadSimulatorExecEnvAsync, () => {
     await realFs.writeFile(filePath, SIMULATOR_DOTENV_FILE_HEADER + content);
   }
 
+  async function createWorkspaceRootAsync(): Promise<void> {
+    await realFs.writeFile(
+      path.join(rootDir, 'package.json'),
+      JSON.stringify({ name: 'root', workspaces: ['apps/*', 'packages/*'] })
+    );
+  }
+
+  async function createPackageAsync(dir: string, session?: string): Promise<string> {
+    const packageDir = path.join(rootDir, dir);
+    await realFs.mkdir(packageDir, { recursive: true });
+    await realFs.writeFile(path.join(packageDir, 'package.json'), '{}');
+    if (session !== undefined) {
+      await writeSessionFileAsync(getSimulatorEnvFilePath(packageDir), session);
+    }
+    return packageDir;
+  }
+
   it('loads the ready session over values that are already set', async () => {
     process.env[EAS_SIMULATOR_SESSION_ID] = 'stale-session';
     process.env.AGENT_DEVICE_DAEMON_BASE_URL = 'https://stale.example.com';
@@ -348,8 +365,95 @@ describe(loadSimulatorExecEnvAsync, () => {
       `No simulator session found in ${getSimulatorEnvFilePath(childProjectDir)}.`
     );
     expect(error.message).toContain(
-      `${simulatorDotenvPath} has a simulator session. To use it, run this command from ${projectDir}.`
+      `${simulatorDotenvPath} has a simulator session. To use it, run \`cd '${projectDir}'\`, then run this command again.`
     );
+  });
+
+  it.each([
+    ['the workspace root', '.'],
+    ['another package', 'packages/ui'],
+  ])('names the apps with a session when it runs from %s', async (_name, from) => {
+    await createWorkspaceRootAsync();
+    await createPackageAsync('packages/ui');
+    const firstApp = await createPackageAsync('apps/first app', READY_AGENT_DEVICE_SESSION);
+    const secondApp = await createPackageAsync('apps/second', READY_AGENT_DEVICE_SESSION);
+    const stoppedApp = await createPackageAsync('apps/stopped', '');
+    const dependency = await createPackageAsync('node_modules/dep', READY_AGENT_DEVICE_SESSION);
+
+    const error = await loadSimulatorExecEnvAsync(path.join(rootDir, from)).catch(err => err);
+
+    for (const app of [firstApp, secondApp]) {
+      expect(error.message).toContain(
+        `${getSimulatorEnvFilePath(app)} has a simulator session. To use it, run \`cd '${app}'\`, then run this command again.`
+      );
+    }
+    expect(error.message).not.toContain(stoppedApp);
+    expect(error.message).not.toContain(dependency);
+  });
+
+  it('names an app with a session when a parent directory also has one', async () => {
+    await realFs.rm(simulatorDotenvPath);
+    await createWorkspaceRootAsync();
+    await writeSessionFileAsync(getSimulatorEnvFilePath(rootDir), READY_AGENT_DEVICE_SESSION);
+    const app = await createPackageAsync('apps/app', READY_AGENT_DEVICE_SESSION);
+    const from = await createPackageAsync('packages/ui');
+
+    const error = await loadSimulatorExecEnvAsync(from).catch(err => err);
+
+    expect(error.message.match(/^.* has a simulator session/gm)).toEqual([
+      `${getSimulatorEnvFilePath(rootDir)} has a simulator session`,
+      `${getSimulatorEnvFilePath(app)} has a simulator session`,
+    ]);
+  });
+
+  it('names the other apps when a session file is not readable', async () => {
+    await createWorkspaceRootAsync();
+    const app = await createPackageAsync('apps/app', READY_AGENT_DEVICE_SESSION);
+    const lockedApp = await createPackageAsync('apps/locked', READY_AGENT_DEVICE_SESSION);
+    jest.mocked(fs.readFile).mockImplementation((async (filePath: string, encoding: string) => {
+      if (filePath === getSimulatorEnvFilePath(lockedApp)) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return await realFs.readFile(filePath, encoding as BufferEncoding);
+    }) as any);
+
+    const error = await loadSimulatorExecEnvAsync(rootDir).catch(err => err);
+
+    expect(error.message).toContain(
+      `No simulator session found in ${getSimulatorEnvFilePath(rootDir)}.`
+    );
+    expect(error.message).toContain(`${getSimulatorEnvFilePath(app)} has a simulator session`);
+    expect(error.message).not.toContain(lockedApp);
+  });
+
+  it('keeps the error when the workspace search fails', async () => {
+    await createWorkspaceRootAsync();
+    jest.doMock('fast-glob', () => jest.fn().mockRejectedValue(new Error('search failed')));
+
+    try {
+      await expect(loadSimulatorExecEnvAsync(rootDir)).rejects.toThrow(
+        `No simulator session found in ${getSimulatorEnvFilePath(rootDir)}.`
+      );
+    } finally {
+      jest.dontMock('fast-glob');
+    }
+  });
+
+  it('does not search below a project that is not in a workspace', async () => {
+    await createPackageAsync('.');
+
+    const error = await loadSimulatorExecEnvAsync(rootDir).catch(err => err);
+
+    expect(error.message).not.toContain('has a simulator session');
+  });
+
+  it('quotes the directory so that a shell does not expand it', async () => {
+    await createWorkspaceRootAsync();
+    const app = await createPackageAsync("apps/it's $(app)", READY_AGENT_DEVICE_SESSION);
+
+    const error = await loadSimulatorExecEnvAsync(rootDir).catch(err => err);
+
+    expect(error.message).toContain(`run \`cd '${path.dirname(app)}/it'\\''s $(app)'\``);
   });
 
   it('throws when the session was stopped', async () => {

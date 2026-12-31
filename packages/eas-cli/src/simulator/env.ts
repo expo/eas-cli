@@ -83,10 +83,9 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
     `No simulator session found in ${getSimulatorEnvFilePath(projectDir)}. ` +
       `eas simulator:exec reads ${SIMULATOR_DOTENV_FILE_NAME} from the project directory, which is the nearest directory with a package.json.`,
   ];
-  const parentSessionDir = await findParentDirWithSessionAsync(projectDir);
-  if (parentSessionDir) {
+  for (const sessionDir of await findOtherSessionDirsAsync(projectDir)) {
     lines.push(
-      `${getSimulatorEnvFilePath(parentSessionDir)} has a simulator session. To use it, run this command from ${parentSessionDir}.`
+      `${getSimulatorEnvFilePath(sessionDir)} has a simulator session. To use it, run \`cd ${quotePathForShell(sessionDir)}\`, then run this command again.`
     );
   }
   lines.push(
@@ -96,19 +95,50 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
   return lines.join('\n');
 }
 
-async function findParentDirWithSessionAsync(projectDir: string): Promise<string | null> {
-  let dir = projectDir;
-  while (dir !== path.dirname(dir)) {
-    dir = path.dirname(dir);
-    try {
-      if ((await readSimulatorEnvAsync(dir))?.[EAS_SIMULATOR_SESSION_ID]) {
-        return dir;
-      }
-    } catch {
-      // The hint is optional. An unreadable file in a parent directory must not hide the error.
+function quotePathForShell(filePath: string): string {
+  return process.platform === 'win32' ? `"${filePath}"` : `'${filePath.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Finds the sessions in the parent directories and in the workspace of the project. */
+async function findOtherSessionDirsAsync(projectDir: string): Promise<string[]> {
+  const dirs = [
+    ...new Set([...getParentDirs(projectDir), ...(await findWorkspaceEnvDirsAsync(projectDir))]),
+  ];
+  // The hint is optional, so an unreadable file must not hide the error.
+  const envs = await Promise.all(dirs.map(dir => readSimulatorEnvAsync(dir).catch(() => null)));
+  return dirs.filter((_dir, index) => envs[index]?.[EAS_SIMULATOR_SESSION_ID]);
+}
+
+function getParentDirs(dir: string): string[] {
+  const parentDir = path.dirname(dir);
+  return parentDir === dir ? [] : [parentDir, ...getParentDirs(parentDir)];
+}
+
+async function findWorkspaceEnvDirsAsync(projectDir: string): Promise<string[]> {
+  try {
+    // Imported here because `eas simulator:exec` starts faster without them.
+    const [{ resolveWorkspaceRoot }, { default: glob }] = await Promise.all([
+      import('@expo/package-manager'),
+      import('fast-glob'),
+    ]);
+    const workspaceRoot = resolveWorkspaceRoot(projectDir);
+    if (!workspaceRoot) {
+      // The project can be a large directory, such as a home directory with a package.json.
+      return [];
     }
+    const files = await glob(`**/${SIMULATOR_DOTENV_FILE_NAME}`, {
+      cwd: workspaceRoot,
+      absolute: true,
+      deep: 5, // The workspace root and four levels of directories.
+      followSymbolicLinks: false,
+      ignore: ['**/node_modules/**'],
+      suppressErrors: true,
+    });
+    return files.map(file => path.dirname(path.normalize(file))).sort();
+  } catch {
+    // The hint is optional, so a failed search must not hide the error.
+    return [];
   }
-  return null;
 }
 
 /**
