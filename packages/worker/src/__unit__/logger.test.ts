@@ -92,6 +92,8 @@ describe('logger', () => {
 
   afterEach(() => {
     stdoutWrite.mockRestore();
+    // Each load of the logger adds a listener.
+    process.stdout.removeAllListeners('error');
   });
 
   it('obfuscates secrets in logs', async () => {
@@ -209,6 +211,27 @@ describe('logger', () => {
     await waitForStreamFlush();
 
     expect(logs).toHaveLength(lineCount);
+  });
+
+  it('keeps the other streams flowing when stdout fails', async () => {
+    const { logger, outputStream } = await createBuildLoggerWithSecretsFilter({});
+    const logs: any[] = [];
+    outputStream.pipe(
+      new Writable({
+        objectMode: true,
+        write(chunk: any, _encoding: BufferEncoding, callback: TransformCallback) {
+          logs.push(chunk);
+          callback(null, chunk);
+        },
+      })
+    );
+
+    logger.info('before');
+    process.stdout.emit('error', new Error('ENOSPC: no space left on device, write'));
+    logger.info('after');
+    await waitForStreamFlush();
+
+    expect(logs.map(log => log.msg)).toEqual(['before', 'after']);
   });
 
   it("masks the worker's own records on stdout", async () => {
