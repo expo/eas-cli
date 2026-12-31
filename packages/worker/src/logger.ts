@@ -151,6 +151,14 @@ function maskSecretsInJsonValue(
   );
 }
 
+// On macOS stdout is a file on the VM's disk. When a build fills the disk, writes fail with ENOSPC.
+// Without a listener that error ends the worker, and the build only reports a lost connection.
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code !== 'ENOSPC') {
+    throw err;
+  }
+});
+
 function createStdoutStream(): Writable {
   return new Writable({
     objectMode: true,
