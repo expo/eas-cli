@@ -92,7 +92,7 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
   ]);
   for (const sessionDir of sessionDirs) {
     lines.push(
-      `${getSimulatorEnvFilePath(sessionDir)} has a simulator session. To use it, run this command from ${sessionDir}.`
+      `${getSimulatorEnvFilePath(sessionDir)} has a simulator session. To use it, run \`cd ${quotePathForShell(sessionDir)}\`, then run this command again.`
     );
   }
   lines.push(
@@ -100,6 +100,10 @@ async function getNoSessionErrorMessageAsync(projectDir: string): Promise<string
     `A session started with \`--out-config-type env\` does not write ${SIMULATOR_DOTENV_FILE_NAME}. For that session, export the variables that \`eas simulator:start\` printed, then run the command without eas simulator:exec.`
   );
   return lines.join('\n');
+}
+
+function quotePathForShell(filePath: string): string {
+  return process.platform === 'win32' ? `"${filePath}"` : `'${filePath.replaceAll("'", `'\\''`)}'`;
 }
 
 async function findParentDirWithSessionAsync(projectDir: string): Promise<string | null> {

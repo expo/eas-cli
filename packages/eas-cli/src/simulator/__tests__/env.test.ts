@@ -365,7 +365,7 @@ describe(loadSimulatorExecEnvAsync, () => {
       `No simulator session found in ${getSimulatorEnvFilePath(childProjectDir)}.`
     );
     expect(error.message).toContain(
-      `${simulatorDotenvPath} has a simulator session. To use it, run this command from ${projectDir}.`
+      `${simulatorDotenvPath} has a simulator session. To use it, run \`cd '${projectDir}'\`, then run this command again.`
     );
   });
 
@@ -385,7 +385,7 @@ describe(loadSimulatorExecEnvAsync, () => {
 
     for (const app of [firstApp, secondApp]) {
       expect(error.message).toContain(
-        `${getSimulatorEnvFilePath(app)} has a simulator session. To use it, run this command from ${app}.`
+        `${getSimulatorEnvFilePath(app)} has a simulator session. To use it, run \`cd '${app}'\`, then run this command again.`
       );
     }
     expect(error.message).not.toContain(stoppedApp);
@@ -405,6 +405,16 @@ describe(loadSimulatorExecEnvAsync, () => {
       `${getSimulatorEnvFilePath(rootDir)} has a simulator session`,
       `${getSimulatorEnvFilePath(app)} has a simulator session`,
     ]);
+  });
+
+  it('quotes the directory so that a shell does not expand it', async () => {
+    await realFs.rm(simulatorDotenvPath);
+    await createWorkspaceRootAsync();
+    const app = await createPackageAsync("apps/it's $(app)", READY_AGENT_DEVICE_SESSION);
+
+    const error = await loadSimulatorExecEnvAsync(rootDir).catch(err => err);
+
+    expect(error.message).toContain(`run \`cd '${path.dirname(app)}/it'\\''s $(app)'\``);
   });
 
   it('throws when the session was stopped', async () => {
