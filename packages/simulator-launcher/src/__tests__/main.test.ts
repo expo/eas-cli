@@ -8,7 +8,7 @@ import { claimAsync, prepareToolsAsync } from '../commands/claim';
 import * as prefetch from '../commands/prefetch';
 import { runWarmSimulatorSessionAsync, startAsync } from '../commands/start';
 import { stopAsync } from '../commands/stop';
-import { mainAsync } from '../main';
+import { mainAsync, runCliAsync } from '../main';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { type ChildProcessHandle, commands } from '../utils/processes';
@@ -349,6 +349,85 @@ test('stop before start makes late startup a resource-free disabled no-op', asyn
   expect(commands.runAsync).not.toHaveBeenCalled();
   expect(commands.start).not.toHaveBeenCalled();
   expect(await readLauncherStateAsync(boot)).toEqual({ bootUuid: boot, status: 'disabled' });
+});
+
+test('background stop reports unconfirmed cleanup after the controller records failure', async () => {
+  process.env.EAS_WARM_SIMULATOR_BACKGROUND_STOP = '1';
+  await updateLauncherStateAsync(boot, () => ({
+    bootUuid: boot,
+    status: 'stopping',
+    controllerPid: 90_000,
+    error:
+      'Warm Simulator cleanup could not be confirmed; services or devices may still be running.',
+  }));
+  const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+  jest.replaceProperty(process, 'argv', [process.argv[0], 'simulator-launcher', 'stop']);
+  const previousExitCode = process.exitCode;
+  try {
+    await runCliAsync();
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED]')
+    );
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Skipped recorded processes without a start time.')
+    );
+    expect(await readLauncherStateAsync(boot)).toMatchObject({
+      status: 'stopping',
+      forcedStopAttempted: true,
+    });
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});
+
+test('background stop during startup waits past 30s while the controller can still shut down the device', async () => {
+  process.env.EAS_WARM_SIMULATOR_BACKGROUND_STOP = '1';
+  const preparing = deferred();
+  jest
+    .mocked(serveSim.waitForServeSimReadyAsync)
+    .mockImplementation(async (_udid, _server, signal) => {
+      preparing.resolve();
+      return await new Promise((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      );
+    });
+  const drain = deferred();
+  jest.mocked(processes.stopProcessAndDescendantsAsync).mockReturnValue(drain.promise);
+  const [completion] = await beginSession();
+  await preparing.promise;
+  expect(await readLauncherStateAsync(boot)).toMatchObject({ status: 'starting' });
+  const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+  const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+  const stopping = mainAsync(['stop']).catch(error => error);
+  try {
+    await until(() => jest.mocked(processes.stopProcessAndDescendantsAsync).mock.calls.length > 0);
+    now.mockReturnValue(31_000);
+    const reads = jest.mocked(fs.readFile).mock.calls.length;
+    await until(() => jest.mocked(fs.readFile).mock.calls.length >= reads + 2);
+    const state = await readLauncherStateAsync(boot);
+    expect(state?.status).toBe('stopping');
+    expect(state?.forcedStopAttempted).toBeUndefined();
+    expect(kill).not.toHaveBeenCalled();
+    expect(commands.runAsync).not.toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'PHONE'],
+      expect.anything()
+    );
+    drain.resolve();
+    await completion;
+    expect(commands.runAsync).toHaveBeenCalledWith(
+      'xcrun',
+      ['simctl', 'shutdown', 'PHONE'],
+      expect.anything()
+    );
+    expect(await stopping).toBe(0);
+    expect((await readLauncherStateAsync(boot))?.status).toBe('disabled');
+  } finally {
+    drain.resolve();
+    now.mockReturnValue(150_000);
+    await stopping;
+  }
 });
 
 test('stop under different HOME and TMPDIR waits for the same active session cleanup', async () => {

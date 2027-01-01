@@ -192,7 +192,7 @@ export async function isProcessOwnedByServiceAsync(
 }
 
 /** EPERM means the process exists but cannot be signalled, as for an exited one awaiting reap. */
-function isProcessRunning(pid: number): boolean {
+export function isProcessRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

@@ -14,7 +14,7 @@ import config from './config';
 import { getBuildEnv } from './env';
 import { Analytics } from './external/analytics';
 import { uploadXcodeBuildLogs } from './ios/xcodeLogs';
-import { maybeStopWarmSimulatorAsync } from './warmSimulator';
+import logger from './logger';
 import { prepareRuntimeEnvironmentConfigFiles } from './runtimeEnvironment';
 import sentry from './sentry';
 import {
@@ -25,6 +25,7 @@ import {
   uploadWithAnalyticsAsync,
   uploadWorkflowArtifactAsync,
 } from './upload';
+import { maybeStopWarmSimulatorAsync } from './warmSimulator';
 
 export async function createBuildContext<TJob extends Job>({
   job,
@@ -50,10 +51,79 @@ export async function createBuildContext<TJob extends Job>({
     environment: config.env,
     env: job.builderEnvironment?.env,
   });
-  // Build-tools waits for the launcher's own cleanup record before it changes a Simulator.
-  void maybeStopWarmSimulatorAsync(job).catch(err => {
-    childLogger.warn({ err }, 'Could not stop warm Simulator services.');
-  });
+  const warmSimulatorStopStartedAt = Date.now();
+  // Build-tools waits for the launcher's state file (disabled or forcedStopAttempted) before using a Simulator.
+  void maybeStopWarmSimulatorAsync(job).then(
+    stopped => {
+      if (stopped) {
+        logger.info(
+          {
+            buildId,
+            warmSimulatorStopOutcome: 'disabled',
+            warmSimulatorStopDurationMs: Date.now() - warmSimulatorStopStartedAt,
+          },
+          'Stopped warm Simulator services.'
+        );
+      }
+    },
+    (err: unknown) => {
+      const warmSimulatorStopDurationMs = Date.now() - warmSimulatorStopStartedAt;
+      const spawnError =
+        err && typeof err === 'object'
+          ? (err as { status?: number | null; signal?: string | null; stderr?: unknown })
+          : undefined;
+      const stderr = typeof spawnError?.stderr === 'string' ? spawnError.stderr : undefined;
+      const warning = stderr
+        ?.split('\n')
+        .find(line => line.startsWith('[WARM_SIMULATOR_CLEANUP_UNCONFIRMED] '));
+      const capturedError = err instanceof Error ? err : new Error(String(err));
+      if (warning) {
+        const message = `${warning} Attempting cold Simulator startup.`;
+        logger.warn(
+          {
+            buildId,
+            status: spawnError?.status,
+            warmSimulatorStopOutcome: 'forced_stop',
+            warmSimulatorStopDurationMs,
+          },
+          message
+        );
+        sentry.capture(message, {
+          level: 'warning',
+          tags: { warmSimulatorCleanup: 'unconfirmed' },
+          extras: {
+            buildId,
+            status: spawnError?.status,
+            warmSimulatorStopDurationMs,
+          },
+        });
+        return;
+      }
+      const message = 'Could not stop warm Simulator services.';
+      logger.warn(
+        {
+          buildId,
+          err: capturedError,
+          status: spawnError?.status,
+          signal: spawnError?.signal,
+          warmSimulatorStopOutcome: 'error',
+          warmSimulatorStopDurationMs,
+        },
+        message
+      );
+      sentry.capture(message, capturedError, {
+        level: 'warning',
+        tags: { warmSimulatorCleanup: 'error' },
+        extras: {
+          buildId,
+          status: spawnError?.status,
+          signal: spawnError?.signal,
+          warmSimulatorStopDurationMs,
+          ...(stderr ? { stderr: stderr.slice(-4_000) } : {}),
+        },
+      });
+    }
+  );
   await prepareRuntimeEnvironmentConfigFiles();
   const env = getBuildEnv({ job, projectId, metadata, buildId });
 

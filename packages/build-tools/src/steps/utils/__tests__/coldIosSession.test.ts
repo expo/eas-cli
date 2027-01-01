@@ -29,7 +29,10 @@ async function startServerAsync(signal?: AbortSignal) {
 }
 
 beforeEach(async () => {
-  jest.mocked(spawn).mockResolvedValue({ stdout: 'current-boot\n' } as never);
+  jest
+    .mocked(spawn)
+    .mockReset()
+    .mockResolvedValue({ stdout: 'current-boot\n' } as never);
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   await fs.mkdir('/tmp', { recursive: true });
   await fs.writeFile(STATE_FILE, JSON.stringify({ status: 'stopping' }));
@@ -54,4 +57,17 @@ it('does not start serve-sim when the job is cancelled while cleanup runs', asyn
   controller.abort(new Error('cancelled'));
   await expect(starting).rejects.toThrow('cancelled');
   expect(spawnDetached).not.toHaveBeenCalled();
+});
+
+it('starts a cold session once the launcher records an unclaimed forced stop', async () => {
+  const starting = startServerAsync();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  expect(spawnDetached).not.toHaveBeenCalled();
+  await fs.writeFile(
+    STATE_FILE,
+    JSON.stringify({ status: 'stopping', forcedStopAttempted: true, bootUuid: 'current-boot' })
+  );
+  await starting;
+  expect(spawnDetached).toHaveBeenCalledTimes(1);
+  expect(spawn).toHaveBeenCalledTimes(1);
 });
