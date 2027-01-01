@@ -98,6 +98,13 @@ export async function resolveEnvFromBuildProfileAsync<TJob extends BuildJob>(
   ctx: BuildContext<TJob>,
   { cwd }: { cwd: string }
 ): Promise<Env> {
+  return validateEnvs(await readBuildProfileAsync(ctx, { cwd }));
+}
+
+export async function readBuildProfileAsync(
+  ctx: { job: BuildJob; env: BuildStepEnv; logger: bunyan },
+  { cwd }: { cwd: string }
+): Promise<{ env?: unknown; autoIncrement?: unknown }> {
   const { cmd, args, extraEnv } = await resolveEasCommandPrefixAndEnvAsync();
   const { buildProfile } = ctx.job;
   assert(buildProfile, 'build profile is missing in a build from git-based integration.');
@@ -128,8 +135,7 @@ export async function resolveEnvFromBuildProfileAsync<TJob extends BuildJob>(
   }
   const stdout = spawnResult.stdout.toString();
   const parsed = JSON.parse(stdout);
-  const env = validateEnvs(parsed.buildProfile);
-  return env;
+  return parsed.buildProfile;
 }
 
 function validateEasBuildInternalResult<TJob extends BuildJob>({

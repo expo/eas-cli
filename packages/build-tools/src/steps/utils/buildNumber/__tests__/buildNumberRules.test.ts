@@ -28,29 +28,31 @@ describe('BUILD_NUMBER_FORMAT', () => {
 
 describe(resolveNextBuildNumber, () => {
   it.each([
-    { storedBuildNumber: undefined, projectBuildNumber: undefined, expected: '1' },
-    { storedBuildNumber: undefined, projectBuildNumber: '1', expected: '1' },
-    { storedBuildNumber: undefined, projectBuildNumber: '7', expected: '8' },
-    { storedBuildNumber: undefined, projectBuildNumber: '1.0', expected: '1.1' },
-    { storedBuildNumber: '1', projectBuildNumber: '1', expected: '2' },
-    { storedBuildNumber: '42', projectBuildNumber: undefined, expected: '43' },
-    { storedBuildNumber: '42', projectBuildNumber: '7', expected: '43' },
-    { storedBuildNumber: '42', projectBuildNumber: '42', expected: '43' },
-    { storedBuildNumber: '42', projectBuildNumber: '100', expected: '101' },
-    { storedBuildNumber: '9', projectBuildNumber: '10', expected: '11' },
-    { storedBuildNumber: '1.2.9', projectBuildNumber: '1.2.10', expected: '1.2.11' },
-    { storedBuildNumber: '1.3', projectBuildNumber: '1.2.10', expected: '1.4' },
-    { storedBuildNumber: '2', projectBuildNumber: '1.9.9', expected: '3' },
-    { storedBuildNumber: '1.2', projectBuildNumber: '1.2.0', expected: '1.3' },
+    { usedBuildNumbers: [], projectBuildNumber: undefined, expected: '1' },
+    { usedBuildNumbers: [], projectBuildNumber: '1', expected: '1' },
+    { usedBuildNumbers: [], projectBuildNumber: '7', expected: '8' },
+    { usedBuildNumbers: [], projectBuildNumber: '1.0', expected: '1.1' },
+    { usedBuildNumbers: ['1'], projectBuildNumber: undefined, expected: '2' },
+    { usedBuildNumbers: ['1'], projectBuildNumber: '1', expected: '2' },
+    { usedBuildNumbers: ['42'], projectBuildNumber: undefined, expected: '43' },
+    { usedBuildNumbers: ['42'], projectBuildNumber: '7', expected: '43' },
+    { usedBuildNumbers: ['42'], projectBuildNumber: '42', expected: '43' },
+    { usedBuildNumbers: ['42'], projectBuildNumber: '100', expected: '101' },
+    { usedBuildNumbers: ['42', '100'], projectBuildNumber: undefined, expected: '101' },
+    { usedBuildNumbers: ['9'], projectBuildNumber: '10', expected: '11' },
+    { usedBuildNumbers: ['1.2.9'], projectBuildNumber: '1.2.10', expected: '1.2.11' },
+    { usedBuildNumbers: ['1.3'], projectBuildNumber: '1.2.10', expected: '1.4' },
+    { usedBuildNumbers: ['2'], projectBuildNumber: '1.9.9', expected: '3' },
+    { usedBuildNumbers: ['1.2'], projectBuildNumber: '1.2.0', expected: '1.3' },
     {
-      storedBuildNumber: '9007199254740993',
+      usedBuildNumbers: ['9007199254740993'],
       projectBuildNumber: '1',
       expected: '9007199254740994',
     },
   ])(
-    'gives $expected when EAS stores $storedBuildNumber and the project has $projectBuildNumber',
-    ({ storedBuildNumber, projectBuildNumber, expected }) => {
-      expect(resolveNextBuildNumber({ storedBuildNumber, projectBuildNumber })).toBe(expected);
+    'gives $expected when $usedBuildNumbers are used and the project has $projectBuildNumber',
+    ({ usedBuildNumbers, projectBuildNumber, expected }) => {
+      expect(resolveNextBuildNumber({ usedBuildNumbers, projectBuildNumber })).toBe(expected);
     }
   );
 });

@@ -38,21 +38,15 @@ export function createSetXcodeBuildNumberBuildFunction(): BuildFunction {
       }),
     ],
     fn: async ({ logger }, { inputs, env }) => {
-      const buildNumber = inputs.build_number.value as string;
-      const targets = XcodeTargetsWithBundleIdentifierZ.parse(inputs.targets.value);
-
       await writeBuildNumberAsync({
         xcodeprojPath: inputs.xcodeproj_path.value as string,
         buildConfiguration: inputs.build_configuration.value as string,
-        targets,
+        targets: XcodeTargetsWithBundleIdentifierZ.parse(inputs.targets.value),
         editableInfoPlistPaths: z.array(z.string()).parse(inputs.editable_info_plist_paths.value),
-        buildNumber,
+        buildNumber: inputs.build_number.value as string,
         env,
         logger,
       });
-      logger.info(
-        `Set the build number to ${buildNumber} for ${targets.map(({ name }) => `"${name}"`).join(', ')}.`
-      );
     },
   });
 }

@@ -67,6 +67,20 @@ export function getGradleShellCommand({
   return `${oomScoreAdjPrefix}exec ./gradlew ${gradleCommand} --profile ${verboseFlag}`;
 }
 
+export function resolveBuilderGradleCommand({
+  gradleCommand,
+  distribution,
+  credentials,
+}: Pick<Android.Job, 'gradleCommand' | 'distribution' | 'credentials'>): string {
+  if (gradleCommand) {
+    return gradleCommand;
+  }
+  if (distribution === 'store') {
+    return 'bundleRelease';
+  }
+  return credentials === 'remote' ? 'assembleRelease' : 'assembleDebug';
+}
+
 export function resolveGradleCommand(job: Android.Job, command?: string): string {
   if (command) {
     return command;

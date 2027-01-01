@@ -10,25 +10,34 @@ import {
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { z } from 'zod';
 
 import {
   GRADLE_VERSIONS_REPORT_DIRECTORY_ENV,
   GradleReadVersionsInitScript,
 } from '../../../templates/GradleReadVersionsInitScript';
 import { runGradleCommand } from '../../utils/android/gradle';
-import { GradleVariant, GradleVariantZ } from '../../utils/android/gradleVariants';
+import {
+  GradleVariant,
+  PackagedVariant,
+  PackagedVariantZ,
+} from '../../utils/android/gradleVariants';
 import { ensureGradleWrapperAsync } from '../../utils/android/gradleWrapper';
 import { ProjectLocation, locateProjectInWorkingDirectory } from '../../utils/projectDirectory';
 
 const STEP_NAME = 'Read the versions of the Gradle project';
 
-const PackagedVariantZ = GradleVariantZ.extend({
-  applicationId: z.string().nullable(),
-  versionName: z.string().nullable(),
-  versionCodes: z.array(z.number().nullable()),
-});
-export type PackagedVariant = z.output<typeof PackagedVariantZ>;
+export interface DryRunTexts {
+  stepName: string;
+  reason: string;
+  alternative: string;
+  flutterAdvice?: string;
+}
+
+const TEXTS: DryRunTexts = {
+  stepName: STEP_NAME,
+  reason: 'With "auto_increment"',
+  alternative: 'set "auto_increment: false" to build with the version code of the project',
+};
 
 export function createReadGradleVersionsBuildFunction(): BuildFunction {
   return new BuildFunction({
@@ -58,12 +67,17 @@ export function createReadGradleVersionsBuildFunction(): BuildFunction {
       const { logger } = stepsCtx;
       const packagedVariants = await dryRunGradleAsync(locateProjectInWorkingDirectory(stepsCtx), {
         gradleCommand: inputs.command.value as string,
+        texts: TEXTS,
         env,
         logger,
       });
       const { applicationIdentifier, buildNumber, appVersion } = resolveSingleApplication(
         packagedVariants,
-        { expectedIdentifier: inputs.expected_identifier.value as string | undefined, logger }
+        {
+          expectedIdentifier: inputs.expected_identifier.value as string | undefined,
+          alternative: TEXTS.alternative,
+          logger,
+        }
       );
 
       outputs.application_identifier.set(applicationIdentifier);
@@ -79,9 +93,14 @@ export function createReadGradleVersionsBuildFunction(): BuildFunction {
 
 export async function dryRunGradleAsync(
   location: ProjectLocation,
-  { gradleCommand, env, logger }: { gradleCommand: string; env: BuildStepEnv; logger: bunyan }
+  {
+    gradleCommand,
+    texts: { stepName, reason, alternative, flutterAdvice },
+    env,
+    logger,
+  }: { gradleCommand: string; texts: DryRunTexts; env: BuildStepEnv; logger: bunyan }
 ): Promise<PackagedVariant[]> {
-  await ensureGradleWrapperAsync(location, logger);
+  await ensureGradleWrapperAsync(location, { flutterAdvice, logger });
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gradle-versions-'));
   const initScriptPath = path.join(directory, 'read-versions.init.gradle');
   const reportDirectory = path.join(directory, 'report');
@@ -106,7 +125,7 @@ export async function dryRunGradleAsync(
   } catch (err) {
     throw new UserError(
       'GRADLE_VERSIONS_READ_FAILED',
-      `EAS could not read the version code of the project, because the Gradle run that reads it failed. With "auto_increment", EAS first runs the Gradle command with "--dry-run" to find the application that the build packages. The errors are in the "${STEP_NAME}" step: Gradle prints the cause after "What went wrong". To build with the version code of the project, set "auto_increment: false".`,
+      `EAS could not read the application ID and the version code of the project, because the Gradle run that reads them failed. ${reason}, EAS first runs the Gradle command with "--dry-run" to find the application that the build packages. The errors are in the "${stepName}" step: Gradle prints the cause after "What went wrong". Fix that cause, or ${alternative}.`,
       { cause: err }
     );
   }
@@ -115,7 +134,7 @@ export async function dryRunGradleAsync(
   if (variants.length === 0) {
     throw new UserError(
       'GRADLE_NO_APPLICATION_VARIANT',
-      'EAS found no application that the Gradle command packages, so it cannot set the version code. With "auto_increment", the command must run a task of the Android Gradle plugin that packages an application, such as "assembleRelease" or "bundleRelease". Check "gradle_command", or set "auto_increment: false" to build with the version code of the project.'
+      `EAS found no application that the Gradle command packages. ${reason}, the command must run a task of the Android Gradle plugin that packages an application, such as "assembleRelease" or "bundleRelease". Check "gradle_command", or ${alternative}.`
     );
   }
   return variants;
@@ -123,7 +142,11 @@ export async function dryRunGradleAsync(
 
 export function resolveSingleApplication(
   variants: PackagedVariant[],
-  { expectedIdentifier, logger }: { expectedIdentifier?: string; logger: bunyan }
+  {
+    expectedIdentifier,
+    alternative,
+    logger,
+  }: { expectedIdentifier?: string; alternative: string; logger: bunyan }
 ): { applicationIdentifier: string; buildNumber: string; appVersion?: string } {
   const readableVariants = variants.map(({ applicationId, versionCodes, ...variant }) => {
     const readableVersionCodes = versionCodes.filter(versionCode => versionCode !== null);
@@ -134,7 +157,7 @@ export function resolveSingleApplication(
           : ['version code', 'versionCode'];
       throw new UserError(
         'GRADLE_VERSIONS_NOT_AVAILABLE',
-        `The variant "${variant.variant}" of the project "${variant.projectPath}" has no ${missingValue} before the build runs, so EAS cannot assign the next build number. Declare it in the Gradle build files, such as "${gradleProperty}" in "defaultConfig", or set "auto_increment: false" to build with the version code of the project.`
+        `The variant "${variant.variant}" of the project "${variant.projectPath}" has no ${missingValue} before the build runs, so EAS cannot assign the next build number. Declare it in the Gradle build files, such as "${gradleProperty}" in "defaultConfig", or ${alternative}.`
       );
     }
     return { ...variant, applicationId, versionCodes: readableVersionCodes };
@@ -177,10 +200,9 @@ export function resolveSingleApplication(
   return {
     applicationIdentifier,
     buildNumber: String(Math.max(...readableVariants.flatMap(({ versionCodes }) => versionCodes))),
-    appVersion:
-      readableVariants
-        .map(({ versionName }) => versionName)
-        .find(versionName => versionName !== null) ?? undefined,
+    appVersion: readableVariants
+      .map(({ versionName }) => versionName)
+      .find(versionName => versionName !== null),
   };
 }
 

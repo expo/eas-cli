@@ -116,6 +116,9 @@ export async function writeBuildNumberAsync({
       }
     }),
   ]);
+  logger.info(
+    `Set the build number to ${buildNumber} for ${targets.map(({ name }) => `"${name}"`).join(', ')}.`
+  );
 }
 
 // Xcode 27.2 reads a boolean build setting as true when its first character is y, Y, t, T or 1 to 9.

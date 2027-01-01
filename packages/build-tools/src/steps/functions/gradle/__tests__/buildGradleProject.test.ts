@@ -158,7 +158,7 @@ describe(createBuildGradleProjectBuildFunction, () => {
     await expect(promise).rejects.toMatchObject({
       errorCode: 'GRADLE_WRAPPER_NOT_FOUND',
       message:
-        'Found no Gradle wrapper script ("gradlew") in "/android" (a path from the repository root). EAS builds the project with its Gradle wrapper. Check that "gradlew" is committed. "project_directory" is read from the app\'s base directory, which is "/". Set "project_directory" to a path relative to the base directory, or to a path from the repository root that starts with "/".',
+        'Found no Gradle wrapper script ("gradlew") in "/android" (a path from the repository root). EAS builds the project with its Gradle wrapper. Check that "gradlew" is committed. "project_directory" is read from the app\'s base directory, which is "/". Set "project_directory" to a path relative to the base directory, or to a path from the repository root that starts with "/". In a Flutter project, run "flutter build" before the Gradle build, because it creates the script.',
     });
     expect(runGradleCommand).not.toHaveBeenCalled();
   });

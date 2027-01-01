@@ -1,3 +1,4 @@
+import { BuildMode } from '@expo/eas-build-job';
 import { BuildFunction } from '@expo/steps';
 
 import { calculateEASUpdateRuntimeVersionFunction } from './functions/calculateEASUpdateRuntimeVersion';
@@ -36,6 +37,7 @@ import { createReadPackageJsonBuildFunction } from './functions/readPackageJson'
 import { createRepackBuildFunction } from './functions/repack';
 import { createReportMaestroTestResultsFunction } from './functions/reportMaestroTestResults';
 import { createUpdateResolvedVersionBuildFunction } from './functions/updateResolvedVersion';
+import { createReserveBuildNumberBuildFunction } from './functions/reserveBuildNumber';
 import { resolveAppleTeamIdFromCredentialsFunction } from './functions/resolveAppleTeamIdFromCredentials';
 import { createResolveBuildConfigBuildFunction } from './functions/resolveBuildConfig';
 import {
@@ -52,6 +54,7 @@ import { createRolloutPosthogFlagFunction } from './functions/rolloutPosthogFlag
 import { createRunAgentBuildFunction } from './functions/runAgent';
 import { createSaveCacheFunction } from './functions/saveCache';
 import { createSendSlackMessageFunction } from './functions/sendSlackMessage';
+import { createSetBuildNumberBuildFunction } from './functions/setBuildNumber';
 import { createStartAgentDeviceSessionBuildFunction } from './functions/startAgentDeviceSession';
 import { createStartAimBuildFunction } from './functions/startAim';
 import { createStartAndroidEmulatorBuildFunction } from './functions/startAndroidEmulator';
@@ -181,6 +184,15 @@ export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
         createGetCredentialsForBuildTriggeredByGithubIntegration(ctx),
       ]
     );
+
+    const isRepackJob = ctx.job.mode === BuildMode.REPACK;
+    const runsCustomBuildConfig = !ctx.job.steps && Boolean(ctx.job.customBuildConfig);
+    if (!isRepackJob && !runsCustomBuildConfig) {
+      functions.push(
+        createReserveBuildNumberBuildFunction(ctx),
+        createSetBuildNumberBuildFunction(ctx)
+      );
+    }
   }
 
   return functions;

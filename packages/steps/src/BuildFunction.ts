@@ -54,6 +54,7 @@ export class BuildFunction {
   public readonly customFunctionModulePath?: string;
   public readonly fn?: BuildStepFunction;
   public readonly shell?: string;
+  public readonly rejectsUnknownInputs?: boolean;
   public readonly __metricsId?: string;
   // The hook anchor this function declares itself as (the `__metricsId`
   // pattern). Registry-typed, so an unregistered anchor is a compile error;
@@ -72,6 +73,7 @@ export class BuildFunction {
     fn,
     customFunctionModulePath,
     shell,
+    rejectsUnknownInputs,
     __metricsId,
     __hookId,
   }: {
@@ -85,6 +87,7 @@ export class BuildFunction {
     customFunctionModulePath?: string;
     fn?: BuildStepFunction;
     shell?: string;
+    rejectsUnknownInputs?: boolean;
     __metricsId?: string;
     __hookId?: HookAnchorId;
   }) {
@@ -112,6 +115,7 @@ export class BuildFunction {
     this.command = command;
     this.fn = fn;
     this.shell = shell;
+    this.rejectsUnknownInputs = rejectsUnknownInputs;
     this.customFunctionModulePath = customFunctionModulePath;
     this.__metricsId = __metricsId;
     this.__hookId = __hookId;
@@ -176,6 +180,12 @@ export class BuildFunction {
       }
       return input;
     });
+    if (this.rejectsUnknownInputs) {
+      this.assertInputsAreKnown(
+        Object.keys(callInputs),
+        (inputs ?? []).map(input => input.id)
+      );
+    }
     const outputs = this.outputProviders?.map(outputProvider => outputProvider(ctx, buildStepId));
 
     return new BuildStep(ctx, {
@@ -203,5 +213,20 @@ export class BuildFunction {
       // (parse-time or a future runtime scan) to find.
       __hookId: compositeFunctionScope === undefined ? this.__hookId : undefined,
     });
+  }
+
+  private assertInputsAreKnown(callInputIds: string[], knownInputIds: string[]): void {
+    const unknownInputIds = callInputIds.filter(id => !knownInputIds.includes(id));
+    if (unknownInputIds.length === 0) {
+      return;
+    }
+    const unknownInputs = unknownInputIds.map(id => `"${id}"`).join(', ');
+    const problem =
+      knownInputIds.length === 0
+        ? `"${this.getFullId()}" has no inputs, so remove ${unknownInputs} from "with".`
+        : `"${this.getFullId()}" has no input ${unknownInputs}. Its inputs are: ${knownInputIds.join(', ')}. Check the spelling.`;
+    throw new BuildConfigError(
+      `${problem} A setting of the whole job belongs in the job or in eas.json, not in a step.`
+    );
   }
 }

@@ -1,6 +1,7 @@
 import { BuildTrigger, Ios, Metadata } from '@expo/eas-build-job';
 import { StepMetric } from '@expo/steps';
 
+import { createTestBuildContext } from './utils/context';
 import { createTestIosJob } from './utils/job';
 import { createMockLogger } from './utils/logger';
 import { BuildContext } from '../context';
@@ -51,6 +52,20 @@ describe(CustomBuildContext, () => {
     expect(customContext.job.workflowInterpolationContext).toStrictEqual({
       foo: 'bar',
     });
+  });
+
+  it('should keep the steps of the job when updateJobInformation is called', () => {
+    const steps = [{ run: 'echo hello' }];
+    const customContext = new CustomBuildContext(
+      createTestBuildContext<Ios.Job>({
+        ...createTestIosJob({ triggeredBy: BuildTrigger.GIT_BASED_INTEGRATION }),
+        steps,
+      })
+    );
+
+    customContext.updateJobInformation(createTestIosJob(), {});
+
+    expect(customContext.job.steps).toEqual(steps);
   });
 
   describe('reportStepMetric', () => {

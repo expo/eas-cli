@@ -6,6 +6,7 @@ import {
   passThroughFunction,
 } from './StepsConfigParser-composite-functions-test-utils';
 import { getErrorAsync } from './utils/error';
+import { BuildFunction } from '../BuildFunction';
 import { BuildConfigError, BuildStepRuntimeError } from '../errors';
 
 describe('StepsConfigParser local composite functions', () => {
@@ -53,6 +54,27 @@ describe('StepsConfigParser local composite functions', () => {
       expect(
         workflow.buildSteps.find(s => s.id === 'setup__inner')?.getOutputValueByName('out')
       ).toBe('');
+    });
+
+    it('rejects at parse time an unknown input of a function that accepts only its own inputs', async () => {
+      const error = await getErrorAsync<BuildConfigError>(() =>
+        parseCompositeFunctions({
+          catalog: {
+            [SETUP]: { runs: { steps: [{ uses: 'test/strict', with: { valeu: 'hi' } }] } },
+          },
+          steps: [{ uses: SETUP, id: 'setup' }],
+          externalFunctions: [
+            new BuildFunction({
+              namespace: 'test',
+              id: 'strict',
+              rejectsUnknownInputs: true,
+              fn: jest.fn(),
+            }),
+          ],
+        })
+      );
+      expect(error).toBeInstanceOf(BuildConfigError);
+      expect(error.message).toMatch(/"test\/strict" has no inputs, so remove "valeu" from "with"/);
     });
 
     it.each([
