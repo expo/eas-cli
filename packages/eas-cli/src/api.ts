@@ -7,6 +7,10 @@ interface RequestOptions {
   body: JSONValue;
 }
 
+interface GetRequestOptions {
+  signal?: AbortSignal;
+}
+
 export class ApiV2Client {
   constructor(
     private readonly authInfo: {
@@ -27,8 +31,11 @@ export class ApiV2Client {
     return await this.requestAsync(path, { method: 'DELETE' });
   }
 
-  public async getAsync(path: string): Promise<any> {
-    return await this.requestAsync(path, { method: 'GET' });
+  public async getAsync(path: string, options?: GetRequestOptions): Promise<any> {
+    return await this.requestAsync(path, {
+      method: 'GET',
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
   }
 
   private getAuthHeaders(): Record<string, string> {
@@ -58,17 +65,21 @@ export class ApiV2Client {
     }
   }
 
-  private static async handleApiErrorAsync(err: any): Promise<void> {
+  private static async handleApiErrorAsync(err: any): Promise<never> {
     if (err instanceof RequestError) {
+      const responseText = await err.response.text();
       let result: { [key: string]: any };
       try {
-        result = (await err.response.json()) as { [key: string]: any };
+        result = JSON.parse(responseText) as { [key: string]: any };
       } catch {
-        throw new Error(`Malformed api response: ${await err.response.text()}`);
+        throw Object.assign(new Error(`Malformed api response: ${responseText}`), {
+          httpStatus: err.response.status,
+        });
       }
       if (result.errors?.length) {
-        throw new ApiV2Error(result.errors[0]);
+        throw new ApiV2Error(result.errors[0], err.response.status);
       }
+      throw err;
     } else {
       throw err;
     }
