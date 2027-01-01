@@ -1,10 +1,9 @@
 import chalk from 'chalk';
-import fs from 'fs-extra';
 
 import { AndroidAppBuildCredentialsFragment } from '../../../graphql/generated';
 import Log from '../../../log';
 import { confirmAsync } from '../../../prompts';
-import { maybeRenameExistingFileAsync } from '../../../utils/files';
+import { saveCredentialsFileAsync } from '../../../utils/files';
 import { CredentialsContext } from '../../context';
 import { AppLookupParams, formatProjectFullName } from '../api/GraphqlClient';
 import { displayAndroidKeystore } from '../utils/printCredentials';
@@ -18,16 +17,17 @@ interface DownloadKeystoreOptions {
 export class DownloadKeystore {
   constructor(private readonly options: DownloadKeystoreOptions) {}
 
+  /** Returns the absolute path of the new file, or `null` if the build credentials have no keystore. */
   public async runAsync(
     ctx: CredentialsContext,
     buildCredentials: AndroidAppBuildCredentialsFragment
-  ): Promise<void> {
+  ): Promise<string | null> {
     const keystore = buildCredentials.androidKeystore;
     if (!keystore) {
       Log.warn(
         `There is no valid Keystore defined for build credentials: ${buildCredentials.name}`
       );
-      return;
+      return null;
     }
 
     let displaySensitiveInformation = this.options?.displaySensitiveInformation;
@@ -39,10 +39,8 @@ export class DownloadKeystore {
     const projectFullName = formatProjectFullName(this.options.app);
     const keystorePath = this.options?.outputPath ?? `${projectFullName.replace('/', '__')}.jks`;
 
-    await maybeRenameExistingFileAsync(ctx.projectDir, keystorePath);
-
     Log.log(`Saving Keystore to ${keystorePath}`);
-    await fs.writeFile(keystorePath, keystore.keystore, 'base64');
+    const absolutePath = await saveCredentialsFileAsync(keystorePath, keystore.keystore);
 
     // non-sensitive information
     displayAndroidKeystore(keystore);
@@ -58,6 +56,7 @@ export class DownloadKeystore {
       `);
     }
     Log.newLine();
+    return absolutePath;
   }
 }
 
