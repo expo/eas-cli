@@ -51,9 +51,17 @@ describe(resolveWorkflowRunGitInput, () => {
     ).toEqual({ branch: 'main', commitHash });
   });
 
-  it.each(['1234567', 'main'])('rejects the commit hash %j', badCommitHash => {
+  it('accepts the commit hash of a SHA-256 repository', () => {
+    const sha256CommitHash = 'a1'.repeat(32);
+    expect(resolveWorkflowRunGitInput({ branch: 'main', commitHash: sha256CommitHash })).toEqual({
+      branch: 'main',
+      commitHash: sha256CommitHash,
+    });
+  });
+
+  it.each(['1234567', 'main', 'a'.repeat(63)])('rejects the commit hash %j', badCommitHash => {
     expect(() => resolveWorkflowRunGitInput({ branch: 'main', commitHash: badCommitHash })).toThrow(
-      '--git-commit-hash must be the full 40-character commit SHA'
+      '--git-commit-hash must be the full commit SHA (40 characters, or 64 in SHA-256 repositories)'
     );
   });
 });

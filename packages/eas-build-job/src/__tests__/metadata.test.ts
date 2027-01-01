@@ -59,6 +59,16 @@ describe('MetadataSchema', () => {
     });
   });
 
+  test.each([40, 64])('accepts a git commit hash of %d characters', length => {
+    const { error } = MetadataSchema.validate({ gitCommitHash: 'a1'.repeat(length / 2) });
+    expect(error).toBeUndefined();
+  });
+
+  test.each([39, 41, 63, 65])('rejects a git commit hash of %d characters', length => {
+    const { error } = MetadataSchema.validate({ gitCommitHash: 'a'.repeat(length) });
+    expect(error?.message).toContain('fails to match the full Git commit hash pattern');
+  });
+
   test('invalid metadata', () => {
     const metadata = {
       appName: 'testapp',
@@ -90,7 +100,7 @@ describe('MetadataSchema', () => {
       abortEarly: false,
     });
     expect(error?.message).toEqual(
-      '"credentialsSource" must be one of [local, remote]. "gitCommitHash" length must be 40 characters long. "gitCommitHash" must only contain hexadecimal characters. "gitCommitMessage" length must be less than or equal to 4096 characters long. "message" length must be less than or equal to 1024 characters long'
+      '"credentialsSource" must be one of [local, remote]. "gitCommitHash" with value "inv4lid-h@sh" fails to match the full Git commit hash pattern. "gitCommitMessage" length must be less than or equal to 4096 characters long. "message" length must be less than or equal to 1024 characters long'
     );
   });
 

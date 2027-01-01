@@ -9,7 +9,7 @@ import {
 } from '../../graphql/generated';
 import { AppQuery } from '../../graphql/queries/AppQuery';
 
-const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
 // Insights only cover finished runs, so the other run statuses would never match.
 export const INSIGHTS_RUN_STATUSES = [
@@ -35,7 +35,7 @@ export const WorkflowsInsightsSharedFilterFlags = {
   }),
   'git-ref': Flags.string({
     description:
-      'Only include runs requested for this git ref, for example main or refs/heads/main, or for the full 40-character commit SHA that eas workflow:run recorded.',
+      'Only include runs requested for this git ref, for example main or refs/heads/main, or for the full commit SHA that eas workflow:run recorded.',
   }),
 };
 

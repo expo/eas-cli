@@ -178,6 +178,9 @@ export type Metadata = {
   builder?: Builder;
 };
 
+// Commit hashes have 40 characters in SHA-1 repositories and 64 in SHA-256 repositories.
+const GIT_COMMIT_HASH_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
 export const MetadataSchema = Joi.object({
   trackingContext: Joi.object().pattern(Joi.string(), [Joi.string(), Joi.number(), Joi.boolean()]),
   appVersion: Joi.string(),
@@ -195,7 +198,7 @@ export const MetadataSchema = Joi.object({
   appName: Joi.string(),
   appIdentifier: Joi.string(),
   buildProfile: Joi.string(),
-  gitCommitHash: Joi.string().length(40).hex(),
+  gitCommitHash: Joi.string().pattern(GIT_COMMIT_HASH_REGEX, 'full Git commit hash'),
   gitCommitMessage: Joi.string().max(4096),
   isGitWorkingTreeDirty: Joi.boolean(),
   username: Joi.string(),
