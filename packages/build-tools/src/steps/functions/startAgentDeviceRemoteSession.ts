@@ -12,12 +12,14 @@ import { type DeviceSessionHost, startDeviceSessionHostAsync } from '../utils/de
 import { createWarmDeviceSessionServer } from '../utils/warmDeviceSessionHost';
 import { type WarmIosSession } from '../utils/warmIosSession';
 import { Sentry } from '../../sentry';
+import { getAgentDeviceReplayPlugins } from '../../utils/agentDeviceReplay';
 import {
   PackageManager,
   resolveConfiguredPackageManager,
   resolvePackageAdd,
   resolvePackageInstall,
 } from '../../utils/packageManager';
+import { killProcessGroup } from '../../utils/processes';
 import { pollAgentDeviceArtifactsForUploadAsync } from '../utils/agentDeviceArtifacts';
 import { createScreenshotThumbnails } from '../utils/deviceRunSessionScreenshotThumbnails';
 import { type parseNetworkCaptureInputs } from '../utils/networkCaptureFields';
@@ -428,17 +430,42 @@ export async function startAgentDeviceDaemonAsync({
     logger.info(`Installing ${packageSpec} with ${add.command}.`);
     await spawn(add.command, add.args, { cwd: installDir, env, logger, signal });
 
-    const daemonPath = getInstalledAgentDeviceDaemonPath(installDir);
+    const packageDir = path.join(installDir, 'node_modules', AGENT_DEVICE_PACKAGE_NAME);
+    const daemonPath = path.join(packageDir, 'dist/src/internal/daemon.js');
     if (!fs.existsSync(daemonPath)) {
       throw new SystemError(`Expected agent-device daemon entry at ${daemonPath}.`);
     }
 
+    // Tags and ranges can move. Use the release that the package manager actually installed.
+    const { version }: { version: string } = JSON.parse(
+      await fs.promises.readFile(path.join(packageDir, 'package.json'), 'utf8')
+    );
+    const daemonEnv: BuildStepEnv = { ...env, ...AGENT_DEVICE_DAEMON_ENV };
+    const plugins = getAgentDeviceReplayPlugins(version);
+    if (plugins.length) {
+      // The daemon reads this store at startup. Keep it separate from daemon.json and event logs.
+      daemonEnv.AGENT_DEVICE_HOME = path.join(installDir, 'home');
+      // Both installs update one managed store, so run them in order.
+      for (const { name, backend } of plugins) {
+        signal?.throwIfAborted();
+        const spec = `${name}@${version}`;
+        try {
+          await installReplayPluginAsync(installDir, packageDir, spec, daemonEnv, signal);
+        } catch {
+          signal?.throwIfAborted();
+          // An optional backend failure should not replace a working daemon with a git build.
+          logger.warn(
+            `Could not install ${spec}. The ${backend} replay backend may be unavailable.`
+          );
+        }
+      }
+    }
     signal?.throwIfAborted();
     logger.info(`Launching daemon from ${daemonPath} after ${add.command} install.`);
     const daemonProcess = spawnDetached({
       command: 'node',
       args: [daemonPath],
-      env: { ...env, ...AGENT_DEVICE_DAEMON_ENV },
+      env: daemonEnv,
       logger,
       secrets,
     });
@@ -612,16 +639,32 @@ function createAgentDevicePackageSpec(packageVersion: string | undefined): strin
   return `${AGENT_DEVICE_PACKAGE_NAME}@${versionSpec}`;
 }
 
-function getInstalledAgentDeviceDaemonPath(installDir: string): string {
-  return path.join(
-    installDir,
-    'node_modules',
-    AGENT_DEVICE_PACKAGE_NAME,
-    'dist',
-    'src',
-    'internal',
-    'daemon.js'
-  );
+async function installReplayPluginAsync(
+  installDir: string,
+  packageDir: string,
+  spec: string,
+  env: BuildStepEnv,
+  signal?: AbortSignal
+): Promise<void> {
+  const timeout = AbortSignal.timeout(30_000);
+  const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  stop.throwIfAborted();
+  const cli = path.join(packageDir, 'bin/agent-device.mjs');
+  const task = spawn('node', [cli, 'plugins', 'add', spec, '--json'], {
+    cwd: installDir,
+    env,
+    stdio: 'pipe',
+    detached: true,
+  });
+  // The plugin CLI starts npm. Stop both before removing the temporary install.
+  const abort = (): void => killProcessGroup(task.child, 'SIGKILL');
+  stop.addEventListener('abort', abort, { once: true });
+  try {
+    await task;
+    stop.throwIfAborted();
+  } finally {
+    stop.removeEventListener('abort', abort);
+  }
 }
 
 function parseDaemonInfo(raw: string): { port: number; token: string } {
