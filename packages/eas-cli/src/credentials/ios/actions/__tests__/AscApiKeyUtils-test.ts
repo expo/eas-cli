@@ -1,4 +1,4 @@
-import { UserRole } from '@expo/apple-utils';
+import { AccessForbiddenError, InternalServerError, UserRole } from '@expo/apple-utils';
 import fs from 'fs-extra';
 
 import { AppStoreConnectApiKeyQuery } from '../../../../graphql/queries/AppStoreConnectApiKeyQuery';
@@ -175,6 +175,56 @@ describe(promptForAscApiKeyPathAsync, () => {
     expect(getCredentialsFromUserAsync).toHaveBeenCalledTimes(1); // keyId only
     expect(getAscApiKeyAsync).not.toHaveBeenCalled(); // no issuer detection
   });
+  it('prompts for issuerId when the Apple ID is not allowed to view API keys', async () => {
+    jest.mocked(selectAsync).mockResolvedValueOnce(false); // team key
+    jest.mocked(promptAsync).mockImplementationOnce(async () => ({
+      keyP8Path: '/asc-api-key.p8',
+    }));
+    jest
+      .mocked(getCredentialsFromUserAsync)
+      .mockResolvedValueOnce({ keyId: 'test-key-id' })
+      .mockResolvedValueOnce({ issuerId: 'test-issuer-id' });
+    const ctx = createCtxMock({
+      nonInteractive: false,
+      appStore: {
+        ...getAppstoreMock(),
+        authCtx: testAuthCtx,
+        getAscApiKeyAsync: jest.fn(async () => {
+          throw new AccessForbiddenError({ status: 403, data: {} });
+        }),
+      },
+    });
+    const ascApiKeyPath = await promptForAscApiKeyPathAsync(
+      ctx,
+      AppStoreApiKeyPurpose.SUBMISSION_SERVICE
+    );
+    expect(ascApiKeyPath).toEqual({
+      keyId: 'test-key-id',
+      issuerId: 'test-issuer-id',
+      keyP8Path: '/asc-api-key.p8',
+    });
+    expect(getCredentialsFromUserAsync).toHaveBeenCalledTimes(2); // keyId, issuerId
+  });
+  it('rethrows other errors while detecting issuerId', async () => {
+    jest.mocked(selectAsync).mockResolvedValueOnce(false); // team key
+    jest.mocked(promptAsync).mockImplementationOnce(async () => ({
+      keyP8Path: '/asc-api-key.p8',
+    }));
+    jest.mocked(getCredentialsFromUserAsync).mockResolvedValueOnce({ keyId: 'test-key-id' });
+    const ctx = createCtxMock({
+      nonInteractive: false,
+      appStore: {
+        ...getAppstoreMock(),
+        authCtx: testAuthCtx,
+        getAscApiKeyAsync: jest.fn(async () => {
+          throw new InternalServerError({ status: 500, data: {} });
+        }),
+      },
+    });
+    await expect(
+      promptForAscApiKeyPathAsync(ctx, AppStoreApiKeyPurpose.SUBMISSION_SERVICE)
+    ).rejects.toBeInstanceOf(InternalServerError);
+  });
   it('does not ask the key type outside the submission flow', async () => {
     jest.mocked(promptAsync).mockImplementationOnce(async () => ({
       keyP8Path: '/asc-api-key.p8',
@@ -281,6 +331,37 @@ describe(provideOrGenerateAscApiKeyAsync, () => {
     });
     expect(selectAsync).not.toHaveBeenCalled();
     expect(createAscApiKeyAsync).not.toHaveBeenCalled();
+  });
+
+  it('uses a user-provided key when the Apple ID is not allowed to validate it', async () => {
+    jest.mocked(shouldAutoGenerateCredentialsAsync).mockResolvedValue(false);
+    jest.mocked(selectAsync).mockResolvedValueOnce(false); // team key
+    jest.mocked(promptAsync).mockResolvedValue({ keyP8Path: '/asc-api-key.p8' });
+    jest
+      .mocked(getCredentialsFromUserAsync)
+      .mockResolvedValueOnce({ keyId: 'test-key-id' })
+      .mockResolvedValueOnce({ issuerId: 'test-issuer-id' });
+
+    const getAscApiKeyAsync = jest.fn(async () => {
+      throw new AccessForbiddenError({ status: 403, data: {} });
+    });
+    const ctx = createCtxMock({
+      nonInteractive: false,
+      appStore: {
+        ...getAppstoreMock(),
+        authCtx: testAuthCtx,
+        getAscApiKeyAsync,
+      },
+    });
+
+    const result = await provideOrGenerateAscApiKeyAsync(
+      ctx,
+      AppStoreApiKeyPurpose.SUBMISSION_SERVICE
+    );
+
+    expect(result).toMatchObject({ keyId: 'test-key-id', issuerId: 'test-issuer-id' });
+    expect(getAscApiKeyAsync).toHaveBeenCalledTimes(2); // issuerId, validation
+    expect(confirmAsync).not.toHaveBeenCalled();
   });
 
   it('accepts a user-provided individual key without validating it on Apple servers', async () => {
