@@ -1,3 +1,4 @@
+import { EasCommandError } from '../../../commandUtils/errors';
 import { AccountFragment, GoogleServiceAccountKeyFragment } from '../../../graphql/generated';
 import Log from '../../../log';
 import { CredentialsContext } from '../../context';
@@ -22,4 +23,24 @@ export class UseExistingGoogleServiceAccountKey {
     }
     return await selectGoogleServiceAccountKeyAsync(gsaKeyFragments);
   }
+}
+
+/** Returns all keys of the account that have this private key ID. Each upload of a key adds one. */
+export async function getGoogleServiceAccountKeysByPrivateKeyIdAsync(
+  ctx: CredentialsContext,
+  account: AccountFragment,
+  privateKeyId: string
+): Promise<GoogleServiceAccountKeyFragment[]> {
+  const keys = await ctx.android.getGoogleServiceAccountKeysForAccountAsync(
+    ctx.graphqlClient,
+    account
+  );
+  const matches = keys.filter(key => key.privateKeyIdentifier === privateKeyId);
+  if (matches.length === 0) {
+    const privateKeyIds = [...new Set(keys.map(key => key.privateKeyIdentifier))].join(', ');
+    throw new EasCommandError(
+      `The account ${account.name} has no Google Service Account Key with the private key ID "${privateKeyId}". Available IDs: ${privateKeyIds || 'none'}.`
+    );
+  }
+  return matches;
 }
