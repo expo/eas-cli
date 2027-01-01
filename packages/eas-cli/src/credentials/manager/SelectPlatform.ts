@@ -1,3 +1,4 @@
+import { ManageOptions } from './HelperActions';
 import { ManageAndroid } from './ManageAndroid';
 import { ManageIos } from './ManageIos';
 import { Analytics } from '../../analytics/AnalyticsManager';
@@ -16,7 +17,8 @@ export class SelectPlatform {
     public readonly analytics: Analytics,
     public readonly projectInfo: CredentialsContextProjectInfo | null,
     public readonly getDynamicPrivateProjectConfigAsync: DynamicConfigContextFn,
-    private readonly flagPlatform?: string
+    private readonly flagPlatform?: string,
+    private readonly options: ManageOptions = {}
   ) {}
 
   async runAsync(): Promise<void> {
@@ -26,6 +28,6 @@ export class SelectPlatform {
       await new ManageIos(this, process.cwd()).runAsync();
       return;
     }
-    await new ManageAndroid(this, process.cwd()).runAsync();
+    await new ManageAndroid(this, process.cwd(), this.options).runAsync();
   }
 }

@@ -17,6 +17,13 @@ export interface Action<T = void> {
   runAsync(ctx: CredentialsContext): Promise<T>;
 }
 
+export interface ManageOptions {
+  profileNameFromFlag?: string;
+  /** Show the credentials and return, instead of opening the menu. */
+  nonInteractive?: boolean;
+  json?: boolean;
+}
+
 export class PressAnyKeyToContinue {
   public async runAsync(): Promise<void> {
     Log.log('Press any key to continue...');
