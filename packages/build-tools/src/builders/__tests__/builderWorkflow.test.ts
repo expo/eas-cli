@@ -127,6 +127,68 @@ describe(runBuilderWorkflowAsync, () => {
     });
   });
 
+  it.each([
+    { name: 'a job without steps', job: {} },
+    {
+      name: 'a job with steps',
+      job: { mode: BuildMode.CUSTOM, steps: [{ uses: 'eas/checkout' }] },
+    },
+  ])('names the failed hook in the error of $name', async ({ job }) => {
+    mockEmptyProjectSources();
+    const ctx = createTestBuildContext(
+      createTestXcodeSimulatorJob({
+        ...job,
+        hooks: {
+          after_checkout: [{ uses: 'eas/send_slack_message', with: { message: 'Building' } }],
+        },
+      })
+    );
+
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
+      errorCode: 'EAS_BUILD_HOOKS_ERROR',
+      message: expect.stringMatching(
+        /^Hook "after_checkout" failed: Sending Slack message failed.*Check the failing hook step's logs above\.$/
+      ),
+      cause: expect.objectContaining({
+        message: expect.stringContaining('Sending Slack message failed'),
+      }),
+      artifacts: ctx.artifacts,
+    });
+  });
+
+  it('does not turn a system error of a hook into a hooks error', async () => {
+    mockEmptyProjectSources();
+    const ctx = createTestBuildContext(
+      createTestXcodeSimulatorJob({
+        hooks: {
+          after_checkout: [{ uses: 'eas/maestro_tests', with: { flow_path: ['flow.yml'] } }],
+        },
+      })
+    );
+
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
+      errorCode: 'SERVER_ERROR',
+      message: 'HOME env var is not set',
+      artifacts: ctx.artifacts,
+    });
+  });
+
+  it('fails with the error of the step when its hook fails too', async () => {
+    mockEmptyProjectSources();
+    const ctx = createTestBuildContext(
+      createJobWithSteps({
+        steps: [{ uses: 'eas/checkout', with: { fetch_depth: -1 } }],
+        hooks: {
+          after_checkout: [{ uses: 'eas/send_slack_message', with: { message: 'Building' } }],
+        },
+      })
+    );
+
+    await expect(runBuilderWorkflowAsync(ctx)).rejects.toMatchObject({
+      errorCode: 'EAS_CHECKOUT_INVALID_FETCH_DEPTH',
+    });
+  });
+
   it('uploads the outputs of the job after its steps ran', async () => {
     mockEmptyProjectSources();
     const ctx = createTestBuildContext(

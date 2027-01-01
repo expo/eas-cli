@@ -21,6 +21,7 @@ import nullthrows from 'nullthrows';
 
 import { builderDefinitions } from './builderDefinitions';
 import { prepareProjectForStepsAsync } from './prepareProjectForSteps';
+import { createHookError } from '../common/hookableBuildPhase';
 import { Artifacts, BuildContext } from '../context';
 import { CustomBuildContext } from '../customBuildContext';
 import { getEasFunctionGroups } from '../steps/easFunctionGroups';
@@ -48,7 +49,7 @@ export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Prom
 
   const { customBuildCtx, globalContext, workflow } = await prepareBuilderWorkflowAsync(ctx);
   try {
-    const runResult = await asyncResult(workflow.executeAsync());
+    const runResult = await asyncResult(executeWorkflowAsync(workflow));
     const uploadResult = ctx.job.outputs
       ? await asyncResult(
           ctx.runBuildPhase(BuildPhase.COMPLETE_JOB, async () => {
@@ -72,6 +73,17 @@ export async function runBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Prom
     await customBuildCtx.drainPendingMetricUploads();
   }
   return ctx.artifacts;
+}
+
+async function executeWorkflowAsync(workflow: BuildWorkflow): Promise<void> {
+  try {
+    await workflow.executeAsync();
+  } catch (err) {
+    if (workflow.hookKeyOfFirstError && !(err instanceof SystemError)) {
+      throw createHookError(workflow.hookKeyOfFirstError, err);
+    }
+    throw err;
+  }
 }
 
 async function prepareBuilderWorkflowAsync(ctx: BuildContext<BuildJob>): Promise<{

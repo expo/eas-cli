@@ -104,12 +104,16 @@ export async function runHookEntriesAsync<TJob extends BuildJob>({
   ctx.updateEnv(hooks.globalContext.env);
 
   if (failedLocally) {
-    throw new UserError(
-      ErrorCode.HOOKS_ERROR,
-      `Hook "${hookKey}" failed: ${
-        firstError instanceof Error ? firstError.message : String(firstError)
-      }. Check the failing hook step's logs above.`,
-      { cause: firstError }
-    );
+    throw createHookError(hookKey, firstError);
   }
+}
+
+export function createHookError(hookKey: HookKey, cause: unknown): UserError {
+  return new UserError(
+    ErrorCode.HOOKS_ERROR,
+    `Hook "${hookKey}" failed: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }. Check the failing hook step's logs above.`,
+    { cause }
+  );
 }
