@@ -1,4 +1,5 @@
 import { type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
 
 import { createAgentDeviceTool } from '../utils/agentDevice';
 import { commands, stopProcessAndDescendantsAsync } from '../utils/processes';
@@ -6,6 +7,7 @@ import { type WarmTool, startTool } from '../utils/tools';
 import { deferred } from './helpers';
 
 jest.mock('../utils/processes');
+jest.mock('node:fs/promises');
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -74,6 +76,44 @@ it('stops agent-device mid-prepare without reporting it, and stops the daemon', 
     preparing.resolve('');
   }
 });
+
+it.each([undefined, '0.21.37'])(
+  'cleans up a failed replacement with the last working CLI or registered daemon version %s',
+  async registered => {
+    const tool = createAgentDeviceTool();
+    const signal = new AbortController().signal;
+    const prepare = { child: { pid: 11 } as ChildProcess, resultPromise: Promise.resolve('') };
+    jest.mocked(commands.start).mockReturnValue(prepare);
+    jest.mocked(fs.readFile).mockResolvedValueOnce('{"version":"0.21.36"}');
+    await tool.startAsync('PHONE', signal);
+    await tool.stopAsync();
+
+    const failure = new Error('prepare failed');
+    jest.mocked(commands.start).mockImplementationOnce(() => ({
+      ...prepare,
+      resultPromise: Promise.reject(failure),
+    }));
+    if (registered) {
+      jest.mocked(fs.readFile).mockResolvedValueOnce(JSON.stringify({ version: registered }));
+    } else {
+      jest.mocked(fs.readFile).mockRejectedValueOnce(new Error('no daemon registration'));
+      jest.mocked(commands.runAsync).mockImplementation(async (_file, [spec]) => {
+        if (spec === 'agent-device@0.21.37') {
+          throw new Error('package unavailable');
+        }
+        return '';
+      });
+    }
+    tool.targetVersion = '0.21.37';
+    await expect(tool.startAsync('PHONE', signal)).rejects.toBe(failure);
+    await tool.stopAsync();
+    expect(commands.runAsync).toHaveBeenLastCalledWith(
+      'bunx',
+      expect.arrayContaining([`agent-device@${registered ?? '0.21.36'}`, 'daemon', 'stop']),
+      expect.any(AbortSignal)
+    );
+  }
+);
 
 it('stops the agent-device daemon even when the prepare process cannot be stopped', async () => {
   const prepare = { child: { pid: 11 } as ChildProcess, resultPromise: Promise.resolve('') };

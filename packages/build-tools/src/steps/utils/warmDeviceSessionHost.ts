@@ -75,6 +75,7 @@ export async function runOnWarmIosSimulatorAsync<T>(
   claim: Parameters<typeof tryClaimWarmIosSessionAsync>[0],
   run: (warm?: WarmIosSession, packageVersion?: string) => Promise<T>
 ): Promise<T> {
+  // Omission keeps the warm pool's version, including rollback pins. Explicit "latest" still resolves.
   let packageVersion = claim.packageVersion;
   if (packageVersion !== undefined && claim.env.EAS_USE_WARM_SIMULATOR === '1') {
     try {

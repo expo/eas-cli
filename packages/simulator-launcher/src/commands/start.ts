@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 import { prefetchAsync } from './prefetch';
-import { createAgentDeviceTool } from '../utils/agentDevice';
+import { createAgentDeviceTool, resolveLatestAgentDeviceAsync } from '../utils/agentDevice';
 import { createArgentTool } from '../utils/argent';
 import { startExpoGoPreinstall } from '../utils/expoGo';
 import { readPreparedExpoGoAsync } from '../utils/preparedExpoGo';
@@ -35,12 +35,19 @@ import {
 import { type StartedTool, type WarmTool, startTool } from '../utils/tools';
 
 const LAUNCHER_VERSION: string = require('../../package.json').version;
+const AGENT_DEVICE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 type WarmSimulatorSession = {
+  readonly agentDeviceVersion?: string;
+  refreshAgentDeviceAsync(version: string, idleSignal: AbortSignal): Promise<void>;
   prepareAsync(): Promise<WarmSessionInfo>;
   waitForWarmupAsync(): Promise<void>;
   claimAsync(request: ClaimInput): Promise<{ device: SimulatorDevice }>;
-  prepareToolsAsync(): Promise<{ preinstalledExpoGo?: PreinstalledApp; tools?: ToolServer }>;
+  prepareToolsAsync(): Promise<{
+    preinstalledExpoGo?: PreinstalledApp;
+    tools?: ToolServer;
+    agentDeviceVersion?: string;
+  }>;
   stopAsync(): Promise<void>;
 };
 
@@ -85,6 +92,7 @@ export async function runWarmSimulatorSessionAsync(
   process.on('SIGTERM', requestShutdown);
   process.on('SIGINT', requestShutdown);
   const watcherAbort = new AbortController();
+  const idle = new AbortController();
   let sessionError: unknown;
   let warm: WarmSessionInfo | undefined;
   function requireOwnedState(
@@ -106,7 +114,10 @@ export async function runWarmSimulatorSessionAsync(
   }
   async function throwIfStoppingAsync(): Promise<void> {
     signal.throwIfAborted();
-    requireOwnedState(await readLauncherStateAsync(bootUuid));
+    const state = requireOwnedState(await readLauncherStateAsync(bootUuid));
+    if (state.status === 'claiming') {
+      idle.abort();
+    }
     signal.throwIfAborted();
   }
   const session = createWarmSimulatorSession({
@@ -146,11 +157,42 @@ export async function runWarmSimulatorSessionAsync(
     );
   }
 
+  async function checkAgentDeviceAsync(): Promise<void> {
+    // The watcher cancels a pending registry lookup as soon as a job claims the VM.
+    const latest = await resolveLatestAgentDeviceAsync(
+      AbortSignal.any([signal, idle.signal])
+    ).catch(() => {
+      if (!signal.aborted && !idle.signal.aborted) {
+        process.stderr.write('Could not check agent-device@latest. Keeping the warm runner.\n');
+      }
+      return undefined;
+    });
+    if (!latest || latest === session.agentDeviceVersion || idle.signal.aborted) {
+      return;
+    }
+    // Serialize the decision with claim, then retire outside the state lock. The claim
+    // loop owns both operations, so it cannot hand off a half-retired runner.
+    const current = await updateLauncherStateAsync(
+      bootUuid,
+      state => {
+        const owned = requireOwnedState(state);
+        return owned.status === 'ready' ? { ...owned, agentDeviceVersion: undefined } : owned;
+      },
+      signal
+    );
+    if (current.status === 'ready') {
+      await session.refreshAgentDeviceAsync(latest, idle.signal);
+    }
+  }
+
   async function handleOneClaimAsync(): Promise<void> {
+    const followLatest = (process.env.AGENT_DEVICE_VERSION || 'latest') === 'latest';
+    let nextCheck = Date.now() + AGENT_DEVICE_CHECK_INTERVAL_MS;
     while (!signal.aborted) {
       const state = requireOwnedState(await readLauncherStateAsync(bootUuid));
       if (state.status === 'claiming') {
         const request = ClaimInputSchema.parse(state);
+        const agentDeviceVersion = session.agentDeviceVersion;
         const { device } = await session.claimAsync(request);
         // Stop can arrive during native work; recheck ownership under the state lock.
         await updateLauncherStateAsync(
@@ -159,7 +201,8 @@ export async function runWarmSimulatorSessionAsync(
             const owned = requireOwnedState(current, 'claiming');
             if (
               owned.engine !== request.engine ||
-              owned.requestedDevice !== request.requestedDevice
+              owned.requestedDevice !== request.requestedDevice ||
+              owned.requestedAgentDeviceVersion !== request.requestedAgentDeviceVersion
             ) {
               throw interruption;
             }
@@ -167,11 +210,27 @@ export async function runWarmSimulatorSessionAsync(
               ...owned,
               status: 'claimed',
               device,
+              agentDeviceVersion,
             };
           },
           signal
         );
         return;
+      }
+      // Runner preparation can finish after the Simulator becomes claimable.
+      if (state.agentDeviceVersion !== session.agentDeviceVersion) {
+        await updateLauncherStateAsync(
+          bootUuid,
+          current => ({
+            ...requireOwnedState(current),
+            agentDeviceVersion: session.agentDeviceVersion,
+          }),
+          signal
+        );
+      }
+      if (followLatest && Date.now() >= nextCheck) {
+        nextCheck = Date.now() + AGENT_DEVICE_CHECK_INTERVAL_MS;
+        await checkAgentDeviceAsync();
       }
       await sleepAsync(100, undefined, { signal });
     }
@@ -276,7 +335,8 @@ export function createWarmSimulatorSession({
 }): WarmSimulatorSession {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([parentSignal, lifetime.signal]);
-  const warmTools = [createAgentDeviceTool(), createArgentTool(onPreparationFailure)];
+  const agentDevice = createAgentDeviceTool();
+  const warmTools = [agentDevice, createArgentTool(onPreparationFailure)];
   const startedTools = new Map<WarmTool, StartedTool>();
   const ownedDevices = new Set<string>();
   // Each device's apsd step; only the terminal stop joins them.
@@ -423,6 +483,7 @@ export function createWarmSimulatorSession({
     }
     info = {
       ...versions,
+      agentDeviceVersion: agentDevice.version,
       device: first,
       server: serverInfo,
       controllerPid: process.pid,
@@ -435,6 +496,34 @@ export function createWarmSimulatorSession({
   }
 
   return {
+    get agentDeviceVersion() {
+      return agentDevice.version;
+    },
+    async refreshAgentDeviceAsync(version, idleSignal) {
+      const started = startedTools.get(agentDevice);
+      if (!started || request || stopping || warmup) {
+        throw new Error('Only an idle warm Simulator can refresh agent-device.');
+      }
+      await started.stopAsync();
+      startedTools.delete(agentDevice);
+      await throwIfStoppingAsync();
+      // Keep the hourly selection for a claim that arrived during retirement. An explicit
+      // job version can still override it after adoption.
+      agentDevice.targetVersion = version;
+      if (idleSignal.aborted) {
+        return;
+      }
+      startedTools.set(
+        agentDevice,
+        startTool(agentDevice, info.device.udid, Promise.resolve(), signal, () => {
+          if (!signal.aborted) {
+            process.stderr.write(
+              'Could not prestart the updated agent-device runner. Will retry on demand.\n'
+            );
+          }
+        })
+      );
+    },
     async prepareAsync() {
       return await (preparation ??= prepareDefaultAsync());
     },
@@ -476,10 +565,15 @@ export function createWarmSimulatorSession({
       ownedDevices.add(selected.udid);
       const requestedTool = warmTools.find(tool => tool.name === input.engine);
       const sameDevice = selected.udid === warmDevices[0].udid;
+      const currentVersion = agentDevice.version ?? agentDevice.targetVersion;
+      const stale =
+        input.requestedAgentDeviceVersion !== undefined &&
+        currentVersion !== undefined &&
+        currentVersion !== input.requestedAgentDeviceVersion;
       toolRetirement = Promise.allSettled(
         [...startedTools]
           .filter(
-            ([tool]) => tool !== requestedTool || (tool.name === 'agent-device' && !sameDevice)
+            ([tool]) => tool !== requestedTool || (tool === agentDevice && (!sameDevice || stale))
           )
           .map(([tool, started]) => {
             startedTools.delete(tool);
@@ -531,6 +625,26 @@ export function createWarmSimulatorSession({
       let tools: ToolServer | void = undefined;
       if (tool) {
         let started = startedTools.get(tool);
+        if (tool === agentDevice) {
+          const requested = request.requestedAgentDeviceVersion;
+          if (started) {
+            // An early claim can precede version discovery. A failed idle refresh still
+            // owns its processes and needs cleanup even when the job accepts the pool default.
+            const [result] = await Promise.allSettled([started.ready]);
+            signal.throwIfAborted();
+            if (
+              result.status === 'rejected' ||
+              (requested !== undefined && agentDevice.version !== requested)
+            ) {
+              await started.stopAsync();
+              await throwIfStoppingAsync();
+              started = undefined;
+            }
+          }
+          if (requested !== undefined) {
+            agentDevice.targetVersion = requested;
+          }
+        }
         if (!started) {
           started = startTool(
             tool,
@@ -542,10 +656,18 @@ export function createWarmSimulatorSession({
           startedTools.set(tool, started);
         }
         tools = await started.ready;
+        if (
+          tool === agentDevice &&
+          request.requestedAgentDeviceVersion &&
+          agentDevice.version !== request.requestedAgentDeviceVersion
+        ) {
+          throw new Error('The prepared agent-device daemon does not match the requested version.');
+        }
       }
       // The job installs its app after this, so a running Expo Go install must finish first.
       const preinstalledExpoGo = await selectedPreinstall;
       return {
+        ...(tool === agentDevice ? { agentDeviceVersion: agentDevice.version } : {}),
         ...(preinstalledExpoGo ? { preinstalledExpoGo } : {}),
         ...(tools ? { tools } : {}),
       };

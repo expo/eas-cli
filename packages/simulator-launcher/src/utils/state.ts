@@ -30,6 +30,7 @@ const ToolServerSchema = WarmServerSchema.pick({ pid: true, port: true, token: t
 export const ClaimInputSchema = z.object({
   engine: z.enum(['serve-sim', 'agent-device', 'argent', 'appium']),
   requestedDevice: NonBlankStringSchema.optional(),
+  requestedAgentDeviceVersion: PackageVersionSchema.optional(),
 });
 /** The Expo Go this launcher installed on `udid` and never launched. */
 export const PreinstalledAppSchema = z.object({

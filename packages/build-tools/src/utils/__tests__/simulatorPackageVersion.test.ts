@@ -1,4 +1,5 @@
 import spawn from '@expo/turtle-spawn';
+import fs from 'node:fs/promises';
 
 import { resolveSimulatorPackageVersionAsync } from '../simulatorPackageVersion';
 
@@ -63,6 +64,9 @@ it.each([
         '--prefer-offline=false',
         '--offline=false',
         '--fetch-retries=0',
+        ...(engine === 'agent-device'
+          ? [expect.stringMatching(/^--cache=.+agent-device-version-/)]
+          : []),
       ],
       { env: {}, signal: undefined, stdio: 'pipe', timeout: 30_000 }
     );
@@ -92,9 +96,25 @@ it.each([
       '--prefer-offline=false',
       '--offline=false',
       '--fetch-retries=0',
+      ...(engine === 'agent-device'
+        ? [expect.stringMatching(/^--cache=.+agent-device-version-/)]
+        : []),
     ],
     { env, signal, stdio: 'pipe', timeout: 30_000 }
   );
+});
+
+it('cleans up the isolated agent-device registry cache even when npm fails', async () => {
+  const error = new Error('registry unavailable');
+  jest.mocked(spawn).mockRejectedValue(error);
+  await expect(
+    resolveSimulatorPackageVersionAsync('agent-device', 'latest', { env: {} })
+  ).rejects.toBe(error);
+  const cache = jest
+    .mocked(spawn)
+    .mock.calls[0][1].find(arg => arg.startsWith('--cache='))!
+    .slice('--cache='.length);
+  await expect(fs.stat(cache)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('selects the newest matching version from range metadata without relying on output order', async () => {

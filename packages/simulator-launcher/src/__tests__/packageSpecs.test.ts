@@ -22,7 +22,6 @@ it('keeps standalone defaults without claiming a resolved version', () => {
   expect(argentPackageSpec()).toBe('@swmansion/argent@latest');
   expect(getConfiguredToolVersions()).toEqual({
     serveSimVersion: undefined,
-    agentDeviceVersion: undefined,
     argentVersion: undefined,
   });
 });
@@ -33,7 +32,6 @@ it('uses and reports exact supplied versions, including prereleases and build me
   process.env.ARGENT_VERSION = '0.32.0';
   expect(getConfiguredToolVersions()).toEqual({
     serveSimVersion: '0.13.4-beta.1+build.2',
-    agentDeviceVersion: '0.21.36',
     argentVersion: '0.32.0',
   });
   expect(serveSimPackageSpec()).toBe('@expo/serve-sim@0.13.4-beta.1+build.2');

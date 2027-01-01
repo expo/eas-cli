@@ -3484,7 +3484,8 @@ FLAGS
       <options: env|dotenv>
 
   --package-version=<value>
-      Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
+      Package version for the simulator session. Warm iOS agent-device sessions default to the EAS-managed version. Pass
+      "latest" to request the latest npm release, which is the default for other sessions.
 
   --[no-]public-link
       Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the
@@ -3676,7 +3677,8 @@ FLAGS
       <options: env|dotenv>
 
   --package-version=<value>
-      Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
+      Package version for the simulator session. Warm iOS agent-device sessions default to the EAS-managed version. Pass
+      "latest" to request the latest npm release, which is the default for other sessions.
 
   --[no-]public-link
       Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the
@@ -4230,7 +4232,8 @@ FLAGS
       <options: env|dotenv>
 
   --package-version=<value>
-      Version of the package backing the simulator session (e.g. "0.1.3-alpha.3"). Defaults to "latest" when omitted.
+      Package version for the simulator session. Warm iOS agent-device sessions default to the EAS-managed version. Pass
+      "latest" to request the latest npm release, which is the default for other sessions.
 
   --[no-]public-link
       Enable the simulator preview Share button and print a shareable link containing an access token. Anyone with the
