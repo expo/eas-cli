@@ -9,6 +9,13 @@ jest.mock('fs');
 const projectDir = '/app';
 const baseExp = { name: 'My App', slug: 'my-app' };
 
+const nativeIconSet = {
+  '/app/ios/MyApp/Images.xcassets/AppIcon.appiconset/Contents.json': JSON.stringify({
+    images: [{ filename: 'icon.png', size: '1024x1024', scale: '1x' }],
+  }),
+  '/app/ios/MyApp/Images.xcassets/AppIcon.appiconset/icon.png': 'native',
+};
+
 beforeEach(() => {
   vol.reset();
 });
@@ -79,6 +86,45 @@ describe(findAppIconAsync, () => {
         ios: { icon: { light: './assets/light.png', dark: './assets/dark.png' } },
       } as ExpoConfig)
     ).resolves.toEqual({ field: 'ios.icon', path: '/app/assets/light.png' });
+  });
+
+  it('searches the native projects only when the app config sets no icon', async () => {
+    vol.fromJSON(nativeIconSet);
+
+    await expect(findAppIconAsync(projectDir, baseExp as ExpoConfig)).resolves.toMatchObject({
+      path: '/app/ios/MyApp/Images.xcassets/AppIcon.appiconset/icon.png',
+    });
+    await expect(
+      findAppIconAsync(projectDir, { ...baseExp, icon: './missing.png' } as ExpoConfig)
+    ).resolves.toBeNull();
+  });
+
+  it('does not search the native projects when the app config sets any icon field', async () => {
+    vol.fromJSON(nativeIconSet);
+
+    await expect(
+      findAppIconAsync(projectDir, {
+        ...baseExp,
+        ios: { icon: { dark: './assets/dark.png' } },
+      } as ExpoConfig)
+    ).resolves.toBeNull();
+  });
+
+  it('uses the next native icon when builds leave one out', async () => {
+    vol.fromJSON({
+      ...nativeIconSet,
+      '/app/android/app/src/main/AndroidManifest.xml': '<manifest><application/></manifest>',
+      '/app/android/app/src/main/res/mipmap-mdpi/ic_launcher.png': 'android',
+    });
+
+    await expect(
+      findAppIconAsync(projectDir, baseExp as ExpoConfig, {
+        vcsClient: {
+          getRootPathAsync: async () => '/app',
+          isFileIgnoredAsync: async (filePath: string) => filePath.startsWith('ios/'),
+        } as unknown as VcsClient,
+      })
+    ).resolves.toMatchObject({ path: '/app/android/app/src/main/res/mipmap-mdpi/ic_launcher.png' });
   });
 
   it('skips ignored files', async () => {

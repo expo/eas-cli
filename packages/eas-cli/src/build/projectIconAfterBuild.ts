@@ -81,7 +81,7 @@ async function updateProjectIconAsync(
   let preparedImagePath: string | undefined;
   let icon: AppIcon | null = null;
   try {
-    icon = await findAppIconAsync(projectDir, exp, { vcsClient });
+    icon = await findAppIconAsync(projectDir, exp, { vcsClient, signal });
     if (!icon) {
       return;
     }
