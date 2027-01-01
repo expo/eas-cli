@@ -277,3 +277,27 @@ it('uploads the tail of a truncated log with the retained size and omission meta
     })
   );
 });
+
+it('uploads emulator crash dumps written after the first launch, after the logs', async () => {
+  // The first call fixes the collection, so the launch below reuses this ANDROID_TMP.
+  getAndroidEmulatorLogCapture(
+    global,
+    { ...sessionEnv, ANDROID_TMP: directory },
+    ALL_ANDROID_EMULATOR_LOG_SOURCES
+  );
+  const crashDatabase = path.join(directory, 'emu-crash-37.2.13.db');
+  await mkdir(path.join(crashDatabase, 'pending'), { recursive: true });
+  const stale = path.join(crashDatabase, 'pending', 'stale.dmp');
+  await writeFile(stale, 'from the VM image');
+  await fsPromises.utimes(stale, new Date(0), new Date(0));
+  await captureLaunch(emulatorPath, 'emulator-output', 'host output');
+  await writeFile(path.join(crashDatabase, 'pending', 'crash.dmp'), 'minidump');
+
+  await collect();
+
+  expect([...uploadedContents.keys()]).toEqual(['emulator-output.log', 'crash.dmp']);
+  expect(upload).toHaveBeenLastCalledWith(
+    ctx,
+    expect.objectContaining({ filename: 'crash.dmp', kind: 'simulator-crash' })
+  );
+});
