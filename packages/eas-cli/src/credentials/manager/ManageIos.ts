@@ -12,14 +12,9 @@ import {
   highLevelActions,
 } from './IosActions';
 import { SelectIosDistributionTypeGraphqlFromBuildProfile } from './SelectIosDistributionTypeGraphqlFromBuildProfile';
-import {
-  AccountFragment,
-  AppleDistributionCertificateFragment,
-  IosAppBuildCredentialsFragment,
-  IosDistributionType as IosDistributionTypeGraphql,
-} from '../../graphql/generated';
+import { AccountFragment } from '../../graphql/generated';
 import Log, { learnMore } from '../../log';
-import { confirmAsync, promptAsync, selectAsync } from '../../prompts';
+import { confirmAsync, promptAsync } from '../../prompts';
 import { printJsonOnlyOutput } from '../../utils/json';
 import { CredentialsContext } from '../context';
 import { createCredentialsContextAsync, resolveIosAppAndTargetsAsync } from '../createContext';
@@ -28,10 +23,12 @@ import {
   selectAscApiKeysFromAccountAsync,
 } from '../ios/actions/AscApiKeyUtils';
 import { AssignAscApiKey } from '../ios/actions/AssignAscApiKey';
+import { AssignDistributionCertificate } from '../ios/actions/AssignDistributionCertificate';
 import { AssignPushKey } from '../ios/actions/AssignPushKey';
 import {
   getAppLookupParamsFromContextAsync,
   getIosAppCredentialsMapAsync,
+  selectTargetAsync,
 } from '../ios/actions/BuildCredentialsUtils';
 import { CreateAscApiKey } from '../ios/actions/CreateAscApiKey';
 import { CreateDistributionCertificate } from '../ios/actions/CreateDistributionCertificate';
@@ -42,14 +39,11 @@ import { SelectAndRemoveAscApiKey } from '../ios/actions/RemoveAscApiKey';
 import { SelectAndRemoveDistributionCertificate } from '../ios/actions/RemoveDistributionCertificate';
 import { RemoveProvisioningProfiles } from '../ios/actions/RemoveProvisioningProfile';
 import { SelectAndRemovePushKey } from '../ios/actions/RemovePushKey';
-import { SetUpAdhocProvisioningProfile } from '../ios/actions/SetUpAdhocProvisioningProfile';
 import { SetUpAscApiKey } from '../ios/actions/SetUpAscApiKey';
 import { SetUpBuildCredentials } from '../ios/actions/SetUpBuildCredentials';
 import { SetUpBuildCredentialsFromCredentialsJson } from '../ios/actions/SetUpBuildCredentialsFromCredentialsJson';
-import { SetUpProvisioningProfile } from '../ios/actions/SetUpProvisioningProfile';
 import { SetUpPushKey } from '../ios/actions/SetUpPushKey';
 import { UpdateCredentialsJson } from '../ios/actions/UpdateCredentialsJson';
-import { AppLookupParams } from '../ios/api/graphql/types/AppLookupParams';
 import { App, Target } from '../ios/types';
 import { buildIosAppCredentialsJson } from '../ios/utils/formatCredentials';
 import { displayIosCredentials } from '../ios/utils/printCredentials';
@@ -209,7 +203,7 @@ export class ManageIos {
       return;
     }
 
-    const target = await this.selectTargetAsync(targets);
+    const target = await selectTargetAsync(targets, this.options);
     const appLookupParams = await getAppLookupParamsFromContextAsync(ctx, target);
     switch (action) {
       case IosActionType.UseExistingDistributionCertificate: {
@@ -217,12 +211,9 @@ export class ManageIos {
         if (!distCert) {
           return;
         }
-        await this.setupProvisioningProfileWithSpecificDistCertAsync(
+        await new AssignDistributionCertificate(appLookupParams, target, distributionType).runAsync(
           ctx,
-          target,
-          appLookupParams,
-          distCert,
-          distributionType
+          distCert
         );
         return;
       }
@@ -234,13 +225,11 @@ export class ManageIos {
           message: `Do you want ${appLookupParams.projectName} to use the new Distribution Certificate?`,
         });
         if (confirm) {
-          await this.setupProvisioningProfileWithSpecificDistCertAsync(
-            ctx,
-            target,
+          await new AssignDistributionCertificate(
             appLookupParams,
-            distCert,
+            target,
             distributionType
-          );
+          ).runAsync(ctx, distCert);
         }
         return;
       }
@@ -337,41 +326,5 @@ export class ManageIos {
       default:
         throw new Error('Unknown action selected');
     }
-  }
-
-  protected async setupProvisioningProfileWithSpecificDistCertAsync(
-    ctx: CredentialsContext,
-    target: Target,
-    appLookupParams: AppLookupParams,
-    distCert: AppleDistributionCertificateFragment,
-    distributionType: IosDistributionTypeGraphql
-  ): Promise<IosAppBuildCredentialsFragment> {
-    Log.log(`Setting up ${appLookupParams.projectName} to use Distribution Certificate`);
-    Log.log(`Creating provisioning profile...`);
-    if (distributionType === IosDistributionTypeGraphql.AdHoc) {
-      return await new SetUpAdhocProvisioningProfile({
-        app: appLookupParams,
-        target,
-      }).runWithDistributionCertificateAsync(ctx, distCert);
-    } else {
-      return await new SetUpProvisioningProfile(
-        appLookupParams,
-        target,
-        distributionType
-      ).createAndAssignProfileAsync(ctx, distCert);
-    }
-  }
-
-  protected async selectTargetAsync(targets: Target[]): Promise<Target> {
-    if (targets.length === 1) {
-      return targets[0];
-    }
-    return await selectAsync<Target>(
-      'Which target do you want to use?',
-      targets.map(target => ({
-        title: `${target.targetName} (Bundle Identifier: ${target.bundleIdentifier})`,
-        value: target,
-      }))
-    );
   }
 }

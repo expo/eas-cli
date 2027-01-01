@@ -38,7 +38,7 @@ export function buildIosAppCredentialsJson(
   };
 }
 
-function buildIosBuildCredentialsJson({
+export function buildIosBuildCredentialsJson({
   iosDistributionType,
   distributionCertificate,
   provisioningProfile,

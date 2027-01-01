@@ -4,7 +4,10 @@ import { BuildProfile } from '@expo/eas-json';
 import { getAppLookupParamsFromContextAsync } from './android/actions/BuildCredentialsUtils';
 import { AppLookupParams } from './android/api/GraphqlClient';
 import { CredentialsContext } from './context';
+import { InsufficientAuthenticationNonInteractiveError } from './errors';
 import { getAppFromContextAsync } from './ios/actions/BuildCredentialsUtils';
+import { AppleTeamType, AuthenticationMode } from './ios/appstore/authenticateTypes';
+import { resolveAppleTeamTypeFromEnvironment } from './ios/appstore/resolveCredentials';
 import { App, Target } from './ios/types';
 import { CredentialsCommandContext, ManageOptions } from './manager/HelperActions';
 import { SelectBuildProfileFromEasJson } from './manager/SelectBuildProfileFromEasJson';
@@ -86,6 +89,39 @@ export async function createIosAppContextAsync(
     options
   );
   return { ctx, buildProfile, ...(await resolveIosAppAndTargetsAsync(ctx, buildProfile)) };
+}
+
+/**
+ * Logs in to Apple before a command starts its work. In non-interactive mode, this needs an App Store
+ * Connect API key from the environment variables, and a missing value is an error, not a question.
+ */
+export async function authenticateAppStoreAsync(
+  ctx: CredentialsContext,
+  { enterpriseProvisioning }: BuildProfile<Platform.IOS>
+): Promise<void> {
+  if (!ctx.nonInteractive) {
+    await ctx.bestEffortAppStoreAuthenticateAsync();
+    return;
+  }
+  const missingVariables = [
+    'EXPO_ASC_API_KEY_PATH',
+    'EXPO_ASC_KEY_ID',
+    'EXPO_ASC_ISSUER_ID',
+    'EXPO_APPLE_TEAM_ID',
+  ].filter(name => !process.env[name]);
+  if (missingVariables.length > 0) {
+    throw new InsufficientAuthenticationNonInteractiveError(
+      `Authentication with an App Store Connect API key is required in non-interactive mode. Set these environment variables: ${missingVariables.join(', ')}.`
+    );
+  }
+  const teamTypeFromBuildProfile =
+    enterpriseProvisioning === 'universal'
+      ? AppleTeamType.IN_HOUSE
+      : AppleTeamType.COMPANY_OR_ORGANIZATION;
+  await ctx.appStore.ensureAuthenticatedAsync({
+    mode: AuthenticationMode.API_KEY,
+    teamType: resolveAppleTeamTypeFromEnvironment() ?? teamTypeFromBuildProfile,
+  });
 }
 
 export async function resolveIosAppAndTargetsAsync(
