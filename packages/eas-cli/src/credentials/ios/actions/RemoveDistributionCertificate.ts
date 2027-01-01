@@ -1,5 +1,6 @@
 import { selectDistributionCertificateWithDependenciesAsync } from './DistributionCertificateUtils';
 import { RemoveProvisioningProfiles } from './RemoveProvisioningProfile';
+import { EasCommandError } from '../../../commandUtils/errors';
 import {
   AccountFragment,
   AppleDistributionCertificateFragment,
@@ -16,7 +17,7 @@ export class SelectAndRemoveDistributionCertificate {
   async runAsync(ctx: CredentialsContext): Promise<void> {
     const selected = await selectDistributionCertificateWithDependenciesAsync(ctx, this.account);
     if (selected) {
-      await new RemoveDistributionCertificate(this.account, selected).runAsync(ctx);
+      await new RemoveDistributionCertificate(this.account, [selected]).runAsync(ctx);
       Log.succeed('Removed distribution certificate');
       Log.newLine();
     }
@@ -26,14 +27,17 @@ export class SelectAndRemoveDistributionCertificate {
 export class RemoveDistributionCertificate {
   constructor(
     private readonly account: AccountFragment,
-    private readonly distributionCertificate: AppleDistributionCertificateFragment
+    /** More than one only if EAS has the same certificate more than once. */
+    private readonly distributionCertificates: AppleDistributionCertificateFragment[],
+    private readonly options: { revoke?: boolean; confirmIfUnused?: boolean } = {}
   ) {}
 
-  public async runAsync(ctx: CredentialsContext): Promise<void> {
-    const apps = this.distributionCertificate.iosAppBuildCredentialsList.map(
-      buildCredentials => buildCredentials.iosAppCredentials.app
+  /** Returns false if the user cancels. */
+  public async runAsync(ctx: CredentialsContext): Promise<boolean> {
+    const apps = this.distributionCertificates.flatMap(({ iosAppBuildCredentialsList }) =>
+      iosAppBuildCredentialsList.map(buildCredentials => buildCredentials.iosAppCredentials.app)
     );
-    if (apps.length !== 0) {
+    if (!ctx.nonInteractive && (apps.length !== 0 || this.options.confirmIfUnused)) {
       // iosAppBuildCredentialsList is capped at 20 on www
       const appFullNames = apps
         .map(app => app.fullName)
@@ -41,27 +45,29 @@ export class RemoveDistributionCertificate {
         .join(',');
       const andMaybeMore = apps.length > 19 ? ' (and more)' : '';
 
-      if (ctx.nonInteractive) {
-        throw new Error(
-          `Certificate is currently used by ${appFullNames}${andMaybeMore} and cannot be deleted in non-interactive mode.`
-        );
-      }
       const confirm = await confirmAsync({
-        message: `You are removing certificate used by ${appFullNames}${andMaybeMore}. Do you want to continue?`,
+        message:
+          apps.length !== 0
+            ? `You are removing certificate used by ${appFullNames}${andMaybeMore}. Do you want to continue?`
+            : `Delete the distribution certificate ${this.distributionCertificates[0].serialNumber}?`,
       });
       if (!confirm) {
         Log.log('Aborting');
-        return;
+        return false;
       }
     }
 
-    Log.log('Removing Distribution Certificate');
-    await ctx.ios.deleteDistributionCertificateAsync(
-      ctx.graphqlClient,
-      this.distributionCertificate.id
-    );
+    if (this.options.revoke) {
+      await this.revokeAsync(ctx);
+    }
 
-    if (this.distributionCertificate.developerPortalIdentifier) {
+    Log.log('Removing Distribution Certificate');
+    for (const { id } of this.distributionCertificates) {
+      await ctx.ios.deleteDistributionCertificateAsync(ctx.graphqlClient, id);
+    }
+
+    const { developerPortalIdentifier } = this.distributionCertificates[0];
+    if (developerPortalIdentifier && !this.options.revoke) {
       let shouldRevoke = false;
       if (!ctx.nonInteractive) {
         shouldRevoke = await confirmAsync({
@@ -71,17 +77,33 @@ export class RemoveDistributionCertificate {
         Log.log('Skipping certificate revocation on the Apple Developer Portal.');
       }
       if (shouldRevoke) {
-        await ctx.appStore.revokeDistributionCertificateAsync([
-          this.distributionCertificate.developerPortalIdentifier,
-        ]);
+        await ctx.appStore.revokeDistributionCertificateAsync([developerPortalIdentifier]);
       }
     }
 
     await this.removeInvalidProvisioningProfilesAsync(ctx);
+    return true;
+  }
+
+  /** Finds the certificate by serial number, because EAS has no Apple ID of an uploaded certificate. */
+  private async revokeAsync(ctx: CredentialsContext): Promise<void> {
+    const { serialNumber } = this.distributionCertificates[0];
+    const { team } = await ctx.appStore.ensureAuthenticatedAsync();
+    const certificateFromApple = (await ctx.appStore.listDistributionCertificatesAsync()).find(
+      certificate => certificate.serialNumber === serialNumber
+    );
+    if (!certificateFromApple) {
+      throw new EasCommandError(
+        `The Apple team ${team.id} has no distribution certificate with the serial number "${serialNumber}". Nothing was deleted. To delete the certificate only from EAS, do not use --revoke.`
+      );
+    }
+    await ctx.appStore.revokeDistributionCertificateAsync([certificateFromApple.id]);
   }
 
   private async removeInvalidProvisioningProfilesAsync(ctx: CredentialsContext): Promise<void> {
-    const buildCredentialsList = this.distributionCertificate.iosAppBuildCredentialsList;
+    const buildCredentialsList = this.distributionCertificates.flatMap(
+      ({ iosAppBuildCredentialsList }) => iosAppBuildCredentialsList
+    );
     const appsWithProfilesToRemove: AppLookupParams[] = [];
     const profilesToRemove: AppleProvisioningProfileIdentifiersFragment[] = [];
     for (const buildCredentials of buildCredentialsList) {
