@@ -2,18 +2,27 @@ import chalk from 'chalk';
 import fs from 'fs-extra';
 import path from 'path';
 
+import { findAppIconAsync, getAppIconSourceAsync } from './appIcon';
 import { getPrivateExpoConfigAsync } from './expoConfig';
-import { ExpoGraphqlClient } from '../commandUtils/context/contextUtils/createGraphqlClient';
+import {
+  ExpoGraphqlClient,
+  createGraphqlClient,
+} from '../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppUploadSessionType } from '../graphql/generated';
+import { UploadSessionMutation } from '../graphql/mutations/UploadSessionMutation';
 import { AppQuery } from '../graphql/queries/AppQuery';
 import Log from '../log';
-import { uploadAppScopedFileAtPathToGCSAsync } from '../uploads';
+import { uploadAppScopedFileAtPathToGCSAsync, uploadFileToSignedUrlAsync } from '../uploads';
 import { sleepAsync } from '../utils/promise';
+import { LoggedInAuthenticationInfo } from '../user/SessionManager';
+import { resolveVcsClient } from '../vcs';
 
 const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg'];
 const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // matches the upload session's GCS limit
 const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 90_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+const UPLOAD_TIMEOUT_MS = 60_000;
 
 /** An icon found in the app config, with the field it came from for display purposes. */
 export interface AppConfigIcon {
@@ -139,13 +148,101 @@ export async function validateIconAsync(imagePath: string): Promise<void> {
 
 export async function uploadProjectIconAsync(
   graphqlClient: ExpoGraphqlClient,
-  { projectId, imagePath }: { projectId: string; imagePath: string }
+  {
+    projectId,
+    imagePath,
+    projectDir,
+    authenticationInfo,
+  }: {
+    projectId: string;
+    imagePath: string;
+    /** Set to store the fingerprint of a `.icon` app icon with the image. */
+    projectDir?: string;
+    /** Used for a request that times out. Without it, `graphqlClient` is used. */
+    authenticationInfo?: LoggedInAuthenticationInfo;
+  }
 ): Promise<void> {
+  if (projectDir) {
+    const client = authenticationInfo
+      ? createGraphqlClient(authenticationInfo, { requestTimeoutMs: REQUEST_TIMEOUT_MS })
+      : graphqlClient;
+    if (
+      await uploadWithIconComposerFingerprintAsync(client, { projectId, projectDir, imagePath })
+    ) {
+      return;
+    }
+  }
   await uploadAppScopedFileAtPathToGCSAsync(graphqlClient, {
     type: AppUploadSessionType.ProfileImageUpload,
     appId: projectId,
     path: imagePath,
   });
+}
+
+/**
+ * When the app icon is an Xcode `.icon` file, upload the image with the icon's fingerprint, and
+ * return true. Builds on machines without Icon Composer cannot export a `.icon` file, so they ask
+ * the user to set the image by hand. With the fingerprint, they stop asking until the `.icon` file
+ * changes, also when the user sets a new image for a `.icon` file that did not change.
+ *
+ * Returns false when the app icon is not a `.icon` file, or when the fingerprint cannot be sent,
+ * for example on a server without the `appIconFingerprint` argument. The caller then uploads the
+ * image without it.
+ */
+async function uploadWithIconComposerFingerprintAsync(
+  graphqlClient: ExpoGraphqlClient,
+  { projectId, projectDir, imagePath }: { projectId: string; projectDir: string; imagePath: string }
+): Promise<boolean> {
+  let fingerprint: string;
+  try {
+    const exp = await getPrivateExpoConfigAsync(projectDir);
+    // Not from the command context, which fails for an eas.json that is not valid.
+    const icon = await findAppIconAsync(projectDir, exp, { vcsClient: resolveVcsClient() });
+    const source = icon?.iconComposer ? await getAppIconSourceAsync(icon) : null;
+    if (!source) {
+      return false;
+    }
+    fingerprint = source.fingerprint;
+  } catch (error) {
+    Log.debug(`Could not compute the fingerprint of the .icon app icon: ${formatError(error)}`);
+    return false;
+  }
+
+  // Retry a failed upload with a new session that has the fingerprint too, rather than fall back
+  // at once: an upload without the fingerprint could finish last and clear it.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const uploadSession =
+        await UploadSessionMutation.createProfileImageUploadSessionWithAppIconFingerprintAsync(
+          graphqlClient,
+          { appID: projectId, appIconFingerprint: fingerprint }
+        );
+      try {
+        await uploadFileToSignedUrlAsync(imagePath, uploadSession, {
+          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+        return true;
+      } catch (error) {
+        Log.debug(`Upload ${attempt} with the .icon fingerprint failed: ${formatError(error)}`);
+      }
+    } catch (error) {
+      Log.debug(`Could not send the .icon fingerprint: ${formatError(error)}`);
+      if (attempt === 1) {
+        // For example, a server without the argument. Nothing was uploaded, so the upload
+        // without the fingerprint cannot clear it.
+        return false;
+      }
+      break;
+    }
+  }
+  Log.warn(
+    'Could not link the image to the .icon app icon. Builds on machines without Icon Composer can ask for the image again.'
+  );
+  return false;
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export async function pollForProfileImageChangeAsync(
