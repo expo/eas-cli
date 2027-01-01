@@ -79,6 +79,73 @@ describe(startAppiumEventCollectionAsync, () => {
 
     await collection.stopAsync();
   });
+
+  it('reports driver startup events once per Appium session', async () => {
+    const sessionsResponse = response({ value: [{ id: 'appium-session-id' }] });
+    const eventsResponse = response({
+      value: {
+        commands: [],
+        wdaStarted: [1_786_693_027_000],
+        xcodeDetailsRetrieved: [1_786_693_000_600],
+        simStarted: [1_786_693_009_700],
+        wdaStartAttempted: [1_786_693_018_400],
+        unrelatedSetting: 'not a timestamp list',
+      },
+    });
+    jest
+      .mocked(turtleFetch)
+      .mockImplementation(async url =>
+        String(url).endsWith('/appium/events') ? eventsResponse : sessionsResponse
+      );
+
+    const collection = await startAppiumEventCollectionAsync({
+      ctx: {} as never,
+      deviceRunSessionId: 'device-session-id',
+      appiumUrl: 'http://127.0.0.1:4723/',
+      logger: { warn: jest.fn() } as never,
+      pollIntervalMs: 1,
+    });
+    const source = jest
+      .mocked(startDeviceRunSessionEventCollectionAsync)
+      .mock.calls.at(-1)![0].source;
+    const [eventFile] = await source.findEventFilesAsync();
+    const countEventPolls = (): number =>
+      jest.mocked(turtleFetch).mock.calls.filter(([url]) => String(url).endsWith('/appium/events'))
+        .length;
+    // Later polls return the same events; they must not report the startup again.
+    await waitForAsync(async () => {
+      expect(countEventPolls()).toBeGreaterThanOrEqual(3);
+    });
+    const lines = (await fs.promises.readFile(eventFile, 'utf8')).trim().split('\n');
+    await collection.stopAsync();
+
+    expect(lines).toHaveLength(1);
+    expect(
+      source.parseLine({
+        line: lines[0],
+        sourceKey: source.sourceKeyForFile(eventFile),
+        sequenceNumber: 1,
+        deviceRunSessionId: 'device-session-id',
+      })
+    ).toMatchObject({
+      event: {
+        producer: 'appium',
+        type: 'operation.completed',
+        ts: new Date(1_786_693_027_000).toISOString(),
+        durationMs: 26_400,
+        summary: 'Prepared the session',
+        data: {
+          appiumSessionId: 'appium-session-id',
+          startupSteps: [
+            { name: 'xcodeDetailsRetrieved', elapsedMs: 0 },
+            { name: 'simStarted', elapsedMs: 9_100 },
+            { name: 'wdaStartAttempted', elapsedMs: 17_800 },
+            { name: 'wdaStarted', elapsedMs: 26_400 },
+          ],
+        },
+      },
+    });
+  });
 });
 
 async function waitForAsync(assertion: () => Promise<void>): Promise<void> {

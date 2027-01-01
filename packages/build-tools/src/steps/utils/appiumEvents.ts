@@ -29,13 +29,26 @@ const AppiumCommandSchema = z.object({
   endTime: z.number(),
 });
 
+// Besides `commands`, Appium Event Timings hold driver events, such as XCUITest's `simStarted` and
+// `wdaStarted`, each mapped to the times it was logged.
 const AppiumEventsResponseSchema = z.object({
-  value: z.object({
-    commands: z.array(AppiumCommandSchema.omit({ appiumSessionId: true })),
-  }),
+  value: z
+    .object({
+      commands: z.array(AppiumCommandSchema.omit({ appiumSessionId: true })),
+    })
+    .catchall(z.unknown()),
+});
+
+const DriverEventTimestampsSchema = z.array(z.number());
+
+const AppiumStartupRecordSchema = z.object({
+  kind: z.literal('startup'),
+  appiumSessionId: z.string(),
+  steps: z.array(z.object({ name: z.string(), timestamp: z.number() })).min(1),
 });
 
 type AppiumCommand = z.infer<typeof AppiumCommandSchema>;
+type AppiumStartupRecord = z.infer<typeof AppiumStartupRecordSchema>;
 
 export async function startAppiumEventCollectionAsync({
   ctx,
@@ -69,6 +82,7 @@ export async function startAppiumEventCollectionAsync({
   }
 
   const observedCommandKeys = new Set<string>();
+  const reportedStartupSessionIds = new Set<string>();
   const controller = new AbortController();
   let didReportCollectionFailure = false;
   const collectSafelyAsync = async (): Promise<void> => {
@@ -77,6 +91,7 @@ export async function startAppiumEventCollectionAsync({
         appiumUrl,
         eventFile,
         observedCommandKeys,
+        reportedStartupSessionIds,
         logger,
       });
       didReportCollectionFailure = false;
@@ -132,12 +147,38 @@ function createAppiumEventSource(eventFile: string): DeviceRunSessionEventSource
       } catch {
         return { failure: 'invalid-json' };
       }
+      const operationId = `${sourceKey}:${sequenceNumber}`;
+      const startup = AppiumStartupRecordSchema.safeParse(parsed);
+      if (startup.success) {
+        const { appiumSessionId, steps } = startup.data;
+        const firstTimestamp = steps[0].timestamp;
+        const lastTimestamp = steps[steps.length - 1].timestamp;
+        return {
+          event: {
+            v: 1,
+            eventId: `appium:${deviceRunSessionId}:${operationId}`,
+            ts: new Date(lastTimestamp).toISOString(),
+            producer: 'appium',
+            type: 'operation.completed',
+            operationId,
+            durationMs: Math.max(0, lastTimestamp - firstTimestamp),
+            summary: 'Prepared the session',
+            data: {
+              appiumSessionId,
+              // Milliseconds from the first driver event, so slow session startup steps show.
+              startupSteps: steps.map(({ name, timestamp }) => ({
+                name,
+                elapsedMs: timestamp - firstTimestamp,
+              })),
+            },
+          },
+        };
+      }
       const result = AppiumCommandSchema.safeParse(parsed);
       if (!result.success) {
         return { failure: 'invalid-event' };
       }
       const command = result.data;
-      const operationId = `${sourceKey}:${sequenceNumber}`;
       return {
         event: {
           v: 1,
@@ -162,11 +203,13 @@ async function collectAppiumCommandsAsync({
   appiumUrl,
   eventFile,
   observedCommandKeys,
+  reportedStartupSessionIds,
   logger,
 }: {
   appiumUrl: string;
   eventFile: string;
   observedCommandKeys: Set<string>;
+  reportedStartupSessionIds: Set<string>;
   logger: bunyan;
 }): Promise<void> {
   const response = await turtleFetch(new URL('appium/sessions', appiumUrl).toString(), 'GET', {
@@ -176,6 +219,7 @@ async function collectAppiumCommandsAsync({
   });
   const sessions = AppiumSessionsResponseSchema.parse(await response.json()).value;
   const newCommands: { key: string; command: AppiumCommand }[] = [];
+  const newStartupRecords: AppiumStartupRecord[] = [];
   const pendingCommandKeys = new Set<string>();
 
   for (const { id: appiumSessionId } of sessions) {
@@ -189,7 +233,16 @@ async function collectAppiumCommandsAsync({
         logger,
       }
     );
-    const commands = AppiumEventsResponseSchema.parse(await eventsResponse.json()).value.commands;
+    const { commands, ...driverEvents } = AppiumEventsResponseSchema.parse(
+      await eventsResponse.json()
+    ).value;
+    // Appium lists a session only after it is created, so its startup events are complete here.
+    if (!reportedStartupSessionIds.has(appiumSessionId)) {
+      const startupRecord = createStartupRecord(appiumSessionId, driverEvents);
+      if (startupRecord) {
+        newStartupRecords.push(startupRecord);
+      }
+    }
     for (const command of commands) {
       const key = [appiumSessionId, command.cmd, command.startTime, command.endTime].join(':');
       if (
@@ -204,14 +257,38 @@ async function collectAppiumCommandsAsync({
     }
   }
 
-  if (newCommands.length === 0) {
+  if (newCommands.length === 0 && newStartupRecords.length === 0) {
     return;
   }
+  const records = [...newStartupRecords, ...newCommands.map(({ command }) => command)];
   await fs.promises.appendFile(
     eventFile,
-    `${newCommands.map(({ command }) => JSON.stringify(command)).join('\n')}\n`
+    `${records.map(record => JSON.stringify(record)).join('\n')}\n`
   );
   for (const { key } of newCommands) {
     observedCommandKeys.add(key);
   }
+  for (const { appiumSessionId } of newStartupRecords) {
+    reportedStartupSessionIds.add(appiumSessionId);
+  }
+}
+
+function createStartupRecord(
+  appiumSessionId: string,
+  driverEvents: Record<string, unknown>
+): AppiumStartupRecord | undefined {
+  const steps: AppiumStartupRecord['steps'] = [];
+  for (const [name, value] of Object.entries(driverEvents)) {
+    const timestamps = DriverEventTimestampsSchema.safeParse(value);
+    if (timestamps.success) {
+      for (const timestamp of timestamps.data) {
+        steps.push({ name, timestamp });
+      }
+    }
+  }
+  if (steps.length === 0) {
+    return undefined;
+  }
+  steps.sort((a, b) => a.timestamp - b.timestamp);
+  return { kind: 'startup', appiumSessionId, steps };
 }
