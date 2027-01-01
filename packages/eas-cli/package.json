@@ -212,6 +212,9 @@
       "credentials:android": {
         "description": "manage Android credentials"
       },
+      "credentials:android:fcm-api-key": {
+        "description": "manage the legacy FCM API Key of the app"
+      },
       "credentials:android:google-service-account-key": {
         "description": "manage the Google Service Account Keys for submissions and push notifications"
       },

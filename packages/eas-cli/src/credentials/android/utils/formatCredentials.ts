@@ -58,7 +58,7 @@ export function buildAndroidBuildCredentialsJson({
   };
 }
 
-function buildFcmApiKeyJson({ version, snippet, updatedAt }: AndroidFcmFragment): object {
+export function buildFcmApiKeyJson({ version, snippet, updatedAt }: AndroidFcmFragment): object {
   if (version === AndroidFcmVersion.Legacy) {
     const { firstFourCharacters, lastFourCharacters } = snippet as FcmSnippetLegacy;
     return { version, firstFourCharacters, lastFourCharacters, updatedAt };
