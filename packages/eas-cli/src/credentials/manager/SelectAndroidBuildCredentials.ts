@@ -1,3 +1,4 @@
+import { EasCommandError } from '../../commandUtils/errors';
 import { AndroidAppBuildCredentialsFragment } from '../../graphql/generated';
 import Log from '../../log';
 import { promptAsync } from '../../prompts';
@@ -118,4 +119,23 @@ export class SelectExistingAndroidBuildCredentials {
       })
     ).buildCredentials;
   }
+}
+
+/** Returns all build credentials that have this name and a keystore. A name is not always unique. */
+export async function getBuildCredentialsByNameAsync(
+  ctx: CredentialsContext,
+  app: AppLookupParams,
+  name: string
+): Promise<AndroidAppBuildCredentialsFragment[]> {
+  const buildCredentialsList = (
+    await ctx.android.getAndroidAppBuildCredentialsListAsync(ctx.graphqlClient, app)
+  ).filter(buildCredentials => buildCredentials.androidKeystore);
+  const matches = buildCredentialsList.filter(buildCredentials => buildCredentials.name === name);
+  if (matches.length === 0) {
+    const names = buildCredentialsList.map(buildCredentials => buildCredentials.name).join(', ');
+    throw new EasCommandError(
+      `${app.androidApplicationIdentifier} has no build credentials with the name "${name}" and a keystore. Available names: ${names || 'none'}.`
+    );
+  }
+  return matches;
 }

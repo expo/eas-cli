@@ -209,6 +209,12 @@
       "channel": {
         "description": "manage update channels"
       },
+      "credentials:android": {
+        "description": "manage Android credentials"
+      },
+      "credentials:android:keystore": {
+        "description": "manage the Android keystores of the app"
+      },
       "device": {
         "description": "manage Apple devices for Internal Distribution"
       },

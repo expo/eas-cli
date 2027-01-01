@@ -37,7 +37,7 @@ export function buildAndroidAppCredentialsJson(
   };
 }
 
-function buildAndroidBuildCredentialsJson({
+export function buildAndroidBuildCredentialsJson({
   name,
   isDefault,
   androidKeystore,
