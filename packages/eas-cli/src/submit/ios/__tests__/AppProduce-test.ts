@@ -102,6 +102,27 @@ describe(ensureAppStoreConnectAppExistsAsync, () => {
     }
   });
 
+  test('sets up the internal TestFlight group when auto TestFlight setup is enabled', async () => {
+    const ctx = createContext({ autoTestFlightSetup: true });
+
+    const result = await ensureAppStoreConnectAppExistsAsync(ctx);
+
+    expect(result).toEqual({ ascAppIdentifier: '1234567890' });
+    expect(ensureTestFlightGroupExistsAsync).toHaveBeenCalledWith(
+      { id: '1234567890' },
+      { nonInteractive: true }
+    );
+  });
+
+  test('skips the internal TestFlight group when auto TestFlight setup is disabled', async () => {
+    const ctx = createContext({ autoTestFlightSetup: false });
+
+    const result = await ensureAppStoreConnectAppExistsAsync(ctx);
+
+    expect(result).toEqual({ ascAppIdentifier: '1234567890' });
+    expect(ensureTestFlightGroupExistsAsync).not.toHaveBeenCalled();
+  });
+
   test('uses pre-resolved applePlatform from submission context when present', async () => {
     const ctx = createContext({
       applePlatform: ApplePlatform.TV_OS,
