@@ -55,7 +55,7 @@ export async function mainAsync(args = process.argv.slice(2)): Promise<number> {
     case 'start':
       return await startAsync(bootUuid);
     case 'stop':
-      return await stopAsync(bootUuid);
+      return await stopAsync(bootUuid, args.includes('--adopted'));
     case 'claim':
       return await claimAsync(bootUuid, engine, requestedDevice);
     case 'prepare-tools':

@@ -52,6 +52,9 @@ export function createWarmDeviceSessionServer(
           ? ['--recording-output', recording.output, '--recording-id', recording.recordingId]
           : [];
         const timeout = AbortSignal.timeout(360_000);
+        // Mark adoption before invoking `--adopt` so cancellation after recording starts still
+        // requests serve-sim's extended recording finalization grace period on stop.
+        warm.markAdoptionStarted?.();
         await spawn(command, [...args, '--single-device', udid, '--adopt', ...recordingArgs], {
           env,
           stdio: 'pipe',

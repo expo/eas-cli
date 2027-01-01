@@ -8,7 +8,9 @@ import { argentPackageSpec } from './packageSpecs';
 import {
   type ChildProcessHandle,
   commands,
+  getNormalizedPsEnv,
   isProcessOwnedByServiceAsync,
+  isProcessRunningWithStartTimeAsync,
   stopProcessAndDescendantsAsync,
 } from './processes';
 import { type WarmTool } from './tools';
@@ -24,6 +26,7 @@ export function createArgentTool(onUnexpectedExit: (error: unknown) => void): Wa
   process.env.ARGENT_EVENT_LOG ||= path.join(os.homedir(), '.argent/tool-server-events.jsonl');
   process.env.ARGENT_EMULATOR_NO_WINDOW ||= '1';
   let serverProcess: ChildProcessHandle | undefined;
+  let verifiedServer: { pid: number; startTime?: string } | undefined;
   let stopping = false;
   return {
     name: 'argent',
@@ -53,6 +56,7 @@ export function createArgentTool(onUnexpectedExit: (error: unknown) => void): Wa
     async startAsync(_udid, signal) {
       signal.throwIfAborted();
       stopping = false;
+      verifiedServer = undefined;
       serverProcess = commands.start(
         'bunx',
         [
@@ -110,6 +114,7 @@ export function createArgentTool(onUnexpectedExit: (error: unknown) => void): Wa
           if (!state || !(await isProcessOwnedByServiceAsync(state.pid, server.child, signal))) {
             continue;
           }
+          verifiedServer = { pid: state.pid };
           const tools = await fetch('http://127.0.0.1:3201/tools', {
             headers: { Authorization: `Bearer ${state.token}` },
             signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
@@ -127,6 +132,18 @@ export function createArgentTool(onUnexpectedExit: (error: unknown) => void): Wa
             if (failure) {
               throw failure;
             }
+            const startTime = (
+              (await commands
+                .runAsync('ps', ['-p', String(state.pid), '-o', 'lstart='], signal, {
+                  env: getNormalizedPsEnv(),
+                })
+                .catch(() => '')) ?? ''
+            ).trim();
+            signal.throwIfAborted();
+            if (failure) {
+              throw failure;
+            }
+            verifiedServer = { pid: state.pid, startTime: startTime || undefined };
             ready = true;
             return state;
           }
@@ -136,9 +153,20 @@ export function createArgentTool(onUnexpectedExit: (error: unknown) => void): Wa
     },
     async stopAsync() {
       stopping = true;
-      if (serverProcess) {
-        await stopProcessAndDescendantsAsync(serverProcess);
+      const currentServer = serverProcess;
+      if (currentServer) {
+        await stopProcessAndDescendantsAsync(currentServer);
+        if (
+          verifiedServer &&
+          (currentServer.child.exitCode != null || currentServer.child.signalCode != null) &&
+          (await isProcessRunningWithStartTimeAsync(verifiedServer.pid, verifiedServer.startTime))
+        ) {
+          throw new Error(
+            `Argent server process ${verifiedServer.pid} is still running outside its launcher process group; cleanup could not be confirmed.`
+          );
+        }
         serverProcess = undefined;
+        verifiedServer = undefined;
       }
     },
   };

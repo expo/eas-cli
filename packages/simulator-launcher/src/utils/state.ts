@@ -4,6 +4,12 @@ import { setTimeout as sleepAsync } from 'node:timers/promises';
 import semver from 'semver';
 import { z } from 'zod';
 
+import {
+  PS_PROBE_TIMEOUT_MS,
+  isProcessRunning,
+  isProcessRunningWithStartTimeAsync,
+} from './processes';
+
 export const LAUNCHER_STATE_FILE = '/tmp/expo-simulator-startup.json';
 
 const NonBlankStringSchema = z.string().regex(/\S/, 'Must not be blank.');
@@ -57,6 +63,7 @@ export const LauncherStateSchema = WarmSessionInfoSchema.partial().extend({
   status: z.enum(['starting', 'ready', 'claiming', 'claimed', 'stopping', 'disabled']),
   ...ClaimInputSchema.partial().shape,
   preinstalledExpoGo: PreinstalledAppSchema.optional(),
+  adoptionStarted: z.boolean().optional(),
   prepareToolsRequested: z.boolean().optional(),
   toolsReady: z.boolean().optional(),
   tools: ToolServerSchema.optional(),
@@ -129,20 +136,77 @@ export async function updateLauncherStateAsync(
   }
 }
 
+/**
+ * Throttles `ps` identity probes while polling launcher state: fast `kill(pid, 0)` checks run on
+ * every poll, while normalized `ps` checks (catching zombies and reused PIDs) run immediately on
+ * the first poll, on identity changes, and once per `intervalMs`. Unexpected probe errors or
+ * timeouts are treated as inconclusive so a live controller is never falsely rejected.
+ */
+export function createControllerLivenessChecker(intervalMs = 1_000): {
+  checkAsync(
+    pid: number,
+    startTime: string | undefined,
+    remainingMs: number
+  ): Promise<{ running: boolean; checkedIdentity: boolean }>;
+} {
+  let lastIdentityCheckAt: number | undefined;
+  let lastCheckedPid: number | undefined;
+  let lastCheckedStartTime: string | undefined;
+  return {
+    async checkAsync(pid, startTime, remainingMs) {
+      const now = Date.now();
+      const shouldVerifyIdentity =
+        lastIdentityCheckAt === undefined ||
+        pid !== lastCheckedPid ||
+        startTime !== lastCheckedStartTime ||
+        now - lastIdentityCheckAt >= intervalMs;
+      if (!shouldVerifyIdentity) {
+        return { running: isProcessRunning(pid), checkedIdentity: false };
+      }
+      lastIdentityCheckAt = now;
+      lastCheckedPid = pid;
+      lastCheckedStartTime = startTime;
+      const probeTimeoutMs = Math.min(PS_PROBE_TIMEOUT_MS, Math.max(1, remainingMs));
+      try {
+        return {
+          running: await isProcessRunningWithStartTimeAsync(
+            pid,
+            startTime,
+            AbortSignal.timeout(probeTimeoutMs)
+          ),
+          checkedIdentity: true,
+        };
+      } catch {
+        return { running: true, checkedIdentity: true };
+      }
+    },
+  };
+}
+
 export async function waitForLauncherStateAsync(
   bootUuid: string,
-  isComplete: (state: LauncherState | undefined) => boolean,
+  isComplete: (state: LauncherState | undefined, remainingMs: number) => boolean | Promise<boolean>,
   timeoutMs: number
 ): Promise<LauncherState | undefined> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const state = await readLauncherStateAsync(bootUuid);
-    if (isComplete(state)) {
+    const remainingMs = Math.max(0, deadline - Date.now());
+    if (await isComplete(state, remainingMs)) {
       return state;
     }
     if (Date.now() >= deadline) {
+      const latest = await readLauncherStateAsync(bootUuid);
+      if (
+        latest &&
+        (latest.status !== state?.status || latest.toolsReady !== state?.toolsReady) &&
+        (await isComplete(latest, 0))
+      ) {
+        return latest;
+      }
+      const detail = (latest ?? state)?.error;
       throw new Error(
-        'Timed out waiting for the Simulator launcher; cleanup may still be running.'
+        `Timed out waiting for the Simulator launcher; cleanup may still be running.${detail ? ` ${detail}` : ''}`
       );
     }
     await sleepAsync(100);

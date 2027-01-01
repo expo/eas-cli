@@ -137,6 +137,16 @@ it('rejects when the launcher cannot confirm cleanup', async () => {
   await expect(stopWarmSimulatorAsync({})).rejects.toThrow('cleanup failed');
 });
 
+it('passes --adopted to stop only when requested', async () => {
+  jest.spyOn(fs, 'readFile').mockResolvedValue('{"launcherVersion":"27.7.0"}');
+  await stopWarmSimulatorAsync({}, { adopted: true });
+  expect(spawn).toHaveBeenCalledWith(
+    'bun',
+    ['x', '@expo/simulator-launcher@27.7.0', 'stop', '--adopted'],
+    expect.objectContaining({ stdio: 'pipe' })
+  );
+});
+
 it('does nothing on other platforms', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   await stopWarmSimulatorAsync({});

@@ -34,6 +34,8 @@ export type WarmIosSession = z.infer<typeof ClaimSchema> & {
   claimedAtMs: number;
   /** The selected tool's server; set by prepareToolsAsync. */
   tools?: Service;
+  /** Records that `--adopt` is about to start so stop preserves recording finalization grace. */
+  markAdoptionStarted?(): void;
   /** Runs after adoption: the launcher prepares the selected tool for the adopted device. */
   prepareToolsAsync(signal?: AbortSignal): Promise<void>;
   process: DetachedProcessHandle;
@@ -95,10 +97,14 @@ export async function tryClaimWarmIosSessionAsync({
     const logSecrets = [claim.server.token];
     let logReader: ReturnType<typeof followWarmLog> | undefined;
     let serverLogLogger = logger;
+    let adoptionStarted = false;
     let stopping: Promise<void> | undefined;
     const session: WarmIosSession = {
       ...claim,
       claimedAtMs,
+      markAdoptionStarted() {
+        adoptionStarted = true;
+      },
       redactLogs: secrets => logSecrets.push(...secrets),
       forwardServerLogs(previewLogger) {
         if (logReader || stopping) {
@@ -168,7 +174,11 @@ export async function tryClaimWarmIosSessionAsync({
             ? undefined
             : new Error('A service of the warm Simulator session has exited.'),
         stopAsync: () =>
-          (stopping ??= stopWarmSimulatorAsync(env).finally(async () => {
+          (stopping ??= (
+            adoptionStarted
+              ? stopWarmSimulatorAsync(env, { adopted: true })
+              : stopWarmSimulatorAsync(env)
+          ).finally(async () => {
             try {
               await logReader?.stopAsync();
             } catch (err) {

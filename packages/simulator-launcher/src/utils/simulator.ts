@@ -94,19 +94,30 @@ export async function waitForSimulatorBootAsync(udid: string, signal: AbortSigna
 /** `simctl shutdown` fails for a device that is already shut down; that device is done. */
 export async function shutdownSimulatorAsync(udid: string): Promise<void> {
   // A shutdown that cannot finish fails instead of blocking cleanup forever.
-  const signal = AbortSignal.timeout(120_000);
+  const deadline = Date.now() + 30_000;
   try {
-    await commands.runAsync('xcrun', ['simctl', 'shutdown', udid], signal);
+    await commands.runAsync('xcrun', ['simctl', 'shutdown', udid], AbortSignal.timeout(30_000));
   } catch (error) {
-    const { devices } = SimulatorStatesSchema.parse(
-      JSON.parse(await commands.runAsync('xcrun', ['simctl', 'list', 'devices', '--json'], signal))
-    );
-    if (
-      Object.values(devices)
+    for (;;) {
+      const { devices } = SimulatorStatesSchema.parse(
+        JSON.parse(
+          await commands.runAsync(
+            'xcrun',
+            ['simctl', 'list', 'devices', '--json'],
+            AbortSignal.timeout(5_000)
+          )
+        )
+      );
+      const state = Object.values(devices)
         .flat()
-        .find(device => device.udid === udid)?.state !== 'Shutdown'
-    ) {
-      throw error;
+        .find(device => device.udid === udid)?.state;
+      if (state === 'Shutdown') {
+        return;
+      }
+      if (state !== 'Shutting Down' || Date.now() >= deadline) {
+        throw error;
+      }
+      await sleepAsync(Math.min(250, Math.max(1, deadline - Date.now())));
     }
   }
 }
