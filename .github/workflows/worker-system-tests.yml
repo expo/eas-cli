@@ -5,6 +5,218 @@ on:
   workflow_call: {}
 
 jobs:
+  # Starts an Expo Simulators session on each platform with a pinned Expo Go build, then checks
+  # that the worker installed it and the device responds. On Android, it also checks that the
+  # worker launched Expo Go. The EAS CLI (this commit), the Expo Go build, and the agent-device
+  # version are pinned. The Android device is pinned. On iOS, the worker picks its default iPhone,
+  # because the iOS image does not always have the devices that `eas simulator:devices` suggests.
+  # Other packages on the simulator host (for example the web preview host) still use their
+  # default versions.
+  simulator-tests:
+    name: simulator-tests (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            # Empty: the worker picks the available iPhone with the shortest name.
+            device: ""
+            expo_go_url: https://github.com/expo/expo-go-releases/releases/download/Expo-Go-57.0.9/Expo-Go-57.0.9.tar.gz
+            expo_go_id: host.exp.Exponent
+          - platform: android
+            device: pixel_9
+            expo_go_url: https://github.com/expo/expo-go-releases/releases/download/Expo-Go-57.0.9/Expo-Go-57.0.9.apk
+            expo_go_id: host.exp.exponent
+    env:
+      EXPO_TOKEN: ${{ secrets.STAGING_EXPO_DEV_EXPO_SERVICES_GITHUB_ROBOT_ACCESS_TOKEN }}
+      EXPO_STAGING: "1"
+      # Used by the worker (--package-version) and by the local client, so the two always match.
+      AGENT_DEVICE_VERSION: 0.21.46
+      PLATFORM: ${{ matrix.platform }}
+      DEVICE: ${{ matrix.device }}
+      EXPO_GO_URL: ${{ matrix.expo_go_url }}
+      EXPO_GO_ID: ${{ matrix.expo_go_id }}
+      # Unique to this job, so cleanup can find the session even when startup was interrupted
+      # before the CLI printed the session ID.
+      RUN_TAG: worker-system-test-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+
+      - uses: ./.github/actions/setup-mise
+
+      - run: yarn install --immutable
+
+      - name: Build EAS CLI
+        run: |
+          yarn lerna run build --scope eas-cli --include-dependencies
+          echo "EAS=$GITHUB_WORKSPACE/packages/eas-cli/bin/run" >> "$GITHUB_ENV"
+
+      - name: Create test project
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/simulator-test-app"
+          cd "$RUNNER_TEMP/simulator-test-app"
+          echo '{ "name": "simulator-test-app", "private": true }' > package.json
+          # Without the expo package, eas init can update the owner and slug only when the config
+          # sets sdkVersion.
+          echo '{ "expo": { "name": "simulator-test-app", "slug": "simulator-test-app", "sdkVersion": "57.0.0" } }' > app.json
+          "$EAS" init --id 6ae8028d-4e6d-4912-8eb2-87d4e6122880 --force --non-interactive
+
+      - name: Start simulator session with Expo Go
+        id: start
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          set -euo pipefail
+          DEVICE_ARGS=()
+          if [ -n "$DEVICE" ]; then
+            DEVICE_ARGS=(--device "$DEVICE")
+          fi
+          # Waits until the session is ready. Expo Go is installed and launched before that.
+          START_JSON=$("$EAS" simulator:start \
+            --platform "$PLATFORM" \
+            "${DEVICE_ARGS[@]}" \
+            --application-archive-url "$EXPO_GO_URL" \
+            --type agent-device \
+            --package-version "$AGENT_DEVICE_VERSION" \
+            --name "Worker system test: Expo Go 57.0.9" \
+            --tag worker-system-test \
+            --tag "$RUN_TAG" \
+            --max-duration-minutes 15 \
+            --max-idle-time-minutes 5 \
+            --non-interactive \
+            --json)
+          SESSION_ID=$(echo "$START_JSON" | jq -r '.id // empty')
+          if [ -z "$SESSION_ID" ]; then
+            # Do not print the output: it can contain the session's connection token.
+            echo "Error: could not determine simulator session ID"
+            exit 1
+          fi
+          echo "SESSION_ID=$SESSION_ID" >> "$GITHUB_ENV"
+          echo "Simulator session ready: $SESSION_ID"
+
+      - name: Check Expo Go on the device
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          set -euo pipefail
+          agent_device() {
+            "$EAS" simulator:exec npx --yes "agent-device@$AGENT_DEVICE_VERSION" "$@" --platform "$PLATFORM"
+          }
+
+          # The worker installs and launches Expo Go before the session is ready. Check the
+          # foreground app before `open`, because `open` launches Expo Go itself and would hide a
+          # launch that the worker skipped. On iOS, appstate reports the agent-device session's
+          # app, not the system foreground app, so this check runs on Android only.
+          if [ "$PLATFORM" = "android" ]; then
+            # The worker does not wait for the activity to start, so check more than once.
+            IN_FOREGROUND=0
+            for _ in 1 2 3 4 5 6; do
+              APP_STATE=$(agent_device appstate --json)
+              if grep -Fq "$EXPO_GO_ID" <<< "$APP_STATE"; then
+                IN_FOREGROUND=1
+                break
+              fi
+              sleep 5
+            done
+            echo "$APP_STATE"
+            if [ "$IN_FOREGROUND" != 1 ]; then
+              echo "Error: $EXPO_GO_ID is not in the foreground after the session started"
+              exit 1
+            fi
+          fi
+
+          # Fails when Expo Go is not installed.
+          agent_device open "$EXPO_GO_ID"
+
+          APPS=$(agent_device apps --json)
+          echo "$APPS"
+          # Each app is listed as "<id>" or "<name> (<id>)". Match the ID exactly.
+          if ! jq -e --arg id "$EXPO_GO_ID" \
+            '[.. | strings | select(. == $id or endswith("(" + $id + ")"))] | length > 0' \
+            <<< "$APPS" > /dev/null; then
+            echo "Error: $EXPO_GO_ID is not in the installed apps"
+            exit 1
+          fi
+
+          SCREENSHOT="$RUNNER_TEMP/simulator-$PLATFORM.png"
+          agent_device screenshot "$SCREENSHOT"
+          if ! file "$SCREENSHOT" | grep -q 'PNG image data'; then
+            echo "Error: the screenshot is not a PNG image"
+            file "$SCREENSHOT" || true
+            exit 1
+          fi
+
+      - name: Stop simulator session
+        if: always() && (steps.start.outcome == 'success' || steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled')
+        working-directory: ${{ runner.temp }}/simulator-test-app
+        run: |
+          set -uo pipefail
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              echo "Attempt $attempt failed: $*" >&2
+              sleep 5
+            done
+            return 1
+          }
+
+          # Prints the IDs of the active sessions with this job's tag. Fails when the list cannot
+          # be read, so an unreadable list never looks like "no sessions".
+          list_session_ids() {
+            local attempt output ids
+            for attempt in 1 2 3; do
+              if output=$("$EAS" simulator:list --tag "$RUN_TAG" \
+                --status new --status queued --status starting --status in-progress --json) &&
+                ids=$(jq -r '.sessions | if type == "array" then .[] | .id | strings else error("no sessions array") end' <<< "$output"); then
+                echo "$ids"
+                return 0
+              fi
+              echo "Attempt $attempt to list simulator sessions failed" >&2
+              sleep 5
+            done
+            return 1
+          }
+
+          FAILED=0
+          IDS="${SESSION_ID:-}"
+          # Find sessions by this job's tag, so a session interrupted before readiness is stopped
+          # too. Without a session ID, startup stopped before the CLI printed one. The server can
+          # still create the session a few seconds after the CLI stops waiting, so look again until
+          # a session is found.
+          if [ -n "$IDS" ]; then LOOKUPS=1; else LOOKUPS=4; fi
+          for lookup in $(seq 1 "$LOOKUPS"); do
+            if ! FOUND=$(list_session_ids); then
+              echo "Error: could not list simulator sessions with tag $RUN_TAG"
+              FAILED=1
+              break
+            fi
+            if [ -n "$FOUND" ]; then
+              IDS=$(printf '%s\n%s\n' "$IDS" "$FOUND" | grep -v '^$' | sort -u)
+              break
+            fi
+            if [ "$lookup" -lt "$LOOKUPS" ]; then
+              sleep 5
+            fi
+          done
+
+          for ID in $IDS; do
+            echo "Stopping simulator session $ID"
+            if ! retry "$EAS" simulator:stop --id "$ID" --non-interactive --json; then
+              echo "Error: could not stop simulator session $ID"
+              FAILED=1
+            fi
+          done
+          exit "$FAILED"
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulator-${{ matrix.platform }}-screenshot
+          path: ${{ runner.temp }}/simulator-${{ matrix.platform }}.png
+          if-no-files-found: ignore
+
   system-tests:
     runs-on: ubuntu-latest
     env:
