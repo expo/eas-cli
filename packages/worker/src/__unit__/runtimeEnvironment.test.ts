@@ -4,6 +4,7 @@ import { Android, Ios, Job } from '@expo/eas-build-job';
 import templateFile from '@expo/template-file';
 import spawn, { SpawnResult } from '@expo/turtle-spawn';
 import { mkdirp, pathExists } from 'fs-extra';
+import os from 'os';
 
 import config from '../config';
 import {
@@ -147,18 +148,15 @@ describe('prepareRuntimeEnvironment', () => {
   it('queries package-manager versions in parallel before applying tool overrides', async () => {
     mockProcessPlatform('linux');
     const resolveVersion = new Map<string, (value: SpawnResult) => void>();
-    jest.mocked(spawn).mockImplementation((command, args) => {
-      if (['yarn', 'pnpm', 'bun'].includes(command) && args[0] === '--version') {
+    const versions = { yarn: '1.22.0', pnpm: '9.0.0', bun: '1.0.0' };
+    jest.mocked(spawn).mockImplementation((command, args, options) => {
+      if (args[0] === '--version' && !options.env) {
         return new Promise(resolve => resolveVersion.set(command, resolve));
       }
-      return Promise.resolve(spawnResult);
+      return Promise.resolve({ ...spawnResult, stdout: versions[command] });
     });
 
-    const preparing = prepareRuntimeEnvironment(
-      ctx,
-      { corepack: true, yarn: '1.22.0', pnpm: '9.0.0', bun: '1.0.0' },
-      false
-    );
+    const preparing = prepareRuntimeEnvironment(ctx, { corepack: true, ...versions }, false);
     expect([...resolveVersion.keys()]).toEqual(['yarn', 'pnpm', 'bun']);
     expect(spawn).not.toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
 
@@ -168,8 +166,11 @@ describe('prepareRuntimeEnvironment', () => {
     expect(spawn).not.toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
     resolveVersion.get('yarn')!({ ...spawnResult, stdout: '1.22.0\n' });
     await preparing;
-    expect(spawn).toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
-    expect(spawn).toHaveBeenCalledTimes(4);
+    expect(spawnedCommands().slice(3)).toEqual([
+      ['corepack', 'enable'],
+      ['corepack', 'prepare', 'pnpm@9.0.0', '--activate'],
+      ['corepack', 'prepare', 'yarn@1.22.0', '--activate'],
+    ]);
   });
 
   it('enables Corepack without querying unused package-manager versions', async () => {
@@ -181,6 +182,200 @@ describe('prepareRuntimeEnvironment', () => {
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn).toHaveBeenCalledWith('corepack', ['enable'], expect.anything());
   });
+
+  it('installs Node, enables Corepack, then installs package managers', async () => {
+    mockProcessPlatform('linux');
+    jest.mocked(pathExists).mockResolvedValue(true);
+    const pins = { pnpm: '9.15.9', yarn: '1.22.21' };
+    jest
+      .mocked(spawn)
+      .mockImplementation(async command => ({ ...spawnResult, stdout: pins[command] ?? '' }));
+
+    await prepareRuntimeEnvironment(ctx, { node: '22.23.5', corepack: true, ...pins }, false);
+
+    const commands = spawnedCommands().map(command => command.join(' '));
+    expect(commands.filter(command => /nvm install|corepack|(pnpm|yarn)@/.test(command))).toEqual([
+      expect.stringContaining('nvm install'),
+      'corepack enable',
+      'npm -g install pnpm@9.15.9',
+      'npm -g install yarn@1.22.21',
+    ]);
+  });
+
+  describe.each([
+    ['pnpm', '9.15.9'],
+    ['yarn', '1.22.21'],
+  ])('%s with Corepack', (manager, version) => {
+    const spec = `${manager}@${version}`;
+    const install = ['npm', '-g', 'install', spec];
+    const activate = ['corepack', 'prepare', spec, '--activate'];
+    const check = [manager, '--version'];
+    const npmError = new Error('npm install failed');
+    const markBuildPhaseHasWarnings = jest.fn();
+
+    beforeEach(() => {
+      mockProcessPlatform('linux');
+      jest.mocked(pathExists).mockResolvedValue(true);
+    });
+
+    it.each([
+      { pin: version, required: undefined, expected: [install, activate, check] },
+      { pin: undefined, required: manager, expected: [check, install, activate, check] },
+      { pin: undefined, required: 'npm', expected: [check, install], warn: true },
+      { pin: '', required: undefined, expected: [check, install], warn: true },
+      { pin: version, required: manager, expected: [install, check], npmWorks: true },
+    ])(
+      'reinstalls after a Node request with pin=$pin and required=$required',
+      async ({ pin, required, expected, warn, npmWorks }) => {
+        const metadata = required && { requiredPackageManager: required };
+        const env = { PATH: '/usr/bin' };
+        jest.mocked(spawn).mockImplementation(async (cmd, args) => {
+          if (cmd === 'npm' && args.includes(spec) && !npmWorks) {
+            throw npmError;
+          }
+          return { ...spawnResult, stdout: version };
+        });
+
+        await prepareRuntimeEnvironment(
+          { ...ctx, env, metadata, markBuildPhaseHasWarnings },
+          { node: '22.23.5', corepack: true, [manager]: pin },
+          false
+        );
+
+        const calls = jest
+          .mocked(spawn)
+          .mock.calls.filter(([cmd, args]) => cmd === manager || args.includes(spec));
+        expect(calls.map(([cmd, args]) => [cmd, ...args])).toEqual(expected);
+        for (const [cmd, args, options] of calls.slice(expected.indexOf(install))) {
+          expect(options).toEqual(
+            cmd === manager && args[0] === '--version'
+              ? { stdio: 'pipe', env, cwd: os.tmpdir() }
+              : { env, logger: ctx.logger }
+          );
+        }
+        expect(markBuildPhaseHasWarnings).toHaveBeenCalledTimes(warn ? 1 : 0);
+        if (warn) {
+          expect(ctx.logger.error).toHaveBeenCalledWith({ err: npmError }, expect.any(String));
+        }
+      }
+    );
+
+    it('skips a matching pin with Corepack disabled', async () => {
+      jest.mocked(spawn).mockResolvedValue({ ...spawnResult, stdout: version });
+      await prepareRuntimeEnvironment(ctx, { corepack: false, [manager]: version }, false);
+      expect(spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([manager, undefined])(
+      'warns when a matching pin cannot be activated with required=%s',
+      async required => {
+        const error = new Error('Corepack download failed');
+        jest.mocked(spawn).mockImplementation(async (_cmd, args) => {
+          if (args[0] === 'prepare') {
+            throw error;
+          }
+          return { ...spawnResult, stdout: version };
+        });
+
+        await prepareRuntimeEnvironment(
+          { ...ctx, metadata: { requiredPackageManager: required }, markBuildPhaseHasWarnings },
+          { corepack: true, [manager]: version },
+          false
+        );
+
+        expect(ctx.logger.warn).toHaveBeenCalledWith({ err: error }, expect.any(String));
+        expect(markBuildPhaseHasWarnings).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    const enable = ['corepack', 'enable'];
+    const mismatch = new Error(`Found wrong ${manager} version 0.0.1 (expected ${version})`);
+    it.each([
+      {
+        scenario: 'npm fails without Corepack',
+        corepack: false,
+        rejected: ['npm'],
+        expected: [check, install],
+        error: npmError,
+      },
+      {
+        scenario: 'npm installs another version',
+        corepack: true,
+        rejected: [],
+        expected: [check, enable, install, check],
+        error: mismatch,
+      },
+      {
+        scenario: 'npm and Corepack fail',
+        corepack: true,
+        rejected: ['npm', 'corepack prepare'],
+        expected: [check, enable, install, activate],
+        error: new Error('corepack prepare failed'),
+      },
+      {
+        scenario: 'Corepack activates another version',
+        corepack: true,
+        rejected: ['npm'],
+        expected: [check, enable, install, activate, check],
+        error: mismatch,
+      },
+    ])('fails a required pin when $scenario', async ({ corepack, rejected, expected, error }) => {
+      const metadata = { requiredPackageManager: manager };
+      jest.mocked(spawn).mockImplementation(async (cmd, args) => {
+        const failed = rejected.find(command => `${cmd} ${args[0]}`.startsWith(command));
+        if (failed) {
+          throw failed === 'npm' ? npmError : new Error(`${failed} failed`);
+        }
+        return { ...spawnResult, stdout: '0.0.1' };
+      });
+
+      const result = prepareRuntimeEnvironment(
+        { ...ctx, metadata, markBuildPhaseHasWarnings },
+        { corepack, [manager]: version },
+        false
+      );
+      await expect(result).rejects.toMatchObject({
+        errorCode: 'EAS_BUILD_SYSTEM_DEPS_INSTALL_ERROR',
+      });
+      expect(ctx.logger.error).toHaveBeenCalledWith({ err: error }, expect.any(String));
+      expect(spawnedCommands()).toEqual(expected);
+    });
+  });
+
+  it.each([
+    { required: undefined, activeVersion: '1.22.22', warnings: 1 },
+    { required: 'yarn', activeVersion: '4.14.1', warnings: 0 },
+  ])(
+    'leaves Yarn $activeVersion active for a Yarn 4 pin with required=$required',
+    async ({ required, activeVersion, warnings }) => {
+      mockProcessPlatform('linux');
+      const markBuildPhaseHasWarnings = jest.fn();
+      let version = '1.22.22';
+      jest.mocked(spawn).mockImplementation(async (cmd, args) => {
+        if (cmd === 'npm') {
+          throw new Error('No matching version found for yarn@4.14.1');
+        }
+        if ([cmd, ...args].join(' ') === 'corepack prepare yarn@4.14.1 --activate') {
+          version = '4.14.1';
+        }
+        return { ...spawnResult, stdout: version };
+      });
+
+      await prepareRuntimeEnvironment(
+        { ...ctx, metadata: { requiredPackageManager: required }, markBuildPhaseHasWarnings },
+        { corepack: true, yarn: '4.14.1' },
+        false
+      );
+
+      expect(version).toBe(activeVersion);
+      expect(markBuildPhaseHasWarnings).toHaveBeenCalledTimes(warnings);
+      if (warnings) {
+        expect(ctx.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('set "packageManager" in package.json')
+        );
+      }
+    }
+  );
 
   describe('installNode', () => {
     describe('prepareRuntimeEnvironment', () => {
@@ -529,6 +724,10 @@ describe('prepareRuntimeEnvironment', () => {
     });
   });
 });
+
+function spawnedCommands(): string[][] {
+  return jest.mocked(spawn).mock.calls.map(([command, args]) => [command, ...args]);
+}
 
 function mockProcessPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', {
