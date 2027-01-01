@@ -253,13 +253,19 @@ export async function borrowControlConnectionAsync(
       connection: {
         signal: controller.signal,
         udid: info.session.device.udid,
-        async requestAsync(action, params = {}) {
+        async requestAsync(action, params = {}, options) {
           controller.signal.throwIfAborted();
           if (action === 'actions.describe') {
             return { stdout: JSON.stringify(catalog), stderr: '', exitCode: 0 };
           }
           const id = nextId++;
-          await channel.writeAsync({ id, action, params });
+          await channel.writeAsync({
+            id,
+            action,
+            params,
+            ...(options?.expectBinary ? { expectBinary: true } : {}),
+            ...(options?.waitForMetadata ? { waitForMetadata: true } : {}),
+          });
           const result = HostActionReplySchema.parse(
             await readControlReplyAsync(channel, CONTROL_REQUEST_TIMEOUT_MS)
           );
@@ -270,7 +276,15 @@ export async function borrowControlConnectionAsync(
           if ('error' in result) {
             throw new Error(result.error);
           }
-          return result;
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.exitCode,
+            ...(result.binaryBase64 !== undefined
+              ? { binary: Buffer.from(result.binaryBase64, 'base64') }
+              : {}),
+            ...(result.metadata !== undefined ? { metadata: result.metadata } : {}),
+          };
         },
         close() {
           channel.destroy();

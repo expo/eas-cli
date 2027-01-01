@@ -3,8 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import * as tar from 'tar';
 
-import { executeControlConfigAsync, prepareControlConfigAsync } from '../controlConfig';
-import { HostActionCatalog, HostActionConnection, HostActionResult } from '../hostActions';
+import {
+  executeControlConfigAsync,
+  prepareControlConfigAsync,
+  serializeControlConfigResults,
+} from '../controlConfig';
+import {
+  HostActionCatalog,
+  HostActionConnection,
+  HostActionRequestOptions,
+  HostActionResult,
+} from '../hostActions';
 
 jest.mock('tar', () => {
   const actual = jest.requireActual<typeof import('tar')>('tar');
@@ -74,15 +83,21 @@ describe('simulator control configuration', () => {
   let folder: string;
   let filePath: string;
   const ok = (stdout = ''): HostActionResult => ({ stdout, stderr: '', exitCode: 0 });
-  const requestAsync = jest.fn(async (action: string): Promise<HostActionResult> => {
-    if (action === 'upload.append') {
-      return ok('/remote/staged.txt\n');
+  const requestAsync = jest.fn(
+    async (
+      action: string,
+      _params?: Record<string, unknown>,
+      _options?: HostActionRequestOptions
+    ): Promise<HostActionResult> => {
+      if (action === 'upload.append') {
+        return ok('/remote/staged.txt\n');
+      }
+      if (action === 'screenshot') {
+        return ok(Buffer.from('png').toString('base64'));
+      }
+      return ok('done\n');
     }
-    if (action === 'screenshot') {
-      return ok(Buffer.from('png').toString('base64'));
-    }
-    return ok('done\n');
-  });
+  );
   const connection: HostActionConnection = {
     requestAsync,
     close: jest.fn(),
@@ -473,5 +488,77 @@ describe('simulator control configuration', () => {
       'upload.append',
       'upload.remove',
     ]);
+  });
+
+  it('validates and executes binary screenshot.capture imports and preserves metadata', async () => {
+    const binaryCatalog: HostActionCatalog = {
+      ...catalog,
+      'screenshot.capture': {
+        type: 'object',
+        output: 'path',
+        properties: {
+          udid: { type: 'string' },
+          fileName: { type: 'string' },
+          output: {
+            type: 'string',
+            enum: ['path', 'binary'],
+            default: 'path',
+            binaryMetadataFrame: true,
+          },
+          maxWidth: { type: 'integer', minimum: 1, maximum: 8192 },
+          format: { type: 'string', enum: ['png', 'jpeg'] },
+          quality: { type: 'integer', minimum: 1, maximum: 100 },
+          automation: { type: 'boolean', default: false },
+        },
+        required: ['udid'],
+      },
+    };
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const metadata = { width: 402, height: 874, displayRotation: 'portrait' };
+    requestAsync.mockResolvedValueOnce({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      binary: jpg,
+      metadata,
+    });
+
+    await writeConfig([
+      {
+        action: 'screenshot.capture',
+        params: { maxWidth: 402, format: 'jpeg', quality: 80, automation: true },
+        output: './shot.jpg',
+      },
+    ]);
+    const config = await prepareControlConfigAsync(binaryCatalog, filePath, connection.udid);
+    const results = await executeControlConfigAsync(connection, config);
+
+    expect(requestAsync).toHaveBeenCalledWith(
+      'screenshot.capture',
+      { maxWidth: 402, format: 'jpeg', quality: 80, automation: true, output: 'binary' },
+      { expectBinary: true, waitForMetadata: true }
+    );
+    expect(requestAsync.mock.calls.some(([action]) => action === 'file.readBase64')).toBe(false);
+    expect(await fs.readFile(path.join(folder, 'shot.jpg'))).toEqual(jpg);
+    expect(results).toEqual([
+      { action: 'screenshot.capture', output: '', file: path.join(folder, 'shot.jpg'), metadata },
+    ]);
+    expect(serializeControlConfigResults(results)).toEqual([
+      { action: 'screenshot.capture', output: '', file: path.join(folder, 'shot.jpg'), metadata },
+    ]);
+
+    await writeConfig([
+      { action: 'echo' },
+      {
+        action: 'screenshot.capture',
+        params: { maxWidth: 402, fileName: 'serve-sim-screenshot-1.png' },
+        output: './shot.png',
+      },
+    ]);
+    requestAsync.mockClear();
+    await expect(
+      prepareControlConfigAsync(binaryCatalog, filePath, connection.udid)
+    ).rejects.toThrow(/step 2.*screenshot\.capture.*fileName/i);
+    expect(requestAsync).not.toHaveBeenCalled();
   });
 });

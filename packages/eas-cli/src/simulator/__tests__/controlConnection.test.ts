@@ -23,7 +23,7 @@ import {
   ControlConnectionInfo,
 } from '../controlConnectionProtocol';
 import { serveControlConnectionAsync } from '../controlConnectionWorker';
-import { connectHostActionsAsync } from '../hostActions';
+import { HostActionCatalog, connectHostActionsAsync } from '../hostActions';
 
 jest.mock('fs-extra', () => {
   const actual = jest.requireActual<typeof import('fs-extra')>('fs-extra');
@@ -71,9 +71,25 @@ describe('persistent simulator control connection', () => {
     );
   });
   const sockets = new WebSocketServer({ server });
-  const catalog = {
+  const catalog: HostActionCatalog = {
     'clipboard.read': { type: 'object' },
     'clipboard.write': { type: 'object' },
+    'screenshot.capture': {
+      type: 'object',
+      output: 'path',
+      properties: {
+        udid: { type: 'string' },
+        output: {
+          type: 'string',
+          enum: ['path', 'binary'],
+          default: 'path',
+          binaryMetadataFrame: true,
+        },
+        maxWidth: { type: 'integer' },
+        format: { type: 'string', enum: ['png', 'jpeg'] },
+        quality: { type: 'integer' },
+      },
+    },
     slow: { type: 'object' },
     large: { type: 'object' },
     refused: { type: 'object' },
@@ -106,6 +122,21 @@ describe('persistent simulator control connection', () => {
                 request.action === 'unlisted'
                   ? 'unknown action unlisted'
                   : 'Action refused by fixture',
+            })
+          );
+          return;
+        }
+        if (request.action === 'screenshot.capture' && request.params.output === 'binary') {
+          calls.push(request);
+          const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+          const frame = Buffer.allocUnsafe(4 + jpg.length);
+          frame.writeUInt32BE(request.id);
+          jpg.copy(frame, 4);
+          socket.send(frame, { binary: true });
+          socket.send(
+            JSON.stringify({
+              id: request.id,
+              screenshotMetadata: { width: 402, height: 874, displayRotation: 'portrait' },
             })
           );
           return;
@@ -350,7 +381,7 @@ describe('persistent simulator control connection', () => {
         });
         peer.write(JSON.stringify({ operation }) + '\n');
         await ended;
-        expect(JSON.parse(reply)).toMatchObject({ version: 3, session: { id: 'session-one' } });
+        expect(JSON.parse(reply)).toMatchObject({ version: 4, session: { id: 'session-one' } });
         if (operation === 'status') {
           await inspectControlConnectionAsync(identity, { operation: 'close' });
         }
@@ -1004,6 +1035,30 @@ describe('persistent simulator control connection', () => {
     await expect(assertControlConnectionCredentialAsync(login)).rejects.toThrow('changed');
     await fs.remove(statePath);
     await expect(assertControlConnectionCredentialAsync(login)).rejects.toThrow('ended');
+  });
+
+  it('forwards binary screenshot replies and metadata across the kept-alive worker', async () => {
+    await openAsync();
+    const borrowed = await borrowControlConnectionAsync(identity);
+    if (!borrowed) {
+      throw new Error('Missing connection');
+    }
+    try {
+      const result = await borrowed.connection.requestAsync(
+        'screenshot.capture',
+        { output: 'binary', maxWidth: 402, format: 'jpeg', quality: 80 },
+        { expectBinary: true, waitForMetadata: true }
+      );
+      expect(result).toEqual({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        binary: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+        metadata: { width: 402, height: 874, displayRotation: 'portrait' },
+      });
+    } finally {
+      borrowed.connection.close();
+    }
   });
 
   it('uses separate private runtime directories for OS users sharing an EAS token', async () => {

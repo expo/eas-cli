@@ -17,6 +17,8 @@ import {
   fetchHostActionCatalogAsync,
   fetchHostActionDeviceAsync,
   formatHostActionUsage,
+  getBinaryScreenshotCapability,
+  saveBinaryHostActionOutputAsync,
   saveHostActionOutputAsync,
   uploadFileAsync,
 } from '../hostActions';
@@ -338,6 +340,12 @@ describe('host action connection', () => {
   let closeBeforeReady: boolean;
   let sendReady: boolean;
   let refuseUpgrade: boolean;
+  let handleSocketMessage:
+    | ((
+        ws: WebSocket,
+        message: { id: number; action: string; params: Record<string, unknown> }
+      ) => boolean | void)
+    | undefined;
 
   function serveSim(message: {
     id: number;
@@ -377,6 +385,7 @@ describe('host action connection', () => {
     closeBeforeReady = false;
     sendReady = true;
     refuseUpgrade = false;
+    handleSocketMessage = undefined;
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-actions-'));
     server = http.createServer((req, res) => {
       requests.push(req.url);
@@ -406,6 +415,9 @@ describe('host action connection', () => {
       ws.on('message', data => {
         const message = JSON.parse(data.toString());
         received.push(message);
+        if (handleSocketMessage?.(ws, message)) {
+          return;
+        }
         const response = reply(message);
         if (response) {
           ws.send(JSON.stringify(response));
@@ -474,9 +486,22 @@ describe('host action connection', () => {
     await fs.remove(tmpDir);
   });
 
-  async function connectAsync(timeoutMs?: number): Promise<HostActionConnection> {
-    connection = await connectHostActionsAsync({ apiUrl, token: TOKEN }, { timeoutMs });
+  async function connectAsync(
+    timeoutMs?: number,
+    binaryMetadataTimeoutMs?: number
+  ): Promise<HostActionConnection> {
+    connection = await connectHostActionsAsync(
+      { apiUrl, token: TOKEN },
+      { timeoutMs, binaryMetadataTimeoutMs }
+    );
     return connection;
+  }
+
+  function binaryFrame(id: number, payload: Buffer): Buffer {
+    const frame = Buffer.allocUnsafe(4 + payload.length);
+    frame.writeUInt32BE(id);
+    payload.copy(frame, 4);
+    return frame;
   }
 
   it('sends several requests over one connection with the simulator udid', async () => {
@@ -866,6 +891,266 @@ describe('host action connection', () => {
     await expect(
       saveHostActionOutputAsync(hostActions, entry('hardwareKeyboard.set'), 'on', undefined)
     ).resolves.toBeNull();
+  });
+
+  it('receives a binary reply followed by its metadata frame', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const metadata = { width: 402, height: 874, displayRotation: 'portrait' };
+    handleSocketMessage = (ws, message) => {
+      if (message.action === 'screenshot.capture') {
+        ws.send(binaryFrame(message.id, png), { binary: true });
+        ws.send(JSON.stringify({ id: message.id, screenshotMetadata: metadata }));
+        return true;
+      }
+      return false;
+    };
+    const hostActions = await connectAsync();
+
+    await expect(
+      hostActions.requestAsync(
+        'screenshot.capture',
+        { output: 'binary', maxWidth: 402 },
+        { expectBinary: true, waitForMetadata: true }
+      )
+    ).resolves.toEqual({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      binary: png,
+      metadata,
+    });
+  });
+
+  it('returns binary output immediately when metadata wait is disabled', async () => {
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    handleSocketMessage = (ws, message) => {
+      if (message.action === 'screenshot.capture') {
+        ws.send(binaryFrame(message.id, jpg), { binary: true });
+        return true;
+      }
+      return false;
+    };
+    const hostActions = await connectAsync();
+
+    await expect(
+      hostActions.requestAsync(
+        'screenshot.capture',
+        { output: 'binary' },
+        { expectBinary: true, waitForMetadata: false }
+      )
+    ).resolves.toEqual({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      binary: jpg,
+    });
+  });
+
+  it('falls back after metadata timeout and ignores late metadata frames', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8]);
+    let socket: WebSocket | undefined;
+    let capturedId = 0;
+    handleSocketMessage = (ws, message) => {
+      if (message.action === 'screenshot.capture') {
+        socket = ws;
+        capturedId = message.id;
+        ws.send(binaryFrame(message.id, png), { binary: true });
+        return true;
+      }
+      return false;
+    };
+    const hostActions = await connectAsync(5_000, 40);
+
+    await expect(
+      hostActions.requestAsync(
+        'screenshot.capture',
+        { output: 'binary' },
+        { expectBinary: true, waitForMetadata: true }
+      )
+    ).resolves.toEqual({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      binary: png,
+    });
+
+    socket?.send(
+      JSON.stringify({
+        id: capturedId,
+        screenshotMetadata: { width: 402, height: 874, displayRotation: 'portrait' },
+      })
+    );
+    await expect(hostActions.requestAsync('hardwareKeyboard.get')).resolves.toEqual({
+      stdout: 'on\n',
+      stderr: '',
+      exitCode: 0,
+    });
+  });
+
+  it('preserves received binary image if the socket closes while waiting for metadata', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5]);
+    handleSocketMessage = (ws, message) => {
+      if (message.action === 'screenshot.capture') {
+        ws.send(binaryFrame(message.id, png), { binary: true });
+        ws.close();
+        return true;
+      }
+      return false;
+    };
+    const hostActions = await connectAsync();
+
+    await expect(
+      hostActions.requestAsync(
+        'screenshot.capture',
+        { output: 'binary' },
+        { expectBinary: true, waitForMetadata: true }
+      )
+    ).resolves.toEqual({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      binary: png,
+    });
+  });
+
+  it('rejects a binary screenshot request when the server returns a JSON error', async () => {
+    reply = message => ({ id: message.id, error: 'Invalid screenshot request' });
+    const hostActions = await connectAsync();
+
+    await expect(
+      hostActions.requestAsync(
+        'screenshot.capture',
+        { output: 'binary' },
+        { expectBinary: true, waitForMetadata: true }
+      )
+    ).rejects.toThrow('The simulator refused the request: Invalid screenshot request');
+  });
+
+  it('rejects an empty binary image payload', async () => {
+    handleSocketMessage = (ws, message) => {
+      if (message.action === 'screenshot.capture') {
+        ws.send(binaryFrame(message.id, Buffer.alloc(0)), { binary: true });
+        return true;
+      }
+      return false;
+    };
+    const hostActions = await connectAsync();
+
+    await expect(
+      hostActions.requestAsync(
+        'screenshot.capture',
+        { output: 'binary' },
+        { expectBinary: true, waitForMetadata: true }
+      )
+    ).rejects.toThrow('returned an empty image');
+  });
+
+  it('rejects an unexpected binary reply for a non-binary action', async () => {
+    handleSocketMessage = (ws, message) => {
+      ws.send(binaryFrame(message.id, Buffer.from([1, 2, 3])), { binary: true });
+      return true;
+    };
+    const hostActions = await connectAsync();
+
+    await expect(hostActions.requestAsync('hardwareKeyboard.get')).rejects.toThrow(
+      'unexpected binary reply'
+    );
+  });
+});
+
+describe(getBinaryScreenshotCapability, () => {
+  it('detects legacy, binary-only, and full binary metadata catalogs', () => {
+    expect(getBinaryScreenshotCapability(entry('screenshot.capture'))).toEqual({
+      supported: false,
+      metadataFrame: false,
+      imageOptions: false,
+    });
+    expect(
+      getBinaryScreenshotCapability({
+        type: 'object',
+        output: 'path',
+        properties: {
+          udid: { type: 'string' },
+          output: { type: 'string', enum: ['path', 'binary'] },
+        },
+      })
+    ).toEqual({
+      supported: true,
+      metadataFrame: false,
+      imageOptions: false,
+    });
+    expect(
+      getBinaryScreenshotCapability({
+        type: 'object',
+        output: 'path',
+        properties: {
+          udid: { type: 'string' },
+          output: { type: 'string', enum: ['path', 'binary'], binaryMetadataFrame: true },
+          maxWidth: { type: 'integer' },
+          format: { type: 'string', enum: ['png', 'jpeg'] },
+          quality: { type: 'integer' },
+        },
+      })
+    ).toEqual({
+      supported: true,
+      metadataFrame: true,
+      imageOptions: true,
+    });
+  });
+});
+
+describe(saveBinaryHostActionOutputAsync, () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-action-binary-'));
+  });
+
+  afterEach(async () => {
+    jest.useRealTimers();
+    await fs.remove(tmpDir);
+  });
+
+  it('writes explicit file paths and overwrites existing files', async () => {
+    const target = path.join(tmpDir, 'shot.jpg');
+    await fs.writeFile(target, 'old');
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    await expect(saveBinaryHostActionOutputAsync(jpg, target)).resolves.toBe(target);
+    expect(await fs.readFile(target)).toEqual(jpg);
+  });
+
+  it('sniffs jpg and png extensions when generating names inside a directory or cwd', async () => {
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+    const jpgPath = await saveBinaryHostActionOutputAsync(jpg, tmpDir);
+    expect(jpgPath.startsWith(path.join(tmpDir, 'serve-sim-screenshot-'))).toBe(true);
+    expect(jpgPath.endsWith('.jpg')).toBe(true);
+    expect(await fs.readFile(jpgPath)).toEqual(jpg);
+
+    const previous = process.cwd();
+    try {
+      process.chdir(tmpDir);
+      const pngPath = await saveBinaryHostActionOutputAsync(png, undefined);
+      expect(path.dirname(pngPath)).toBe(await fs.realpath(tmpDir));
+      expect(pngPath.endsWith('.png')).toBe(true);
+      expect(await fs.readFile(pngPath)).toEqual(png);
+    } finally {
+      process.chdir(previous);
+    }
+  });
+
+  it('refuses to overwrite an existing generated filename in a directory', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    jest.setSystemTime(new Date('2026-12-15T12:00:00.000Z'));
+    const existing = path.join(tmpDir, 'serve-sim-screenshot-2026-12-15T12-00-00-000Z.png');
+    await fs.writeFile(existing, 'mine');
+
+    await expect(
+      saveBinaryHostActionOutputAsync(Buffer.from([0x89, 0x50, 0x4e, 0x47]), tmpDir)
+    ).rejects.toThrow(`${existing} already exists.`);
+    expect(await fs.readFile(existing, 'utf8')).toBe('mine');
   });
 });
 

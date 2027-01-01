@@ -32,7 +32,7 @@ describe('simulator:control:connection', () => {
     credentialHash: '0'.repeat(64),
   };
   const info: ControlConnectionInfo = {
-    version: 3,
+    version: 4,
     pid: 123,
     session: {
       id: 'session-one',

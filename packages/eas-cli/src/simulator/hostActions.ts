@@ -11,12 +11,23 @@ export type HostActionResult = {
   stdout: string;
   stderr: string;
   exitCode: number;
+  binary?: Buffer;
+  metadata?: Record<string, unknown>;
+};
+
+export type HostActionRequestOptions = {
+  expectBinary?: boolean;
+  waitForMetadata?: boolean;
 };
 
 export type HostActionConnection = {
   readonly signal: AbortSignal;
   readonly udid: string;
-  requestAsync(action: string, params?: Record<string, unknown>): Promise<HostActionResult>;
+  requestAsync(
+    action: string,
+    params?: Record<string, unknown>,
+    options?: HostActionRequestOptions
+  ): Promise<HostActionResult>;
   close(): void;
 };
 
@@ -51,7 +62,7 @@ const PreviewConfig = z.object({ device: z.string().min(1) });
 
 const ReplyId = z.object({ id: z.number() });
 
-export const HostActionReplySchema = z.union([
+const WsHostActionReplySchema = z.union([
   z.object({ id: z.number(), error: z.string() }),
   z.object({
     id: z.number(),
@@ -60,8 +71,24 @@ export const HostActionReplySchema = z.union([
     exitCode: z.number(),
   }),
 ]);
-const SocketMessage = z.union([z.object({ ready: z.literal(true) }), HostActionReplySchema]);
+const BinaryMetadataReplySchema = z.object({
+  id: z.number(),
+  screenshotMetadata: z.record(z.string(), z.unknown()),
+});
+export const HostActionReplySchema = z.union([
+  z.object({ id: z.number(), error: z.string() }),
+  z.object({
+    id: z.number(),
+    stdout: z.string(),
+    stderr: z.string(),
+    exitCode: z.number(),
+    binaryBase64: z.string().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  }),
+]);
+const SocketMessage = z.union([z.object({ ready: z.literal(true) }), WsHostActionReplySchema]);
 
+export const BINARY_METADATA_TIMEOUT_MS = 10_000;
 const HOST_ACTION_TIMEOUT_MS = 130_000;
 const PREVIEW_API_TIMEOUT_MS = 30_000;
 const PREVIEW_UNAVAILABLE_MESSAGE =
@@ -166,9 +193,23 @@ function refusedError(error: string): Error {
     : new Error(`The simulator refused the request: ${error}`);
 }
 
+function rawDataToBuffer(data: WebSocket.RawData): Buffer {
+  if (Buffer.isBuffer(data)) {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data);
+  }
+  return Buffer.from(data);
+}
+
 export async function connectHostActionsAsync(
   access: PreviewApiAccess,
-  { timeoutMs = HOST_ACTION_TIMEOUT_MS, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}
+  {
+    timeoutMs = HOST_ACTION_TIMEOUT_MS,
+    binaryMetadataTimeoutMs = BINARY_METADATA_TIMEOUT_MS,
+    signal,
+  }: { timeoutMs?: number; binaryMetadataTimeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<HostActionConnection> {
   signal?.throwIfAborted();
   const udid = await fetchSimulatorUdidAsync(access, signal);
@@ -185,6 +226,10 @@ export async function connectHostActionsAsync(
     resolve: (result: HostActionResult) => void;
     reject: (error: Error) => void;
     timer: NodeJS.Timeout;
+    expectBinary: boolean;
+    waitForMetadata: boolean;
+    binaryImage?: Buffer;
+    metadataTimer?: NodeJS.Timeout;
   };
   const pending = new Map<number, Pending>();
   const controller = new AbortController();
@@ -197,6 +242,7 @@ export async function connectHostActionsAsync(
     if (request) {
       pending.delete(id);
       clearTimeout(request.timer);
+      clearTimeout(request.metadataTimer);
     }
     return request;
   }
@@ -208,7 +254,12 @@ export async function connectHostActionsAsync(
     lost = error;
     controller.abort(error);
     for (const id of [...pending.keys()]) {
-      settle(id)?.reject(error);
+      const request = settle(id);
+      if (request?.binaryImage) {
+        request.resolve({ stdout: '', stderr: '', exitCode: 0, binary: request.binaryImage });
+      } else {
+        request?.reject(error);
+      }
     }
     ws.terminate();
   }
@@ -235,18 +286,80 @@ export async function connectHostActionsAsync(
     signal?.addEventListener('abort', onAbort, { once: true });
     ws.once('close', () => signal?.removeEventListener('abort', onAbort));
 
-    ws.on('message', data => {
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        const buf = rawDataToBuffer(data);
+        if (buf.length < 4) {
+          return;
+        }
+        const id = buf.readUInt32BE(0);
+        const request = pending.get(id);
+        if (!request) {
+          return;
+        }
+        if (!request.expectBinary) {
+          settle(id)?.reject(
+            new Error('The simulator preview server sent an unexpected binary reply.')
+          );
+          return;
+        }
+        if (request.binaryImage) {
+          settle(id)?.resolve({ stdout: '', stderr: '', exitCode: 0, binary: request.binaryImage });
+          return;
+        }
+        const image = Buffer.from(buf.subarray(4));
+        if (image.length === 0) {
+          settle(id)?.reject(new Error('The simulator preview server returned an empty image.'));
+          return;
+        }
+        if (request.waitForMetadata) {
+          clearTimeout(request.timer);
+          request.binaryImage = image;
+          request.metadataTimer = setTimeout(() => {
+            settle(id)?.resolve({ stdout: '', stderr: '', exitCode: 0, binary: image });
+          }, binaryMetadataTimeoutMs);
+        } else {
+          settle(id)?.resolve({ stdout: '', stderr: '', exitCode: 0, binary: image });
+        }
+        return;
+      }
       let message: unknown;
       try {
-        message = JSON.parse(data.toString());
+        message = JSON.parse(rawDataToBuffer(data).toString('utf8'));
       } catch {
         return;
       }
+      const metadataReply = BinaryMetadataReplySchema.safeParse(message);
+      if (metadataReply.success) {
+        const request = pending.get(metadataReply.data.id);
+        if (request?.binaryImage) {
+          settle(metadataReply.data.id)?.resolve({
+            stdout: '',
+            stderr: '',
+            exitCode: 0,
+            binary: request.binaryImage,
+            metadata: metadataReply.data.screenshotMetadata,
+          });
+        }
+        return;
+      }
+      const idReply = ReplyId.safeParse(message);
+      if (idReply.success) {
+        const existing = pending.get(idReply.data.id);
+        if (existing?.binaryImage) {
+          settle(idReply.data.id)?.resolve({
+            stdout: '',
+            stderr: '',
+            exitCode: 0,
+            binary: existing.binaryImage,
+          });
+          return;
+        }
+      }
       const parsed = SocketMessage.safeParse(message);
       if (!parsed.success) {
-        const id = ReplyId.safeParse(message);
-        if (id.success) {
-          settle(id.data.id)?.reject(
+        if (idReply.success) {
+          settle(idReply.data.id)?.reject(
             new Error(
               'The simulator preview server sent a reply that this version of eas-cli cannot read. Update eas-cli and try again.'
             )
@@ -303,7 +416,7 @@ export async function connectHostActionsAsync(
   return {
     signal: controller.signal,
     udid,
-    async requestAsync(action, params = {}) {
+    async requestAsync(action, params = {}, options) {
       if (lost) {
         throw lost;
       }
@@ -317,7 +430,13 @@ export async function connectHostActionsAsync(
             )
           );
         }, timeoutMs);
-        pending.set(id, { resolve, reject, timer });
+        pending.set(id, {
+          resolve,
+          reject,
+          timer,
+          expectBinary: Boolean(options?.expectBinary),
+          waitForMetadata: Boolean(options?.waitForMetadata),
+        });
         try {
           ws.send(message, error => {
             if (error) {
@@ -551,6 +670,68 @@ export async function uploadFileAsync(
   return { uploadId, path: remotePath };
 }
 
+export type BinaryScreenshotCapability = {
+  supported: boolean;
+  metadataFrame: boolean;
+  imageOptions: boolean;
+};
+
+/** Inspect the screenshot.capture catalog entry to see which binary screenshot features the host supports. */
+export function getBinaryScreenshotCapability(
+  entry: HostActionCatalogEntry
+): BinaryScreenshotCapability {
+  const outputProp = entry.properties?.output;
+  const outputObj =
+    typeof outputProp === 'object' && outputProp !== null && !Array.isArray(outputProp)
+      ? (outputProp as Record<string, unknown>)
+      : undefined;
+  return {
+    supported: Array.isArray(outputObj?.enum) && outputObj.enum.includes('binary'),
+    metadataFrame: outputObj?.binaryMetadataFrame === true,
+    imageOptions: Boolean(
+      entry.properties &&
+      ('maxWidth' in entry.properties ||
+        'format' in entry.properties ||
+        'quality' in entry.properties)
+    ),
+  };
+}
+
+async function writeHostOutputFileAsync(
+  target: string,
+  data: Buffer,
+  flag: 'w' | 'wx'
+): Promise<string> {
+  try {
+    await fs.writeFile(target, data, { flag });
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST') {
+      throw new Error(`${target} already exists. Pass --output with a new path to save the file.`);
+    }
+    throw error;
+  }
+  return path.resolve(target);
+}
+
+/** Save binary image bytes directly to a file or generated filename inside an output directory. */
+export async function saveBinaryHostActionOutputAsync(
+  data: Buffer,
+  outputPath: string | undefined,
+  { prefix = 'serve-sim-screenshot' }: { prefix?: string } = {}
+): Promise<string> {
+  const isJpeg = data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+  const ext = isJpeg ? 'jpg' : 'png';
+  const outputIsFolder = outputPath
+    ? (await fs.stat(outputPath).catch(() => null))?.isDirectory()
+    : false;
+  const generatedName =
+    outputIsFolder || !outputPath
+      ? `${prefix}-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`
+      : undefined;
+  const target = generatedName ? path.join(outputPath ?? '.', generatedName) : outputPath!;
+  return await writeHostOutputFileAsync(target, data, target === outputPath ? 'w' : 'wx');
+}
+
 export async function saveHostActionOutputAsync(
   connection: HostActionConnection,
   entry: HostActionCatalogEntry,
@@ -579,15 +760,9 @@ export async function saveHostActionOutputAsync(
   if (!target) {
     throw new Error('Pass --output with a file path to save the file.');
   }
-  try {
-    await fs.writeFile(target, Buffer.from(base64, 'base64'), {
-      flag: target === outputPath ? 'w' : 'wx',
-    });
-  } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST') {
-      throw new Error(`${target} already exists. Pass --output with a new path to save the file.`);
-    }
-    throw error;
-  }
-  return path.resolve(target);
+  return await writeHostOutputFileAsync(
+    target,
+    Buffer.from(base64, 'base64'),
+    target === outputPath ? 'w' : 'wx'
+  );
 }

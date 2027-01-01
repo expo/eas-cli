@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { executeControlActionAsync, prepareControlActionAsync } from '../controlActions';
-import { HostActionCatalog, HostActionConnection, HostActionResult } from '../hostActions';
+import {
+  HostActionCatalog,
+  HostActionConnection,
+  HostActionRequestOptions,
+  HostActionResult,
+} from '../hostActions';
 
 const catalog: HostActionCatalog = {
   settings: { type: 'object' },
@@ -14,6 +19,29 @@ const catalog: HostActionCatalog = {
   screenshot: { output: 'path' },
   download: { output: 'base64' },
 };
+const binaryScreenshotCatalog: HostActionCatalog = {
+  ...catalog,
+  'screenshot.capture': {
+    type: 'object',
+    output: 'path',
+    properties: {
+      udid: { type: 'string' },
+      fileName: { type: 'string' },
+      display: { type: 'integer' },
+      output: {
+        type: 'string',
+        enum: ['path', 'binary'],
+        default: 'path',
+        binaryMetadataFrame: true,
+      },
+      maxWidth: { type: 'integer', minimum: 1, maximum: 8192 },
+      format: { type: 'string', enum: ['png', 'jpeg'] },
+      quality: { type: 'integer', minimum: 1, maximum: 100 },
+      automation: { type: 'boolean', default: false },
+    },
+    required: ['udid'],
+  },
+};
 const ok = (stdout = ''): HostActionResult => ({ stdout, stderr: '', exitCode: 0 });
 
 describe('control action preparation and execution', () => {
@@ -21,7 +49,10 @@ describe('control action preparation and execution', () => {
   let controller: AbortController;
   let result: HostActionResult;
   let connection: HostActionConnection;
-  let requestAsync: jest.Mock<Promise<HostActionResult>, [string, Record<string, unknown>?]>;
+  let requestAsync: jest.Mock<
+    Promise<HostActionResult>,
+    [string, Record<string, unknown>?, HostActionRequestOptions?]
+  >;
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'control-actions-'));
@@ -404,5 +435,143 @@ describe('control action preparation and execution', () => {
     controller.abort(error);
     await expect(executeControlActionAsync(connection, plan)).rejects.toBe(error);
     expect(requestAsync).not.toHaveBeenCalled();
+  });
+
+  it('auto-upgrades screenshot.capture to binary when supported without fileName and saves directly', async () => {
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const metadata = { width: 402, height: 874, displayRotation: 'portrait' };
+    result = { stdout: '', stderr: '', exitCode: 0, binary: jpg, metadata };
+    const outputPath = path.join(tmpDir, 'shot.jpg');
+
+    const plan = await prepareControlActionAsync(binaryScreenshotCatalog, {
+      action: 'screenshot.capture',
+      params: { maxWidth: 402, format: 'jpeg', quality: 80 },
+      outputPath,
+    });
+    expect(plan.params).toEqual({
+      maxWidth: 402,
+      format: 'jpeg',
+      quality: 80,
+      output: 'binary',
+    });
+    expect(plan.binaryOutput).toEqual({ waitForMetadata: true });
+
+    await expect(executeControlActionAsync(connection, plan)).resolves.toEqual({
+      output: '',
+      file: outputPath,
+      metadata,
+    });
+    expect(requestAsync).toHaveBeenCalledWith(
+      'screenshot.capture',
+      { maxWidth: 402, format: 'jpeg', quality: 80, output: 'binary' },
+      { expectBinary: true, waitForMetadata: true }
+    );
+    expect(requestAsync.mock.calls.some(([action]) => action === 'file.readBase64')).toBe(false);
+    expect(await fs.readFile(outputPath)).toEqual(jpg);
+  });
+
+  it('upgrades plain screenshot.capture without image options when binary is supported without fileName', async () => {
+    const plan = await prepareControlActionAsync(binaryScreenshotCatalog, {
+      action: 'screenshot.capture',
+      params: {},
+      outputPath: path.join(tmpDir, 'plain.png'),
+    });
+    expect(plan.params).toEqual({ output: 'binary' });
+    expect(plan.binaryOutput).toEqual({ waitForMetadata: true });
+  });
+
+  it('keeps path mode when fileName, explicit output=path, or legacy catalog is used', async () => {
+    const withFileName = await prepareControlActionAsync(binaryScreenshotCatalog, {
+      action: 'screenshot.capture',
+      params: { fileName: 'serve-sim-screenshot-1.png' },
+      outputPath: path.join(tmpDir, 'shot.png'),
+    });
+    expect(withFileName.params).toEqual({ fileName: 'serve-sim-screenshot-1.png' });
+    expect(withFileName.binaryOutput).toBeUndefined();
+
+    const explicitPath = await prepareControlActionAsync(binaryScreenshotCatalog, {
+      action: 'screenshot.capture',
+      params: { output: 'path' },
+      outputPath: path.join(tmpDir, 'shot2.png'),
+    });
+    expect(explicitPath.params).toEqual({ output: 'path' });
+    expect(explicitPath.binaryOutput).toBeUndefined();
+
+    const legacy = await prepareControlActionAsync(
+      { 'screenshot.capture': { output: 'path' } },
+      {
+        action: 'screenshot.capture',
+        params: {},
+        outputPath: path.join(tmpDir, 'legacy.png'),
+      }
+    );
+    expect(legacy.params).toEqual({});
+    expect(legacy.binaryOutput).toBeUndefined();
+  });
+
+  it('rejects incompatible binary screenshot combinations and unsupported hosts before connecting', async () => {
+    await expect(
+      prepareControlActionAsync(binaryScreenshotCatalog, {
+        action: 'screenshot.capture',
+        params: { output: 'binary', fileName: 'serve-sim-screenshot-1.png' },
+      })
+    ).rejects.toThrow('fileName cannot be used with binary screenshot output');
+
+    await expect(
+      prepareControlActionAsync(binaryScreenshotCatalog, {
+        action: 'screenshot.capture',
+        params: { maxWidth: 402, fileName: 'serve-sim-screenshot-1.png' },
+      })
+    ).rejects.toThrow('fileName cannot be used with screenshot image options');
+
+    await expect(
+      prepareControlActionAsync(binaryScreenshotCatalog, {
+        action: 'screenshot.capture',
+        params: { output: 'path', maxWidth: 402 },
+      })
+    ).rejects.toThrow('require binary output');
+
+    await expect(
+      prepareControlActionAsync(
+        { 'screenshot.capture': { output: 'path' } },
+        {
+          action: 'screenshot.capture',
+          params: { output: 'binary' },
+        }
+      )
+    ).rejects.toThrow('does not support binary screenshot output');
+
+    await expect(
+      prepareControlActionAsync(
+        {
+          'screenshot.capture': {
+            type: 'object',
+            output: 'path',
+            properties: {
+              udid: { type: 'string' },
+              output: { type: 'string', enum: ['path', 'binary'] },
+            },
+          },
+        },
+        {
+          action: 'screenshot.capture',
+          params: { maxWidth: 402 },
+        }
+      )
+    ).rejects.toThrow('does not support screenshot image options');
+    expect(requestAsync).not.toHaveBeenCalled();
+  });
+
+  it('errors when a binary screenshot request returns without image bytes', async () => {
+    result = ok('');
+    const plan = await prepareControlActionAsync(binaryScreenshotCatalog, {
+      action: 'screenshot.capture',
+      params: {},
+      outputPath: path.join(tmpDir, 'missing.png'),
+    });
+
+    await expect(executeControlActionAsync(connection, plan)).rejects.toThrow(
+      'did not return binary screenshot data'
+    );
   });
 });

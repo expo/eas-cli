@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { DeviceRunSessionStatus } from '../graphql/generated';
 
-export const CONTROL_CONNECTION_VERSION = 3;
+export const CONTROL_CONNECTION_VERSION = 4;
 export const DEFAULT_CONTROL_IDLE_TIMEOUT_MS = 120_000;
 export const CONTROL_SETUP_TIMEOUT_MS = 10_000;
 export const CONTROL_BOOTSTRAP_TIMEOUT_MS = 240_000;
