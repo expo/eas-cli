@@ -5,15 +5,18 @@ import Log from '../../log';
 import { pressAnyKeyToContinueAsync } from '../../prompts';
 import { Actor } from '../../user/User';
 import { Client } from '../../vcs/vcs';
-import { CredentialsContext, CredentialsContextProjectInfo } from '../context';
+import { CredentialsContext } from '../context';
 
-export interface Action<T = void> {
-  actor: Actor;
-  graphqlClient: ExpoGraphqlClient;
+/** What a credentials command gets from `getContextAsync`. */
+export interface CredentialsCommandContext {
+  loggedIn: { actor: Actor; graphqlClient: ExpoGraphqlClient };
+  getDynamicPrivateProjectConfigAsync: DynamicConfigContextFn;
   analytics: Analytics;
   vcsClient: Client;
-  projectInfo: CredentialsContextProjectInfo | null;
-  getDynamicPrivateProjectConfigAsync: DynamicConfigContextFn;
+}
+
+export interface Action<T = void> {
+  commandContext: CredentialsCommandContext;
   runAsync(ctx: CredentialsContext): Promise<T>;
 }
 

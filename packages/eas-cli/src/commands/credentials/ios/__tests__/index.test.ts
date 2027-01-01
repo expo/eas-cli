@@ -17,6 +17,7 @@ import { AppleAppIdentifierQuery } from '../../../../credentials/ios/api/graphql
 import { IosAppCredentialsQuery } from '../../../../credentials/ios/api/graphql/queries/IosAppCredentialsQuery';
 import { IosActionType } from '../../../../credentials/manager/Actions';
 import { AppQuery } from '../../../../graphql/queries/AppQuery';
+import { EnvironmentVariablesQuery } from '../../../../graphql/queries/EnvironmentVariablesQuery';
 import Log from '../../../../log';
 import { resolveTargetsAsync } from '../../../../project/ios/target';
 import { confirmAsync, promptAsync } from '../../../../prompts';
@@ -27,6 +28,7 @@ jest.mock('fs');
 jest.mock('../../../../credentials/ios/api/graphql/queries/AppleAppIdentifierQuery');
 jest.mock('../../../../credentials/ios/api/graphql/queries/IosAppCredentialsQuery');
 jest.mock('../../../../graphql/queries/AppQuery');
+jest.mock('../../../../graphql/queries/EnvironmentVariablesQuery');
 jest.mock('../../../../log');
 jest.mock('../../../../project/ios/target');
 jest.mock('../../../../prompts');
@@ -46,6 +48,7 @@ describe(CredentialsIos, () => {
     vol.reset();
     vol.fromJSON({ 'eas.json': JSON.stringify({ build: { production: {} } }) });
     jest.mocked(AppQuery.byIdAsync).mockResolvedValue(testAppQueryByIdResponse);
+    jest.mocked(EnvironmentVariablesQuery.byAppIdWithSensitiveAsync).mockResolvedValue([]);
     jest.mocked(resolveTargetsAsync).mockResolvedValue([testTarget, testExtensionTarget]);
     jest
       .mocked(AppleAppIdentifierQuery.byBundleIdentifierAsync)
@@ -62,7 +65,6 @@ describe(CredentialsIos, () => {
     // @ts-expect-error
     jest.spyOn(command, 'getContextAsync').mockReturnValue({
       loggedIn: { actor: jester, graphqlClient: {} },
-      privateProjectConfig: projectConfig,
       getDynamicPrivateProjectConfigAsync: async () => projectConfig,
       analytics: {},
       vcsClient: {},

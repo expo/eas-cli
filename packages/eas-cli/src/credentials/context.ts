@@ -35,6 +35,7 @@ export class CredentialsContext {
   public readonly vcsClient: Client;
   public readonly easJsonCliConfig?: EasJson['cli'];
   public readonly usesBroadcastPushNotifications: boolean;
+  public readonly env?: Env;
 
   private shouldAskAuthenticateAppStore: boolean = true;
 
@@ -68,6 +69,7 @@ export class CredentialsContext {
     this.projectInfo = options.projectInfo;
     this.freezeCredentials = options.freezeCredentials ?? false;
     this.refreshAdHocProvisioningProfile = options.refreshAdHocProvisioningProfile ?? false;
+    this.env = options.env;
     this.usesBroadcastPushNotifications =
       options.projectInfo?.exp.ios?.usesBroadcastPushNotifications ?? false;
   }
