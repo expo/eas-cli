@@ -91,7 +91,11 @@ export function buildProvisioningProfileJson({
   };
 }
 
-function buildPushKeyJson({ keyIdentifier, appleTeam, updatedAt }: ApplePushKeyFragment): object {
+export function buildPushKeyJson({
+  keyIdentifier,
+  appleTeam,
+  updatedAt,
+}: ApplePushKeyFragment): object {
   return {
     keyIdentifier,
     appleTeam: buildAppleTeamJson(appleTeam),
