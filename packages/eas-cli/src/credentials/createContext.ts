@@ -11,7 +11,11 @@ import { resolveAppleTeamTypeFromEnvironment } from './ios/appstore/resolveCrede
 import { App, Target } from './ios/types';
 import { CredentialsCommandContext, ManageOptions } from './manager/HelperActions';
 import { SelectBuildProfileFromEasJson } from './manager/SelectBuildProfileFromEasJson';
+import { SelectIosDistributionTypeGraphqlFromBuildProfile } from './manager/SelectIosDistributionTypeGraphqlFromBuildProfile';
 import { evaluateConfigWithEnvVarsAsync } from '../build/evaluateConfigWithEnvVarsAsync';
+import { EasCommandError } from '../commandUtils/errors';
+import { IosDistributionType } from '../graphql/generated';
+import { RequestedPlatform, selectRequestedPlatformAsync } from '../platform';
 import { resolveGradleBuildContextAsync } from '../project/android/gradle';
 import { resolveXcodeBuildContextAsync } from '../project/ios/scheme';
 import { resolveTargetsAsync } from '../project/ios/target';
@@ -29,7 +33,7 @@ export async function createCredentialsContextAsync<T extends Platform>(
   }: CredentialsCommandContext,
   platform: T,
   options: ManageOptions
-): Promise<{ ctx: CredentialsContext; buildProfile: BuildProfile<T> }> {
+): Promise<{ ctx: CredentialsContext; buildProfile: BuildProfile<T>; buildProfileName: string }> {
   const { buildProfile, buildProfileName } = await new SelectBuildProfileFromEasJson(
     process.cwd(),
     platform,
@@ -52,15 +56,15 @@ export async function createCredentialsContextAsync<T extends Platform>(
     env,
     nonInteractive: options.nonInteractive ?? false,
   });
-  return { ctx, buildProfile };
+  return { ctx, buildProfile, buildProfileName };
 }
 
 /** For a command that works on the Android app without the menu. */
 export async function createAndroidAppContextAsync(
   commandContext: CredentialsCommandContext,
   options: ManageOptions
-): Promise<{ ctx: CredentialsContext; app: AppLookupParams }> {
-  const { ctx, buildProfile } = await createCredentialsContextAsync(
+): Promise<{ ctx: CredentialsContext; app: AppLookupParams; buildProfileName: string }> {
+  const { ctx, buildProfile, buildProfileName } = await createCredentialsContextAsync(
     commandContext,
     Platform.ANDROID,
     options
@@ -70,7 +74,8 @@ export async function createAndroidAppContextAsync(
     buildProfile,
     ctx.vcsClient
   );
-  return { ctx, app: await getAppLookupParamsFromContextAsync(ctx, gradleContext) };
+  const app = await getAppLookupParamsFromContextAsync(ctx, gradleContext);
+  return { ctx, app, buildProfileName };
 }
 
 /** For a command that works on the iOS app without the menu. It does not log in to Apple. */
@@ -122,6 +127,55 @@ export async function authenticateAppStoreAsync(
     mode: AuthenticationMode.API_KEY,
     teamType: resolveAppleTeamTypeFromEnvironment() ?? teamTypeFromBuildProfile,
   });
+}
+
+/**
+ * For a command with `--platform`. It creates the context of each selected platform before the first
+ * change, so that a missing app identifier fails early. `name` is a name of Android build credentials.
+ */
+export async function createPlatformContextsAsync(
+  commandContext: CredentialsCommandContext,
+  { platform: platformFlag, name }: { platform?: string; name?: string },
+  options: ManageOptions
+): Promise<{
+  android: Awaited<ReturnType<typeof createAndroidAppContextAsync>> | null;
+  ios:
+    | (Awaited<ReturnType<typeof createIosAppContextAsync>> & {
+        distributionType: IosDistributionType;
+      })
+    | null;
+}> {
+  if (!platformFlag && options.nonInteractive) {
+    throw new EasCommandError('--platform is required in non-interactive mode.');
+  }
+  if (name === '') {
+    throw new EasCommandError(
+      'The name argument is empty. Remove it, or set it to the name of Android build credentials.'
+    );
+  }
+  const platform = await selectRequestedPlatformAsync(platformFlag);
+  if (name !== undefined && platform === RequestedPlatform.Ios) {
+    throw new EasCommandError(
+      'The name argument is the name of Android build credentials. Remove it, or use --platform android or all.'
+    );
+  }
+
+  const android =
+    platform === RequestedPlatform.Ios
+      ? null
+      : await createAndroidAppContextAsync(commandContext, options);
+  if (platform === RequestedPlatform.Android) {
+    return { android, ios: null };
+  }
+  const ios = await createIosAppContextAsync(commandContext, {
+    ...options,
+    // With `all`, iOS uses the build profile that Android used, so that the user selects it one time.
+    profileNameFromFlag: android?.buildProfileName ?? options.profileNameFromFlag,
+  });
+  const distributionType = await new SelectIosDistributionTypeGraphqlFromBuildProfile(
+    ios.buildProfile
+  ).runAsync(ios.ctx);
+  return { android, ios: { ...ios, distributionType } };
 }
 
 export async function resolveIosAppAndTargetsAsync(
