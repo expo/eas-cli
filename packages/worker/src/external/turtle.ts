@@ -23,6 +23,7 @@ export namespace Worker {
 
   type JobRunWorkerRuntimeConfig = {
     gcsSignedUploadUrlForLogs: SignedUrl;
+    gcsSignedUploadUrlForInitialLogs?: SignedUrl;
 
     runMetricsServer: boolean;
 
@@ -32,6 +33,7 @@ export namespace Worker {
 
   type BuildWorkerRuntimeConfig = {
     gcsSignedUploadUrlForLogs: SignedUrl;
+    gcsSignedUploadUrlForInitialLogs?: SignedUrl;
     gcsSignedUploadUrlForXcodeBuildLogs?: SignedUrl;
     gcsSignedUploadUrlForBuildCache?: SignedUrl;
     gcsSignedBuildCacheDownloadUrl?: string;
