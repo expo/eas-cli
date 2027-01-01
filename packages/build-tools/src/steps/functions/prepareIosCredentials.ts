@@ -1,4 +1,5 @@
 import { BuildJob, Ios } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
 import {
   BuildFunction,
   BuildStepInput,
@@ -55,30 +56,39 @@ export function createPrepareIosCredentialsBuildFunction(
         enterpriseProvisioning: inputs.enterprise_provisioning
           .value as Ios.Job['enterpriseProvisioning'],
       });
-      const { keychainPath, distributionType, targetProvisioningProfiles } =
-        await new IosCredentialsManager(buildCredentials).prepare(stepsCtx.logger);
-
-      const installedCredentials: InstalledIosCredentials = {
-        keychainPath,
-        distributionType,
-        profileByTargetName: Object.fromEntries(
-          targets.map(({ name: targetName, bundleIdentifier }) => {
-            const { name, uuid, teamId, certificateCommonName } =
-              targetProvisioningProfiles[targetName];
-            return [
-              targetName,
-              {
-                bundleIdentifier,
-                profileName: name,
-                profileUuid: uuid,
-                teamId,
-                certificateCommonName,
-              },
-            ];
-          })
-        ),
-      };
+      const installedCredentials = await installIosCredentialsAsync(buildCredentials, {
+        targets,
+        logger: stepsCtx.logger,
+      });
       outputs.installed_credentials.set(JSON.stringify(installedCredentials));
     },
   });
+}
+
+export async function installIosCredentialsAsync(
+  buildCredentials: Ios.BuildCredentials,
+  { targets, logger }: { targets: { name: string; bundleIdentifier: string }[]; logger: bunyan }
+): Promise<InstalledIosCredentials> {
+  const { keychainPath, distributionType, targetProvisioningProfiles } =
+    await new IosCredentialsManager(buildCredentials).prepare(logger);
+  return {
+    keychainPath,
+    distributionType,
+    profileByTargetName: Object.fromEntries(
+      targets.map(({ name: targetName, bundleIdentifier }) => {
+        const { name, uuid, teamId, certificateCommonName } =
+          targetProvisioningProfiles[targetName];
+        return [
+          targetName,
+          {
+            bundleIdentifier,
+            profileName: name,
+            profileUuid: uuid,
+            teamId,
+            certificateCommonName,
+          },
+        ];
+      })
+    ),
+  };
 }

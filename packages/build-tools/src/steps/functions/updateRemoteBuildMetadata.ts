@@ -1,4 +1,5 @@
-import { BuildJob, SystemError, sanitizeMetadata } from '@expo/eas-build-job';
+import { BuildJob, Metadata, SystemError, sanitizeMetadata } from '@expo/eas-build-job';
+import { bunyan } from '@expo/logger';
 import { BuildFunction, BuildStepInput, BuildStepInputValueTypeName } from '@expo/steps';
 import spawn from '@expo/turtle-spawn';
 import { graphql } from 'gql.tada';
@@ -19,6 +20,11 @@ const UPDATE_BUILD_METADATA_MUTATION = graphql(`
 `);
 
 const GIT_COMMIT_MESSAGE_MAX_LENGTH = 4096;
+
+export type AppMetadata = Pick<
+  Metadata,
+  'appName' | 'appIdentifier' | 'appVersion' | 'appBuildVersion'
+>;
 
 export function createUpdateRemoteBuildMetadataBuildFunction(
   ctx: CustomBuildContext<BuildJob>
@@ -51,37 +57,54 @@ export function createUpdateRemoteBuildMetadataBuildFunction(
       }),
     ],
     fn: async ({ logger, global }, { inputs }) => {
-      const buildId = ctx.env.EAS_BUILD_ID;
-      if (!buildId) {
-        logger.info('EAS_BUILD_ID not set, skipping.');
-        return;
-      }
-      const nonEmptyValueOf = (inputId: string): string | undefined =>
-        (inputs[inputId].value as string | undefined) || undefined;
-      const metadata = {
-        appName: nonEmptyValueOf('app_name'),
-        appIdentifier: nonEmptyValueOf('application_identifier'),
-        appVersion: nonEmptyValueOf('app_version'),
-        appBuildVersion: nonEmptyValueOf('build_number'),
-        ...(await readCheckedOutCommitAsync(global.projectTargetDirectory)),
-      };
-
-      try {
-        await requestGraphqlDataWithRetriesAsync(
-          () =>
-            ctx.graphqlClient
-              .mutation(UPDATE_BUILD_METADATA_MUTATION, { buildId, metadata })
-              .toPromise(),
-          { operation: 'build_metadata.update' }
-        );
-      } catch (error) {
-        throw new SystemError(
-          `EAS could not save the name, identifier and version of the built app to this build: ${describeError(error)}\nThe build fails because these values cannot be added after it finishes, and the install link of the build needs them. Run the build again, and contact Expo support if it keeps failing.`,
-          { cause: error }
-        );
-      }
+      const valueOf = (inputId: string): string | undefined =>
+        inputs[inputId].value as string | undefined;
+      await updateRemoteBuildMetadataAsync(
+        ctx,
+        {
+          appName: valueOf('app_name'),
+          appIdentifier: valueOf('application_identifier'),
+          appVersion: valueOf('app_version'),
+          appBuildVersion: valueOf('build_number'),
+        },
+        { repositoryDirectory: global.projectTargetDirectory, logger }
+      );
     },
   });
+}
+
+export async function updateRemoteBuildMetadataAsync(
+  ctx: CustomBuildContext<BuildJob>,
+  app: AppMetadata,
+  { repositoryDirectory, logger }: { repositoryDirectory: string; logger: bunyan }
+): Promise<void> {
+  const buildId = ctx.env.EAS_BUILD_ID;
+  if (!buildId) {
+    logger.info('EAS_BUILD_ID not set, skipping.');
+    return;
+  }
+  const metadata = {
+    appName: app.appName || undefined,
+    appIdentifier: app.appIdentifier || undefined,
+    appVersion: app.appVersion || undefined,
+    appBuildVersion: app.appBuildVersion || undefined,
+    ...(await readCheckedOutCommitAsync(repositoryDirectory)),
+  };
+
+  try {
+    await requestGraphqlDataWithRetriesAsync(
+      () =>
+        ctx.graphqlClient
+          .mutation(UPDATE_BUILD_METADATA_MUTATION, { buildId, metadata })
+          .toPromise(),
+      { operation: 'build_metadata.update' }
+    );
+  } catch (error) {
+    throw new SystemError(
+      `EAS could not save the name, identifier and version of the built app to this build: ${describeError(error)}\nThe build fails because these values cannot be added after it finishes, and the install link of the build needs them. Run the build again, and contact Expo support if it keeps failing.`,
+      { cause: error }
+    );
+  }
 }
 
 async function readCheckedOutCommitAsync(
