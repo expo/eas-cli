@@ -20,6 +20,7 @@ export const commands = {
       captureStdout = false,
       detached = false,
       logPath,
+      env,
     }: {
       signal?: AbortSignal;
       captureStdout?: boolean;
@@ -27,6 +28,7 @@ export const commands = {
       detached?: boolean;
       /** Private console output for a service that a worker adopts later. */
       logPath?: string;
+      env?: NodeJS.ProcessEnv;
     } = {}
   ): ChildProcessHandle {
     let logFd: number | undefined;
@@ -60,6 +62,7 @@ export const commands = {
             : ['ignore', logFd, logFd],
         signal,
         detached,
+        ...(env ? { env } : {}),
       });
     } finally {
       if (logFd !== undefined) {
