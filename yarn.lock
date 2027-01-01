@@ -2534,6 +2534,7 @@ __metadata:
     "@expo/template-file": "npm:28.5.0"
     "@expo/turtle-spawn": "npm:28.5.0"
     "@expo/xcpretty": "npm:^4.4.7"
+    "@jridgewell/sourcemap-codec": "npm:^1.5.0"
     "@ngrok/ngrok": "npm:1.8.0"
     "@sentry/node": "npm:7.77.0"
     "@types/content-disposition": "npm:0.5.9"
