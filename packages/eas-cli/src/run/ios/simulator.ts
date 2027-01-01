@@ -7,7 +7,7 @@ import Log from '../../log';
 import { promptAsync } from '../../prompts';
 import { sleepAsync } from '../../utils/promise';
 
-interface IosSimulator {
+export interface IosSimulator {
   runtime: string;
   osVersion: string;
   windowName: string;

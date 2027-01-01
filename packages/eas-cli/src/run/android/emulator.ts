@@ -39,7 +39,7 @@ async function emulatorAsync(...options: string[]): Promise<SpawnResult> {
   }
 }
 
-async function getAvaliableAndroidEmulatorsAsync(): Promise<AndroidEmulator[]> {
+export async function getAvaliableAndroidEmulatorsAsync(): Promise<AndroidEmulator[]> {
   try {
     const { stdout } = await emulatorAsync('-list-avds');
 
@@ -81,7 +81,7 @@ async function bootEmulatorAsync(
   // https://github.com/expo/eas-cli/pull/1485#discussion_r1007935871
   emulatorProcess.child.unref();
 
-  return await waitForEmulatorToBeBootedAsync(timeout, interval);
+  return await waitForEmulatorToBeBootedAsync(emulator.name, timeout, interval);
 }
 
 export async function selectEmulatorAsync(): Promise<AndroidEmulator> {

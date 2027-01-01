@@ -21,6 +21,7 @@ import {
 import { enableJsonOutput, printJsonOnlyOutput } from '../../../utils/json';
 import { sanitizeTerminalText } from '../../../utils/terminalText';
 import { formatMilliseconds } from '../../../utils/timer';
+import { assertRemoteSimulatorSessionId } from '../../../simulator/local/session';
 
 export default class SimulatorControlConnection extends EasCommand {
   static override description =
@@ -79,6 +80,7 @@ export default class SimulatorControlConnection extends EasCommand {
         'No simulator session ID provided. Pass --id, or run eas simulator:start first.'
       );
     }
+    assertRemoteSimulatorSessionId(sessionId, 'simulator:control:connection');
     const identity = await createControlConnectionIdentityAsync(
       sessionId,
       projectDir,

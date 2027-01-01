@@ -1,5 +1,6 @@
 import {
   DeviceRunSessionEvent,
+  getIosUrlSchemeApprovalCommand,
   parseDeviceRunSessionEvents,
   quoteAndroidShellCommand,
   validateAndroidLaunchOptions,
@@ -365,3 +366,32 @@ function createEventValue(overrides: Partial<DeviceRunSessionEvent> = {}): Devic
     ...overrides,
   };
 }
+
+describe(getIosUrlSchemeApprovalCommand, () => {
+  it('approves the custom scheme of the URL for the app', () => {
+    expect(
+      getIosUrlSchemeApprovalCommand({
+        applicationIdentifier: 'com.example.app',
+        openUrl: 'exp+example://expo-development-client/?url=x',
+      })
+    ).toEqual({
+      urlScheme: 'exp+example',
+      command: [
+        'defaults',
+        'write',
+        'com.apple.launchservices.schemeapproval',
+        'com.apple.CoreSimulator.CoreSimulatorBridge-->exp+example',
+        '-string',
+        'com.example.app',
+      ],
+    });
+  });
+
+  it('needs no approval for http and https', () => {
+    for (const openUrl of ['http://example.com', 'https://example.com/path']) {
+      expect(
+        getIosUrlSchemeApprovalCommand({ applicationIdentifier: 'com.example.app', openUrl })
+      ).toBeNull();
+    }
+  });
+});

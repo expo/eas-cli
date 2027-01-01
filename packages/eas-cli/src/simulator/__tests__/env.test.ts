@@ -421,4 +421,22 @@ describe(writeSimulatorEnvAsync, () => {
     const writtenContent = jest.mocked(fs.writeFile).mock.calls[0][1];
     expect(parseDotenv(String(writtenContent)).APPIUM_CAPS).toBe(capabilities);
   });
+
+  it.each([
+    ["/Users/me/Example's #1 Project/.expo/config.json"],
+    ["Tester's `iPhone` #2"],
+    ["C:\\Apps\\it's `#1`"],
+  ])('writes %s so that dotenv reads it back unchanged', async value => {
+    await writeSimulatorEnvAsync(projectDir, { AGENT_DEVICE_CONFIG: value, NEXT: 'next' });
+
+    const parsed = parseDotenv(String(jest.mocked(fs.writeFile).mock.calls[0][1]));
+    expect(parsed).toEqual({ AGENT_DEVICE_CONFIG: value, NEXT: 'next' });
+  });
+
+  it('refuses a value that no dotenv quote can hold', async () => {
+    await expect(
+      writeSimulatorEnvAsync(projectDir, { AGENT_DEVICE_CONFIG: `it's "a" \`path\`` })
+    ).rejects.toThrow('AGENT_DEVICE_CONFIG cannot be written to .env.eas-simulator');
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
 });
