@@ -196,6 +196,7 @@ export function createStartArgentRemoteSessionBuildFunction(
           resolveBootLibrariesAsync: warmSession ? undefined : installArgentForBootAsync,
           runtimePlatform,
           bootSimulator: inputs.boot_simulator?.value as boolean | undefined,
+          warmStart: warmSession ? 'adopt' : warm ? 'fallback' : undefined,
           deviceIdentifier: warmSession?.device.udid ?? deviceIdentifier,
           installAppPath: inputs.install_app_path?.value as string | undefined,
           launchAppIdentifier: inputs.launch_app_identifier?.value,
