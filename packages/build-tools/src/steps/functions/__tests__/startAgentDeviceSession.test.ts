@@ -599,6 +599,9 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
         lcdDensity: 300,
       })
     );
+    expect(jest.mocked(startAndroidEmulatorAsync).mock.calls[0][0].snapshotDeviceName).toBe(
+      undefined
+    );
 
     expect(launchApplicationAsync).toHaveBeenCalledWith(
       expect.objectContaining({ applicationIdentifier: 'dev.example.app', activityName: '.Main' })
@@ -606,6 +609,31 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
     // The remote session reports it so clients can attach to an archive session's app.
     await expect((sessionDevice() as { ready: Promise<unknown> }).ready).resolves.toBe(
       'dev.example.app'
+    );
+  });
+
+  it('passes snapshot_device_name to the Android Emulator boot', async () => {
+    await runStep(BuildRuntimePlatform.LINUX, {
+      device_identifier: 'medium_phone',
+      snapshot_device_name: 'ExpoMediumPhone',
+    });
+
+    expect(startAndroidEmulatorAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deviceName: 'EasAndroidDevice01',
+        snapshotDeviceName: 'ExpoMediumPhone',
+      })
+    );
+  });
+
+  it('treats an empty snapshot_device_name as not set', async () => {
+    await runStep(BuildRuntimePlatform.LINUX, {
+      device_identifier: 'medium_phone',
+      snapshot_device_name: '',
+    });
+
+    expect(jest.mocked(startAndroidEmulatorAsync).mock.calls[0][0].snapshotDeviceName).toBe(
+      undefined
     );
   });
 
@@ -774,6 +802,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       'lcd_width',
       'lcd_height',
       'lcd_density',
+      'snapshot_device_name',
       'install_app_path',
       'build_id',
       'application_archive_url',

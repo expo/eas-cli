@@ -119,6 +119,13 @@ export function createStartAgentDeviceSessionBuildFunction(
         required: false,
         allowedValueTypeName: BuildStepInputValueTypeName.NUMBER,
       }),
+      // Android: an AVD of the VM image with a Quick Boot snapshot, started by name instead of a
+      // new device. See eas/start_android_emulator.
+      BuildStepInput.createProvider({
+        id: 'snapshot_device_name',
+        required: false,
+        allowedValueTypeName: BuildStepInputValueTypeName.STRING,
+      }),
       // Application. Pass at most one of install_app_path, build_id and application_archive_url.
       BuildStepInput.createProvider({
         id: 'install_app_path',
@@ -305,6 +312,10 @@ export function createStartAgentDeviceSessionBuildFunction(
               tasks.signal.throwIfAborted();
               await startAndroidEmulatorAsync({
                 deviceName: ANDROID_DEVICE_NAME,
+                // An empty value means that the input is not set.
+                snapshotDeviceName:
+                  (inputs.snapshot_device_name.value as AndroidVirtualDeviceName | undefined) ||
+                  undefined,
                 systemImagePackage: `${inputs.system_image_package.value}`,
                 deviceIdentifier: deviceIdentifier as AndroidDeviceName | undefined,
                 lcdWidth: inputs.lcd_width.value as number | undefined,
