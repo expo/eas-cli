@@ -31,6 +31,10 @@ export { PackageManager } from './utils/packageManager';
 export * as TurtleSshSession from './utils/turtleSshSession';
 export { formatSecondsForLog } from './utils/formatDuration';
 
+export {
+  cleanUpLeftoverKeychainsAsync,
+  destroyCreatedKeychainsAsync,
+} from './ios/credentials/keychain';
 export { findAndUploadXcodeBuildLogsAsync } from './ios/xcodeBuildLogs';
 
 export { Hook, runHookIfPresent } from './utils/hooks';

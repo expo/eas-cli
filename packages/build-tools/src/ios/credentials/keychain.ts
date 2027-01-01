@@ -1,11 +1,21 @@
 import { errors } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import spawn, { SpawnResult } from '@expo/turtle-spawn';
+import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
 import { v4 as uuid } from 'uuid';
 
+import { isProcessRunning } from '../../utils/processes';
 import { runFastlane } from '../fastlane';
+
+// The number is the pid of the build that created the keychain. Older versions left it out.
+const KEYCHAIN_NAME_REGEX =
+  /^eas-build-(?:(\d+)-)?[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.keychain$/;
+const MAX_AGE_WITHOUT_PID_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+// Paths of the keychains that this process created and has not destroyed yet.
+const createdKeychainPaths = new Set<string>();
 
 // Do not log raw fastlane output or spawn errors: they can contain passwords,
 // command arguments, and private key attributes from set-key-partition-list.
@@ -45,10 +55,9 @@ export default class Keychain {
   private readonly keychainPath: string;
   private readonly keychainPassword: string;
   private created = false;
-  private destroyed = false;
 
   constructor() {
-    this.keychainPath = path.join(os.tmpdir(), `eas-build-${uuid()}.keychain`);
+    this.keychainPath = path.join(os.tmpdir(), `eas-build-${process.pid}-${uuid()}.keychain`);
     this.keychainPassword = uuid();
   }
 
@@ -61,6 +70,7 @@ export default class Keychain {
 
   public async create({ logger }: { logger: bunyan }): Promise<void> {
     logger.debug(`Creating keychain - ${this.keychainPath}`);
+    createdKeychainPaths.add(this.keychainPath);
     await runFastlane([
       'run',
       'create_keychain',
@@ -151,42 +161,22 @@ export default class Keychain {
     }
   }
 
-  public async destroy({
-    logger,
-    keychainPath,
-  }: {
-    logger: bunyan;
-    keychainPath?: string;
-  }): Promise<void> {
-    if (!keychainPath && !this.created) {
+  public async destroy({ logger }: { logger: bunyan }): Promise<void> {
+    if (!this.created) {
       logger.warn("There is nothing to destroy, a keychain hasn't been created yet.");
       return;
     }
-    if (this.destroyed) {
+    if (!createdKeychainPaths.has(this.keychainPath)) {
       logger.warn('The keychain has been already destroyed');
       return;
     }
-    const keychainToDeletePath = keychainPath ?? this.keychainPath;
-    logger.info(`Destroying keychain - ${keychainToDeletePath}`);
+    logger.info(`Destroying keychain - ${this.keychainPath}`);
     try {
-      await runFastlane(['run', 'delete_keychain', `keychain_path:${keychainToDeletePath}`]);
-      this.destroyed = true;
+      await runFastlane(['run', 'delete_keychain', `keychain_path:${this.keychainPath}`]);
+      createdKeychainPaths.delete(this.keychainPath);
     } catch (err) {
       logger.error({ err }, 'Failed to delete the keychain\n');
       throw err;
-    }
-  }
-
-  public async cleanUpKeychains({ logger }: { logger: bunyan }): Promise<void> {
-    const { stdout } = await spawn('security', ['list-keychains'], { stdio: 'pipe' });
-    const keychainList = (/"(.*)"/g.exec(stdout) ?? ([] as string[])).map(i =>
-      i.slice(1, i.length - 1)
-    );
-    const turtleKeychainList = keychainList.filter(keychain =>
-      /eas-build-[\w-]+\.keychain$/.exec(keychain)
-    );
-    for (const turtleKeychainPath of turtleKeychainList) {
-      await this.destroy({ logger, keychainPath: turtleKeychainPath });
     }
   }
 
@@ -199,5 +189,76 @@ export default class Keychain {
       }
     );
     return output.join('');
+  }
+}
+
+/**
+ * Destroys the keychains that this process created and did not destroy, for example because
+ * the build was interrupted. Never throws.
+ */
+export async function destroyCreatedKeychainsAsync({ logger }: { logger: bunyan }): Promise<void> {
+  const keychainPaths = [...createdKeychainPaths];
+  // Clear first, so that a build that is still unwinding does not destroy them a second time.
+  createdKeychainPaths.clear();
+  for (const keychainPath of keychainPaths) {
+    logger.info(`Destroying keychain - ${keychainPath}`);
+    await deleteKeychainAsync({ logger, keychainPath });
+  }
+}
+
+/**
+ * Destroys the keychains in the user's search list that earlier builds left behind. Skips
+ * keychains of builds that still run and keychains that EAS did not create. Never throws.
+ */
+export async function cleanUpLeftoverKeychainsAsync({ logger }: { logger: bunyan }): Promise<void> {
+  let stdout: string;
+  try {
+    ({ stdout } = await spawn('security', ['list-keychains'], { stdio: 'pipe' }));
+  } catch (err) {
+    logger.warn({ err }, 'Failed to list keychains, skipping the cleanup of leftover keychains');
+    return;
+  }
+  for (const [, keychainPath] of stdout.matchAll(/"(.*)"/g)) {
+    if (await isLeftoverKeychainAsync(keychainPath)) {
+      logger.info(`Destroying leftover keychain - ${keychainPath}`);
+      await deleteKeychainAsync({ logger, keychainPath });
+    }
+  }
+}
+
+async function isLeftoverKeychainAsync(keychainPath: string): Promise<boolean> {
+  const match = KEYCHAIN_NAME_REGEX.exec(path.basename(keychainPath));
+  if (!match) {
+    return false;
+  }
+  let modifiedAt: number;
+  try {
+    modifiedAt = (await fs.stat(keychainPath)).mtimeMs;
+  } catch (err: any) {
+    return err.code === 'ENOENT';
+  }
+  const pid = match[1];
+  if (pid) {
+    return !isProcessRunning(Number(pid));
+  }
+  // Without a pid there is no way to tell whether the build still runs, so go by age.
+  return Date.now() - modifiedAt > MAX_AGE_WITHOUT_PID_MS;
+}
+
+// Uses `security` because fastlane starts slowly and refuses a keychain whose file is gone.
+async function deleteKeychainAsync({
+  logger,
+  keychainPath,
+}: {
+  logger: bunyan;
+  keychainPath: string;
+}): Promise<void> {
+  try {
+    await spawn('security', ['delete-keychain', keychainPath], { stdio: 'pipe' });
+  } catch (err) {
+    // `security` also fails when the file is gone, after it took the keychain off the search list.
+    if (await fs.pathExists(keychainPath)) {
+      logger.warn({ err }, `Failed to delete keychain ${keychainPath}`);
+    }
   }
 }
