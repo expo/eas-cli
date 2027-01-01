@@ -1,23 +1,24 @@
-import { Platform } from '@expo/eas-build-job';
-import assert from 'assert';
-
-import { AndroidActionType } from './Actions';
 import { ManageAndroid } from './ManageAndroid';
-import { resolveGradleBuildContextAsync } from '../../project/android/gradle';
-import { createCredentialsContextAsync } from '../createContext';
+import {
+  canCopyLegacyCredentialsAsync,
+  promptUserAndCopyLegacyCredentialsAsync,
+} from '../android/actions/BuildCredentialsUtils';
+import { SetUpBuildCredentials } from '../android/actions/SetUpBuildCredentials';
+import { createAndroidAppContextAsync } from '../createContext';
 
 export class SetUpAndroidBuildCredentials extends ManageAndroid {
   override async runAsync(): Promise<void> {
-    const { ctx, buildProfile } = await createCredentialsContextAsync(
+    const { ctx, app } = await createAndroidAppContextAsync(
       this.callingAction.commandContext,
-      Platform.ANDROID,
       this.options
     );
-    assert(buildProfile, 'buildProfile must be defined in a project context');
-    await this.runProjectSpecificActionAsync(
-      ctx,
-      AndroidActionType.SetUpBuildCredentials,
-      await resolveGradleBuildContextAsync(ctx.projectDir, buildProfile, ctx.vcsClient)
-    );
+    // SetUpBuildCredentials copies classic credentials only in interactive mode
+    if (ctx.nonInteractive && (await canCopyLegacyCredentialsAsync(ctx, app))) {
+      await promptUserAndCopyLegacyCredentialsAsync(ctx, app);
+    }
+    await new SetUpBuildCredentials({ app }).runAsync(ctx);
+    if (this.options.json) {
+      await this.showCredentialsAsync(ctx, app);
+    }
   }
 }

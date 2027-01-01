@@ -143,7 +143,7 @@ export class ManageIos {
     }
   }
 
-  private async showCredentialsAsync(
+  protected async showCredentialsAsync(
     ctx: CredentialsContext,
     app: App,
     targets: Target[]
