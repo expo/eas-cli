@@ -34,6 +34,16 @@ export const EasIosTargetFlag = {
   }),
 };
 
+/** For a command in which only --set uses the target. */
+export const EasIosTargetForSetFlag = {
+  target: Flags.string({
+    description:
+      'Name of the iOS target for --set. Required in non-interactive mode if the app has more than one target.',
+    helpValue: 'TARGET_NAME',
+    dependsOn: ['set'],
+  }),
+};
+
 export const EasProjectIdFlag = {
   'project-id': Flags.string({
     description: 'EAS project ID (defaults to the project ID of the current directory)',
