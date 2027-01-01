@@ -17,6 +17,15 @@ export const EasNonInteractiveAndJsonFlags = {
   }),
 };
 
+export const EasBuildProfileFlag = {
+  profile: Flags.string({
+    char: 'e',
+    description:
+      'Name of the build profile from eas.json. Required in non-interactive mode if eas.json has more than one build profile.',
+    helpValue: 'PROFILE_NAME',
+  }),
+};
+
 export const EasProjectIdFlag = {
   'project-id': Flags.string({
     description: 'EAS project ID (defaults to the project ID of the current directory)',

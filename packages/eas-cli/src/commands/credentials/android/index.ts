@@ -1,8 +1,8 @@
 import { Platform } from '@expo/eas-build-job';
-import { Flags } from '@oclif/core';
 
 import EasCommand from '../../../commandUtils/EasCommand';
 import {
+  EasBuildProfileFlag,
   EasNonInteractiveAndJsonFlags,
   resolveNonInteractiveAndJsonFlags,
 } from '../../../commandUtils/flags';
@@ -15,12 +15,7 @@ export default class CredentialsAndroid extends EasCommand {
     'In non-interactive mode, the command shows the credentials of the app.';
 
   static override flags = {
-    profile: Flags.string({
-      char: 'e',
-      description:
-        'Name of the build profile from eas.json. Required in non-interactive mode if eas.json has more than one build profile.',
-      helpValue: 'PROFILE_NAME',
-    }),
+    ...EasBuildProfileFlag,
     ...EasNonInteractiveAndJsonFlags,
   };
 

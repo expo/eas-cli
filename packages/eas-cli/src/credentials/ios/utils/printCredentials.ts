@@ -45,7 +45,7 @@ export function displayEmptyIosCredentials(appLookupParams: AppLookupParams): vo
 /**
  * sort a build credentials array in descending order of preference
  */
-function sortBuildCredentialsByDistributionType(
+export function sortBuildCredentialsByDistributionType(
   iosAppBuildCredentialsList: IosAppBuildCredentialsFragment[]
 ): IosAppBuildCredentialsFragment[] {
   // The order in which we choose the distribution type from least to most preferred

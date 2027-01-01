@@ -25,7 +25,7 @@ export class SelectPlatform {
     const platform = await selectPlatformWithExitOptionAsync(this.flagPlatform);
 
     if (platform === 'ios') {
-      await new ManageIos(this, process.cwd()).runAsync();
+      await new ManageIos(this, process.cwd(), this.options).runAsync();
       return;
     }
     await new ManageAndroid(this, process.cwd(), this.options).runAsync();
