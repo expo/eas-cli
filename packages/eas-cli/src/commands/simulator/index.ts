@@ -30,7 +30,7 @@ import { DeviceRunSessionMutation } from '../../graphql/mutations/DeviceRunSessi
 import { DeviceRunSessionAvailabilityQuery } from '../../graphql/queries/DeviceRunSessionAvailabilityQuery';
 import { DeviceRunSessionQuery } from '../../graphql/queries/DeviceRunSessionQuery';
 import Log, { link } from '../../log';
-import { Ora, ora } from '../../ora';
+import { ora } from '../../ora';
 import { promptAsync } from '../../prompts';
 import {
   SIMULATOR_HIDDEN_TOPIC_ALIASES,
@@ -85,6 +85,11 @@ import {
   sanitizeRemoteConfigForJson,
 } from '../../simulator/utils';
 import { enableJsonOutput, printJsonOnlyOutput } from '../../utils/json';
+import {
+  type WaitIndicator,
+  type WaitScreen,
+  startBannerWaitScreenAsync,
+} from '../../utils/logoBannerLoader';
 import { sleepAsync } from '../../utils/promise';
 import { maybeWarnAboutEasOutagesAsync } from '../../utils/statuspageService';
 
@@ -479,7 +484,10 @@ With local egress, actions wait for the connection and require interactive mode.
       StatuspageServiceName.EasWorkflows,
     ]);
 
-    const createSpinner = ora('🚀 Creating simulator session').start();
+    // One wait screen covers the create request, the wait until the session is ready, and the
+    // active session, so the logo keeps moving while the session is connected.
+    const waitScreen = await startBannerWaitScreenAsync({ enabled: !nonInteractive && !jsonFlag });
+    const createSpinner = waitScreen.start('🚀 Creating simulator session');
     let deviceRunSessionId: string;
     let deviceRunSessionUrl: string;
     let deviceRunSessionPreviewUrl: string;
@@ -513,7 +521,7 @@ With local egress, actions wait for the connection and require interactive mode.
       const session = await withSimulatorRequestAnalyticsAsync(
         analytics,
         requestProperties,
-        createSpinner,
+        { waitScreen, spinner: createSpinner },
         () =>
           DeviceRunSessionMutation.createDeviceRunSessionAsync(graphqlClient, {
             appId: projectId,
@@ -582,11 +590,12 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       createSpinner.fail('Failed to create simulator session');
+      waitScreen.end({ keepLogo: false });
       sessionInterrupt?.dispose();
       throw err;
     }
 
-    const pollSpinner = ora(`⏳ Waiting for ${flags.type} session to be ready`).start();
+    const pollSpinner = waitScreen.start(`⏳ Waiting for ${flags.type} session to be ready`);
     const initialNow = Date.now();
     let startingSince: number | undefined = initialNow;
     let startupDeadline: number | undefined = initialNow + STARTUP_TIMEOUT_MS;
@@ -661,6 +670,7 @@ With local egress, actions wait for the connection and require interactive mode.
       }
     } catch (err) {
       pollSpinner.fail(`Failed while polling for ${flags.type} session to be ready`);
+      waitScreen.end({ keepLogo: false });
       if (
         await ensureDeviceRunSessionStoppedSafelyAsync(
           graphqlClient,
@@ -688,6 +698,7 @@ With local egress, actions wait for the connection and require interactive mode.
 
     if (!remoteConfig) {
       pollSpinner.fail(`Timed out waiting for ${flags.type} session to start`);
+      waitScreen.end({ keepLogo: false });
       if (
         await ensureDeviceRunSessionStoppedSafelyAsync(
           graphqlClient,
@@ -813,6 +824,8 @@ With local egress, actions wait for the connection and require interactive mode.
           );
         }
         startLocalEgress();
+        // The import uses its own spinners, so settle the logo first.
+        waitScreen.end({ keepLogo: true });
         const setupSpinner = ora('Importing simulator configuration').start();
         try {
           if (egress && !localEgress) {
@@ -998,6 +1011,7 @@ With local egress, actions wait for the connection and require interactive mode.
         deviceRunSessionUrl,
         projectDir,
         sessionInterrupt,
+        waitScreen,
         // A local egress failure stops the session through the same interrupt as Ctrl+C.
         getStopReason: () =>
           egressError
@@ -1008,6 +1022,8 @@ With local egress, actions wait for the connection and require interactive mode.
         throw egressError;
       }
     } finally {
+      // Does nothing when a step above already ended the wait screen.
+      waitScreen.end({ keepLogo: false });
       sessionInterrupt.signal.removeEventListener('abort', onSessionAbort);
       egressAbortController.abort();
       await egressPromise;
@@ -1092,6 +1108,7 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl,
   projectDir,
   sessionInterrupt,
+  waitScreen,
   getStopReason,
 }: {
   graphqlClient: ExpoGraphqlClient;
@@ -1099,6 +1116,7 @@ async function waitForSessionEndOrInterruptAsync({
   deviceRunSessionUrl: string;
   projectDir: string;
   sessionInterrupt: SessionInterrupt;
+  waitScreen: WaitScreen;
   getStopReason: () => DeviceRunSessionClientStopReason;
 }): Promise<void> {
   Log.log(
@@ -1106,7 +1124,7 @@ async function waitForSessionEndOrInterruptAsync({
   );
   // Keep the spinner text short so it fits on one line. When the text wraps, resizing the
   // terminal can leave copies of the spinner line behind.
-  const spinner = ora('Simulator session active — press Ctrl+C to stop').start();
+  const spinner = waitScreen.start('Simulator session active — press Ctrl+C to stop');
 
   const { signal } = sessionInterrupt;
   try {
@@ -1128,6 +1146,7 @@ async function waitForSessionEndOrInterruptAsync({
         jobRunStatus === JobRunStatus.Errored
       ) {
         spinner.fail(`Simulator session errored. ${link(deviceRunSessionUrl)}`);
+        waitScreen.end({ keepLogo: false });
         throw new Error(
           `Simulator session ${deviceRunSessionId} errored.${await formatJobRunErrorsAsync(graphqlClient, deviceRunSessionId, signal)}`
         );
@@ -1138,6 +1157,7 @@ async function waitForSessionEndOrInterruptAsync({
         jobRunStatus === JobRunStatus.Finished
       ) {
         spinner.succeed(`Simulator session ended. ${link(deviceRunSessionUrl)}`);
+        waitScreen.end({ keepLogo: true });
         await resetSimulatorEnvVerboseAsync(projectDir, deviceRunSessionId);
         return;
       }
@@ -1153,11 +1173,13 @@ async function waitForSessionEndOrInterruptAsync({
     );
     if (stopped) {
       spinner.succeed('Simulator session stopped');
+      waitScreen.end({ keepLogo: true });
       await resetSimulatorEnvVerboseAsync(projectDir, deviceRunSessionId);
     } else {
       spinner.fail(
         `Could not confirm the simulator session was stopped. Run \`eas simulator:stop --id ${deviceRunSessionId}\` to terminate it and avoid unexpected charges.`
       );
+      waitScreen.end({ keepLogo: false });
     }
   } finally {
     sessionInterrupt.dispose();
@@ -1217,7 +1239,7 @@ async function stopDeviceRunSessionAfterInterruptAsync({
   graphqlClient: ExpoGraphqlClient;
   deviceRunSessionId: string;
   projectDir: string;
-  spinner: ReturnType<typeof ora>;
+  spinner: WaitIndicator;
   sessionInterrupt: SessionInterrupt;
 }): Promise<void> {
   try {
@@ -1347,7 +1369,7 @@ class SimulatorRequestCancelledError extends Error {}
 async function withSimulatorRequestAnalyticsAsync<T>(
   analytics: AnalyticsWithOrchestration,
   properties: AnalyticsEventProperties,
-  spinner: Ora,
+  { waitScreen, spinner }: { waitScreen: WaitScreen; spinner: WaitIndicator },
   createAsync: () => Promise<T>,
   stopCreatedAsync: (created: T) => Promise<void>
 ): Promise<T> {
@@ -1373,6 +1395,9 @@ async function withSimulatorRequestAnalyticsAsync<T>(
     if (error instanceof SimulatorRequestCancelledError) {
       analytics.logEvent(SimulatorEvent.REQUEST_CANCELLED, { ...properties, reason: 'user_abort' });
       spinner.fail('Simulator session request canceled');
+      // The rows below, and the spinner that stops a session created after Ctrl+C, write to the
+      // same stream as the banner. End the banner first, so that they do not write over it.
+      waitScreen.end({ keepLogo: false });
       const flushTimeout = new AbortController();
       await Promise.race([
         analytics.flushAsync(),
