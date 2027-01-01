@@ -22,6 +22,7 @@ import { createBuildContextAsync } from './createContext';
 import { evaluateConfigWithEnvVarsAsync } from './evaluateConfigWithEnvVarsAsync';
 import { prepareIosBuildAsync } from './ios/build';
 import { LocalBuildMode, LocalBuildOptions } from './local';
+import { maybeUpdateProjectIconAfterBuildAsync } from './projectIconAfterBuild';
 import { ensureLockfileExistsAsync } from './validateLockfile';
 import { ensureExpoDevClientInstalledForDevClientBuildsAsync } from './utils/devClient';
 import {
@@ -126,6 +127,7 @@ export async function runBuildAndSubmitAsync({
   evaluatedConfig,
   experimentation,
   authenticationInfo,
+  updateProjectIcon = true,
 }: {
   graphqlClient: ExpoGraphqlClient;
   analytics: Analytics;
@@ -138,8 +140,13 @@ export async function runBuildAndSubmitAsync({
   evaluatedConfig?: { env: Env; exp: ExpoConfig; projectId: string };
   /** Enables the Free plan limit experiments on the build request error path. */
   experimentation?: LazyExperimentationClient;
-  /** Lets the Free plan limit checkout experiment create a checkout session. */
+  /**
+   * Lets the Free plan limit checkout experiment create a checkout session, and lets the project
+   * icon update use requests that time out.
+   */
   authenticationInfo?: LoggedInAuthenticationInfo;
+  /** Set the app icon as the project icon on expo.dev. Off for `eas build:inspect`. */
+  updateProjectIcon?: boolean;
 }): Promise<{
   buildIds: string[];
   buildProfiles?: ProfileData<'build'>[];
@@ -263,7 +270,24 @@ export async function runBuildAndSubmitAsync({
     buildCtxByPlatform[platform] = buildCtx;
   }
 
+  // Keep the project's icon on expo.dev the same as the app icon. Every build type passes here:
+  // cloud builds after they are queued, local builds after they finish, and builds triggered from
+  // GitHub or EAS Workflows, which run `eas build:internal` on the build server.
+  const updateProjectIconAsync = async (): Promise<void> => {
+    const firstBuildCtx = Object.values(buildCtxByPlatform)[0];
+    if (firstBuildCtx && updateProjectIcon) {
+      await maybeUpdateProjectIconAfterBuildAsync(graphqlClient, {
+        projectId: firstBuildCtx.projectId,
+        projectDir,
+        exp: firstBuildCtx.exp,
+        vcsClient,
+        authenticationInfo,
+      });
+    }
+  };
+
   if (flags.localBuildOptions.localBuildMode === LocalBuildMode.LOCAL_BUILD_PLUGIN) {
+    await updateProjectIconAsync();
     return {
       buildIds: startedBuilds.map(({ build }) => build.id),
     };
@@ -275,12 +299,17 @@ export async function runBuildAndSubmitAsync({
       nullthrows(process.env.EAS_BUILD_ID, 'EAS_BUILD_ID is not defined')
     );
     startedBuilds.push({ build: startedBuild, buildProfile: buildProfiles[0] });
+    await updateProjectIconAsync();
   }
 
   if (!flags.localBuildOptions.localBuildMode) {
     Log.newLine();
     printLogsUrls(startedBuilds.map(startedBuild => startedBuild.build));
     Log.newLine();
+
+    if (startedBuilds.length > 0) {
+      await updateProjectIconAsync();
+    }
   }
 
   const submissions: SubmissionFragment[] = [];

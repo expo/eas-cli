@@ -72,7 +72,7 @@ export default class BuildDev extends EasCommand {
     const { flags } = await this.parse(BuildDev, preprocessBuildCommandArgs(this.argv));
 
     const {
-      loggedIn: { actor, graphqlClient },
+      loggedIn: { actor, graphqlClient, authenticationInfo },
       getDynamicPrivateProjectConfigAsync,
       projectDir,
       analytics,
@@ -198,6 +198,7 @@ export default class BuildDev extends EasCommand {
       getDynamicPrivateProjectConfigAsync,
       downloadSimBuildAutoConfirm: true,
       evaluatedConfig,
+      authenticationInfo,
     });
     if (!flags['skip-bundler']) {
       await this.startDevServerAsync({ projectDir, platform });

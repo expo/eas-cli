@@ -122,6 +122,8 @@ export default class BuildInspect extends EasCommand {
               artifactsDir: path.join(tmpWorkingdir, 'artifacts'),
             },
           },
+          // Inspecting a build must not change the project on expo.dev.
+          updateProjectIcon: false,
           actor,
           getDynamicPrivateProjectConfigAsync,
         });

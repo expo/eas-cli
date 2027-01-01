@@ -20,6 +20,7 @@ import {
   parseGcsXmlError,
   readResponseTextSafelyAsync,
   uploadFileAtPathToGCSAsync,
+  uploadFileToSignedUrlAsync,
   uploadWithPresignedPostWithRetryAsync,
 } from '../uploads';
 
@@ -741,6 +742,89 @@ describe(uploadFileAtPathToGCSAsync, () => {
     }
     expect(caughtPlain).toBe(plainError);
     expect(String(debugSpy.mock.calls[0][0])).toContain('"message": "network unreachable"');
+  });
+});
+
+describe(uploadFileToSignedUrlAsync, () => {
+  const signedUrl = {
+    url: 'https://storage.googleapis.com/example-bucket/icon.png?X-Goog-Signature=secret',
+    headers: { 'content-type': 'image/png' },
+    bucketKey: 'icon.png',
+  };
+  let tmpDir: string;
+  let testFile: string;
+
+  beforeAll(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eas-cli-signed-url-test-'));
+    testFile = path.join(tmpDir, 'icon.png');
+    await fs.writeFile(testFile, 'icon-bytes');
+  });
+
+  afterAll(async () => {
+    await fs.remove(tmpDir);
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(Log, 'debug').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('uploads the file to the signed URL with its size and checksum', async () => {
+    let uploadedBody = '';
+    mockFetch.mockImplementationOnce(async (_url, init) => {
+      for await (const chunk of init?.body as unknown as AsyncIterable<Buffer>) {
+        uploadedBody += chunk.toString();
+      }
+      return new Response('', { status: 200 });
+    });
+
+    await expect(uploadFileToSignedUrlAsync(testFile, signedUrl)).resolves.toBeUndefined();
+
+    expect(uploadedBody).toBe('icon-bytes');
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe(signedUrl.url);
+    expect(init).toMatchObject({
+      method: 'PUT',
+      headers: {
+        'content-type': 'image/png',
+        'Content-Length': String('icon-bytes'.length),
+        'Content-MD5': await computeFileMd5Base64Async(testFile),
+      },
+    });
+  });
+
+  it('rejects before any request when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('time limit reached'));
+
+    await expect(
+      uploadFileToSignedUrlAsync(testFile, signedUrl, { signal: controller.signal })
+    ).rejects.toThrow('time limit reached');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('stops the request when the signal aborts during the upload', async () => {
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | undefined;
+    mockFetch.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          requestSignal = init?.signal as AbortSignal;
+          requestSignal.addEventListener('abort', () => {
+            reject(new Error('The user aborted a request.'));
+          });
+          controller.abort();
+        })
+    );
+
+    await expect(
+      uploadFileToSignedUrlAsync(testFile, signedUrl, { signal: controller.signal })
+    ).rejects.toThrow('The user aborted a request.');
+    expect(requestSignal?.aborted).toBe(true);
   });
 });
 
