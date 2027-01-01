@@ -1,6 +1,7 @@
 import { Ios, ManagedArtifactType } from '@expo/eas-build-job';
 import { bunyan } from '@expo/logger';
 import fg from 'fast-glob';
+import fs from 'node:fs';
 import os from 'os';
 import path from 'path';
 
@@ -24,6 +25,13 @@ export async function findAndUploadXcodeBuildLogsAsync(
   } catch (err: any) {
     logger.debug({ err }, 'Failed to upload Xcode build logs');
   }
+}
+
+export async function removeLogsOfEarlierXcodeBuildAsync(
+  buildLogsDirectory: string
+): Promise<void> {
+  const logPaths = await fg('*.log', { cwd: buildLogsDirectory, absolute: true });
+  await Promise.all(logPaths.map(logPath => fs.promises.rm(logPath, { force: true })));
 }
 
 export async function findXcodeBuildLogsPathAsync(

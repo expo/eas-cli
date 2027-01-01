@@ -139,6 +139,28 @@ describe(createBuildGradleProjectBuildFunction, () => {
     }
   );
 
+  it.each([
+    [
+      'the matches of "[1]" as a glob and the file with that name',
+      'dist/MyApp [1].apk',
+      ['dist/MyApp 1.apk', 'dist/MyApp [1].apk'],
+    ],
+    [
+      'the file with "(1)" in its name, which matches nothing as a glob',
+      'dist/MyApp (1).apk',
+      ['dist/MyApp (1).apk'],
+    ],
+  ])('outputs %s', async (_description, applicationArchivePath, expectedFiles) => {
+    mockGradleProducing(['dist/MyApp (1).apk', 'dist/MyApp 1.apk', 'dist/MyApp [1].apk']);
+    const step = createBuildStep({ applicationArchivePath });
+
+    await step.executeAsync();
+
+    expect(step.outputById.artifact_paths.value).toBe(
+      expectedFiles.map(file => `${REPOSITORY_DIRECTORY}/${file}`).join('\n')
+    );
+  });
+
   it('replaces the CRLF line endings of the Gradle wrapper before it runs it', async () => {
     vol.fromJSON({ [`${REPOSITORY_DIRECTORY}/gradlew`]: '#!/bin/sh\r\nexec java "$@"\r\n' });
     jest.mocked(runGradleCommand).mockImplementation(async ({ androidDir }) => {
@@ -197,7 +219,6 @@ describe(createBuildGradleProjectBuildFunction, () => {
       '"/apps/mobile/android" (a path from the repository root)',
     ],
     ['/build/app/outputs/apk/release/app-release.apk', 'the repository root'],
-    ['/', 'the repository root'],
   ])(
     'fails and names where it searched when no file matches the application archive path %s',
     async (applicationArchivePath, searchedDirectory) => {
@@ -213,7 +234,21 @@ describe(createBuildGradleProjectBuildFunction, () => {
       await expect(promise).rejects.toBeInstanceOf(UserError);
       await expect(promise).rejects.toMatchObject({
         errorCode: 'GRADLE_NO_BUILD_OUTPUT',
-        message: `The Gradle build finished, but EAS found no file that matches "application_archive_path" ("${applicationArchivePath}"), read from ${searchedDirectory}. "application_archive_path" is read from "project_directory", or from the repository root when it starts with "/". Set it to the path of the ".apk" or ".aab" file that the build writes, or to a glob pattern that matches it.`,
+        message: `The Gradle build finished, but EAS found no file that matches "application_archive_path" ("${applicationArchivePath}"), read from ${searchedDirectory}. "application_archive_path" is read from "project_directory", or from the repository root when it starts with "/". Set "application_archive_path" to the path of the ".apk" or ".aab" file that the build writes, or to a glob pattern that matches it.`,
+      });
+    }
+  );
+
+  it.each(['app/build/outputs/apk/release', '/'])(
+    'fails when the application archive path is the directory %s',
+    async applicationArchivePath => {
+      mockGradleProducing(['app/build/outputs/apk/release/app-release.apk']);
+
+      await expect(
+        createBuildStep({ applicationArchivePath }).executeAsync()
+      ).rejects.toMatchObject({
+        errorCode: 'GRADLE_NO_BUILD_OUTPUT',
+        message: `The Gradle build finished, but "application_archive_path" ("${applicationArchivePath}") is a directory. Set "application_archive_path" to the path of the ".apk" or ".aab" file that the build writes, or to a glob pattern that matches it.`,
       });
     }
   );

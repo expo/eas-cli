@@ -5,7 +5,14 @@ import { createTestAndroidJob, createTestGradleJob } from '../../__tests__/utils
 import { CustomBuildContext } from '../../customBuildContext';
 import { getEasFunctions } from '../easFunctions';
 
-const APP_BUILD_STEPS = ['eas/reserve_build_number', 'eas/set_build_number'];
+const APP_BUILD_STEPS = [
+  'eas/xcode_configure_signing',
+  'eas/gradle_configure_signing',
+  'eas/reserve_build_number',
+  'eas/set_build_number',
+  'eas/xcode_build',
+  'eas/gradle_build',
+];
 
 function listAppBuildSteps(job: BuildJob): string[] {
   return getEasFunctions(new CustomBuildContext(createTestBuildContext(job)))

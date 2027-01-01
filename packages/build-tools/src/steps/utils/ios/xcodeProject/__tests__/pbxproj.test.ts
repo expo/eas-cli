@@ -316,6 +316,85 @@ describe(findDependencyTargets, () => {
     ).toEqual(['Core', 'Support']);
   });
 
+  describe('a target that another target embeds without a target dependency', () => {
+    const WIDGET_DEPENDENCY = '\n\t\t\t\tE3FBA1ECC518F70A99D92C03 /* PBXTargetDependency */,';
+    const PBXPROJ_WITH_SECOND_WIDGET = embedFile('Widget.appex', 'BUILT_PRODUCTS_DIR').replace(
+      '/* End PBXNativeTarget section */',
+      `		EEEE00000000000000000003 /* WidgetDev */ = {
+			isa = PBXNativeTarget;
+			buildPhases = (
+			);
+			name = WidgetDev;
+			productReference = EEEE00000000000000000002 /* Widget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */`
+    );
+
+    it.each([
+      ['no platform is given', undefined],
+      ['the entry has no platform filter', IOS_PLATFORM],
+    ])('is followed when %s', (_description, platform) => {
+      const project = openFixtureProject(FIXTURE_PBXPROJ.replace(WIDGET_DEPENDENCY, ''));
+
+      expect(findDependencyTargets(project, APPLICATION_TARGET_ID, platform)).toEqual([
+        { id: FRAMEWORK_TARGET_ID, name: 'Core' },
+        { id: '296D4EDB5005323FF2B08181', name: 'Support' },
+        WIDGET_TARGET,
+      ]);
+    });
+
+    it.each([
+      [
+        'a target dependency has a product of the same name (Widget, not WidgetDev)',
+        PBXPROJ_WITH_SECOND_WIDGET,
+        ['Widget', 'Core', 'Support'],
+      ],
+      [
+        'several targets have a product of the same name (neither Widget nor WidgetDev)',
+        PBXPROJ_WITH_SECOND_WIDGET.replace(WIDGET_DEPENDENCY, ''),
+        ['Core', 'Support'],
+      ],
+    ])('is left out when %s', (_description, pbxproj, names) => {
+      expect(
+        findDependencyTargets(openFixtureProject(pbxproj), APPLICATION_TARGET_ID, IOS_PLATFORM).map(
+          ({ name }) => name
+        )
+      ).toEqual(names);
+    });
+
+    it.each([[undefined], [IOS_PLATFORM], [TVOS_PLATFORM]])(
+      'is left out when the entry has a platform filter (platform: %j)',
+      platform => {
+        const project = openFixtureProject(
+          filterWidgetDependencyAndEmbedEntry('platformFilters = (tvos, )').replace(
+            WIDGET_DEPENDENCY,
+            ''
+          )
+        );
+
+        expect(
+          findDependencyTargets(project, APPLICATION_TARGET_ID, platform).map(({ name }) => name)
+        ).toEqual(['Core', 'Support']);
+      }
+    );
+
+    it('is followed when a dependency of the application embeds it', () => {
+      const embedPhaseOfApplication =
+        '\t\t\t\t9C91122BAB8FFE27175072EF /* Embed Foundation Extensions */,\n';
+      const lastBuildPhaseOfCore = '\t\t\t\t7CD44BD0D12AD945AA08FD50 /* Resources */,\n';
+      const project = openFixtureProject(
+        FIXTURE_PBXPROJ.replace(WIDGET_DEPENDENCY, '')
+          .replace(embedPhaseOfApplication, '')
+          .replace(lastBuildPhaseOfCore, lastBuildPhaseOfCore + embedPhaseOfApplication)
+      );
+
+      expect(
+        findDependencyTargets(project, APPLICATION_TARGET_ID, IOS_PLATFORM).map(({ name }) => name)
+      ).toEqual(['Core', 'Support', 'Widget']);
+    });
+  });
+
   it('applies no platform filter below the direct dependencies, where a target can be built for another platform', () => {
     const project = openFixtureProject(filterDependency('Support', 'platformFilters = (tvos, )'));
 

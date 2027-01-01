@@ -21,6 +21,8 @@ import { createFindAndUploadBuildArtifactsBuildFunction } from './functions/find
 import { createFinishIosSimulatorRecordingsBuildFunction } from './functions/finishIosSimulatorRecordings';
 import { generateGymfileFromTemplateFunction } from './functions/generateGymfileFromTemplate';
 import { createGetCredentialsForBuildTriggeredByGithubIntegration } from './functions/getCredentialsForBuildTriggeredByGitHubIntegration';
+import { createGradleBuildBuildFunction } from './functions/gradleBuild';
+import { createGradleConfigureSigningBuildFunction } from './functions/gradleConfigureSigning';
 import { injectAndroidCredentialsFunction } from './functions/injectAndroidCredentials';
 import { createInstallMaestroBuildFunction } from './functions/installMaestro';
 import { createInstallMitmproxyBuildFunction } from './functions/installMitmproxy';
@@ -85,6 +87,8 @@ import { createWaitForPosthogMetricFunction } from './functions/waitForPosthogMe
 import { createUploadPosthogSourcemapsFunction } from './functions/uploadPosthogSourcemaps';
 import { createPosthogAnnotationFunction } from './functions/createPosthogAnnotation';
 import { createWaitForPosthogQueryFunction } from './functions/waitForPosthogQuery';
+import { createXcodeBuildBuildFunction } from './functions/xcodeBuild';
+import { createXcodeConfigureSigningBuildFunction } from './functions/xcodeConfigureSigning';
 import { CustomBuildContext } from '../customBuildContext';
 
 export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
@@ -189,8 +193,12 @@ export function getEasFunctions(ctx: CustomBuildContext): BuildFunction[] {
     const runsCustomBuildConfig = !ctx.job.steps && Boolean(ctx.job.customBuildConfig);
     if (!isRepackJob && !runsCustomBuildConfig) {
       functions.push(
+        createXcodeConfigureSigningBuildFunction(ctx),
+        createGradleConfigureSigningBuildFunction(ctx),
         createReserveBuildNumberBuildFunction(ctx),
-        createSetBuildNumberBuildFunction(ctx)
+        createSetBuildNumberBuildFunction(ctx),
+        createXcodeBuildBuildFunction(),
+        createGradleBuildBuildFunction()
       );
     }
   }
