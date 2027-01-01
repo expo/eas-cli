@@ -1,11 +1,16 @@
 import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
+import { execFileSync } from 'node:child_process';
 import path from 'path';
 
 import { createGlobalContextMock } from '../../../../__tests__/utils/context';
 import { createDetectXcodeProjectBuildFunction } from '../detectXcodeProject';
 
 jest.mock('@expo/turtle-spawn', () => ({ __esModule: true, default: jest.fn() }));
+jest.mock('node:child_process', () => ({
+  ...jest.requireActual('node:child_process'),
+  execFileSync: jest.fn(),
+}));
 
 const originalFs = jest.requireActual('fs');
 
@@ -71,6 +76,30 @@ function createSchemeXml({
 const FRAMEWORK_ONLY_SCHEME = createSchemeXml({ buildables: [{ targetId: FRAMEWORK_TARGET_ID }] });
 const ADMIN_APPLICATION = { targetId: APPLICATION_TARGET_ID, xcodeproj: 'Admin/Admin.xcodeproj' };
 const ADMIN_PROJECT_FILES = { 'Admin/Admin.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ };
+
+const PBXPROJ_THAT_NEEDS_CONVERSION = 'a project file that only plutil can read';
+
+function mockPlutil(): void {
+  jest.mocked(execFileSync).mockReturnValue(
+    Buffer.from(
+      JSON.stringify({
+        objects: {
+          [APPLICATION_TARGET_ID]: {
+            isa: 'PBXNativeTarget',
+            buildConfigurationList: 'AAAA01',
+            buildPhases: [],
+            dependencies: [],
+            name: 'NativeApp',
+            productType: 'com.apple.product-type.application',
+          },
+          AAAA01: { isa: 'XCConfigurationList', buildConfigurations: ['AAAA02'] },
+          AAAA02: { isa: 'XCBuildConfiguration', buildSettings: {}, name: 'Release' },
+          AAAA03: { isa: 'PBXProject' },
+        },
+      })
+    )
+  );
+}
 
 function schemePath(name: string): string {
   return `NativeApp.xcodeproj/xcshareddata/xcschemes/${name}.xcscheme`;
@@ -157,6 +186,7 @@ const signedJob = { simulator: false };
 afterEach(() => {
   vol.reset();
   jest.mocked(spawn).mockReset();
+  jest.mocked(execFileSync).mockReset();
 });
 
 describe(createDetectXcodeProjectBuildFunction, () => {
@@ -729,6 +759,75 @@ describe(createDetectXcodeProjectBuildFunction, () => {
         expect.stringMatching(
           /^Leaving out the scheme "Legacy": Failed to read the Xcode project file "\/project\/Legacy\/Broken\.xcodeproj\/project\.pbxproj"/
         )
+      );
+      expect(execFileSync).not.toHaveBeenCalled();
+    });
+
+    it('is selected when the scheme input is empty', async () => {
+      writeProject({ 'NativeApp.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ });
+      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
+      const step = createDetectStep({ job: signedJob, callInputs: { scheme: '' } });
+
+      await step.executeAsync();
+
+      expect(step.outputById.scheme.value).toBe('NativeApp');
+    });
+
+    it('stays the same when the project of the scheme is converted', async () => {
+      mockPlutil();
+      writeProject({
+        'NativeApp.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ.replaceAll(
+          ' /* PBXTargetDependency */,',
+          ','
+        ),
+        'Admin/Admin.xcodeproj/project.pbxproj': PBXPROJ_THAT_NEEDS_CONVERSION,
+        [schemePath('Admin')]: createSchemeXml({ buildables: [ADMIN_APPLICATION] }),
+      });
+      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
+      const step = createDetectStep({ job: signedJob });
+
+      await step.executeAsync();
+
+      expect(step.outputById.scheme.value).toBe('NativeApp');
+      expect(vol.readFileSync('/project/Admin/Admin.xcodeproj/project.pbxproj', 'utf-8')).toBe(
+        PBXPROJ_THAT_NEEDS_CONVERSION
+      );
+    });
+
+    it('builds its first application when the projects of both applications need conversion', async () => {
+      mockPlutil();
+      writeProject({
+        'NativeApp.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ.replace(
+          /^\/\* (Begin|End) PBXNativeTarget section \*\/\n/gm,
+          ''
+        ),
+        'Admin/Admin.xcodeproj/project.pbxproj': FIXTURE_PBXPROJ.replaceAll(
+          /(buildConfigurations = \([^)]*) \/\* Release \*\//g,
+          '$1'
+        ),
+        [schemePath('NativeApp')]: createSchemeXml({
+          buildables: [{ targetId: APPLICATION_TARGET_ID }, ADMIN_APPLICATION],
+        }),
+      });
+      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
+      const step = createDetectStep({ job: signedJob });
+
+      await step.executeAsync();
+
+      expect(step.outputById.xcodeproj_path.value).toBe('/project/NativeApp.xcodeproj');
+    });
+
+    it('is a scheme whose project needs conversion, when no other builds an application', async () => {
+      mockPlutil();
+      writeProject({ 'NativeApp.xcodeproj/project.pbxproj': PBXPROJ_THAT_NEEDS_CONVERSION });
+      mockBuildSettings({ NativeApp: APPLICATION_BUILD_SETTINGS });
+      const step = createDetectStep({ job: signedJob });
+
+      await step.executeAsync();
+
+      expect(step.outputById.scheme.value).toBe('NativeApp');
+      expect(step.ctx.logger.info).toHaveBeenCalledWith(
+        'EAS could not read the Xcode project in its current format, so it rewrote the project files for this build only: /project/NativeApp.xcodeproj. Your repository does not change.'
       );
     });
 
