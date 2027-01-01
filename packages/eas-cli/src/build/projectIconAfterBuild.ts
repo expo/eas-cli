@@ -1,4 +1,5 @@
 import { ExpoConfig } from '@expo/config';
+import fs from 'fs-extra';
 import path from 'path';
 
 import {
@@ -7,9 +8,15 @@ import {
 } from '../commandUtils/context/contextUtils/createGraphqlClient';
 import { AppMutation } from '../graphql/mutations/AppMutation';
 import Log from '../log';
-import { findAppIconAsync, getAppIconSourceAsync } from '../project/appIcon';
+import {
+  AppIcon,
+  findAppIconAsync,
+  getAppIconSourceAsync,
+  prepareAppIconImageAsync,
+} from '../project/appIcon';
 import { uploadFileToSignedUrlAsync } from '../uploads';
 import { LoggedInAuthenticationInfo } from '../user/SessionManager';
+import { getTmpDirectory } from '../utils/paths';
 import { Client as VcsClient } from '../vcs/vcs';
 
 /**
@@ -66,8 +73,11 @@ async function updateProjectIconAsync(
   const client = authenticationInfo
     ? createGraphqlClient(authenticationInfo, { requestTimeoutMs: REQUEST_TIMEOUT_MS })
     : graphqlClient;
+  const outputDir = path.join(getTmpDirectory(), 'app-icon');
+  let preparedImagePath: string | undefined;
+  let icon: AppIcon | null = null;
   try {
-    const icon = await findAppIconAsync(projectDir, exp, { vcsClient });
+    icon = await findAppIconAsync(projectDir, exp, { vcsClient });
     if (!icon) {
       return;
     }
@@ -82,9 +92,11 @@ async function updateProjectIconAsync(
       Log.debug(`The project icon on expo.dev was not updated: ${result.skipReason}`);
       return;
     }
-    await uploadFileToSignedUrlAsync(icon.path, result.uploadSession, { signal });
+    signal.throwIfAborted();
+    preparedImagePath = await prepareAppIconImageAsync(icon, { outputDir });
+    await uploadFileToSignedUrlAsync(preparedImagePath, result.uploadSession, { signal });
     Log.withTick(
-      `Set the project icon on expo.dev from ${formatDisplayPath(projectDir, icon.path)}`
+      `Set the project icon on expo.dev from ${describeIcon(icon, formatDisplayPath(projectDir, icon.path))}`
     );
     Log.newLine();
   } catch (error: unknown) {
@@ -92,7 +104,18 @@ async function updateProjectIconAsync(
     Log.debug(
       `Could not update the project icon on expo.dev: ${error instanceof Error ? error.message : String(error)}`
     );
+  } finally {
+    if (preparedImagePath && preparedImagePath !== icon?.path) {
+      await fs.remove(preparedImagePath).catch(() => {});
+    }
   }
+}
+
+function describeIcon(icon: AppIcon, displayPath: string): string {
+  if (icon.adaptiveIcon) {
+    return `your Android adaptive icon (${displayPath})`;
+  }
+  return displayPath;
 }
 
 function formatDisplayPath(projectDir: string, iconPath: string): string {
