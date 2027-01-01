@@ -57,7 +57,7 @@ export default class CredentialsIosAscApiKeySet extends EasCommand {
     }
     if (nonInteractive && keyId === undefined) {
       throw new EasCommandError(
-        'The KEY-ID argument is required in non-interactive mode, because a new key needs a login with an Apple ID. Use the ID of an App Store Connect API Key on EAS.'
+        'The KEY-ID argument is required in non-interactive mode, because a new key needs a login with an Apple ID. Use the ID of an App Store Connect API Key on EAS, or add one with eas credentials:ios:asc-api-key:add --p8-path.'
       );
     }
 
