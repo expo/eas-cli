@@ -6,6 +6,7 @@ import { UserRole } from '@expo/apple-utils';
 
 import { formatAppleTeam } from './AppleTeamFormatting';
 import { ExpoGraphqlClient } from '../../../commandUtils/context/contextUtils/createGraphqlClient';
+import { EasCommandError } from '../../../commandUtils/errors';
 import { AccountFragment, AppStoreConnectApiKeyFragment } from '../../../graphql/generated';
 import { AppStoreConnectApiKeyQuery } from '../../../graphql/queries/AppStoreConnectApiKeyQuery';
 import Log, { learnMore } from '../../../log';
@@ -240,6 +241,23 @@ export async function getAscApiKeysFromAccountAsync(
   } else {
     return filterKeysFromDifferentAppleTeam(ctx, ascApiKeysForAccount);
   }
+}
+
+/** Returns all API keys of the account that have this key ID. A key ID is not always unique on EAS. */
+export async function getAscApiKeysByKeyIdAsync(
+  ctx: CredentialsContext,
+  account: AccountFragment,
+  keyId: string
+): Promise<AppStoreConnectApiKeyFragment[]> {
+  const ascApiKeys = await getAscApiKeysFromAccountAsync(ctx, account);
+  const matches = ascApiKeys.filter(ascApiKey => ascApiKey.keyIdentifier === keyId);
+  if (matches.length === 0) {
+    const keyIds = ascApiKeys.map(ascApiKey => ascApiKey.keyIdentifier).join(', ');
+    throw new EasCommandError(
+      `The account ${account.name} has no App Store Connect API Key with the ID "${keyId}" on EAS. Available key IDs: ${keyIds || 'none'}.`
+    );
+  }
+  return matches;
 }
 
 export async function selectAscApiKeysFromAccountAsync(
