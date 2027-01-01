@@ -562,6 +562,56 @@ describe(resolveLocalEgressServeSimBootEnvironmentAsync, () => {
 });
 
 describe(startLocalEgressGuardRelayAsync, () => {
+  it('excludes just the startup probes from reports and counts', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'guard-relay-'));
+    const logPath = path.join(dir, 'guard.log');
+    const logger = createLogger();
+    const startup = 'eas-egress-guard\tlinux-run\t101\tconnect\tblocked\t192.0.2.1:443\t';
+    const app = startup.replace('\t101\t', '\t102\t');
+    const otherApp = startup.replace('\t101\t', '\t103\t');
+    try {
+      await fs.promises.writeFile(logPath, `${startup}\n${app}\n${otherApp}\n`);
+      await startLocalEgressGuardRelayAsync({
+        logger,
+        logPath,
+        skipLines: [startup],
+        dedupeByPid: true,
+      });
+      await stopLocalEgressGuardRelaysAsync(logger);
+      expect(logger.lines.map(line => line.msg)).toEqual([
+        'Local egress guard: refused connect from linux-run (pid 102) to 192.0.2.1:443',
+        'Local egress guard: refused connect from linux-run (pid 103) to 192.0.2.1:443',
+        'Local egress guard: refused 2 connection attempt(s) to 1 distinct destination(s) from 2 process(es).',
+      ]);
+    } finally {
+      await stopLocalEgressGuardRelaysAsync(logger);
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not register the tailer when log acquisition crosses cancellation and cleanup', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'guard-relay-'));
+    const logPath = path.join(dir, 'guard.log');
+    const logger = createLogger();
+    const controller = new AbortController();
+    const reason = new Error('device session stopped');
+    const append = jest.spyOn(fs.promises, 'appendFile').mockImplementationOnce(async () => {
+      controller.abort(reason);
+      await stopLocalEgressGuardRelaysAsync(logger);
+    });
+    try {
+      await expect(
+        startLocalEgressGuardRelayAsync({ logger, logPath, signal: controller.signal })
+      ).rejects.toBe(reason);
+      await stopLocalEgressGuardRelaysAsync(logger);
+      expect(logger.lines).toHaveLength(0);
+    } finally {
+      append.mockRestore();
+      await stopLocalEgressGuardRelaysAsync(logger);
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('relays boot events once after repeated starts without changing Simulator state', async () => {
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'guard-relay-'));
     const logPath = path.join(dir, 'guard.log');

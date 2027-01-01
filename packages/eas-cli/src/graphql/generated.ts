@@ -1302,6 +1302,11 @@ export type AgentDeviceRunSessionRemoteConfig = {
    */
   egressPort?: Maybe<Scalars['Int']['output']>;
   /**
+   * When true, the local egress client forwards only the HTTP proxy through the
+   * tunnel and skips raw localhost forwards.
+   */
+  egressProxyOnly?: Maybe<Scalars['Boolean']['output']>;
+  /**
    * Secret the local egress client presents to the reverse-tunnel endpoint. Null
    * when the session does not use local egress.
    */
@@ -5888,6 +5893,11 @@ export type AppiumRunSessionRemoteConfig = {
    */
   egressPort?: Maybe<Scalars['Int']['output']>;
   /**
+   * When true, the local egress client forwards only the HTTP proxy through the
+   * tunnel and skips raw localhost forwards.
+   */
+  egressProxyOnly?: Maybe<Scalars['Boolean']['output']>;
+  /**
    * Secret the local egress client presents to the reverse-tunnel endpoint. Null
    * when the session does not use local egress.
    */
@@ -6317,6 +6327,11 @@ export type ArgentRunSessionRemoteConfig = {
    * through the tunnel. Null when the session does not use local egress.
    */
   egressPort?: Maybe<Scalars['Int']['output']>;
+  /**
+   * When true, the local egress client forwards only the HTTP proxy through the
+   * tunnel and skips raw localhost forwards.
+   */
+  egressProxyOnly?: Maybe<Scalars['Boolean']['output']>;
   /**
    * Secret the local egress client presents to the reverse-tunnel endpoint. Null
    * when the session does not use local egress.
@@ -8364,12 +8379,11 @@ export enum DeviceRunSessionClientStopReason {
  */
 export enum DeviceRunSessionEgress {
   /**
-   * HTTP(S) requests that honor the device's system proxy exit through a reverse
-   * tunnel to the machine running the EAS CLI egress client, so third parties see
-   * that machine's public IP. Those requests fail while the client is disconnected.
-   * Requests from libraries that bypass the system proxy are not covered and exit
-   * from EAS infrastructure. The client must stay connected for the life of the
-   * session.
+   * Proxy-aware HTTP(S) and WebSocket traffic exits through a reverse tunnel to
+   * the machine running the EAS CLI egress client. The client must stay connected
+   * for the life of the session. When available, native Android blocks unsupported
+   * traffic, including raw localhost forwards. On other devices, traffic that
+   * bypasses the system proxy can still exit from EAS infrastructure.
    */
   Local = 'LOCAL'
 }
@@ -12063,6 +12077,11 @@ export type ServeSimRunSessionRemoteConfig = {
    */
   egressPort?: Maybe<Scalars['Int']['output']>;
   /**
+   * When true, the local egress client forwards only the HTTP proxy through the
+   * tunnel and skips raw localhost forwards.
+   */
+  egressProxyOnly?: Maybe<Scalars['Boolean']['output']>;
+  /**
    * Secret the local egress client presents to the reverse-tunnel endpoint. Null
    * when the session does not use local egress.
    */
@@ -14382,6 +14401,11 @@ export type WebPreviewOnlyRunSessionRemoteConfig = {
    * through the tunnel. Null when the session does not use local egress.
    */
   egressPort?: Maybe<Scalars['Int']['output']>;
+  /**
+   * When true, the local egress client forwards only the HTTP proxy through the
+   * tunnel and skips raw localhost forwards.
+   */
+  egressProxyOnly?: Maybe<Scalars['Boolean']['output']>;
   /**
    * Secret the local egress client presents to the reverse-tunnel endpoint. Null
    * when the session does not use local egress.
@@ -17645,11 +17669,11 @@ export type DeviceRunSessionByIdQueryVariables = Exact<{
 
 
 export type DeviceRunSessionByIdQuery = { __typename?: 'RootQuery', deviceRunSessions: { __typename?: 'DeviceRunSessionQuery', byId: { __typename?: 'DeviceRunSession', id: string, name?: string | null, tags: Array<string>, publicPreview: boolean, hasEmbedOrigins: boolean, status: DeviceRunSessionStatus, type: DeviceRunSessionType, platform: AppPlatform, createdAt: any, startedAt?: any | null, finishedAt?: any | null, updatedAt: any, app: { __typename?: 'App', id: string, slug: string, ownerAccount: { __typename?: 'Account', id: string, name: string } }, artifacts: Array<{ __typename?: 'DeviceRunSessionArtifact', id: string, name: string, filename: string, downloadUrl: string, fileSizeBytes?: number | null, metadata?: any | null, createdAt: any, updatedAt: any }>, remoteConfig?:
-        | { __typename: 'AgentDeviceRunSessionRemoteConfig', agentDeviceRemoteSessionUrl: string, agentDeviceRemoteSessionToken: string, webPreviewUrl?: string | null, webPreviewToken?: string | null, previewApiUrl?: string | null, egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null }
-        | { __typename: 'AppiumRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, appiumUrl: string, capabilities: any, webPreviewUrl?: string | null, webPreviewToken?: string | null, previewApiUrl?: string | null }
-        | { __typename: 'ArgentRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, toolsUrl: string, toolsAuthToken?: string | null, webPreviewUrl?: string | null, webPreviewToken?: string | null, previewApiUrl?: string | null }
-        | { __typename: 'ServeSimRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, previewUrl: string, previewToken?: string | null, previewApiUrl?: string | null }
-        | { __typename: 'WebPreviewOnlyRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, previewApiUrl?: string | null, previewUrl: string, previewToken?: string | null }
+        | { __typename: 'AgentDeviceRunSessionRemoteConfig', agentDeviceRemoteSessionUrl: string, agentDeviceRemoteSessionToken: string, webPreviewUrl?: string | null, webPreviewToken?: string | null, previewApiUrl?: string | null, egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, egressProxyOnly?: boolean | null }
+        | { __typename: 'AppiumRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, egressProxyOnly?: boolean | null, appiumUrl: string, capabilities: any, webPreviewUrl?: string | null, webPreviewToken?: string | null, previewApiUrl?: string | null }
+        | { __typename: 'ArgentRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, egressProxyOnly?: boolean | null, toolsUrl: string, toolsAuthToken?: string | null, webPreviewUrl?: string | null, webPreviewToken?: string | null, previewApiUrl?: string | null }
+        | { __typename: 'ServeSimRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, egressProxyOnly?: boolean | null, previewUrl: string, previewToken?: string | null, previewApiUrl?: string | null }
+        | { __typename: 'WebPreviewOnlyRunSessionRemoteConfig', egressUrl?: string | null, egressToken?: string | null, egressFingerprint?: string | null, egressPort?: number | null, egressProxyOnly?: boolean | null, previewApiUrl?: string | null, previewUrl: string, previewToken?: string | null }
        | null, turtleJobRun?: { __typename?: 'JobRun', id: string, status: JobRunStatus } | null } } };
 
 export type DeviceRunSessionProfilesQueryVariables = Exact<{ [key: string]: never; }>;

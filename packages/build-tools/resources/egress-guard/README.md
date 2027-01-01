@@ -102,3 +102,13 @@ would otherwise make the guard write into whatever reused the number), and a
 dedupe slot that cannot be taken within a bounded number of attempts (a signal
 handler re-entering the guard, a fork child inheriting a held lock) skips the
 event rather than blocking or aborting the process.
+
+## AIM runtime packaging
+
+From the EAS CLI monorepo checkout on an Apple Silicon release build machine, run `packages/build-tools/resources/egress-guard/build-aim.sh AIM_REPO RUNTIME_TAR_GZ EXPECTED_SHA256 OUTPUT_TAR_GZ`. The helper uses the license at the repository root. Supply the original AIM runtime archive and the SHA-256 from the trusted release pin. The helper builds the archive's source revision, preserves the runner's signing entitlements, and packages the signed `aim-egress.dylib` with a required loader-relative dependency in `bin/linux-run`. Pin the resulting archive's SHA-256 when selecting it for an AIM local egress session.
+
+The AIM variant blocks guest IP connections except TCP to the worker relay at `127.0.0.1:8898`. It reserves both the relay port and the Chisel upstream port, so guest processes cannot listen on either. It reports refusals to `bin/aim-egress.log` even when AIM starts a process with a fresh environment. Local destinations use the proxy's exact allowlist. The CLI recognizes `10.0.2.2` as a local destination in proxied requests. Unix sockets remain available for guest IPC.
+
+The helper applies `aim-dhcp.patch` to the archived AIM source. It lets the virtual router deliver its generated DHCP replies to live internal queues through `aim-dhcp.c` while the guard continues to refuse guest UDP.
+
+Deploy the GraphQL `egressProxyOnly` field before releasing a CLI that queries it. Keep the field available for those CLI versions. Deploy the worker before activating the guarded runtime pin for sessions started with a compatible CLI.

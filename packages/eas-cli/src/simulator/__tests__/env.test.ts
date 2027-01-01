@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_EGRESS_FINGERPRINT,
+  EAS_SIMULATOR_EGRESS_PLATFORM,
   EAS_SIMULATOR_EGRESS_PORT,
   EAS_SIMULATOR_EGRESS_TOKEN,
   EAS_SIMULATOR_EGRESS_URL,
@@ -129,6 +130,7 @@ describe(loadSimulatorEnvAsync, () => {
   });
 
   it('loads the file credentials and exceptions together over inherited values', async () => {
+    process.env[EAS_SIMULATOR_EGRESS_PLATFORM] = 'android-proxy-only';
     await realFs.writeFile(
       getSimulatorEnvFilePath(projectDir),
       `${EAS_SIMULATOR_SESSION_ID}='session-b'\n` +
@@ -152,6 +154,7 @@ describe(loadSimulatorEnvAsync, () => {
       platform: AppPlatform.Ios,
     });
     expect(process.env[EAS_SIMULATOR_SESSION_ID]).toBe('session-b');
+    expect(process.env[EAS_SIMULATOR_EGRESS_PLATFORM]).toBeUndefined();
     expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('https://agent-b.example.test');
     expect(process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN).toBe('agent-b-token');
     expect(process.env.EAS_SIMULATOR_ENV_TEST_UNRELATED).toBe('keep-this');

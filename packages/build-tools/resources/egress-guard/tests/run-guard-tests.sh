@@ -55,6 +55,17 @@ for name in nocancel unspec udp-disconnect callers overflow; do
   report "$name" "$status"
 done
 
+unset DYLD_INSERT_LIBRARIES EAS_EGRESS_GUARD_MODE
+clang -std=c11 -Wall -Wextra -Werror -O2 -DEG_AIM_GUARD -dynamiclib \
+  -install_name @loader_path/aim-egress.dylib policy.c guard.c aim-dhcp.c -o "$out/aim-egress.dylib"
+clang -std=c11 -Wall -Wextra -Werror -O2 tests/aim_guard_test.c -o "$out/aim-guard-host"
+clang -std=c11 -Wall -Wextra -Werror -O2 tests/aim_guard_test.c \
+  -Wl,-needed_library,"$out/aim-egress.dylib" -o "$out/aim-guard-test"
+
+status=0
+"$out/aim-guard-host" host "$out/aim-guard-test" || status=$?
+report aim-required-guard "$status"
+
 if [[ $failures -ne 0 ]]; then
   echo "egress-guard guard tests: $failures failure(s)"
   exit 1

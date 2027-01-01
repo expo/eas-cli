@@ -2,7 +2,10 @@ import { type bunyan } from '@expo/logger';
 import { BuildRuntimePlatform, type BuildStepContext } from '@expo/steps';
 import fs from 'node:fs';
 
-import { startAndroidLocalEgressAsync } from '../../utils/androidLocalEgress';
+import {
+  startAndroidLocalEgressAsync,
+  startLocalEgressRelayAsync,
+} from '../../utils/androidLocalEgress';
 import {
   LOCAL_EGRESS_HANDOFF_PATH,
   configureSystemProxyAsync,
@@ -23,6 +26,7 @@ jest.mock('../../utils/localEgress', () => ({
 }));
 jest.mock('../../utils/androidLocalEgress', () => ({
   startAndroidLocalEgressAsync: jest.fn(),
+  startLocalEgressRelayAsync: jest.fn(),
 }));
 jest.mock('../../utils/localEgressGuard', () => ({
   stopLocalEgressGuardRelaysAsync: jest.fn().mockResolvedValue(undefined),
@@ -57,12 +61,12 @@ async function start(signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function startOn(runtimePlatform: BuildRuntimePlatform): Promise<void> {
+async function startOn(runtimePlatform: BuildRuntimePlatform, useAim = false): Promise<void> {
   await createStartLocalEgressBuildFunction().fn!(
     { logger, global: { runtimePlatform } } as unknown as BuildStepContext,
     {
       env: {},
-      inputs: {},
+      inputs: { use_aim: { value: useAim } },
       outputs: {},
     } as any
   );
@@ -130,6 +134,33 @@ describe('local egress platforms', () => {
     expect(server.stopAsync).toHaveBeenCalledTimes(1);
     expect(tunnel.stopAsync).toHaveBeenCalledTimes(1);
     expect(writeLocalEgressHandoffAsync).not.toHaveBeenCalled();
+  });
+
+  it('starts only the AIM relay on macOS and releases it with the tunnel', async () => {
+    const relay = { port: 8898, setLogger: jest.fn(), stopAsync: jest.fn() };
+    jest.mocked(startLocalEgressRelayAsync).mockResolvedValue(relay);
+    await startOn(BuildRuntimePlatform.DARWIN, true);
+    expect(startLocalEgressRelayAsync).toHaveBeenCalledWith({
+      upstreamPort: 8899,
+      logger,
+      unwrapEmulatorConnect: false,
+    });
+    expect(writeLocalEgressHandoffAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: 'android', runtime: 'aim', port: 8899 })
+    );
+    expect(startAndroidLocalEgressAsync).not.toHaveBeenCalled();
+    expect(configureSystemProxyAsync).not.toHaveBeenCalled();
+    await stopLocalEgressResourcesAsync(logger);
+    expect(relay.stopAsync).toHaveBeenCalledTimes(1);
+    expect(server.stopAsync).toHaveBeenCalledTimes(1);
+    expect(tunnel.stopAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects AIM on Linux before acquiring egress resources', async () => {
+    await expect(startOn(BuildRuntimePlatform.LINUX, true)).rejects.toThrow(
+      'requires a macOS worker'
+    );
+    expect(downloadChiselAsync).not.toHaveBeenCalled();
   });
 });
 

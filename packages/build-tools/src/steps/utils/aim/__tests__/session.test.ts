@@ -4,17 +4,22 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { testAimArtifacts } from '../../../../__tests__/utils/aimArtifacts';
+import {
+  testAimArtifacts,
+  testGuardedAimArtifacts,
+} from '../../../../__tests__/utils/aimArtifacts';
 import { createGlobalContextMock } from '../../../../__tests__/utils/context';
 import { createMockLogger } from '../../../../__tests__/utils/logger';
 import { AndroidEmulatorLogRing } from '../../../../utils/androidEmulatorLogCapture';
 import { getDeviceSessionPlatform } from '../../../../utils/deviceSessionPlatform';
 import { downloadAimReleaseAsync } from '../artifacts';
+import { configureAimEgressAsync, prepareAimEgressGuardAsync } from '../localEgress';
 import { prepareAndroidToolsDarwin, resolveAndroidSdkDarwinAsync } from '../sdk';
 import { reserveAimAsync, startAimAsync, stopAimAsync } from '../session';
 
 jest.mock('@expo/turtle-spawn');
 jest.mock('../artifacts');
+jest.mock('../localEgress');
 jest.mock('../sdk');
 jest.mock('../../remoteDeviceRunSession', () => ({ findAvailablePortAsync: async () => 5641 }));
 
@@ -58,6 +63,40 @@ beforeEach(() => {
   });
 });
 afterEach(() => jest.restoreAllMocks());
+
+it('verifies the guarded runtime before boot and the proxy before publishing the AIM target', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  jest.mocked(configureAimEgressAsync).mockImplementationOnce(async () => {
+    expect(global.env.EAS_AIM_SERIAL).toBeUndefined();
+  });
+  try {
+    await startAimAsync(global, {
+      ...options,
+      localEgress: true,
+      artifacts: testGuardedAimArtifacts,
+    });
+    const calls = jest.mocked(spawn);
+    const boot = calls.mock.calls.findIndex(([command]) => command === '/bin/sh');
+    expect(boot).toBeGreaterThan(-1);
+    expect(jest.mocked(prepareAimEgressGuardAsync).mock.invocationCallOrder[0]).toBeLessThan(
+      calls.mock.invocationCallOrder[boot]
+    );
+    expect(configureAimEgressAsync).toHaveBeenCalledTimes(1);
+    expect(global.env.EAS_AIM_SERIAL).toBe(serial);
+  } finally {
+    await stopAimAsync(global);
+  }
+});
+
+it('rejects a local egress runtime with no checksum before downloading or booting', async () => {
+  const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });
+  await expect(startAimAsync(global, { ...options, localEgress: true })).rejects.toMatchObject({
+    errorCode: 'SERVER_ERROR',
+    message: expect.stringContaining('SHA-256'),
+  });
+  expect(downloadAimReleaseAsync).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});
 
 it('reserves the daemon environment before downloads and publishes only the verified target', async () => {
   const global = createGlobalContextMock({ runtimePlatform: BuildRuntimePlatform.DARWIN });

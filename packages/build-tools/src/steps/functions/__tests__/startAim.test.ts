@@ -1,6 +1,6 @@
 import { BuildRuntimePlatform } from '@expo/steps';
 
-import { testAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
+import { testAimArtifacts, testGuardedAimArtifacts } from '../../../__tests__/utils/aimArtifacts';
 import {
   createCustomBuildContextMock,
   createGlobalContextMock,
@@ -14,20 +14,22 @@ import { createStartAimBuildFunction } from '../startAim';
 jest.mock('../../utils/aim/session');
 jest.mock('../../utils/deviceRunSessionStartup');
 jest.mock('../../utils/localEgress', () => ({
+  ...jest.requireActual('../../utils/localEgress'),
   readLocalEgressHandoffAsync: jest.fn().mockResolvedValue(null),
 }));
 
 function createStep(
   runtimePlatform: BuildRuntimePlatform,
-  displayInputs: Record<string, string | number> = {}
+  callInputs: Record<string, string | number | boolean> = {},
+  artifacts = testAimArtifacts
 ) {
   const logger = createMockLogger();
   const global = createGlobalContextMock({ logger, runtimePlatform });
   const fn = createStartAimBuildFunction(createCustomBuildContextMock());
   return fn.createBuildStepFromFunctionCall(global, {
     callInputs: {
-      aim_artifacts: testAimArtifacts,
-      ...displayInputs,
+      aim_artifacts: artifacts,
+      ...callInputs,
       log_sources: ['device-logcat'],
     },
     env: { DEVICE_RUN_SESSION_ID: 'session' },
@@ -74,7 +76,36 @@ it('refuses a local-egress handoff before requesting release bytes or starting t
     port: 1234,
   });
   await expect(createStep(BuildRuntimePlatform.DARWIN).executeAsync()).rejects.toThrow(
-    'Local egress requires'
+    'without the local_egress boot input'
   );
   expect(startAimAsync).not.toHaveBeenCalled();
+});
+
+it('requires a matching relay handoff for a local egress boot', async () => {
+  const handoff = {
+    url: 'https://example.test',
+    token: 'fixture',
+    fingerprint: 'fixture',
+    port: 8899,
+    platform: 'android' as const,
+  };
+  await expect(
+    createStep(BuildRuntimePlatform.DARWIN, { local_egress: true }).executeAsync()
+  ).rejects.toThrow('requires the AIM relay handoff');
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce(handoff);
+  await expect(
+    createStep(BuildRuntimePlatform.DARWIN, { local_egress: true }).executeAsync()
+  ).rejects.toThrow('requires the AIM relay handoff');
+  expect(startAimAsync).not.toHaveBeenCalled();
+
+  jest.mocked(readLocalEgressHandoffAsync).mockResolvedValueOnce({ ...handoff, runtime: 'aim' });
+  await createStep(
+    BuildRuntimePlatform.DARWIN,
+    { local_egress: true },
+    testGuardedAimArtifacts
+  ).executeAsync();
+  expect(startAimAsync).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ localEgress: true, artifacts: testGuardedAimArtifacts })
+  );
 });

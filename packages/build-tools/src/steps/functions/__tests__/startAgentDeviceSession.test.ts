@@ -301,7 +301,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       port: 1234,
     });
     await expect(runStep(BuildRuntimePlatform.DARWIN, inputs)).rejects.toThrow(
-      'Local egress requires'
+      'without the local_egress boot input'
     );
     expect(reserveAimAsync).not.toHaveBeenCalled();
     expect(runOnWarmIosSimulatorAsync).not.toHaveBeenCalled();
@@ -769,6 +769,7 @@ describe(createStartAgentDeviceSessionBuildFunction, () => {
       'log_sources',
       'use_aim',
       'aim_artifacts',
+      'local_egress',
       'device_identifier',
       'system_image_package',
       'lcd_width',

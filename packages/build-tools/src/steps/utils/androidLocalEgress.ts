@@ -104,10 +104,12 @@ export async function startLocalEgressRelayAsync({
   port = LOCAL_EGRESS_RELAY_PORT,
   upstreamPort,
   logger,
+  unwrapEmulatorConnect = true,
 }: {
   port?: number;
   upstreamPort: number;
   logger: bunyan;
+  unwrapEmulatorConnect?: boolean;
 }): Promise<LocalEgressRelay> {
   let currentLogger = logger;
   let refusedWhileDetached = 0;
@@ -184,7 +186,7 @@ export async function startLocalEgressRelayAsync({
           : parseConnectAuthority(buffered.subarray(0, headEnd + 2).toString('latin1'));
       if (target && isReadinessTarget(target)) {
         endWith(client, CONNECTION_ESTABLISHED);
-      } else if (target && isRelayTarget(target, port)) {
+      } else if (unwrapEmulatorConnect && target && isRelayTarget(target, port)) {
         client.write(CONNECTION_ESTABLISHED);
         route(client, buffered.subarray(headEnd + 4));
       } else {
@@ -765,7 +767,7 @@ export async function resolveAndroidEmulatorLocalEgressAsync({
     return null;
   }
   const session = activeSession;
-  if (handoff.platform !== 'android' || !session) {
+  if (handoff.platform !== 'android' || handoff.runtime === 'aim' || !session) {
     throw new SystemError(
       'This session uses local egress, but the Android emulator fence was not started, so the ' +
         "emulator's traffic would not use the tunnel. Please contact support."

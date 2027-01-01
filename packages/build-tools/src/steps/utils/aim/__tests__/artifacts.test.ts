@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import { createMockLogger } from '../../../../__tests__/utils/logger';
 import { type AimArtifacts, AimArtifactsSchema, downloadAimReleaseAsync } from '../artifacts';
 
 jest.unmock('fs');
+jest.unmock('node:fs');
 jest.unmock('node:fs/promises');
 
 it.each([
@@ -88,5 +90,18 @@ describe(downloadAimReleaseAsync, () => {
       'Expected 5 bytes for guest.dmg, received 3'
     );
     expect(await fs.readFile(path.join(dir, 'runtime.tar.gz'), 'utf8')).toBe('runtime');
+  });
+
+  it('verifies the guarded runtime archive digest even when the file size matches', async () => {
+    server.on('request', (req, res) => res.end(req.url === '/runtime' ? 'runtime' : 'image'));
+    artifacts.runtime.sha256 = '0'.repeat(64);
+    await expect(downloadAimReleaseAsync(dir, artifacts, logger)).rejects.toThrow(
+      'did not match its SHA-256 checksum'
+    );
+    artifacts.runtime.sha256 = createHash('sha256').update('runtime').digest('hex');
+    await expect(downloadAimReleaseAsync(dir, artifacts, logger)).resolves.toEqual({
+      runtimeArchive: path.join(dir, 'runtime.tar.gz'),
+      image: path.join(dir, 'guest.dmg'),
+    });
   });
 });

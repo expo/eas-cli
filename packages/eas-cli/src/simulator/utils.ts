@@ -10,6 +10,7 @@ import {
 } from '../graphql/generated';
 import { link } from '../log';
 import {
+  ANDROID_PROXY_ONLY_EGRESS_PLATFORM,
   EAS_SIMULATOR_EGRESS_ALLOW,
   EAS_SIMULATOR_EGRESS_FINGERPRINT,
   EAS_SIMULATOR_EGRESS_PLATFORM,
@@ -112,6 +113,8 @@ export type LocalEgressConfig = {
    * through the emulator's proxy, as 127.0.0.1); an iOS Simulator does not.
    */
   platform: AppPlatform;
+  /** The device host permits only the proxy remote. */
+  proxyOnly?: true;
 };
 
 export type LocalEgressOptions = {
@@ -141,7 +144,7 @@ export function getLocalEgressConfig(
   allow: readonly string[] = [],
   platform: AppPlatform = AppPlatform.Ios
 ): LocalEgressConfig | null {
-  const { egressUrl, egressToken, egressFingerprint, egressPort } = remoteConfig;
+  const { egressUrl, egressToken, egressFingerprint, egressPort, egressProxyOnly } = remoteConfig;
   if (!egressUrl || !egressToken || !egressFingerprint || egressPort == null) {
     return null;
   }
@@ -152,6 +155,7 @@ export function getLocalEgressConfig(
     port: egressPort,
     allow: [...allow],
     platform,
+    ...(egressProxyOnly ? { proxyOnly: true } : {}),
   };
 }
 
@@ -197,7 +201,8 @@ export type LoopbackForwardPlan = {
 export function getLoopbackForwardPlan(
   allow: readonly string[],
   proxyPort: number,
-  platform: AppPlatform = AppPlatform.Ios
+  platform: AppPlatform = AppPlatform.Ios,
+  proxyOnly = false
 ): LoopbackForwardPlan {
   const reservedPorts = new Set([
     proxyPort,
@@ -211,7 +216,7 @@ export function getLoopbackForwardPlan(
       continue;
     }
     const port = Number(match[1]);
-    if (port < 1024 || reservedPorts.has(port)) {
+    if (proxyOnly || port < 1024 || reservedPorts.has(port)) {
       skipped.push(destination);
       continue;
     }
@@ -224,9 +229,15 @@ export function getLoopbackForwardPlan(
  * Only the exception is worth a line: forwarded ports just work, but an entry
  * the device host will not forward changes what the reader would expect.
  */
-export function formatLoopbackForwardNotice({ skipped }: LoopbackForwardPlan): string[] {
+export function formatLoopbackForwardNotice(
+  { skipped }: LoopbackForwardPlan,
+  proxyOnly = false
+): string[] {
   if (skipped.length === 0) {
     return [];
+  }
+  if (proxyOnly) {
+    return ['AIM reaches allowed local destinations through the HTTP proxy only.'];
   }
   return [
     `${skipped.join(', ')} ${skipped.length === 1 ? 'is' : 'are'} reachable by name only: ` +
@@ -247,7 +258,11 @@ export function getLocalEgressEnvironmentVariables(
     [EAS_SIMULATOR_EGRESS_PORT]: String(egress.port),
     [EAS_SIMULATOR_EGRESS_ALLOW]: egress.allow.join(','),
     // Always written, so pasted exports for one session replace another session's value.
-    [EAS_SIMULATOR_EGRESS_PLATFORM]: egress.platform === AppPlatform.Android ? 'android' : 'ios',
+    [EAS_SIMULATOR_EGRESS_PLATFORM]: egress.proxyOnly
+      ? ANDROID_PROXY_ONLY_EGRESS_PLATFORM
+      : egress.platform === AppPlatform.Android
+        ? 'android'
+        : 'ios',
   };
 }
 
@@ -511,7 +526,7 @@ export function formatRemoteSessionInstructions(
     "🔀 Local egress: the simulator's HTTP(S) traffic exits from this machine." +
     (egress.allow.length > 0 ? ` It can also reach ${egress.allow.join(', ')}.` : '');
   const guardNotice =
-    egress.platform === AppPlatform.Android
+    egress.platform === AppPlatform.Android && !egress.proxyOnly
       ? 'Traffic that cannot use the tunnel, such as UDP, is refused on the device host. The Logs ' +
         `section of the session page lists what was refused${sessionUrl ? `: ${link(sessionUrl)}` : '.'}`
       : 'Connections that bypass the proxy are refused inside the simulator. The Logs section of the ' +
@@ -522,7 +537,8 @@ export function formatRemoteSessionInstructions(
     summary,
     guardNotice,
     ...formatLoopbackForwardNotice(
-      getLoopbackForwardPlan(egress.allow, egress.port, egress.platform)
+      getLoopbackForwardPlan(egress.allow, egress.port, egress.platform, egress.proxyOnly),
+      egress.proxyOnly
     ),
     // In interactive mode the client starts in this terminal once the session is
     // ready and stops with it, so there is nothing for the reader to run. Without the

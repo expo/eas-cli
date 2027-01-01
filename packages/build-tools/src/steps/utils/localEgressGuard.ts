@@ -138,7 +138,8 @@ export class GuardEventRelay {
 
   constructor(
     logger: bunyan,
-    private readonly limit: number = GUARD_RELAY_LOG_LIMIT
+    private readonly limit: number = GUARD_RELAY_LOG_LIMIT,
+    private readonly dedupeByPid = false
   ) {
     this.logger = logger;
   }
@@ -170,8 +171,10 @@ export class GuardEventRelay {
       this.logged++;
     }
     this.peers.add(event.peer);
-    this.processes.add(event.process);
-    const key = `${event.process}|${event.function}|${event.peer}`;
+    const processKey =
+      this.dedupeByPid && event.pid !== null ? `${event.process}:${event.pid}` : event.process;
+    this.processes.add(processKey);
+    const key = `${processKey}|${event.function}|${event.peer}`;
     if (this.seen.has(key)) {
       return;
     }
@@ -316,6 +319,9 @@ export async function resolveLocalEgressBootEnvironmentAsync({
   if (!handoff) {
     return null;
   }
+  if (handoff.runtime === 'aim') {
+    throw new SystemError('The AIM local egress handoff requires a native Android session.');
+  }
   const resolvedLibrary =
     libraryPath === undefined ? await resolveEgressGuardLibraryAsync() : libraryPath;
   if (!resolvedLibrary) {
@@ -365,29 +371,41 @@ export async function startLocalEgressGuardRelayAsync({
   logger,
   logPath = LOCAL_EGRESS_GUARD_LOG_PATH,
   tailIntervalMs,
+  signal,
+  skipLines = [],
+  dedupeByPid = false,
 }: {
   logger: bunyan;
   logPath?: string;
   tailIntervalMs?: number;
+  signal?: AbortSignal;
+  skipLines?: readonly string[];
+  dedupeByPid?: boolean;
 }): Promise<void> {
   try {
     await fs.promises.mkdir(path.dirname(logPath), { recursive: true });
     await fs.promises.appendFile(logPath, '');
   } catch (err) {
+    signal?.throwIfAborted();
     logger.warn(
       { err },
       `Local egress guard: could not create ${logPath}, so refused connections will not be reported in this log. They are still refused.`
     );
     return;
   }
+  signal?.throwIfAborted();
   if (activeRelays.has(logPath)) {
     return;
   }
-  const relay = new GuardEventRelay(logger);
+  const relay = new GuardEventRelay(logger, GUARD_RELAY_LOG_LIMIT, dedupeByPid);
+  const skipped = new Set(skipLines);
   const tailer = new GuardLogTailer({
     path: logPath,
     intervalMs: tailIntervalMs,
     onLine: line => {
+      if (skipped.delete(line)) {
+        return;
+      }
       const event = parseGuardLogLine(line);
       if (event) {
         relay.handle(event);
