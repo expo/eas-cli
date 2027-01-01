@@ -17,6 +17,8 @@ interface SharedStepResults {
   appliedBuildNumber?: { applicationIdentifiers: string[]; buildNumber: string };
   packagedVariantsByDryRun: Map<string, PackagedVariant[]>;
   xcodeSignings: XcodeSigning[];
+  gradleCertificateSha256?: string;
+  compiledApps: { files: string[]; sdk?: string }[];
 }
 
 const resultsByGlobalContext = new WeakMap<BuildStepGlobalContext, SharedStepResults>();
@@ -28,6 +30,7 @@ export function getSharedStepResults(global: BuildStepGlobalContext): SharedStep
       reservedBuildNumbers: [],
       packagedVariantsByDryRun: new Map(),
       xcodeSignings: [],
+      compiledApps: [],
     };
     resultsByGlobalContext.set(global, results);
   }

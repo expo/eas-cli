@@ -10,6 +10,7 @@ import {
   runGradleBuildAsync,
 } from './gradle/buildGradleProject';
 import { resolveAppPathInProject, resolveAppPathOfJob } from '../utils/appBuild/appPath';
+import { getSharedStepResults } from '../utils/appBuild/results';
 import {
   GRADLE_SETTING_INPUT_IDS,
   createOptionalInputProviders,
@@ -37,7 +38,7 @@ export function createGradleBuildBuildFunction(): BuildFunction {
       BuildStepOutput.createProvider({ id: 'application_archive_path', required: true }),
     ],
     fn: async (stepsCtx, { inputs, outputs, env }) => {
-      const { logger } = stepsCtx;
+      const { global, logger } = stepsCtx;
       const job = requireAndroidJob(stepsCtx, STEP_ID);
       const { location, gradleCommand } = resolveGradleSettings(stepsCtx, job, inputs);
       const requestedPath = readInput(inputs, 'application_archive_path');
@@ -81,6 +82,7 @@ export function createGradleBuildBuildFunction(): BuildFunction {
           `These files were there before "${gradleCommand}" ran, so they are not in the output:\n${toRepositoryPaths(otherFiles).join('\n')}`
         );
       }
+      getSharedStepResults(global).compiledApps.push({ files: applicationArchivePaths });
       outputs.application_archive_path.set(applicationArchivePaths.join('\n'));
     },
   });

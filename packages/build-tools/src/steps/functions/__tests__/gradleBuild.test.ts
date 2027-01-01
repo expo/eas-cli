@@ -5,6 +5,7 @@ import { vol } from 'memfs';
 import { createGlobalContextMock } from '../../../__tests__/utils/context';
 import { createTestAndroidJob, createTestGradleJob } from '../../../__tests__/utils/job';
 import { runGradleCommand } from '../../utils/android/gradle';
+import { getSharedStepResults } from '../../utils/appBuild/results';
 import { createGradleBuildBuildFunction } from '../gradleBuild';
 
 jest.mock('../../utils/android/gradle', () => ({
@@ -61,6 +62,9 @@ describe(createGradleBuildBuildFunction, () => {
     expect(readOutput(step)).toEqual([
       `${REPOSITORY_DIRECTORY}/${RELEASE_AAB}`,
       `${REPOSITORY_DIRECTORY}/wear/build/outputs/bundle/release/wear-release.aab`,
+    ]);
+    expect(getSharedStepResults(step.ctx.global).compiledApps).toEqual([
+      { files: readOutput(step) },
     ]);
     expect(step.ctx.logger.info).toHaveBeenCalledWith(
       `These files were there before "bundleRelease" ran, so they are not in the output:\n${DEBUG_APK}`

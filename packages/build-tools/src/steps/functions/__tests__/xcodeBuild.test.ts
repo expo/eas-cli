@@ -107,7 +107,11 @@ describe(createXcodeBuildBuildFunction, () => {
 
     expect(readGymfile()).toContain('--keychain /keychains/build.keychain');
     expect(readGymfile()).toContain('"com.example.app" => "app-uuid"');
-    expect(step.outputById.application_archive_path.value).toMatch(/\/MyApp\.ipa$/);
+    const archivePath = step.outputById.application_archive_path.value;
+    expect(archivePath).toMatch(/\/MyApp\.ipa$/);
+    expect(getSharedStepResults(step.ctx.global).compiledApps).toEqual([
+      { files: [archivePath], sdk: 'iphoneos' },
+    ]);
   });
 
   it('builds an Expo project in the working directory of the step', async () => {

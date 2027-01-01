@@ -8,7 +8,7 @@ import { CustomBuildContext } from '../../customBuildContext';
 import { Sentry } from '../../sentry';
 import { describeError } from '../../utils/networkErrors';
 import { requestGraphqlDataWithRetriesAsync } from '../../utils/retryOnNetworkFailure';
-import { runsDefaultFlow } from '../utils/appBuild/settings';
+import { hasStep, runsDefaultFlow } from '../utils/appBuild/settings';
 
 const UPDATE_BUILD_METADATA_MUTATION = graphql(`
   mutation UpdateRemoteBuildMetadataMutation($buildId: ID!, $metadata: BuildMetadataInput!) {
@@ -109,7 +109,7 @@ export async function saveBuildNumberInBuildMetadataAsync(
   }: { applicationIdentifiers: string[]; buildNumber: string; logger: bunyan }
 ): Promise<void> {
   const buildId = ctx.env.EAS_BUILD_ID;
-  const isSavedFromFinishedApp = runsDefaultFlow(ctx.job);
+  const isSavedFromFinishedApp = runsDefaultFlow(ctx.job) || hasStep(ctx.job, 'eas/upload_app');
   if (!buildId || isSavedFromFinishedApp) {
     return;
   }

@@ -12,6 +12,7 @@ const APP_BUILD_STEPS = [
   'eas/set_build_number',
   'eas/xcode_build',
   'eas/gradle_build',
+  'eas/upload_app',
 ];
 
 function listAppBuildSteps(job: BuildJob): string[] {
