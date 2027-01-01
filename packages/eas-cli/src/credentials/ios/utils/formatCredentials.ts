@@ -54,7 +54,7 @@ export function buildIosBuildCredentialsJson({
   };
 }
 
-function buildDistributionCertificateJson({
+export function buildDistributionCertificateJson({
   serialNumber,
   validityNotAfter,
   appleTeam,
@@ -68,7 +68,7 @@ function buildDistributionCertificateJson({
   };
 }
 
-function buildProvisioningProfileJson({
+export function buildProvisioningProfileJson({
   developerPortalIdentifier,
   status,
   expiration,
