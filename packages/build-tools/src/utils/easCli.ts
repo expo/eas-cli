@@ -6,6 +6,11 @@ import {
   Env,
   fetchEasCliVersionsAsync,
 } from '@expo/eas-build-job';
+import {
+  EasJson,
+  EasJsonAccessor,
+  EasJsonUtils,
+} from '@expo/eas-json';
 
 import { isAtLeastNpm7Async } from './packageManager';
 import { Sentry } from '../sentry';
@@ -62,31 +67,31 @@ async function probeEasdAsync(): Promise<boolean> {
   }
 }
 
-export async function resolveEasCommandPrefixAndEnvAsync(): Promise<{
+export async function resolveEasCommandPrefixAndEnvAsync(easVersionFromEasJson?: string): Promise<{
   cmd: string;
   args: string[];
   extraEnv: Env;
 }> {
-  const npxArgsPrefix = (await isAtLeastNpm7Async()) ? ['-y'] : [];
   if (process.env.ENVIRONMENT === 'development') {
     if (await probeEasdAsync()) {
       return { cmd: 'easd', args: [], extraEnv: {} };
     }
-    const versions = await resolveEasCliVersionsAsync();
+  }
+  const versions = easVersionFromEasJson ? {STAGING: easVersionFromEasJson, PRODUCTION: easVersionFromEasJson} : await resolveEasCliVersionsAsync();
+  const npxArgsPrefix = (await isAtLeastNpm7Async()) ? ['-y'] : [];
+  if (process.env.ENVIRONMENT === 'development') {
     return {
       cmd: 'npx',
       args: [...npxArgsPrefix, `eas-cli@${versions.STAGING}`],
       extraEnv: NPX_ENV,
     };
   } else if (process.env.ENVIRONMENT === 'staging') {
-    const versions = await resolveEasCliVersionsAsync();
     return {
       cmd: 'npx',
       args: [...npxArgsPrefix, `eas-cli@${versions.STAGING}`],
       extraEnv: { ...NPX_ENV, EXPO_STAGING: '1' },
     };
   } else {
-    const versions = await resolveEasCliVersionsAsync();
     return {
       cmd: 'npx',
       args: [...npxArgsPrefix, `eas-cli@${versions.PRODUCTION}`],
@@ -103,7 +108,12 @@ export async function runEasCliCommand({
   options: SpawnOptions;
 }): Promise<SpawnResult> {
   const { logger, ...spawnOptions } = options;
-  const { cmd, args: commandPrefixArgs, extraEnv } = await resolveEasCommandPrefixAndEnvAsync();
+  let easJsonCliConfig: EasJson['cli'] | null = null;
+  if (options.cwd) {
+    const easJsonAccessor = EasJsonAccessor.fromProjectPath(options.cwd.toString());
+    easJsonCliConfig = await EasJsonUtils.getCliConfigAsync(easJsonAccessor);
+  }
+  const { cmd, args: commandPrefixArgs, extraEnv } = await resolveEasCommandPrefixAndEnvAsync(easJsonCliConfig?.version);
   return await spawn(cmd, [...commandPrefixArgs, ...args], {
     ...spawnOptions,
     logger,
