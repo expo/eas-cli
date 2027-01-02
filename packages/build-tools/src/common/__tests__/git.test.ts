@@ -3,6 +3,7 @@ import spawn from '@expo/turtle-spawn';
 import { vol } from 'memfs';
 
 import {
+  configureGlobalGitIdentityAsync,
   fetchAndCheckoutRefAsync,
   fetchCommitAsync,
   fetchHeadHistoryAsync,
@@ -469,5 +470,40 @@ describe(stripRepositoryCredentialsAsync, () => {
     await expect(promise).rejects.toMatchObject({ cause: gitError });
     const error = await promise.catch(err => err);
     expect(error.message).not.toContain(token);
+  });
+});
+
+describe(configureGlobalGitIdentityAsync, () => {
+  it('writes the name and the email to the global git config with the given env', async () => {
+    const env = { HOME: '/home/expo' };
+
+    await configureGlobalGitIdentityAsync({
+      name: 'example[bot]',
+      email: '1+example[bot]@users.noreply.github.com',
+      env,
+    });
+
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenNthCalledWith(
+      1,
+      'git',
+      ['config', '--global', 'user.name', 'example[bot]'],
+      { env }
+    );
+    expect(spawn).toHaveBeenNthCalledWith(
+      2,
+      'git',
+      ['config', '--global', 'user.email', '1+example[bot]@users.noreply.github.com'],
+      { env }
+    );
+  });
+
+  it('rejects when git config fails', async () => {
+    const error = new Error('git config failed');
+    jest.mocked(spawn).mockRejectedValueOnce(error);
+
+    await expect(
+      configureGlobalGitIdentityAsync({ name: 'example[bot]', email: 'bot@example.com', env: {} })
+    ).rejects.toBe(error);
   });
 });

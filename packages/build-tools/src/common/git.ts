@@ -257,6 +257,19 @@ export async function stripRepositoryCredentialsAsync({
   }
 }
 
+export async function configureGlobalGitIdentityAsync({
+  name,
+  email,
+  env,
+}: {
+  name: string;
+  email: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  await spawn('git', ['config', '--global', 'user.name', name], { env });
+  await spawn('git', ['config', '--global', 'user.email', email], { env });
+}
+
 function stripCredentialsFromGitUrl(url: URL): string {
   const strippedUrl = new URL(url.toString());
   strippedUrl.username = '';
