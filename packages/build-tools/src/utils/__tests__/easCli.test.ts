@@ -12,6 +12,7 @@ import {
 } from '../easCli';
 import { isAtLeastNpm7Async } from '../packageManager';
 import { Sentry } from '../../sentry';
+import { EasJsonAccessor } from '@expo/eas-json';
 
 jest.mock('@expo/turtle-spawn', () => ({
   __esModule: true,
@@ -123,6 +124,14 @@ describe(resolveEasCommandPrefixAndEnvAsync, () => {
     await resolveEasCommandPrefixAndEnvAsync();
     await resolveEasCommandPrefixAndEnvAsync();
     expect(fetchEasCliVersionsAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the `cli.version` for eas-cli if specified in eas.json', async () => {
+    jest.spyOn(EasJsonAccessor.prototype, 'readRawJsonAsync')
+      .mockReturnValueOnce(Promise.resolve({ cli: { version: '1.0.0' } }));
+
+    await runEasCliCommand({args: [], options: { cwd: __dirname }});
+    expect(spawn).toHaveBeenCalledWith('npx', ['-y', 'eas-cli@1.0.0'], expect.any(Object));
   });
 
   it('falls back to the npm dist-tags and reports to Sentry when fetching cli-versions.json fails', async () => {
