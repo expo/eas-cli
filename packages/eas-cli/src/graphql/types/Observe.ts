@@ -274,3 +274,24 @@ export const AppObserveFeedbackReportFragmentNode = gql`
     countryCode
   }
 `;
+
+export const AppDebugSymbolsUploadFragmentNode = gql`
+  fragment AppDebugSymbolsUploadFragment on AppDebugSymbolsUpload {
+    id
+    filename
+    sizeBytes
+    source
+    status
+    errorMessage
+    symbolCount
+    build {
+      id
+    }
+    uploadedBy {
+      id
+      displayName
+    }
+    createdAt
+    updatedAt
+  }
+`;

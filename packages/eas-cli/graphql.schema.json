@@ -19764,6 +19764,35 @@
         "description": "Debug symbols that EAS Observe uses to symbolicate native stack traces.",
         "fields": [
           {
+            "name": "upload",
+            "description": "An uploaded debug symbols archive of this app, or null if the app has no upload with this ID.",
+            "args": [
+              {
+                "name": "id",
+                "description": null,
+                "type": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "ID",
+                    "ofType": null
+                  }
+                },
+                "defaultValue": null,
+                "isDeprecated": false,
+                "deprecationReason": null
+              }
+            ],
+            "type": {
+              "kind": "OBJECT",
+              "name": "AppDebugSymbolsUpload",
+              "ofType": null
+            },
+            "isDeprecated": false,
+            "deprecationReason": null
+          },
+          {
             "name": "uploads",
             "description": "Uploaded debug symbols archives, newest first.",
             "args": [

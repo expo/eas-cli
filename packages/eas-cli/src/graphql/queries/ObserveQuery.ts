@@ -3,7 +3,12 @@ import gql from 'graphql-tag';
 import { ExpoGraphqlClient } from '../../commandUtils/context/contextUtils/createGraphqlClient';
 import { withErrorHandlingAsync } from '../client';
 import {
+  AppDebugSymbolsUploadFragment,
   AppObserveAppVersion,
+  AppObserveDebugSymbolsUploadQuery,
+  AppObserveDebugSymbolsUploadQueryVariables,
+  AppObserveDebugSymbolsUploadsQuery,
+  AppObserveDebugSymbolsUploadsQueryVariables,
   AppObserveError,
   AppObserveErrorGroup,
   AppObserveErrorOccurrencesFilter,
@@ -38,6 +43,7 @@ import {
 } from '../generated';
 import { print } from 'graphql';
 import {
+  AppDebugSymbolsUploadFragmentNode,
   AppObserveAppVersionFragmentNode,
   AppObserveErrorFragmentNode,
   AppObserveErrorGroupFragmentNode,
@@ -1195,5 +1201,77 @@ export const ObserveQuery = {
     );
 
     return data.app.byId.observe.feedback.report ?? null;
+  },
+
+  async debugSymbolsUploadsAsync(
+    graphqlClient: ExpoGraphqlClient,
+    variables: AppObserveDebugSymbolsUploadsQueryVariables
+  ): Promise<AppDebugSymbolsUploadFragment[]> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<AppObserveDebugSymbolsUploadsQuery, AppObserveDebugSymbolsUploadsQueryVariables>(
+          gql`
+            query AppObserveDebugSymbolsUploads($appId: String!, $first: Int) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    debugSymbols {
+                      uploads(first: $first) {
+                        edges {
+                          node {
+                            id
+                            ...AppDebugSymbolsUploadFragment
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ${print(AppDebugSymbolsUploadFragmentNode)}
+          `,
+          variables,
+          { requestPolicy: 'network-only' }
+        )
+        .toPromise()
+    );
+
+    return data.app.byId.observe.debugSymbols.uploads.edges.map(edge => edge.node);
+  },
+
+  async debugSymbolsUploadAsync(
+    graphqlClient: ExpoGraphqlClient,
+    variables: AppObserveDebugSymbolsUploadQueryVariables
+  ): Promise<AppDebugSymbolsUploadFragment | null> {
+    const data = await withErrorHandlingAsync(
+      graphqlClient
+        .query<AppObserveDebugSymbolsUploadQuery, AppObserveDebugSymbolsUploadQueryVariables>(
+          gql`
+            query AppObserveDebugSymbolsUpload($appId: String!, $id: ID!) {
+              app {
+                byId(appId: $appId) {
+                  id
+                  observe {
+                    debugSymbols {
+                      upload(id: $id) {
+                        id
+                        ...AppDebugSymbolsUploadFragment
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            ${print(AppDebugSymbolsUploadFragmentNode)}
+          `,
+          variables,
+          { requestPolicy: 'network-only' }
+        )
+        .toPromise()
+    );
+
+    return data.app.byId.observe.debugSymbols.upload ?? null;
   },
 };
